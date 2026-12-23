@@ -13,7 +13,7 @@ namespace ClusterTestPlugin;
 
 /// <summary>
 /// SE-3032 rig (Test/ghost_seat_request_scenario.py), a client that wants to sit down in a ghost's seat.
-/// <c>POST /seat-request-test-ship?x=&amp;y=&amp;z=&amp;owner=</c> spawns a powered ship with a thruster that pushes it
+/// <c>POST /seat-request-test-ship?x=&amp;y=&amp;z=&amp;owner=[&amp;static=true]</c> spawns a powered ship with a thruster that pushes it
 /// along +Z and an open cockpit, a passenger seat and a cryo chamber in a row along world -X, all facing +Z;
 /// <c>GET /seat-request-test-ship?grid=</c> says where it is here, whether it is a ghost and who sits in it.
 /// </summary>
@@ -39,7 +39,12 @@ internal static class SeatRequestTestRoutes
                     TestRoutes.Double(context, "z")
                 );
                 long owner = TestRoutes.Long(context, "owner");
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(at, owner)));
+                bool station = TestRoutes.Query(context, "static", "false") == "true";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Spawn(at, owner, station))
+                );
             }
         );
         TestRoutes.Add(
@@ -57,11 +62,11 @@ internal static class SeatRequestTestRoutes
         where T : MyObjectBuilder_CubeBlock, new() =>
         MyObjectBuilderSerializerKeen.CreateNewObject<T>(subtype);
 
-    private static object Spawn(Vector3D at, long owner)
+    private static object Spawn(Vector3D at, long owner, bool station)
     {
         var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
         builder.GridSizeEnum = MyCubeSize.Large;
-        builder.IsStatic = false;
+        builder.IsStatic = station;
         builder.CreatePhysics = true;
         builder.PersistentFlags =
             MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;

@@ -10,6 +10,8 @@ down in a ship of its own node.
 hop on (the normal setting): the body appears before the seat, or comes in from 40 m at 8 m/s, and presses use again and
 again from the first moment. It must end up in the seat on node-1 and fly the ship. The presses before the hop is over
 are listed with their times: that is the window in which a press is refused.
+parked ship: the player's own ship of node-2 stands before the seats of a node-1 station. The player beside it doesn't
+hop alone; the run measures how long the seat is refused until the ship and the station are on one node.
 --expect-old only prints the results of a build without the refusal, and always ends with PASS.
 """
 
@@ -29,18 +31,26 @@ from scenarios_planet import CLIENT_ID, _poll, _try
 
 N1, N2 = "node-1", "node-2"
 SITE = (2_000_000.0, 50_000.0, 2_000_000.0)
-HOP_OFF = {"character.hopMeters": "0", "character.hopAtMeters": "0"}
+# Nothing moves by itself: the bodies and units stay where the scenario puts them.
+HOP_OFF = {
+    "character.hopMeters": "0",
+    "character.hopAtMeters": "0",
+    "unit.contactSeconds": "0",
+}
 HOP_ON = {
     "character.hopMeters": "50",
     "character.hopSeconds": "3",
     "character.hopAtMeters": "10",
     "character.hopAtSeconds": "0",
+    "unit.contactSeconds": None,
 }
-CONFIG = {**HOP_OFF, "unit.contactSeconds": "0", "unit.idleSeconds": "3600"}
+CONFIG = {**HOP_OFF, "unit.idleSeconds": "3600"}
 SEATS = ("OpenCockpitLarge", "PassengerSeatLarge", "LargeBlockCryoChamber")
 # Where in front of a seat the body stands, and how long a player may have to press use in all.
 REACH = (0.0, 1.6, 2.6)
 PATIENCE_SECONDS = 20
+# The parked ship: how long the player may be refused, and how long the run waits to measure it.
+PARKED_SECONDS, PARKED_WAIT_SECONDS = 15, 120
 
 
 class Rig:
@@ -66,19 +76,28 @@ class Rig:
     def refused(self) -> int:
         return self.node(N2, "/unit-flips").get("seatsRefused", 0)
 
-    def ship(self, name: str) -> dict:
-        """A new ship of its own place, simulated by the node and pinned there."""
+    def ship(self, name: str, station: bool = False, at=None) -> dict:
+        """A new ship (or station) of its own place, simulated by the node and pinned there."""
         self.sites += 1
-        x, y, z = SITE[0] + 2000 * self.sites, SITE[1], SITE[2]
+        x, y, z = at or (SITE[0] + 2000 * self.sites, SITE[1], SITE[2])
         owner = self.row().get("Identity") or 0
         ship = self.node(
-            name, f"/seat-request-test-ship?x={x}&y={y}&z={z}&owner={owner}", "POST"
+            name,
+            f"/seat-request-test-ship?x={x}&y={y}&z={z}&owner={owner}"
+            f"&static={str(station).lower()}",
+            "POST",
         )
         unit = wait_until(
             lambda: _unit_of(self.bench, name, ship["grid"]), 30, "the ship's unit"
         )
         self.bench.cluster.post(f"/registry/units/pin?unit={unit}&node={name}")
-        return ship
+        return {**ship, "unit": unit}
+
+    def owner(self, unit: int) -> str | None:
+        """The node that simulates the unit."""
+        rows = self.bench.cluster.get("/registry/units") or []
+        row = next((r for r in rows if r.get("Unit") == unit), {})
+        return (row.get("Owner") or {}).get("Node")
 
     def seat(self, name: str, ship: dict, subtype: str) -> dict:
         seats = self.node(name, f"/seat-request-test-ship?grid={ship['grid']}")
@@ -298,6 +317,105 @@ def hop_on(rig: Rig, subtype: str, approach: bool, label: str) -> None:
     rig.bench.screenshot(CLIENT_ID, "seated-" + label.replace(" ", "-"))
 
 
+def parked(rig: Rig, pinned: bool) -> None:
+    """The player's own ship on node-2 is parked before the seats of a station node-1 simulates. The player gets out of
+    it and presses use on the station's seat. The body is within 3 m of its own ship, so it doesn't hop alone: the
+    ship at rest and the station have to come to one node first. `pinned` keeps the station on node-1, as other
+    players aboard would; else either may move."""
+    label = "parked ship, station " + ("held on node-1" if pinned else "free")
+    rig.to_node2()
+    station = rig.ship(N1, station=True)
+    seat = rig.seat(N1, station, SEATS[0])
+    x, y, z = station["position"]
+    # In front of the station's row, 3.75 m of free space between the two hulls and the body in the middle.
+    own = rig.ship(N2, at=(x, y, z + 300))
+    rig.before(station, seat, 90)
+    rig.place(rig.seat(N2, own, SEATS[0]), 0)
+    time.sleep(3)
+    for turn in range(12):
+        rig.press(rig.seat(N2, own, SEATS[0]), turn)
+        time.sleep(0.6)
+        if rig.state() == "sitting":
+            break
+    boarded = rig.state() == "sitting"
+    rig.node(
+        N2,
+        f"/test-position?entity={own['grid']}&relativeTo={station['grid']}&x=0&y=0&z=6.25",
+        "POST",
+    )
+    time.sleep(3)
+    gap = [
+        round(a - b, 2)
+        for a, b in zip(
+            rig.node(N2, f"/seat-request-test-ship?grid={own['grid']}")["position"],
+            station["position"],
+        )
+    ]
+    rig.api.character_use()
+    wait_until(lambda: rig.state() != "sitting", 15, "the player gets out")
+    rig.place(seat, 0)
+    time.sleep(1)
+    before = {
+        "node": rig.row().get("Node"),
+        "aboardOwnShip": rig.row().get("Carrier") == own["unit"],
+        "ship": rig.owner(own["unit"]),
+        "station": rig.owner(station["unit"]),
+        "gap": gap,
+    }
+    connected, count = connected_at(rig.bench), rig.refused()
+    # From here on the normal rules: nothing before had a chance to bring the two together.
+    rig.bench.cluster.post(f"/registry/units/pin?unit={own['unit']}&node=")
+    if not pinned:
+        rig.bench.cluster.post(f"/registry/units/pin?unit={station['unit']}&node=")
+    rig.bench.cluster.handover_config(HOP_ON)
+    start, together, turn, presses = time.monotonic(), None, 0, []
+    while time.monotonic() - start < PARKED_WAIT_SECONDS and rig.state() != "sitting":
+        at = round(time.monotonic() - start, 2)
+        presses.append({"at": at, **rig.press(seat, turn)})
+        turn += 0 if presses[-1]["used"] else 1
+        if together is None and rig.owner(own["unit"]) == rig.owner(station["unit"]):
+            together = round(time.monotonic() - start, 2)
+        time.sleep(0.25)
+    seated = round(time.monotonic() - start, 2) if rig.state() == "sitting" else None
+    home = rig.row().get("Node") or N1
+    real = rig.seat(home, station, SEATS[0])
+    window = {
+        "case": label,
+        "togetherSeconds": together,
+        "seatedSeconds": seated,
+        "presses": len(presses),
+        "refused": rig.refused() - count,
+        "boarded": boarded,
+        "before": before,
+        "node": home,
+        "ship": rig.owner(own["unit"]),
+        "station": rig.owner(station["unit"]),
+    }
+    rig.windows.append(window)
+    print("  window: " + json.dumps(window), flush=True)
+    rig.check(
+        f"{label}: the player begins on node-2, aboard the own ship, before a seat of node-1",
+        boarded
+        and before["node"] == N2 == before["ship"]
+        and before["station"] == N1
+        and before["aboardOwnShip"],
+        window,
+    )
+    rig.check(
+        f"{label}: within {PARKED_SECONDS} s the player sits in the station's seat, on the node that simulates it",
+        seated is not None
+        and seated <= PARKED_SECONDS
+        and home == window["station"]
+        and real.get("pilot") == rig.row().get("Character"),
+        {**window, "real": real, "last": presses[-3:]},
+    )
+    rig.check(
+        f"{label}: the client was never reconnected",
+        connected_at(rig.bench) == connected,
+    )
+    rig.bench.screenshot(CLIENT_ID, "parked-" + ("held" if pinned else "free"))
+
+
 def run(bench) -> None:
     rig = Rig(bench)
     rig.api = _join(bench)
@@ -313,6 +431,8 @@ def run(bench) -> None:
             hop_on(rig, SEATS[0], True, f"cockpit after an approach {number}")
         hop_on(rig, SEATS[1], False, "passenger seat at once")
         hop_on(rig, SEATS[2], False, "cryo chamber at once")
+        parked(rig, True)
+        parked(rig, False)
     finally:
         bench.record("windows", rig.windows)
     bench.exercised(cases=[w["case"] for w in rig.windows])

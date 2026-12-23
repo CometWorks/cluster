@@ -190,6 +190,10 @@ Earth fixture with two rendering clients: node-2 shows the second client a ghost
 which node-1 simulates. It checks that the stock client lists the ghost where the character is and follows it while it
 runs, sprints, crouches and flies at 10, 50, 200 and 500 m, that a fixed gun, a turret and a ramming ship reach the
 ghost's damage call while the body takes none of it, that the ghost keeps its height on a block node-2 only shows, and
+`python Test/ghost_seat_request_scenario.py` (P2-GHOST-SEAT-REQUEST, SE-3032) has one client press use at the seats of
+a ship that another node simulates. With the hop off, each seat is refused and the player stays free to move. With the
+hop on, the player ends up in the seat on the ship's node and flies the ship. A player beside their own parked ship
+gets the seat once the ship and the station are on one node. The times until then are printed.
 `python Test/ghost_character_blasts_scenario.py [--kinds dose,near]`
 (P2-GHOST-CHARACTER-BLASTS, SE-3032) uses the same world and clients and sets off explosions at that character from
 node-2 and, as the control, from node-1: a blast of a set size, a rocket 3 m beside it, a rocket at it and a warhead
