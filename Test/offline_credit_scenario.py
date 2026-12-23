@@ -11,6 +11,10 @@ depend on them. A station of node-1 refines iron ore. Its use of ore is measured
            has to match the interval. Before the fix this first load started the hash, and lost its credit for good.
   early    the same with the load right after node-2's start: it waits for the hash and is credited, while another station
            flips to node-2 at once.
+  queue    eight more stations load before it, and each calculation takes 20 s. Only four are started at a time, but a long
+           one doesn't keep its place in the queue, so the station waits for about one of them and not for three.
+  clock    the World Authority gives no clock sample for 15 s: the load waits for it and is credited. When it gives none
+           for longer, all nine give up together after about 30 s, and the log says why.
   closing  the load waits again, and the cluster stops cleanly. The stop doesn't wait for the hash, and after the start
            the station is credited.
 
@@ -27,7 +31,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import wait_until
-from flip_scenario import Case, restart, units
+from flip_scenario import Case, fault, restart, units
 from scenarios_blocks import _identity
 from scenarios_core import _lines
 from scenarios_offline import _survival_template
@@ -38,6 +42,8 @@ MODS = {9990031: 1, 9990032: 1, 9990033: 48_000}  # id: MB
 #: How long the live rate is measured, and how long the station is parked in the late case.
 MEASURE_SECONDS = 30
 PARKED_SECONDS = 60
+#: More stations for the queue and clock cases.
+STATIONS = 8
 
 
 def world(bench) -> None:
@@ -144,6 +150,93 @@ def back(bench, grid: int, name: str = N2, timeout: float = 90) -> dict:
     )
 
 
+def queue_and_clock(bench, unit: int, grid: int, rate: float) -> None:
+    others = [
+        node(
+            bench,
+            N2,
+            f"/shadow-test-spawn?x={200000 + i * 500}&y=0&z=0&owner=0&pb=0&static=1&name=credit-{i}",
+            "POST",
+        )["grid"]
+        for i in range(STATIONS)
+    ]
+    wait_until(
+        lambda: all(entry["unit"] for entry in state(bench, others, N2).values()),
+        60,
+        "the other stations are units",
+    )
+    time.sleep(10)
+
+    def park_all() -> dict:
+        for other in others:
+            bench.cluster.post(f"/registry/units/unload?unit={other}")
+        before = park(bench, unit, grid, N2)
+        wait_until(
+            lambda: all(rows(bench)[other].get("Offline") for other in others),
+            60,
+            "the other stations are parked",
+        )
+        return before
+
+    def load_all() -> float:
+        began = time.time()
+        for each in [*others, unit]:
+            bench.cluster.post(f"/registry/units/load?unit={each}&node={N2}")
+        return began
+
+    def last_loads() -> dict:
+        """What the log says on the last load of each of the nine; None until all are there again."""
+        there = state(bench, [*others, grid], N2)
+        if not all(entry.get("exists") for entry in there.values()):
+            return None
+        return {each: (loads(bench, each) or [""])[-1] for each in [*others, unit]}
+
+    # queue
+    before = park_all()
+    fault(bench, N2, creditHoldMs=20000)
+    began = load_all()
+    after = back(bench, grid)
+    took = time.time() - began
+    bench.check(
+        "queue: a long calculation doesn't hold the others back",
+        20 <= took < 35,
+        f"the ninth station is there after {took:.1f} s",
+    )
+    credited(bench, "queue", unit, before, after, rate)
+    said = wait_until(last_loads, 60, "all nine are there")
+    bench.check(
+        "queue: all are credited",
+        set(said.values()) == {"(offline interval credited)"},
+        str(set(said.values())),
+    )
+    fault(bench, N2, creditHoldMs=0)
+
+    # clock
+    before = park(bench, unit, grid, N2)
+    node(bench, "wa-1", "/accounting-clock-hold?ms=15000", "POST")
+    began = time.time()
+    bench.cluster.post(f"/registry/units/load?unit={unit}&node={N2}")
+    after = back(bench, grid)
+    took = time.time() - began
+    bench.check("clock: the load waits for the clock", 10 < took < 30, f"{took:.1f} s")
+    credited(bench, "clock", unit, before, after, rate)
+
+    park_all()
+    node(bench, "wa-1", "/accounting-clock-hold?ms=120000", "POST")
+    began = load_all()
+    said = wait_until(last_loads, 110, "all nine are there without a clock")
+    took = time.time() - began
+    node(bench, "wa-1", "/accounting-clock-hold?ms=0", "POST")
+    bench.check(
+        "clock: without one, all give up together",
+        25 < took < 50
+        and all(
+            "NOT credited: a fresh accounting clock" in text for text in said.values()
+        ),
+        f"after {took:.1f} s: {set(said.values())}",
+    )
+
+
 def run(bench) -> None:
     world(bench)
     bench.cluster.config.node_env_by_id[N2] = {"CLUSTER_TEST_TEXT_IDS": "7"}
@@ -218,6 +311,8 @@ def run(bench) -> None:
         f"flip done after {flipped:.1f} s, load after {took:.1f} s",
     )
     credited(bench, "early", unit, before, after, rate)
+
+    queue_and_clock(bench, unit, grid, rate)
 
     # closing: a clean stop while the load waits
     before = park(bench, unit, grid, N2)

@@ -1547,6 +1547,10 @@ internal static partial class GhostGrids
             ) saved = (null, 0, null, null, null, 0);
             object wake = null;
             string uncredited = null;
+            long held = 0;
+            bool Calculated() =>
+                wake == null
+                || OfflineCompensation.WakeReady(wake) && Environment.TickCount64 >= held;
             try
             {
                 // A unit whose flip came back has its final state here and needs no second try.
@@ -1572,37 +1576,52 @@ internal static partial class GhostGrids
                     // For a node that closes meanwhile: the save it was to be built from is its final state.
                     Post(() => FenceWaits[unit] = (epoch, Newest));
                     DateTime asked = DateTime.UtcNow;
-                    long deadline = Environment.TickCount64 + CreditWaitMs;
                     uncredited = await AwaitCredit(
                         unit,
                         epoch,
                         OfflineCompensation.CreditLacks,
-                        deadline
+                        CreditWaitMs
                     );
-                    await CreditWakes.WaitAsync();
-                    try
+                    while (uncredited == null && !await CreditWakes.WaitAsync(500))
+                        if (!await OnGameThread(() => StillStarting(unit, epoch)))
+                            uncredited = NotStarting;
+                    if (uncredited == null)
                     {
-                        // One sample of the clock serves all units that ask within 2 s. A World Authority that didn't
-                        // answer the last time gets no more time for each unit in the queue.
-                        if (!AccountingClock.FreshFailed)
-                            deadline = Math.Max(deadline, Environment.TickCount64 + 10_000);
+                        try
+                        {
+                            // One sample of the clock serves all units that ask within 2 s.
+                            uncredited = await AwaitCredit(
+                                unit,
+                                epoch,
+                                () =>
+                                    AccountingClock.EnsureFresh(asked)
+                                        ? null
+                                        : "a fresh accounting clock",
+                                CreditWaitMs,
+                                () => AccountingClock.FreshFailingMs >= ClockFailingMs
+                            );
+                            if (uncredited == null)
+                            {
+                                wake = OfflineCompensation.BeginWake([saved.Profiles]);
+                                held =
+                                    Environment.TickCount64
+                                    + Volatile.Read(ref UnitFaults.CreditHoldMs);
+                            }
+                            // The calculation of a big base takes many seconds. It keeps its thread, but not its place.
+                            long until = Environment.TickCount64 + CreditSlotMs;
+                            while (!Calculated() && Environment.TickCount64 < until)
+                                await Task.Delay(50);
+                        }
+                        finally
+                        {
+                            CreditWakes.Release();
+                        }
                         uncredited ??= await AwaitCredit(
                             unit,
                             epoch,
-                            () =>
-                                AccountingClock.EnsureFresh(asked)
-                                    ? null
-                                    : "a fresh accounting clock",
-                            deadline
+                            () => Calculated() ? null : "the calculation",
+                            CreditWaitMs
                         );
-                        if (uncredited == null)
-                            wake = OfflineCompensation.BeginWake([saved.Profiles]);
-                        while (wake != null && !OfflineCompensation.WakeReady(wake))
-                            await Task.Delay(50);
-                    }
-                    finally
-                    {
-                        CreditWakes.Release();
                     }
                 }
             }
@@ -1954,36 +1973,48 @@ internal static partial class GhostGrids
     /// <summary>How long the load of a parked unit waits for what its offline credit needs.</summary>
     private const long CreditWaitMs = 60_000;
 
-    /// <summary>After a restart every unit of a node wants its credit at once. Only this many are calculated at a time.</summary>
+    /// <summary>After a restart every unit of a node wants its credit at once. Only this many are started at a time.</summary>
     private static readonly SemaphoreSlim CreditWakes = new(4);
+
+    /// <summary>A calculation that takes longer than this lets the next unit start its own.</summary>
+    private const long CreditSlotMs = 2000;
+
+    /// <summary>Reads of the accounting clock that fail for this long: the World Authority is gone, and the units that
+    /// wait for it start without their credit.</summary>
+    private const long ClockFailingMs = 30_000;
+
+    private const string NotStarting = "the unit is not started here any more";
+
+    /// <summary>Game thread: false once a node that closes took the save as the final state (HeldAt), or another node owns
+    /// the unit.</summary>
+    private static bool StillStarting(long unit, long epoch) =>
+        UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch) && !HeldAt(unit, epoch);
 
     /// <summary>Off the game thread, only for a parked unit with an interval to credit: waits until nothing is missing for
     /// it on this node, which may have just started. Null then, else why the unit starts without its credit.</summary>
     /// <param name="missing">Game thread: what is still missing, null once nothing.</param>
+    /// <param name="hopeless">Game thread, after <paramref name="missing"/>: true ends the wait before its time.</param>
     private static async Task<string> AwaitCredit(
         long unit,
         long epoch,
         Func<string> missing,
-        long deadline
+        long limitMs,
+        Func<bool> hopeless = null
     )
     {
         long started = Environment.TickCount64;
         while (true)
         {
-            // A node that closes took the save as the final state (HeldAt), or another node owns the unit: no more wait.
-            (string lacks, bool wanted) = await OnGameThread(() =>
-                (
-                    missing(),
-                    UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch) && !HeldAt(unit, epoch)
-                )
+            (string lacks, bool over, bool wanted) = await OnGameThread(() =>
+                (missing(), hopeless?.Invoke() == true, StillStarting(unit, epoch))
             );
-            long now = Environment.TickCount64;
-            long waited = now - started;
+            long waited = Environment.TickCount64 - started;
             if (!wanted)
-                return "the unit is not started here any more";
-            if (lacks != null && now < deadline)
+                return NotStarting;
+            if (lacks != null && !over && waited < limitMs)
             {
-                await Task.Delay(100);
+                // A clock that just failed gets a second between two tries, each failure is a log line.
+                await Task.Delay(AccountingClock.FreshFailed ? 1000 : 100);
                 continue;
             }
             if (waited >= 1000)
@@ -2633,6 +2664,9 @@ internal static class UnitFaults
     /// <summary>SE-2942: a resume waits this long before it builds the unit's grids: the test kills or flips the node
     /// during the load.</summary>
     internal static int ResumeHoldMs;
+
+    /// <summary>SE-2849: the calculation of an offline credit takes at least this long, like that of a big base.</summary>
+    internal static int CreditHoldMs;
 
     /// <summary>SE-2965: a reconcile reaches the game thread this much later: the test merges the unit meanwhile.</summary>
     internal static int ReconcileDelayMs;
