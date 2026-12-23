@@ -11,6 +11,7 @@ using Sandbox.Game.World;
 using Sandbox.ModAPI;
 using VRage;
 using VRage.Game;
+using VRage.Library.Utils;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
 using VRageMath;
@@ -54,6 +55,27 @@ internal static class BodyBlastTestRoutes
                         body.CharacterGeneralDamageModifier = modifier;
                         body.StatComp.Health.Value = body.StatComp.Health.MaxValue;
                         return State(body);
+                    })
+                );
+            }
+        );
+        // POST /body-blast-test-mode?survival=true|false: the game mode of this node alone. The planet fixture is
+        // creative, where no player takes damage.
+        TestRoutes.Add(
+            "POST",
+            "/body-blast-test-mode",
+            context =>
+            {
+                bool survival = TestRoutes.Query(context, "survival") == "true";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MySession.Static.Settings.GameMode = survival
+                            ? MyGameModeEnum.Survival
+                            : MyGameModeEnum.Creative;
+                        return new { survival };
                     })
                 );
             }

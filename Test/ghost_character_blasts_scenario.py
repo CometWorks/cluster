@@ -182,6 +182,7 @@ def blast(
     for name in (SOURCE, VIEWER):
         node(bench, name, "/ghost-hit-test-explosions?reset=true")
         node(bench, name, "/ghost-missiles?reset=true")
+    survival(bench, True)
     before = node(
         bench, SOURCE, f"/body-blast-test-ready?client={A}&modifier={share}", "POST"
     )
@@ -203,6 +204,7 @@ def blast(
     # The game does the damage some frames after it adds the explosion, and a second one would follow by now.
     time.sleep(1.5)
     after = body(bench)
+    survival(bench, False)
     seen = near(bench, SOURCE, before["position"])
     result = {
         "kind": kind,
@@ -242,6 +244,12 @@ def watch(bench) -> None:
         f"/ghost-character-watch?source={SOURCE}&character={character}",
         "POST",
     )
+
+
+def survival(bench, on: bool) -> None:
+    """The world is creative, where no player takes damage. node-1 is in survival only for a measurement, so A's
+    jetpack doesn't run dry in between."""
+    node(bench, SOURCE, f"/body-blast-test-mode?survival={str(on).lower()}", "POST")
 
 
 def rules(bench, world: bool, faction: bool, allies: bool) -> None:
@@ -312,6 +320,7 @@ def check_pilot(bench, api_a, at, owner: int) -> None:
         time.sleep(3)
         for name in (SOURCE, VIEWER):
             node(bench, name, "/ghost-hit-test-explosions?reset=true")
+        survival(bench, True)
         before = node(
             bench, SOURCE, f"/body-blast-test-ready?client={A}&modifier=0.1", "POST"
         )
@@ -324,6 +333,7 @@ def check_pilot(bench, api_a, at, owner: int) -> None:
         )
         time.sleep(4)
         after = body(bench)
+        survival(bench, False)
         result = {
             "loss": round(before["health"] - after["health"], 2),
             "seated": [before["seated"], after["seated"]],
