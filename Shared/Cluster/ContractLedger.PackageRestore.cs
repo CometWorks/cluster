@@ -20,8 +20,8 @@ namespace ClusterPlugin;
 /// Vanilla puts the delivery package into the accepting character's inventory when it activates the contract
 /// (<c>MyContract.ActivateConditionDeliverPackage</c>). The World Authority keeps the paid acceptance, but the character
 /// is saved with its unit, so a node that dies before its next save restores the character without the package,
-/// and the courier can never be delivered. The World Authority records when each acceptance was granted, on the cluster
-/// clock of the node that granted it (a later time when that is unknown), and publishes it with the ledger. A node that
+/// and the courier can never be delivered. The World Authority records when each acceptance was granted, in UTC like the
+/// stamps of the saves (a later time when that is unknown), and publishes it with the ledger. A node that
 /// recovers a character from a save captured before that time, for a package contract still Active, unfinished and held
 /// by that player, gives the character the package again if its inventory has none.
 /// </para>
@@ -40,14 +40,14 @@ internal static partial class ContractLedger
     private sealed record RecoveredCharacter(
         long Identity,
         long Entity,
-        long SavedTicks, // UTC
+        long Saved, // as GrantTime
         double Since
     );
 
     // Regular node, game thread: characters loaded from recovery saves, until they are checked.
     private static readonly List<RecoveredCharacter> RecoveredCharacters = new();
 
-    // Regular node: acceptance times (cluster milliseconds) of the published ledger; null before the first snapshot.
+    // Regular node: acceptance times (<see cref="GrantTime"/>) of the published ledger; null before the first snapshot.
     private static Dictionary<long, long> m_granted;
 
     /// <summary>Game thread: this body was just built. <paramref name="savedTicks"/>: the UTC ticks of the save it came
@@ -57,14 +57,22 @@ internal static partial class ContractLedger
         RecoveredCharacters.RemoveAll(seen => seen.Entity == body.EntityId);
         if (RegularNode && savedTicks > 0 && body.OwningPlayerIdentityId is long identity)
             RecoveredCharacters.Add(
-                new(identity, body.EntityId, savedTicks, ClusterRuntime.LocalMilliseconds)
+                new(
+                    identity,
+                    body.EntityId,
+                    UnixMilliseconds(savedTicks),
+                    ClusterRuntime.LocalMilliseconds
+                )
             );
     }
 
-    /// <summary>The cluster time of a save, from its UTC ticks. The Gateway keeps the cluster clock at wall pace, but
-    /// it stands still while the whole cluster is down: a save from before that comes out too old, never too new.</summary>
-    internal static long SavedClusterTime(long savedTicks, long nowTicks, long nowClusterTime) =>
-        Math.Max(1, nowClusterTime - (nowTicks - savedTicks) / TimeSpan.TicksPerMillisecond);
+    /// <summary>The time of a grant: Unix milliseconds. The cluster clock stands still while the whole cluster is down,
+    /// so a save from before that would read as older than a grant it holds. Builds before 0.4.1 recorded cluster
+    /// milliseconds: a far smaller number, older than every save, so nothing is restored for those contracts.</summary>
+    internal static long GrantTime() => UnixMilliseconds(DateTime.UtcNow.Ticks);
+
+    private static long UnixMilliseconds(long utcTicks) =>
+        (utcTicks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond;
 
     /// <summary>Regular node, game thread: checks the recovered characters once the character and the ledger are here.</summary>
     private static void RestorePackages()
@@ -73,8 +81,7 @@ internal static partial class ContractLedger
             return;
         Dictionary<long, long> granted = m_granted;
         MySessionComponentContractSystem system = System;
-        long clusterTime = ClusterRuntime.CatalogClusterMilliseconds();
-        if (granted == null || system == null || clusterTime == 0)
+        if (granted == null || system == null)
             return;
         double now = ClusterRuntime.LocalMilliseconds;
         foreach (RecoveredCharacter recovered in RecoveredCharacters.ToArray())
@@ -90,7 +97,6 @@ internal static partial class ContractLedger
             RecoveredCharacters.Remove(recovered);
             if (character.IsDead || character.GetPlayerIdentityId() != recovered.Identity)
                 continue;
-            long saved = SavedClusterTime(recovered.SavedTicks, DateTime.UtcNow.Ticks, clusterTime);
             foreach (MyContract contract in system.m_activeContracts.Values)
                 if (
                     contract.State == MyContractStateEnum.Active
@@ -100,15 +106,14 @@ internal static partial class ContractLedger
                         is MyContractConditionDeliverPackage { IsFinished: false } condition
                     && contract is not MyContractDeliver { UseExternalItem: true }
                     && granted.TryGetValue(contract.Id, out long grantedAt)
-                    && PackageLost(grantedAt, saved)
+                    && PackageLost(grantedAt, recovered.Saved)
                 )
-                    RestorePackage(character, contract, condition, grantedAt, saved, recovered);
+                    RestorePackage(character, contract, condition, grantedAt, recovered);
         }
     }
 
     /// <summary>The save was captured before the grant: the character in it never held the package.</summary>
-    internal static bool PackageLost(long grantedClusterTime, long savedClusterTime) =>
-        grantedClusterTime > 0 && savedClusterTime > 0 && savedClusterTime < grantedClusterTime;
+    internal static bool PackageLost(long granted, long saved) => saved > 0 && saved < granted;
 
     private static bool HasPackage(
         MyInventory inventory,
@@ -127,15 +132,13 @@ internal static partial class ContractLedger
         MyContract contract,
         MyContractConditionDeliverPackage condition,
         long grantedAt,
-        long saved,
         RecoveredCharacter recovered
     )
     {
         var inventory = character.GetInventory();
         if (inventory == null)
             return;
-        // In the character, or put away in a container here: a save from before a stop of the whole cluster reads as
-        // older than it is.
+        // In the character, or put away in a container here that was saved after the grant.
         if (
             HasPackage(inventory, condition)
             || MyEntities
@@ -166,7 +169,7 @@ internal static partial class ContractLedger
                 + " granted="
                 + grantedAt
                 + " saved="
-                + saved
+                + recovered.Saved
                 + " added="
                 + added
         );
