@@ -244,6 +244,7 @@ internal static partial class GhostGrids
             && Streams.IsEmpty
             && Pending.IsEmpty
             && !UnitService.HasUnits
+            && !GhostCharacters.HitsPending
         )
             return;
         long started = Stopwatch.GetTimestamp();

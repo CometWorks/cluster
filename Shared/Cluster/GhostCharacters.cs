@@ -761,6 +761,9 @@ internal static partial class GhostCharacters
             case ("ghost-characters", "GET"):
                 answer = Status(query["reset"] == "true");
                 break;
+            case ("ghost-character-hits", "GET"):
+                answer = HitStatus(query["reset"] == "true");
+                break;
             case ("ghost-character-watch", "POST"):
                 answer = Watch(
                     query["source"],
