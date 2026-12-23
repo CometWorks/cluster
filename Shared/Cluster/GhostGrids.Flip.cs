@@ -1501,14 +1501,7 @@ internal static partial class GhostGrids
     )
     {
         long started = Stopwatch.GetTimestamp();
-        // SE-1976 on units: the seated bodies keep the helmet their builder carries.
-        CharacterRegistryService.NoteHandedOver(
-            (builders ?? [])
-                .SelectMany(grid => grid.CubeBlocks)
-                .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
-                .Select(seat => seat.Pilot)
-                .Where(pilot => pilot != null)
-        );
+        NotePilots(builders);
         try
         {
             MaterializeNow(unit, builders, stamp, from, steady);
@@ -1518,6 +1511,16 @@ internal static partial class GhostGrids
             AddCost(ref m_startTicks, ref m_startMaxTicks, started);
         }
     }
+
+    /// <summary>SE-1976 on units: the seated bodies keep the helmet their builder carries.</summary>
+    private static void NotePilots(MyObjectBuilder_CubeGrid[] builders) =>
+        CharacterRegistryService.NoteHandedOver(
+            (builders ?? [])
+                .SelectMany(grid => grid.CubeBlocks)
+                .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
+                .Select(seat => seat.Pilot)
+                .Where(pilot => pilot != null)
+        );
 
     // Game-thread time of the stops at T (capture and save) and of the starts (materialize), for the benches.
     private static long m_stopTicks;

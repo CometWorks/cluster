@@ -10,6 +10,7 @@ using ObjectBuilders.SafeZone;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
 using VRage;
@@ -37,7 +38,8 @@ namespace ClusterPlugin;
 ///
 /// A change the appliers don't cover (a block added or removed, an armor block, damage) still builds the grid again, and
 /// so does a start the in-place path refuses (<see cref="InPlaceCause"/>): more than one grid, a locked landing gear or
-/// connector, a pilot, or mod game logic, whose state in memory the shadow doesn't follow.
+/// connector, or mod game logic, whose state in memory the shadow doesn't follow. A pilot aboard gets the kept seat
+/// (<see cref="SeatPilots"/>, SE-3033).
 /// </summary>
 internal static partial class GhostGrids
 {
@@ -64,12 +66,16 @@ internal static partial class GhostGrids
             upgrades = Interlocked.Read(ref m_keptUpgrades),
             starts = Interlocked.Read(ref m_keptStarts),
             rebuiltStarts = causes,
+            pilots = Interlocked.Read(ref m_keptPilots),
+            pilotBodiesSent = Interlocked.Read(ref m_keptPilotBodiesSent),
         };
         if (reset)
         {
             Interlocked.Exchange(ref m_keptStops, 0);
             Interlocked.Exchange(ref m_keptUpgrades, 0);
             Interlocked.Exchange(ref m_keptStarts, 0);
+            Interlocked.Exchange(ref m_keptPilots, 0);
+            Interlocked.Exchange(ref m_keptPilotBodiesSent, 0);
         }
         return result;
     }
@@ -200,7 +206,9 @@ internal static partial class GhostGrids
             return false;
         long started = Stopwatch.GetTimestamp();
         List<Ghost> ghosts = new List<Ghost>();
-        string cause = InPlaceCause(shadow.Unit, builders, ghosts);
+        List<(MyCockpit Seat, MyObjectBuilder_Cockpit Builder, MyCharacter Body)> pilots = new();
+        string cause =
+            InPlaceCause(shadow.Unit, builders, ghosts) ?? MakePilots(ghosts, builders, pilots);
         if (cause != null)
         {
             lock (RebuiltStarts)
@@ -209,7 +217,9 @@ internal static partial class GhostGrids
             return false;
         }
         long unit = shadow.Unit;
+        NotePilots(builders);
         SimulateKept(unit, ghosts, builders, shadow.Stamp, steady);
+        SeatPilots(pilots);
         Interlocked.Add(ref m_keptStarts, ghosts.Count);
         AddCost(ref m_startTicks, ref m_startMaxTicks, started);
         Log(
@@ -226,6 +236,7 @@ internal static partial class GhostGrids
                         ghost.SourceGrid + " " + ghost.Entity.BlocksCount + " blocks"
                     )
                 )
+                + (pilots.Count == 0 ? "" : ", " + pilots.Count + " seated")
                 + ")"
         );
         return true;
@@ -399,8 +410,6 @@ internal static partial class GhostGrids
                 {
                     case MyObjectBuilder_SafeZoneBlock:
                         return "safe zone block";
-                    case MyObjectBuilder_Cockpit { Pilot: not null }:
-                        return "pilot";
                     case MyObjectBuilder_LandingGear { IsLocked: true }:
                         return "landing gear locked";
                     case MyObjectBuilder_ShipConnector { Connected: true }:

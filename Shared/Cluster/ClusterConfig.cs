@@ -164,6 +164,10 @@ public static class ClusterConfig
         // SE-3029: a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated
         // (GhostGrids.ResumeInPlace; one grid, ghost.keepEntity on). false: it is built again from its final state.
         ["flip.resumeInPlace"] = "true",
+        // SE-3033: a unit with a pilot aboard starts in the entity its ghost had and the pilot's body is put into the kept
+        // seat (GhostGrids.Pilot.cs; one grid, ghost.keepEntity on), so the target's clients keep the ship at the
+        // takeover. false: it is built again, and they download it anew.
+        ["flip.startWithPilotInPlace"] = "true",
         // SE-3029: a ghost is solid for a unit simulated here that moves slower than this against it, m/s
         // (GhostGrids.Wall.cs): the unit is stopped before its blocks enter the ghost's cells, and one found inside is
         // put back where it last was free. The same speed as the Registry's unit.contactWaitMps: faster pairs are the
