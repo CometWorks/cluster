@@ -240,12 +240,36 @@ internal static partial class SelfTest
         );
         Fly(3000, 0, second);
         summons.TryRemove(ship, out _);
+        Fly(5000, 0); // out of reach of the player, who would get the ship too
         Pass();
         Thread.Sleep(20);
         log = Pass() + Pass();
         Check(
             log.Contains($"unit {station} granted to one at "),
-            "after the hold and the quiet time the station follows its nearest player:\n" + log
+            "after the ship has left and the quiet time the station follows its nearest player:\n"
+                + log
+        );
+
+        // Back on "one", the station does not come to the held ship again before unit.contactHeldSeconds are over.
+        bed.Beat(
+            "one",
+            new UnitReport(
+                station,
+                UnitReport.Sim,
+                registry.UnitOwner(station)!.Grant?.Epoch
+                    ?? throw new InvalidOperationException("contact-course-held: no grant")
+            )
+        );
+        Logged(() => gateway.SummonUnit(ship, "two", "remote use"));
+        Stays("the station does not come to a held ship twice in a short time");
+        registry.SetHandoverConfig(
+            new Dictionary<string, string?> { ["unit.contactHeldSeconds"] = "0.001" }
+        );
+        Thread.Sleep(20);
+        log = Approach();
+        Check(
+            log.Contains($"unit {station} granted to two at "),
+            "after unit.contactHeldSeconds it comes again:\n" + log
         );
     }
 }

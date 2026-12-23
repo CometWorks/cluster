@@ -655,6 +655,8 @@ internal sealed partial class DirectGateway
                 }
                 if (pair.Course != null)
                 {
+                    if (Pinned(pair.Keeper.Unit))
+                        _unitHeldMoves[pair.Mover.Unit] = (pair.Keeper.Node, now, false);
                     // The mover left the partners this rule brought it to before.
                     foreach (
                         (long, long) left in _unitContacts
@@ -686,6 +688,10 @@ internal sealed partial class DirectGateway
         }
         return bound;
     }
+
+    /// <summary>SE-3026: the last move of each unit to a held unit's node, for <c>unit.contactHeldSeconds</c>, and
+    /// whether the unit got there.</summary>
+    private readonly Dictionary<long, (string Node, DateTime At, bool Arrived)> _unitHeldMoves = [];
 
     /// <summary>SE-3026: each loaded unit's place at the last pass and the heading known then.</summary>
     private Dictionary<long, (double[] At, double[]? Heading)> _unitHeadings = [];
@@ -722,7 +728,8 @@ internal sealed partial class DirectGateway
     /// within the contact range, slower than <c>unit.contactWaitMps</c>, that unit comes to it instead
     /// (<c>unit.contactHeld</c>, false turns that off): within a region, not when that unit is held as well or is
     /// beside another held unit on its own node, and not when it would take the node over <c>unit.nodeLoadUs</c>. It
-    /// stays until the quiet time after the two parted or the hold ended.
+    /// stays until the quiet time after the two parted or the hold ended, and comes to a held ship again no sooner than
+    /// <c>unit.contactHeldSeconds</c> (120 s) after the last time.
     ///
     /// The horizon covers the time from the units crossing its distance to the mover running on the keeper's node.
     /// The owner measures a place once a second, its heartbeat carries it once a second and this pass runs once a
@@ -906,6 +913,7 @@ internal sealed partial class DirectGateway
             && course.Closing < dockMps
             && pair.Gap <= meters
             && Summoned(pair.Mover)
+            && !_unitHeldMoves.GetValueOrDefault(pair.Keeper.Unit).Arrived
             && !pinned(pair.Keeper.Unit)
             && RegionOfNode(pair.Mover.Node) == RegionOfNode(pair.Keeper.Node)
             && !(
@@ -921,6 +929,15 @@ internal sealed partial class DirectGateway
                     || other.Keeper.Unit == pair.Keeper.Unit && pinned(other.Mover.Unit)
                 )
             );
+        // One such move per unit in unit.contactHeldSeconds: two held ships taking turns, or one that comes and goes
+        // while a player elsewhere takes the unit back, would move a base every few seconds. A grant that never got
+        // the unit there does not count.
+        TimeSpan apart = TimeSpan.FromSeconds(HandoverSetting("unit.contactHeldSeconds", 120));
+        foreach ((long unit, (string node, DateTime at, bool arrived)) in _unitHeldMoves.ToArray())
+            if (now - at >= apart)
+                _unitHeldMoves.Remove(unit);
+            else if (!arrived && registry.UnitOwner(unit)?.Owner.Node == node)
+                _unitHeldMoves[unit] = (node, at, true);
         // A unit that came to a held one stays while the two are in contact range, also when the held one stops: the
         // other rules would take it back to its nearest player and the next movement would fetch it again.
         if (heldDocks)
