@@ -50,8 +50,9 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
   wake      run alone. SE-3032: a body alone goes to an empty node three times. The node is dormant before each, wakes
             before the source lets the body go, and is dormant again afterwards. Records how long the client had no body
   underway  run alone. SE-3032: the player stands on a ship under way that changes nodes: at rest, at 30 and 100 m/s, turning,
-            at 5 m/s2 along the deck and with the deck dropping, in a closed room, on a rotor's top. It keeps its place on
-            the ship as the server sees it. First the ship accelerates without a change, for what the game does alone.
+            at 5 m/s2 along the deck and with the deck dropping, in a closed room, on a rotor's top, and when the source
+            takes the ship back. It keeps its place on the ship as the server sees it. A player on a station beside a slow
+            ship stays on the station. Without a change the accelerating ship shows what the game does alone.
             CLUSTER_TEST_UNDERWAY_RED=true also runs each with character.keepPlaceOnGrid off
   cleanstop run alone. The cluster stops cleanly right after an online player's body changed, alone in space and then
             aboard the ship: the body is back with the change after each start
@@ -2675,7 +2676,8 @@ def case_underway(run: Run) -> None:
         )
 
     def ship_for(layout: str, axis: str) -> dict:
-        """layout: deck (one open row), room (a closed one on it) or rotor (the player stands on its turning top)."""
+        """layout: deck (one open row), room (a closed one on it), rotor (the player stands on its turning top) or
+        beside (the player stands on a station right next to the ship)."""
         if (layout, axis) in ships:
             return ships[layout, axis]
         here = node_of(bench)
@@ -2692,22 +2694,35 @@ def case_underway(run: Run) -> None:
         }
         if layout == "rotor":
             ship |= {"carrier": spawned["top"], "at": (0, 1.6, 0)}
+        if layout == "beside":
+            station = bench.cluster.node(
+                here,
+                f"/shadow-test-spawn?x={x}&y={y + 4000 * (1 + len(ships))}&z={z + 4}&owner=0&pb=0&gravity=1"
+                f"&name=underway-station-{axis}",
+                "POST",
+            )
+            ship["carrier"] = station["grid"]
+            make_unit(bench, station["grid"], here)
         make_unit(bench, ship["grid"], here)
         ships[layout, axis] = ship
         return ship
 
     def leg(layout: str, axis: str, motion: str, change: bool, turn: int) -> dict:
-        """motion: rest, 30 or 100 (m/s), turning (30 m/s and a turn of 0.3 rad/s) or accelerating (5 m/s2)."""
+        """motion: rest, 3, 30 or 100 (m/s), turning (30 m/s and 0.3 rad/s), accelerating (5 m/s2) or resumes (30 m/s,
+        and the source takes the ship back)."""
         ship = ship_for(layout, axis)
         grid, carrier = ship["grid"], ship["carrier"]
         run.grid = grid
-        here = node_of(bench)
+        for _ in range(3):
+            here = node_of(bench)
+            if unit_owner(bench, grid) == here:
+                break
+            # A player left behind on the way before, or on the station, can be on the other node.
+            run.flip("underway: the ship comes back", here)
+            time.sleep(2)
         target = N1 if here == N2 else N2
-        source = unit_owner(bench, grid)
         aboard = f"/fast-test-aboard?ship={grid}&carrier={carrier}&entity={body}"
         drive = f"/ghost-test-drive?grid={grid}&period=0"
-        if source != here:
-            raise ClusterError(f"the ship is on {source}, the player on {here}")
         mass = bench.cluster.node(
             here, drive + "&yaw=0.000001&thrust=0.000001", "POST"
         )["mass"]
@@ -2721,13 +2736,13 @@ def case_underway(run: Run) -> None:
             api.set_input_state(keys=["X"], mode="enqueue")
             time.sleep(2)
         stands = _poll(
-            lambda: body_row(bench).get("Carrier") == grid
+            lambda: body_row(bench).get("Carrier") in (grid, carrier)
             and (_character(api) or {}).get("state") == "standing"
             and math.dist(place(here, carrier)["place"], ship["at"]) < 1,
             30,
         )
         time.sleep(1.5)
-        speed = {"30": 30, "turning": 30, "100": 100}.get(motion, 0)
+        speed = {"3": 3, "100": 100, "rest": 0, "accelerating": 0}.get(motion, 30)
         if speed:
             # Back and forth, so the ships stay in their places.
             bench.cluster.node(
@@ -2755,7 +2770,21 @@ def case_underway(run: Run) -> None:
             thread.start()
             time.sleep(1.2)
             asked = time.monotonic()
-            if change:
+            if motion == "resumes":
+                # The target never gets the end marker: the source stops, then takes the ship back and goes on.
+                bench.cluster.handover_config(
+                    {"flip.attempts": "1000", "flip.queryMs": "3000"}
+                )
+                resumed = rf"character of client {CLIENT_ID} stays: unit {grid} resumed"
+                times = len(_lines(bench, here, resumed))
+                fault(bench, here, end=1000000)
+                bench.cluster.post(f"/registry/units/pin?unit={grid}&node={target}")
+                moved = _poll(
+                    lambda: len(_lines(bench, here, resumed)) > times, 40, interval=0.1
+                )
+                bench.cluster.post(f"/registry/units/pin?unit={grid}&node=")
+                target = here
+            elif change:
                 run.flip("underway", target)
                 moved = _poll(lambda: node_of(bench) == target, 30, interval=0.1)
             else:
@@ -2765,7 +2794,13 @@ def case_underway(run: Run) -> None:
             time.sleep(3)
             stop.set()
             thread.join(10)
+        if motion == "resumes":
+            fault(bench, here, end=0)
+            _poll(lambda: node_of(bench) == unit_owner(bench, grid), 30)
+            target = node_of(bench)
         bench.cluster.node(target, f"{drive}&yaw=0.000001&thrust=0.000001", "POST")
+        if motion == "resumes":
+            target = here
         # The body itself, not another node's picture of it.
         real = [(at, name, s) for at, name, s in server if not s["ghostBody"]]
         start = [s for at, _, s in real if at < asked][-1]
@@ -2841,12 +2876,15 @@ def case_underway(run: Run) -> None:
             row |= {"keepPlace": keep_place, "keepBody": keep_body}
         legs.extend(mine)
         bench.record("underway", legs)
+        # Next to the ship: its first moment on the target, whose ghost of the station holds nobody up.
+        judged = 0 if layout == "beside" else -1
         failed = [
             row
             for row in mine
-            if not (row["moved"] and row["stood"] and row["aboard"])
-            or row["serverOffM"][-1] is None
-            or row["serverOffM"][-1] > 1
+            if not (row["moved"] and row["stood"])
+            or not (row["aboard"] or layout == "beside")
+            or row["serverOffM"][judged] is None
+            or row["serverOffM"][judged] > 1
             or row["health"][1] < row["health"][0]
         ]
         label = (
@@ -2866,23 +2904,30 @@ def case_underway(run: Run) -> None:
         else:
             print(f"RED {label}: {detail}", flush=True)
 
+    both = (False, True) if red else (True,)
+
+    def pairs(*plan, times=4):
+        for layout, axis, motion in plan:
+            for keep_place in both:
+                rows(layout, axis, motion, times, keep_place=keep_place)
+
+    pairs(("deck", "x", "30"), ("deck", "x", "100"), ("deck", "x", "rest"))
+    # Not aboard, but within the ship's box and 3 m: it comes out where it stood on its station.
+    pairs(("beside", "x", "3"), times=1)
+    pairs(("beside", "y", "3"), times=1)
     # What the ship alone does to its player, without a change of node.
     rows("deck", "x", "accelerating", 6, change=False)
     rows("deck", "y", "accelerating", 6, change=False)
-    plan = [
-        ("deck", "x", "30"),
-        ("deck", "x", "accelerating"),
-        ("deck", "y", "accelerating"),
+    pairs(
+        ("room", "x", "30"),
+        ("room", "x", "turning"),
         ("room", "x", "accelerating"),
         ("room", "y", "accelerating"),
-        ("deck", "x", "100"),
-        ("deck", "x", "turning"),
+        ("deck", "x", "accelerating"),
+        ("deck", "y", "accelerating"),
         ("rotor", "x", "30"),
-        ("deck", "x", "rest"),
-    ]
-    for layout, axis, motion in plan:
-        for keep_place in (False, True) if red else (True,):
-            rows(layout, axis, motion, 4, keep_place=keep_place)
+    )
+    rows("deck", "x", "resumes", 2)
     rows("deck", "x", "30", 4, keep_body=True)
     rows("room", "x", "accelerating", 4, keep_body=True)
 
