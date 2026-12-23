@@ -363,6 +363,7 @@ internal sealed partial class GatewayRegistry
                 keep,
                 close,
                 closing.Character,
+                (keep == node ? report : theirs).Character,
                 now
             );
             reporters.Remove(close);
@@ -1449,12 +1450,14 @@ internal sealed class CharacterUnitRow
 
 /// <summary>SE-2940: a saved body the Gateway brings to <paramref name="Node"/>; done once the node reports it.</summary>
 /// <summary>A second living copy of a client's body: the row stays on <paramref name="Keep"/>, and
-/// <paramref name="Close"/> closes its copy, entity <paramref name="Character"/>.</summary>
+/// <paramref name="Close"/> closes its copy, entity <paramref name="Character"/>. <paramref name="Kept"/> is the entity
+/// that stays: another one when the player respawned, and the closed body then leaves its items in a bag.</summary>
 internal sealed record CharacterDuplicate(
     ulong Client,
     string Keep,
     string Close,
     long Character,
+    long Kept,
     DateTime Found
 )
 {

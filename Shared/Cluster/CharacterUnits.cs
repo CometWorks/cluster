@@ -1197,7 +1197,12 @@ internal static class CharacterUnits
                         ?? throw new ArgumentException("Missing character query parameter"),
                     CultureInfo.InvariantCulture
                 );
-                answer = ClusterControlServer.Invoke(() => CloseCopy(client, character));
+                // The body the Registry keeps: another one than this, when the player respawned meanwhile.
+                long kept = long.Parse(
+                    context.Request.QueryString["kept"] ?? "0",
+                    CultureInfo.InvariantCulture
+                );
+                answer = ClusterControlServer.Invoke(() => CloseCopy(client, character, kept));
                 if (answer.StartsWith("{\"error\"", StringComparison.Ordinal))
                     status = 409;
                 break;
@@ -1266,9 +1271,10 @@ internal static class CharacterUnits
     /// <summary>
     /// Game thread: the Registry found a second living copy of the client's body and this node holds the one that goes
     /// (GatewayRegistry.DuplicateIgnored). It closes without a save; a seated copy leaves its seat as it closes. The body
-    /// the client's session controls here never goes this way.
+    /// the client's session controls here never goes this way. When the Registry keeps another body than this one, the
+    /// items stay in a bag (<see cref="AbandonedBody"/>).
     /// </summary>
-    private static string CloseCopy(ulong client, long character)
+    private static string CloseCopy(ulong client, long character, long kept)
     {
         if (MyEntities.GetEntityById(character) is not MyCharacter copy || copy.MarkedForClose)
             return "{\"closed\":false,\"gone\":true}";
@@ -1279,9 +1285,10 @@ internal static class CharacterUnits
             && controlled == copy
         )
             return "{\"error\":\"the client's session is on this body\"}";
+        bool seated = copy.Parent != null;
+        bool bag = kept != 0 && kept != character && AbandonedBody.LeaveItems(copy);
         Sent.TryRemove(client, out _);
         Saves.Remove(client);
-        bool seated = copy.Parent != null;
         ClusterCloseScope.Run(() => copy.Close());
         Log(
             "WARNING: closed the second copy of client "
@@ -1289,6 +1296,7 @@ internal static class CharacterUnits
                 + "'s body, entity "
                 + character
                 + (seated ? " (seated)" : "")
+                + (bag ? ", its items are in a bag" : "")
                 + ": the Registry keeps the body on another node"
         );
         return "{\"closed\":true}";

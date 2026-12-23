@@ -835,7 +835,7 @@ internal sealed partial class DirectGateway
         {
             JsonElement closed = await PostNode(
                 ControlNode(_registry!, duplicate.Close),
-                $"character-close?client={duplicate.Client}&character={duplicate.Character}",
+                $"character-close?client={duplicate.Client}&character={duplicate.Character}&kept={duplicate.Kept}",
                 null
             );
             Console.WriteLine(
