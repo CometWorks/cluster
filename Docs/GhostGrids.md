@@ -846,6 +846,13 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
 5. A load names a node at a new epoch. The node resumes the unit from the auto-save and credits the offline interval
    with the saved profiles (the offline compensation model, `Shared/Cluster/Offline`).
 
+   The credit needs the accounting clock and a hash over the world's mod files. A node starts that hash once its
+   session is ready and logs how long it took. A load with an interval to credit that comes sooner waits for it, off
+   the game thread and for at most 60 s; then the unit starts without the credit. Every other start of a unit goes
+   ahead: a flip, a takeover, a refused unit coming back. A node that closes doesn't wait either: the save the unit was
+   to be built from is its final state, profiles included. The resume's log line says "offline interval credited", or
+   why it was not.
+
 A later save of the unit carries no profiles, so the credit applies only to the interval since the park.
 
 The world export (`POST /admin/v1/world-exports`) writes every unit's auto-save from the Registry to a folder beside

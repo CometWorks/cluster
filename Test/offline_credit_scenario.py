@@ -4,7 +4,8 @@
 
 WA + node-1 + node-2, no client, a survival world with three mods. unit.placement is off, so that only this script parks
 and loads units. The credit needs a hash over all mod files, and one of the mods is big enough to keep that hash busy for
-a while. A station of node-1 refines iron ore. Its use of ore is measured against the cluster's accounting clock.
+a while. Node-2 numbers its text ids differently from node-1, as any two processes with mods do, and the credit must not
+depend on them. A station of node-1 refines iron ore. Its use of ore is measured against the cluster's accounting clock.
 
   late     the station is parked, node-2 is started anew, and long after that the station is its first load. The credit
            has to match the interval. Before the fix this first load started the hash, and lost its credit for good.
@@ -33,7 +34,7 @@ from scenarios_offline import _survival_template
 from unit_lifecycle_scenario import N1, N2, node, rows, state
 
 ORE = "MyObjectBuilder_Ore/Iron"
-MODS = {9990031: 1, 9990032: 1, 9990033: 24_000}  # id: MB
+MODS = {9990031: 1, 9990032: 1, 9990033: 48_000}  # id: MB
 #: How long the live rate is measured, and how long the station is parked in the late case.
 MEASURE_SECONDS = 30
 PARKED_SECONDS = 60
@@ -135,6 +136,7 @@ def back(bench, grid: int, name: str = N2, timeout: float = 90) -> dict:
 
 def run(bench) -> None:
     world(bench)
+    bench.cluster.config.node_env_by_id[N2] = {"CLUSTER_TEST_TEXT_IDS": "7"}
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
     bench.record(

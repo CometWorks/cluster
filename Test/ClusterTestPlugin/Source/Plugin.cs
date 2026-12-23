@@ -19,6 +19,13 @@ public class Plugin : IPlugin
 
     public void Init(object gameInstance)
     {
+        // SE-2849: the game numbers its text ids in the order a process first asks for them. Asked for here, before the
+        // definitions load, some more give this process another numbering than its peers.
+        if (
+            int.TryParse(Environment.GetEnvironmentVariable("CLUSTER_TEST_TEXT_IDS"), out int texts)
+        )
+            for (int i = 0; i < texts; i++)
+                MyStringId.GetOrCompute("cluster test text " + i);
         TestRoutes.RegisterAll();
         SlowLoadHarness.Install(); // SE-2511 a world load longer than the stall kill
         ClusterControlServer.AddRouteExtension(TestRoutes.Dispatch);
