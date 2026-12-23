@@ -445,12 +445,14 @@ identity stands in for the rest of the game's rules (`GhostBodyBlastDamagePatch`
 | A kill by a player costs reputation and raises `PlayerKilledByPlayer` | the same |
 | A warhead's kill counts for nobody | the same: its owner is a block |
 
-A missile that hits a ghost character is not handed over: it explodes at the ghost, on the shooter's node. Its contact
-damage goes by the hit relay and its blast by this one. A missile with a health pool that covers the health the ghost
-shows flies on, as through a body it killed (`GhostBodyMissileHitPatch`); that health is as old as the ghost, since
-the feed carries none, so a wounded player can stop a shell that would have gone through on one node. No launcher can
-lock on a character, so a seeker never homes on a ghost. `explosion.relay` switches the blasts off,
-`GET /cluster/ghost-missiles` counts them under `bodyBlasts`.
+A missile that hits a ghost character is not handed over: it explodes at the ghost, on the shooter's node, and its
+blast goes to the body by this relay. The game has only a missile with a health pool do contact damage to a
+character. When the pool covers the health, as with every stock shell and slug, the missile kills, loses that much of
+its pool and flies on without exploding. A ghost never dies on this node, so `GhostBodyMissileHitPatch` lets such a
+missile go on when its pool covers the health the ghost shows; the contact damage goes by the hit relay. That health
+is as old as the ghost, since the feed carries none, which only matters for ammunition of mods with a pool below 100.
+No stock missile may home on a character (`CanSeekCharacters`); one of a mod homes on the ghost and explodes there.
+`explosion.relay` switches the blasts off, `GET /cluster/ghost-missiles` counts them under `bodyBlasts`.
 
 **The warhead at the center.** A warhead explodes while it is still in its grid. A ray from another grid ends in the
 warhead's block, and from there the game lets the damage fall off from the center of that cell. With nothing at the
