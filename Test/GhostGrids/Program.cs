@@ -98,6 +98,91 @@ GhostPose Pose(
     Check("the first record", After(drive, push).SpeedsUp(100, default));
 }
 
+// SE-3033: the clock offset of a link (ClockOffset). An exchange: sent here, received and answered there after the way
+// out, back here after the way back; the other clock is `ahead` of this one. Milliseconds in, ticks to the estimate.
+{
+    const long Ms = TimeSpan.TicksPerMillisecond;
+    long clock = 0;
+    void Exchange(ClockOffset link, long ahead, double outMs, double backMs)
+    {
+        clock += 1000 * Ms;
+        long there = clock + (long)(outMs * Ms) + ahead * Ms;
+        link.Add(clock, there, there, clock + (long)((outMs + backMs) * Ms));
+    }
+    double Error(ClockOffset link, long ahead) => (link.Ticks - ahead * Ms) / (double)Ms;
+
+    ClockOffset even = new();
+    Exchange(even, 500, 20, 20);
+    Check("clock: even delays give the offset", Error(even, 500) == 0, $"{Error(even, 500)} ms");
+
+    ClockOffset uneven = new();
+    Exchange(uneven, -800, 90, 60);
+    Check(
+        "clock: uneven delays leave half their difference",
+        Error(uneven, -800) == 15 && uneven.RoundTripTicks == 150 * Ms,
+        $"{Error(uneven, -800)} ms of a {uneven.RoundTripTicks / Ms} ms round trip"
+    );
+
+    // Jitter: 5 to 60 ms each way, drawn per exchange. The estimate follows the shortest round trip of the window, so
+    // it is off by less than the single exchanges are.
+    ClockOffset jitter = new();
+    ClockOffset single = new();
+    Random random = new(1);
+    double estimate = 0,
+        raw = 0,
+        worst = 0;
+    for (int i = 0; i < 200; i++)
+    {
+        double there = 5 + 55 * random.NextDouble(),
+            back = 5 + 55 * random.NextDouble();
+        Exchange(jitter, 250, there, back);
+        estimate += Math.Abs(Error(jitter, 250));
+        worst = Math.Max(worst, Math.Abs(Error(jitter, 250)));
+        raw += Math.Abs(there - back) / 2;
+    }
+    Check(
+        "clock: jitter is filtered by the shortest round trip",
+        estimate < raw / 2 && worst <= 27.5 && jitter.Steps == 0,
+        $"mean error {estimate / 200:F1} ms against {raw / 200:F1} ms per exchange, worst {worst:F1} ms"
+    );
+
+    // A better exchange moves the estimate a quarter of the way, a slow one not at all.
+    ClockOffset smooth = new();
+    Exchange(smooth, 100, 100, 20);
+    Exchange(smooth, 100, 1, 1);
+    double quarter = Error(smooth, 100);
+    Exchange(smooth, 100, 390, 10);
+    Check(
+        "clock: a quarter of the way to a better exchange, a slow answer ignored",
+        quarter == 30 && Error(smooth, 100) == 22.5 && smooth.Steps == 0,
+        $"{quarter} then {Error(smooth, 100)} ms"
+    );
+
+    // The other clock is set: the next exchange cannot be of the clock measured before, and the estimate takes it.
+    ClockOffset step = new();
+    for (int i = 0; i < 10; i++)
+        Exchange(step, 500, 20, 20);
+    Exchange(step, -300, 25, 15);
+    Check(
+        "clock: a step of the clock is taken at once",
+        step.Steps == 1 && Error(step, -300) == 5,
+        $"{step.Steps} step, {Error(step, -300)} ms off"
+    );
+    Exchange(step, -300, 20, 20);
+    Check(
+        "clock: and stays on the new offset",
+        Math.Abs(Error(step, -300)) <= 5 && step.Steps == 1
+    );
+    // A set clock within the slack is no step: the window forgets the old exchanges after eight new ones.
+    for (int i = 0; i < 40; i++)
+        Exchange(step, -295, 20, 20);
+    Check(
+        "clock: a small change is followed without a step",
+        step.Steps == 1 && Math.Abs(Error(step, -295)) < 0.1,
+        $"{Error(step, -295):F3} ms off"
+    );
+}
+
 // Rotation: the world-frame angular velocity, integrated in small steps, against one prediction step. Without angular
 // acceleration the closed form is exact, so this checks the multiplication order; with it, the turn is taken about one
 // axis, which is off by a second-order term (about 10 mrad for these values over 1.5 s).

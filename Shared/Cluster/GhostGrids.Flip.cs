@@ -273,7 +273,9 @@ internal static partial class GhostGrids
     private static bool Aboard(long unit) =>
         UnitGrids(unit).Any(grid => grid.GetFatBlocks<MyCockpit>().Any(seat => seat.Pilot != null));
 
-    private static long WallMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    /// <summary>This node's wall time (<see cref="NodeClock.UtcTicks"/>) in Unix milliseconds.</summary>
+    private static long WallMs =>
+        (NodeClock.UtcTicks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond;
 
     /// <summary>Flip every granted unit once its shadow holds a state: the benches' <c>flip.auto</c>, and placement's
     /// grants (SE-2881, <c>unit.placement</c>), which ask for nothing else.</summary>
@@ -805,6 +807,8 @@ internal static partial class GhostGrids
                 || !Shadows.TryGetValue(unit, out ShadowUnit shadow)
             )
                 return "no shadow of grant " + grant;
+            // T is the owner's wall time (SE-3033): from here on this node's.
+            tWallMs = NodeClock.ToLocalMs(shadow.Source, tWallMs);
             if (OverlapAtT(shadow, tWallMs, out string measured) is { } inside)
             {
                 Interlocked.Increment(ref m_overlapHolds);
@@ -1061,7 +1065,7 @@ internal static partial class GhostGrids
                     : entity.WorldMatrix;
                 arriving.Add((entity, world, velocity));
             }
-            double ahead = (ticks - DateTime.UtcNow.Ticks) / (double)TimeSpan.TicksPerSecond;
+            double ahead = (ticks - NodeClock.UtcTicks) / (double)TimeSpan.TicksPerSecond;
             if (
                 StartOverlap(shadow.Unit, arriving, Math.Max(0, ahead), out string found) is
                 { } inside

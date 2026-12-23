@@ -75,6 +75,15 @@ public static class ClusterConfig
         // save), and a ghost that starts to move, is sent at the game's high priority for this many frames, so the
         // clients' new copy moves after a few frames and not after one to four seconds. 0 = off.
         ["ghost.replaceBoostFrames"] = "180",
+        // SE-3033: a node measures how far each other node's wall clock is from its own (NodeClock.cs, exchanges over
+        // the control link, the one with the shortest round trip of the last eight counts) and corrects every wall time
+        // another node sends for it: the ghosts' movement records, the time a shot or a missile showed a ghost, a flip's
+        // T. What is left is half the difference between the link's two directions. false takes the hosts' clocks as
+        // equal, as before, and stops the exchanges.
+        ["node.clockOffset"] = "true",
+        // Tests: "node:milliseconds" moves that node's wall clock by that much for those messages, as a host with a
+        // wrong clock would. Empty = none.
+        ["node.testClockSkewMs"] = "",
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",
@@ -939,6 +948,25 @@ public static class ClusterConfig
                 ? point
                 : throw new ArgumentException(
                     "Config key " + key + " expects a point x,y,z, got " + value
+                );
+        }
+        // SE-3033, tests: "node:milliseconds", or empty for none.
+        if (key == "node.testClockSkewMs")
+        {
+            string skew = (value ?? string.Empty).Trim();
+            int colon = skew.LastIndexOf(':');
+            return
+                skew.Length == 0
+                || colon > 0
+                    && int.TryParse(
+                        skew.Substring(colon + 1),
+                        NumberStyles.Integer,
+                        CultureInfo.InvariantCulture,
+                        out _
+                    )
+                ? skew
+                : throw new ArgumentException(
+                    "Config key " + key + " expects node:milliseconds, got " + value
                 );
         }
         // SE-2849: an entity id does not fit an int.

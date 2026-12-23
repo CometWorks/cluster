@@ -35,7 +35,7 @@ credential is decided per request from the prefix it arrived on (`ClusterNet.Nod
 
 - loopback prefix: open, as every request was on a loopback-bound node (local tools keep working);
 - LAN prefix, peer routes (`global-save-file`, `voxel-base-file`, `GET partitions`, `igc-deliver`,
-  `mod-deliver`, `mod-locate`, `*-execute`, `partition-of`, `voxel-journal*`, `ghost-feed`,
+  `mod-deliver`, `mod-locate`, `*-execute`, `partition-of`, `voxel-journal*`, `ghost-clock`, `ghost-feed`,
   `ghost-snapshot`, `ghost-subscribe`, `ghost-shadow`, `ghost-shadow-sent`, `ghost-announce`, `ghost-hit`,
   `ghost-weapons`): the join token or the admin token;
 - LAN prefix, every other route: the admin token;
@@ -89,7 +89,7 @@ SE-2849, see `Docs/GhostGrids.md`.
 | --- | --- |
 | `POST /cluster/ghost-watch?source=node&grid=id[&detail=auto\|full\|shell][&keepIds=true]`, `DELETE /cluster/ghost-watch[?grid=id]` | ghost a grid another node simulates, or drop one or all ghosts |
 | `GET /cluster/ghosts[?reset=true][&samples=true]` | the ghosts, the subscribers, and the cost and feed counters of both sides |
-| `GET /cluster/ghost-snapshot`, `POST /cluster/ghost-subscribe`, `POST /cluster/ghost-feed` | peer routes (channel N12): the grid's builder, the viewer's subscription, the movement records |
+| `GET /cluster/ghost-snapshot`, `POST /cluster/ghost-subscribe`, `POST /cluster/ghost-feed`, `GET /cluster/ghost-clock` | peer routes (channel N12): the grid's builder, the viewer's subscription, the movement records, and this node's wall time for the clock offset a peer keeps of the link (SE-3033) |
 | `POST /cluster/ghost-shadow`, `GET /cluster/ghost-shadow-sent?unit=` | peer routes (N12, SE-2851): a state of a granted unit for the target's shadow, and the state the target acknowledged last |
 | `GET /cluster/ghost-shadow-check?unit=` | the handover gate between this node's shadow of a unit and the owner's state: `{equal, residuals, stamp, blocks}` |
 | `GET /cluster/units` | the node's unit states: role, epoch, decisions seen, grant taken, and the role changes with their wall times |
