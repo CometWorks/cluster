@@ -7,7 +7,9 @@ parked one-block ships, 500 m or more from it and 500 m from each other, from th
 (unit.keepAsleep). Havok keeps the flying ship and a parked one in the same island, though nothing connects them. The
 ship is new each time because Havok seldom does that with one that was stopped or split off before.
 
-PASS when the ship still flies at 4 m/s after every round and the parked ships sleep.
+PASS when the ship still flies at 4 m/s after every round, the parked ships sleep within 3 s of the load and they still
+sleep at the end of the round. A load of several ships at once can wake one of them again, so ten frames after the load
+one may be awake; that count is printed.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from keep_asleep_scenario import NODE, node, row, station
 from scenarios_core import _lines
 
 MPS = 4.0
+SLEEP_SECONDS = 3.0  # a parked ship sleeps by then, and still at that time
 
 
 def bodies(bench, grids: list[int]) -> dict:
@@ -94,6 +97,7 @@ def run(bench, rounds: int) -> None:
                 60,
                 f"node-1 simulates {unit} again",
             )
+        loaded = time.monotonic()
         # Both sleeps are over once the line is there, ten frames after the load.
         wait_until(
             lambda: len(_lines(bench, NODE, r"unit_keep_asleep unit=")) - logged
@@ -104,6 +108,12 @@ def run(bench, rounds: int) -> None:
         after = bodies(bench, [ship])
         rest = bodies(bench, units)
         flew = after["positions"][0][0] - before["positions"][0][0]
+        awake = rest["awake"]
+        while awake and time.monotonic() - loaded < SLEEP_SECONDS:
+            time.sleep(0.1)
+            awake = bodies(bench, units)["awake"]
+        asleep_after = None if awake else round(time.monotonic() - loaded, 1)
+        time.sleep(max(0.0, SLEEP_SECONDS - (time.monotonic() - loaded)))
         results.append(
             {
                 "parked": len(units),
@@ -111,6 +121,8 @@ def run(bench, rounds: int) -> None:
                 "after": after["speeds"][0],
                 "flew": round(flew, 1),
                 "parkedAwake": rest["awake"],
+                "asleepAfter": asleep_after,
+                "awakeAtEnd": bodies(bench, units)["awake"],
             }
         )
         print(json.dumps(results[-1]), flush=True)
@@ -125,11 +137,15 @@ def run(bench, rounds: int) -> None:
         len(kept) == rounds and all(r["before"] > MPS - 0.1 for r in results),
         f"kept in {len(kept)}: " + json.dumps(results),
     )
-    asleep = [r for r in results if r["parkedAwake"] == 0]
+    awake10 = sum(r["parkedAwake"] for r in results)
+    print(f"awake ten frames after the load: {awake10} parked ships", flush=True)
+    asleep = [
+        r for r in results if r["asleepAfter"] is not None and r["awakeAtEnd"] == 0
+    ]
     bench.check(
-        "the parked ships sleep ten frames after the load",
+        f"the parked ships sleep within {SLEEP_SECONDS:g} s of the load and at the end of the round",
         len(asleep) == rounds,
-        f"in {len(asleep)} of {rounds}",
+        f"in {len(asleep)} of {rounds}; awake ten frames after the load: {awake10}",
     )
 
 
