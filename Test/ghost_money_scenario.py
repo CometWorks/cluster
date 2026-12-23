@@ -121,7 +121,7 @@ def finished(b: dict, a: dict) -> bool:
     return (
         a["money"] == b["money"] + REWARD
         and body(a, "SteelPlate") == body(b, "SteelPlate") - 3
-        and a["here"]["postersGoods"].get("SteelPlate", 0) == 3
+        and a["here"]["postersGoods"] == 3
     )
 
 

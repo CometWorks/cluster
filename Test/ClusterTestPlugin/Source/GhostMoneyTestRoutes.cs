@@ -124,22 +124,32 @@ internal static class GhostMoneyTestRoutes
             Vector3D.Up
         );
         builder.DisplayName = "se2849-ghost-money-station";
-        void Add(MyObjectBuilder_CubeBlock block, int x, int y, long blockOwner)
+        void Add(MyObjectBuilder_CubeBlock block, int x, int y, long blockOwner, int z = 0)
         {
-            block.Min = new SerializableVector3I(x, y, 0);
+            block.Min = new SerializableVector3I(x, y, z);
             block.Owner = block.BuiltBy = blockOwner;
             block.ShareMode = MyOwnershipShareModeEnum.All;
             builder.CubeBlocks.Add(block);
         }
+        MyObjectBuilder_CargoContainer Cargo(string name)
+        {
+            var cargo = Block<MyObjectBuilder_CargoContainer>("LargeBlockSmallContainer");
+            cargo.CustomName = name;
+            return cargo;
+        }
+        // A contract block has no inventory: goods go through its conveyor ports, below it and behind it.
+        Add(Cargo("poster's cargo"), 5, 0, poster);
+        Add(Cargo("poster's cargo"), 5, 1, poster, 1);
         for (int x = 0; x < 9; x++)
-            Add(Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock"), x, 0, owner);
+            if (x != 5)
+                Add(Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock"), x, 0, owner);
         var contracts = Block<MyObjectBuilder_ContractBlock>("ContractBlock");
         contracts.CustomName = "own contracts";
         Add(contracts, 0, 1, owner);
         var store = Block<MyObjectBuilder_StoreBlock>("StoreBlock");
         store.CustomName = "own store";
         Add(store, 1, 1, owner);
-        Add(Block<MyObjectBuilder_CargoContainer>("LargeBlockSmallContainer"), 2, 1, owner);
+        Add(Cargo("own cargo"), 2, 1, owner);
         // 3: to grind, 4: to weld.
         Add(Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock"), 3, 1, owner);
         var unfinished = Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock");
@@ -304,10 +314,7 @@ internal static class GhostMoneyTestRoutes
                     shop.BuyItem(Item(StoreItemTypes.Offer), 5, body.EntityId, 0);
                     break;
                 case "cash":
-                    store.ChangeBalance(
-                        -500,
-                        grid.GetFatBlocks<MyCargoContainer>().First().EntityId
-                    );
+                    store.ChangeBalance(-500, Named<MyCargoContainer>(grid, "own cargo").EntityId);
                     break;
                 case "place":
                     grid.BuildBlocksRequest(
@@ -392,8 +399,10 @@ internal static class GhostMoneyTestRoutes
             postersContracts = Offers("poster's contracts"),
             listings = Named<MyStoreBlock>(grid, "own store").PlayerItems.Count,
             shop = Items(Named<MyStoreBlock>(grid, "poster's store")),
-            postersGoods = Items(Named<MyContractBlock>(grid, "poster's contracts")),
-            cargo = Items(grid.GetFatBlocks<MyCargoContainer>().First()),
+            postersGoods = grid.GetFatBlocks<MyCargoContainer>()
+                .Where(cargo => cargo.CustomName.ToString() == "poster's cargo")
+                .Sum(cargo => (double)cargo.GetInventory().GetItemAmount(Plate)),
+            cargo = Items(Named<MyCargoContainer>(grid, "own cargo")),
             chips = Items(grid.GetFatBlocks<MySafeZoneBlock>().First()),
             zone = Zone(grid).SafeZoneEntityId != 0,
             blocks = grid.BlocksCount,
