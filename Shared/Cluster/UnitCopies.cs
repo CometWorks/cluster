@@ -279,7 +279,13 @@ internal static class UnitCopies
     /// profiles. Null when the Registry has no save, this node holds no copy at that stamp, or the copy is damaged; the
     /// caller then reads the save from the Registry.
     /// </summary>
-    internal static (byte[] Body, int Grids, long Stamp, byte[] Profiles)? LocalSave(long unit)
+    internal static (
+        byte[] Body,
+        int Grids,
+        long Stamp,
+        byte[] Profiles,
+        long WallTicks
+    )? LocalSave(long unit)
     {
         try
         {
@@ -313,7 +319,8 @@ internal static class UnitCopies
                 Convert.FromBase64String(root.GetProperty("Body").GetString()),
                 root.GetProperty("Grids").GetInt32(),
                 stamp,
-                profiles == null ? null : Convert.FromBase64String(profiles)
+                profiles == null ? null : Convert.FromBase64String(profiles),
+                root.GetProperty("WallTicks").GetInt64()
             );
         }
         catch (Exception exception)

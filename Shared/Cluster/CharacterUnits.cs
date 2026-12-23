@@ -77,6 +77,9 @@ internal static class CharacterUnits
         // When this node last asked the Gateway for the follow of a body sent with a unit.
         public long AskedMs;
 
+        /// <summary>When this node was first seen to own the unit again without its grids; 0 = not.</summary>
+        public long AwaitsSinceMs;
+
         // The lethal hit came after a release.
         public bool DeathLate;
 
@@ -100,6 +103,9 @@ internal static class CharacterUnits
     /// <summary>SE-2943: a body alone sent by the Gateway that it neither drops nor keeps within this is settled here: one
     /// never released stays, one released is dropped (the target has it).</summary>
     private const long SendPatienceMs = 120_000;
+
+    /// <summary>A standing body waits this long for its resumed ship to be built here.</summary>
+    private const long AwaitGridsMs = 90_000;
 
     private static readonly ConcurrentDictionary<ulong, SentBody> Sent = new();
 
@@ -876,6 +882,15 @@ internal static class CharacterUnits
                     PostFollow(sent, again: true);
                 continue;
             }
+            // The unit is ours again some frames, or a wait for voxel edits, before its grids are. Let go in between, a
+            // standing body falls off its ship. Not for good: held, it can't be hurt, and its player can't join again.
+            if (GhostGrids.AwaitsGrids(sent.Unit))
+            {
+                if (sent.AwaitsSinceMs == 0)
+                    sent.AwaitsSinceMs = WallMs;
+                if (WallMs - sent.AwaitsSinceMs < AwaitGridsMs)
+                    continue;
+            }
             if (!Sent.TryRemove(sent.Client, out _))
                 continue;
             if (sent.Builder != null)
@@ -909,7 +924,9 @@ internal static class CharacterUnits
         return Convert.ToBase64String(stream.ToArray());
     }
 
-    private static long Arrive(string encoded)
+    /// <summary>Game thread. <paramref name="savedTicks"/>: the UTC ticks of the Registry's save the body comes from, 0
+    /// for one that comes from another node as it is.</summary>
+    private static long Arrive(string encoded, long savedTicks = 0)
     {
         using MemoryStream stream = new MemoryStream(
             Convert.FromBase64String(encoded),
@@ -974,6 +991,7 @@ internal static class CharacterUnits
         MyEntity created =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
             ?? throw new InvalidOperationException("the character was not created");
+        ContractLedger.CharacterBuilt(builder, savedTicks);
         // SE-3032: now, before a client here gets the body.
         if (created is MyCharacter body)
             CarriedBody.TakeIds(body, xml);
@@ -1197,7 +1215,12 @@ internal static class CharacterUnits
                         ?? throw new ArgumentException("Missing character query parameter"),
                     CultureInfo.InvariantCulture
                 );
-                answer = ClusterControlServer.Invoke(() => CloseCopy(client, character));
+                // The body the Registry keeps: another one than this, when the player respawned meanwhile.
+                long kept = long.Parse(
+                    context.Request.QueryString["kept"] ?? "0",
+                    CultureInfo.InvariantCulture
+                );
+                answer = ClusterControlServer.Invoke(() => CloseCopy(client, character, kept));
                 if (answer.StartsWith("{\"error\"", StringComparison.Ordinal))
                     status = 409;
                 break;
@@ -1207,7 +1230,11 @@ internal static class CharacterUnits
                 if (ClusterSeams.HoldArrive?.Invoke() == true)
                     throw new InvalidOperationException("held by the test seam hold-arrive");
                 string encoded = new StreamReader(context.Request.InputStream).ReadToEnd();
-                long entity = ClusterControlServer.Invoke(() => Arrive(encoded));
+                // Only for a body from the Registry's save.
+                long savedTicks = long.TryParse(context.Request.QueryString["saved"], out long at)
+                    ? DateTimeOffset.FromUnixTimeMilliseconds(at).UtcTicks
+                    : 0;
+                long entity = ClusterControlServer.Invoke(() => Arrive(encoded, savedTicks));
                 Interlocked.Increment(ref m_arrived);
                 Log("character of client " + client + " arrived: entity " + entity);
                 answer = "{\"entity\":" + entity + "}";
@@ -1266,9 +1293,10 @@ internal static class CharacterUnits
     /// <summary>
     /// Game thread: the Registry found a second living copy of the client's body and this node holds the one that goes
     /// (GatewayRegistry.DuplicateIgnored). It closes without a save; a seated copy leaves its seat as it closes. The body
-    /// the client's session controls here never goes this way.
+    /// the client's session controls here never goes this way. When the Registry keeps another body than this one, the
+    /// items stay in a bag (<see cref="AbandonedBody"/>).
     /// </summary>
-    private static string CloseCopy(ulong client, long character)
+    private static string CloseCopy(ulong client, long character, long kept)
     {
         if (MyEntities.GetEntityById(character) is not MyCharacter copy || copy.MarkedForClose)
             return "{\"closed\":false,\"gone\":true}";
@@ -1279,9 +1307,10 @@ internal static class CharacterUnits
             && controlled == copy
         )
             return "{\"error\":\"the client's session is on this body\"}";
+        bool seated = copy.Parent != null;
+        bool bag = kept != 0 && kept != character && AbandonedBody.LeaveItems(copy);
         Sent.TryRemove(client, out _);
         Saves.Remove(client);
-        bool seated = copy.Parent != null;
         ClusterCloseScope.Run(() => copy.Close());
         Log(
             "WARNING: closed the second copy of client "
@@ -1289,6 +1318,7 @@ internal static class CharacterUnits
                 + "'s body, entity "
                 + character
                 + (seated ? " (seated)" : "")
+                + (bag ? ", its items are in a bag" : "")
                 + ": the Registry keeps the body on another node"
         );
         return "{\"closed\":true}";

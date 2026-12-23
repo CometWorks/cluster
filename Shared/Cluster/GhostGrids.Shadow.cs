@@ -1180,22 +1180,41 @@ internal static partial class GhostGrids
     internal static bool RegistryWritesSettled => Volatile.Read(ref m_registryWrites) == 0;
 
     /// <summary>SE-2943: runs a Registry write off the calling thread, counted in <see cref="RegistryWritesSettled"/>
-    /// from the call on.</summary>
+    /// from the call on. A node that stops writes all its units at once, so the writes are off the pool and limited like
+    /// the reads of <see cref="ReadUnitSave"/>.</summary>
     internal static void RegistryWrite(Action write)
     {
         Interlocked.Increment(ref m_registryWrites);
-        Task.Run(() =>
+        _ = Run();
+        async Task Run()
         {
+            await WriteSlots.WaitAsync();
             try
             {
-                write();
+                await OnOwnThread(() =>
+                {
+                    write();
+                    return true;
+                });
             }
             finally
             {
+                WriteSlots.Release();
                 Interlocked.Decrement(ref m_registryWrites);
             }
-        });
+        }
     }
+
+    private static readonly SemaphoreSlim WriteSlots = new(16);
+
+    /// <summary>Runs a call that blocks for long on a thread outside the pool.</summary>
+    private static Task<T> OnOwnThread<T>(Func<T> call) =>
+        Task.Factory.StartNew(
+            call,
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default
+        );
 
     private static void SendShadow(
         ShadowStream stream,

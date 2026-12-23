@@ -482,6 +482,8 @@ internal static class OfflineTestRoutes
                                         is MyCubeBlockDefinition
                                             or MyPhysicalItemDefinition
                                             or MyBlueprintDefinitionBase
+                                            or MyGasProperties
+                                            or MyResourceDistributionGroupDefinition
                                 )
                                 .GroupBy(d => d.Id.ToString())
                                 .ToDictionary(

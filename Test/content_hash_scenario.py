@@ -3,10 +3,12 @@
     CONTENT_MODS=<folder with *.sbm> python Test/content_hash_scenario.py   (Test/'s virtualenv, host.env done)
 
 A parked unit is only credited if the node that loads it has the content hash of the node that parked it. WA + node-1 +
-node-2 in a survival world with the mods of the folder and a sun that takes 120 minutes. Node-2 starts ten minutes after
-node-1, then node-1 starts anew. Each process is asked for what the hash reads of every block, item and blueprint
-definition, node-1 also a second time, and for the rest of the hash. All answers have to be the same. The full answers
-stay in the results folder, and the first difference of each differing definition is printed.
+node-2 in a survival world with the mods of the folder and a sun that takes 120 minutes. Each process is asked for what
+the hash reads of every block, item and blueprint definition, and for the rest of the hash. Node-1 is asked right after
+its start and again after 30 ships and stations with over 900 types of blocks were built on it: the
+game and mods change some fields of a definition once such a block is built. Node-2 starts ten minutes after node-1, then
+node-1 starts anew. All answers have to be the same. The full answers stay in the results folder, and the first
+difference of each differing definition is printed.
 """
 
 from __future__ import annotations
@@ -17,14 +19,24 @@ import re
 import shutil
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 import bench as bench_module
 from cluster import wait_until
 from scenarios_offline import _survival_template
-from unit_lifecycle_scenario import N1, N2, node
+from unit_lifecycle_scenario import N1, N2, node, node_body
 
+#: The game's own ships and stations that together have most types of blocks.
+PREFABS = (
+    "Economy_SpaceStation_14_Pirate RE20_MoonmothShuttle Eco_Ship_B60BulkFreighter GE_Ambush Bounty_RogueWarden1 "
+    "Economy_Outpost_14 C42_Pirate_SalvageCarrier Eco_Rover_LunarScoutMk6 EncounterCitadelStation "
+    "Economy_SpaceStation_13 Eco_Ship_Pirate_JClassCourier Eco_Ship_TIon DS_FactorumCorvette Scrap_Buggy "
+    "Economy_Outpost_10 Eco_Ship_A6Wasp C13_Mining_SurveyDrone Eco_Ship_RST6Salvador C51_Derelict_Shuttle "
+    "Economy_Outpost_11 C33_Military_Enforcer P15_PirateStronghold Eco_Ship_HorizonForge C32_Military_MissileFrigate "
+    "RE22_Modules_B Eco_Rover_OR7Graveler DA_Bastion ConstructionShip"
+).split()
 APART_SECONDS = int(os.environ.get("CONTENT_APART_SECONDS", "600"))
 
 
@@ -49,6 +61,7 @@ def world(bench, mods: list[Path]) -> None:
         for mod in mods:
             target = bench.run_root / f"{process}-data" / "Mods" / mod.name
             shutil.copytree(mod, target, dirs_exist_ok=True)
+    os.sync()  # else the cluster's storage starts on a busy disk and misses its deadline
 
 
 def difference(first: str, second: str) -> str:
@@ -76,8 +89,33 @@ def run(bench) -> None:
     bench.cluster.start(["wa-1", N1])
     bench.cluster.wait_ready(nodes=["wa-1", N1], serving=True)
     take("node-1", N1)
+    built = 0
+    for i, prefab in enumerate(PREFABS):
+        operation = str(uuid.uuid4())
+        request = {
+            "OperationId": operation,
+            "Origin": N1,
+            "PrefabName": prefab,
+            "TargetClient": 0,
+            "X": 100_000 + i * 2_000,
+            "Y": 100_000,
+            "Z": 0,
+            "OwnerId": 0,
+            "BeaconName": None,
+        }
+        node_body(bench, N1, "/spawn-execute", request)
+
+        def spawned():
+            found = node(bench, N1, f"/spawn-result?operation={operation}")
+            return found if not found.get("Pending") else None
+
+        outcome = wait_until(spawned, 60, f"{prefab} is there")
+        built += bool(outcome.get("Success"))
+    bench.check(
+        "the ships were built", built == len(PREFABS), f"{built} of {len(PREFABS)}"
+    )
     time.sleep(APART_SECONDS)
-    take("node-1 later", N1)
+    take("node-1 used", N1)
     bench.cluster.start_node(N2)
     bench.cluster.wait_ready(serving=True)
     take("node-2", N2)
@@ -89,7 +127,7 @@ def run(bench) -> None:
     first = taken["node-1"]
     bench.check(
         "the mods are loaded",
-        len(first["definitions"]) > 3000,
+        any("$MOD/" in text for text in first["definitions"].values()),
         f"{len(mods)} mods, {len(first['definitions'])} definitions",
     )
     for label, other in list(taken.items())[1:]:

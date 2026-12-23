@@ -219,4 +219,20 @@ internal static partial class ClusterSelfTest
             "checked for the first time, but the node reported a start after the legs and lacks it: finish"
         );
     }
+
+    /// <summary>SE-1923: only a save from before the grant lost the package.</summary>
+    private static void ContractPackageTime()
+    {
+        long granted = ContractLedger.GrantTime();
+        if (
+            !ContractLedger.PackageLost(granted, granted - 1)
+            || ContractLedger.PackageLost(granted, granted)
+            || ContractLedger.PackageLost(granted, granted + 1)
+            || ContractLedger.PackageLost(granted, 0)
+        )
+            throw new InvalidOperationException("contract-package-time: a save around the grant");
+        // A year of cluster milliseconds, as builds before 0.4.1 recorded it.
+        if (ContractLedger.PackageLost(365L * 86_400_000, granted))
+            throw new InvalidOperationException("contract-package-time: a grant of an older build");
+    }
 }

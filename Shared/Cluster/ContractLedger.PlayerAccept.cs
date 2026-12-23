@@ -300,10 +300,7 @@ internal static partial class ContractLedger
                     // SE-1923: the confirmation tells the World Authority when the package was granted.
                     intent = intent with
                     {
-                        Offer = intent.Offer with
-                        {
-                            Granted = ClusterRuntime.CatalogClusterMilliseconds(),
-                        },
+                        Offer = intent.Offer with { Granted = GrantTime() },
                     };
                     result = system.ActivateContract(player, contract, Station(), block.EntityId);
                     if (result == MyContractResults.Success)
