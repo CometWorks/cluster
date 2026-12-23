@@ -2,13 +2,14 @@
 
     python Test/restart_credit_scenario.py   (Test/'s virtualenv, host.env done)
 
-WA + node-1 + node-2, no client, default settings but for unit.placement, which would unload the station. A station of
-node-1 refines iron ore. Its use of ore is measured against the cluster's accounting clock, then the cluster stops
-cleanly and starts again, twice. The clock stands still while the World Authority is down, but it runs while the nodes
-save, stop, start and load, and no node simulates the station then. The final save carries the station's offline
-profiles, so its load credits that time: the ore used from before the stop until after the load has to match the clock,
-with nothing lost and nothing counted twice. Before the change it matched only the time the station was simulated. Last,
-a restart with offline.compensate off credits nothing.
+WA + node-1 + node-2, no client, a survival world with mods as in offline_credit_scenario.py, default settings but for
+unit.placement, which would unload the station. A station of node-1 refines iron ore. Its use of ore is measured against
+the cluster's accounting clock, then the cluster stops cleanly and starts again, twice. The clock stands still while the
+World Authority is down, but it runs while the nodes save, stop, start and load, and no node simulates the station then;
+here the nodes start 45 s after it, as in a big world that takes long to load. The final save carries the station's
+offline profiles, so its load credits that time: the ore used from before the stop until after the load has to match the
+clock, with nothing lost and nothing counted twice. Before the change it matched only the time the station was
+simulated. Last, a restart with offline.compensate off credits nothing.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -21,45 +22,34 @@ import time
 from datetime import datetime, timezone
 
 import bench as bench_module
+import offline_credit_scenario as offline
 from cluster import wait_until
 from scenarios_blocks import _identity
-from scenarios_core import _lines
 from unit_final_scenario import present
-from unit_lifecycle_scenario import N1, node, rows, state
+from unit_lifecycle_scenario import N1, N2, node, rows, state
 
-ORE = "MyObjectBuilder_Ore/Iron"
 #: How long the live rate is measured.
 MEASURE_SECONDS = 30
+#: How long the World Authority runs alone after the start.
+ALONE_SECONDS = 45
 
 
 def reading(bench, grid: int) -> dict | None:
     """The station's ore and the accounting clock's frame at that moment; None while no node simulates it."""
     for name in present(bench, grid):
         try:
-            before = node(bench, name, "/offline-test-observed")["authorityFrame"]
-            (row,) = node(bench, name, f"/offline-test-state?grid={grid}")
-            after = node(bench, name, "/offline-test-observed")["authorityFrame"]
+            if found := offline.reading(bench, name, grid):
+                return found
         except (
             Exception
         ):  # noqa: BLE001 - a node that has not started its routes yet holds nothing
             continue
-        ore = sum(
-            float(item["amount"])
-            for block in row["blocks"]
-            for inventory in block["inventories"]
-            for item in inventory["items"]
-            if item["type"] == ORE
-        )
-        return {"node": name, "ore": ore, "frame": (before + after) / 2}
     return None
 
 
 def credits(bench, unit: int) -> int:
     """The loads of the unit that credited the interval, over both nodes."""
-    return sum(
-        len(set(_lines(bench, name, rf"unit {unit} .*\(offline interval credited\)")))
-        for name in (N1, "node-2")
-    )
+    return sum("interval credited)" in text for text in offline.loads(bench, unit))
 
 
 def restart(bench, label: str, grid: int) -> tuple[dict, dict]:
@@ -73,7 +63,11 @@ def restart(bench, label: str, grid: int) -> tuple[dict, dict]:
         stopped and took < 120,
         f"in {took:.0f} s",
     )
-    bench.cluster.start()
+    bench.cluster.start(["wa-1"])
+    bench.cluster.wait_ready(nodes=["wa-1"], serving=True)
+    time.sleep(ALONE_SECONDS)
+    for name in (N1, N2):
+        bench.cluster.start_node(name)
     bench.cluster.wait_ready(serving=True)
     after = wait_until(
         lambda: reading(bench, grid), 180, f"{label}: the station is back"
@@ -83,7 +77,10 @@ def restart(bench, label: str, grid: int) -> tuple[dict, dict]:
 
 
 def run(bench) -> None:
-    bench.start_cluster()
+    offline.world(bench)
+    bench.cluster.config.node_env_by_id[N2] = {"CLUSTER_TEST_TEXT_IDS": "7"}
+    bench.cluster.start()
+    bench.cluster.wait_ready(serving=True)
     bench.record("config", bench.cluster.handover_config({"unit.placement": "false"}))
     owner = _identity(bench, "restart-credit")
     grid = node(bench, N1, f"/offline-test-owned-fixture?owner={owner}", "POST")["grid"]
@@ -121,7 +118,7 @@ def run(bench) -> None:
         bench.check(
             f"{label}: the load credits the interval once",
             credits(bench, unit) - count == 1,
-            f"{credits(bench, unit) - count} credits",
+            f"{credits(bench, unit) - count} credits: {offline.loads(bench, unit)}",
         )
 
     bench.record("off", bench.cluster.handover_config({"offline.compensate": "false"}))
