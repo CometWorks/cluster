@@ -2,12 +2,12 @@
 
     python Test/far_sleep_scenario.py [--rounds 10]   (Test/'s virtualenv, host.env done)
 
-WA + node-1, no client. A one-block ship flies at 4 m/s in open space. In every round node-1 loads one to three parked
-one-block ships, 500 m from it and from each other, from their saves, and puts them to sleep (unit.keepAsleep). Havok
-may keep the flying ship and a parked one in the same island, though nothing connects them.
+WA + node-1, no client. In every round a new one-block ship flies at 4 m/s in open space and node-1 loads one to three
+parked one-block ships, 500 m or more from it and 500 m from each other, from their saves, and puts them to sleep
+(unit.keepAsleep). Havok keeps the flying ship and a parked one in the same island, though nothing connects them. The
+ship is new each time because Havok seldom does that with one that was stopped or split off before.
 
-PASS when the ship still flies at 4 m/s after every round and the parked ships sleep. A stopped ship is pushed on, so
-each round counts by itself.
+PASS when the ship still flies at 4 m/s after every round and the parked ships sleep.
 """
 
 from __future__ import annotations
@@ -74,10 +74,10 @@ def run(bench, rounds: int) -> None:
         "the parked ships have their first saves",
     )
     unload(bench, parked)
-    ship = block(bench, 0.0, 0.0)
-    push(bench, ship)
     results = []
     for number in range(rounds):
+        ship = block(bench, 0.0, -100.0 * number)
+        push(bench, ship)
         units = parked[: 1 + number % len(parked)]
         before = bodies(bench, [ship])
         logged = len(_lines(bench, NODE, r"unit_keep_asleep unit="))
@@ -109,7 +109,8 @@ def run(bench, rounds: int) -> None:
             }
         )
         print(json.dumps(results[-1]), flush=True)
-        push(bench, ship)
+        node(bench, f"/shadow-test-push?grids={ship}&mps=0", "POST")
+        node(bench, f"/shadow-test-sleep?grids={ship}", "POST")
         unload(bench, units)
         time.sleep(0.5)
     bench.record("rounds", results)
