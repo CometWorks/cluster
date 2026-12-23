@@ -1620,7 +1620,7 @@ internal static partial class GhostGrids
                             unit,
                             epoch,
                             () => Calculated() ? null : "the calculation",
-                            CreditWaitMs
+                            CalculationWaitMs
                         );
                     }
                 }
@@ -1978,6 +1978,9 @@ internal static partial class GhostGrids
 
     /// <summary>A calculation that takes longer than this lets the next unit start its own.</summary>
     private const long CreditSlotMs = 2000;
+
+    /// <summary>How long a unit waits for its calculation. The biggest seen took 50 s (SE-1096).</summary>
+    private const long CalculationWaitMs = 300_000;
 
     /// <summary>Reads of the accounting clock that fail for this long: the World Authority is gone, and the units that
     /// wait for it start without their credit.</summary>
