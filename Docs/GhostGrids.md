@@ -269,8 +269,9 @@ the simulated grid, and the simulated grid closed at T for a new ghost. A burst 
 - **Shadow to sim.** The shadow's entity goes back into the Havok world at the final state's pose and velocities and
   into the update lists. Its scripts are compiled and made again from their storage, as a build does, and resting
   grids are kept asleep as for a build (`unit.keepAsleep`).
-- **Detail.** A ghost of a unit keeps the source's ids when a detail switch builds it again. A switch from the full grid
-  to the shell is held back while a player on the node is within sync range of the ghost.
+- **Detail.** A ghost of a unit keeps the source's ids when a detail switch builds it again. The switch between the
+  shell and the full grid happens only beyond the range the game replicates to a client (SE-3033, see "How it works"),
+  so no client has the grid when its entity is replaced.
 
 The grid is still built again where its entity can't be kept:
 
@@ -279,10 +280,10 @@ The grid is still built again where its entity can't be kept:
 - a start from a unit of more than one grid (rotor, piston and wheel subgrids attach in their first update after a
   build), a locked landing gear or connected connector, a pilot, or game logic that isn't the game's own, whose state
   in memory the shadow doesn't follow. `GET /cluster/ghosts` counts these under `kept.rebuiltStarts`, by cause;
-- the switch from a shell to the full grid when a player comes within `ghost.weaponRangeMeters`;
+- the switch between a shell and the full grid, which happens where no client of the node has the grid;
 - a resume from the auto-save or from a stopped copy (frozen units, a reassigned unit).
 
-`GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place, and held shell switches.
+`GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place.
 The flip rig's `keep-entity` case counts the grid adds and removes on both nodes over four flips (`/entity-churn` of the
 test plugin).
 
@@ -550,8 +551,28 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
    cascades through all its blocks and is most of a moving ghost's cost. A record older than
    `ghost.maxExtrapolationMs` is held where it ends. A ghost at rest is placed once and left alone.
 6. **Detail.** With `detail=auto` (the default) the viewer builds the shell, and the full grid once an online player on
-   this node comes within `ghost.weaponRangeMeters` (10 % hysteresis going back). The switch rebuilds the ghost from a
-   new snapshot without a gap. The switch back to the shell waits while a player is within sync range (SE-2916).
+   this node comes within the full range (10 % hysteresis in both directions). The switch rebuilds the ghost from a new
+   snapshot, and a client that has the grid sees it removed and a new grid that stands still until its second movement
+   snapshot (0.5 to 2.4 s in the head-on runs of SE-3033). The full range is therefore the larger of
+   `ghost.weaponRangeMeters` and 1.2 times the game's sync distance (3,600 m at the default 3,000 m), measured as the
+   game replicates: along the axis where the player is farthest from the grid's box. Discovery reaches
+   `unit.wakeMeters` (3,000 m), so every discovered ghost is full from its first build; shells are left for ghosts an
+   operator or a bench watches from farther away. With `ghost.keepEntity` off the weapon range alone decides, as before
+   SE-3033.
+
+   What the shell saved for the ghosts between weapon range and the wake range (7 of 10 ghosts in view at an even
+   density) is spent again: per ghost about 0.7 MB (346 blocks) to 3.3 MB (1,208 blocks) of heap, 2 to 4 µs of frame
+   time for a large ship, and three pose moves for one while it moves (note
+   [SE-2856](https://tasks.cometworks.se/tasks/SE-2856)). A node with 100 large ghosts in view pays about 230 MB and
+   0.15 to 0.26 ms a frame for it.
+7. **Priority.** A client shows a grid's movement only from the second snapshot it has of it, and the game sends a
+   grid beyond 1,280 m one snapshot every 1 to 128 frames (every 1 to 64 from 320 m), or every 1 to 8 frames while its
+   body accelerates at more than 5 m/s². A ghost's body never accelerates, so the fed acceleration counts instead
+   (`GhostPriorityPatch`): a ghost that speeds up or brakes is sent as often as the real grid would be. A grid built
+   in place of one the clients had (a rebuilt ghost, a unit started from its shadow or its save) and a ghost that
+   starts to move get the same priority for `ghost.replaceBoostFrames` frames. Without it the clients' new copy stood
+   for one to four seconds beyond 1,280 m. With it the copy stands for its download and a few frames. A rebuilt ghost
+   is also built at the pose its feed predicts for that moment, not where the snapshot was taken.
 
 The ghost routes travel the peer channel `N12` (`ClusterNet.ChannelOf`), on the same node control endpoints
 cross-node IGC uses.
@@ -1471,8 +1492,9 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `ghost.poseFrames` | 10 | a full ghost entity is moved every N frames (its clients get every snapshot's predicted pose) |
 | `ghost.shellPoseFrames` | 30 | the same for a shell ghost |
 | `ghost.childrenEvery` | 6 | a moving ghost's blocks that keep their own world matrix are moved every Nth pose move (each move when it comes to rest) |
-| `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player |
-| `ghost.keepEntity` | true | a unit's grid keeps its entity through ghost, shadow, sim and stop, and a full ghost within a player's sync range stays full (see "Keeping the entity") |
+| `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player, or within 1.2 times the game's sync distance if that is more and `ghost.keepEntity` is on |
+| `ghost.keepEntity` | true | a unit's grid keeps its entity through ghost, shadow, sim and stop, and a ghost changes its detail only beyond the game's sync distance (see "Keeping the entity"); `false`: every switch builds the grid again and the detail changes at the weapon range |
+| `ghost.replaceBoostFrames` | 180 | a grid built in place of one the clients had, and a ghost that starts to move, is sent at the game's high priority this long (see "How it works", step 7); 0 = off |
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
 | `ghost.testViewerAt` | (empty) | tests: `x,y,z` counts as a player at that point on every node, for the detail switches |
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
@@ -1548,7 +1570,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | --- | --- | --- |
 | `POST /cluster/ghost-watch?source=node&grid=id[&detail=auto\|full\|shell][&keepIds=true]` | viewer, operator | ghost a grid of another node: `{grid, ghost, detail, blocks, snapshotBytes}`. `keepIds=true` gives the ghost the source's entity ids, as a unit's discovered ghost has them (the missile tests need the launcher block by its id) |
 | `DELETE /cluster/ghost-watch[?grid=id]` | viewer, operator | drop one ghost, or all of them |
-| `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `heldShells`, `rebuiltStarts` by cause); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
+| `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, `stale` (SE-3033: moving ghosts held because their feed stopped for `ghost.maxExtrapolationMs`), and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `rebuiltStarts` by cause); `fullRangeMeters` and `syncMeters` are the detail range in force and the game's sync distance, and each ghost has `highPriority` (its movement goes out at the game's high priority now); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
 | `GET /cluster/ghost-snapshot?grid=&detail=` | source, peer | the grid's gzip'd builder |
 | `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
@@ -1633,6 +1655,15 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
 - Nothing decides which grids to ghost; the bench and operators ask for each one.
 - Between moves the ghost entity on its node lags the predicted pose by up to `ghost.poseFrames` frames of motion
   (5 m at 100 m/s with the defaults), which matters for whatever touches it on the node, not for the clients.
+- A unit that starts on a node with a pilot aboard is built again there (see "Keeping the entity"), so the clients of
+  that node see the ship removed and a new one. `ghost.replaceBoostFrames` shortens the pause to the download of the
+  grid; keeping the entity needs the pilot's body put into the kept seat
+  ([SE-3033](https://tasks.cometworks.se/tasks/SE-3033)).
+- A ghost whose feed stops is held where its last record ends after `ghost.maxExtrapolationMs`, and its clients see
+  it stand still until the next record. The node counts it (`stale`) and logs it at most every ten seconds.
+- The prediction and the hit rewind compare the wall clocks of the two nodes. A clock offset between two hosts shows
+  as the ghost's speed times the offset (10 m for 100 ms at 100 m/s), ahead or behind. Nothing measures or corrects
+  it yet, so the hosts of a cluster need synchronized clocks.
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to
   its node, and a blast next to it damages the real grid there (see "Hits on ghosts"). Placement puts two units on a
   contact course on one node first (see "Placement"); a pair of two regions is not covered.

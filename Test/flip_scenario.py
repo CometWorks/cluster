@@ -1215,16 +1215,110 @@ def round_trips(bench, case: Case) -> dict:
     return counts
 
 
+def ghost_row(bench, name: str, grid: int) -> dict | None:
+    for ghost in node(bench, name, "/ghosts")["ghosts"]:
+        if ghost["grid"] == grid:
+            return ghost
+    return None
+
+
+def detail_approach(bench, case: Case) -> dict:
+    """SE-3033: a viewer on node-2 closes in on a plain ghost of the station from beyond the full range to 500 m.
+    Returns where the ghost switched from the shell to the full grid, the rebuilds and node-2's grid adds and removes
+    after that, and the priority of its movement snapshots right after the switch and later.
+    """
+    node(
+        bench,
+        N2,
+        f"/ghost-watch?source={N1}&grid={case.grid}&detail=auto&keepIds=true",
+        "POST",
+    )
+    status = node(bench, N2, "/ghosts")
+    full, sync = status["fullRangeMeters"], status["syncMeters"]
+
+    def view(meters: float) -> None:
+        bench.cluster.handover_config({"ghost.testViewerAt": f"{case.x},{meters},0"})
+
+    try:
+        view(1.3 * full)
+        time.sleep(4)  # the detail pass runs once a second
+        outside = ghost_row(bench, N2, case.grid)["detail"]
+        view(0.85 * full)
+        switched = wait_until(
+            lambda: (g := ghost_row(bench, N2, case.grid))["detail"] == "full" and g,
+            30,
+            f"{case.name}: the ghost is full at {0.85 * full:.0f} m",
+        )
+        rebuilds = node(bench, N2, "/ghosts")["rebuilds"]
+        churn(bench, N2, case, reset=True)
+        # In and out again, short of the range where the full grid gives way to the shell.
+        for meters in (0.9 * sync, 1800, 500, 1.05 * sync):
+            view(meters)
+            time.sleep(4)
+        last = ghost_row(bench, N2, case.grid)
+        return {
+            "fullRange": full,
+            "sync": sync,
+            "outside": outside,
+            "switchedAt": 0.85 * full,
+            "boosted": switched["highPriority"],
+            "boostedLater": last["highPriority"],
+            "detail": last["detail"],
+            "churn": churn(bench, N2, case),
+            "rebuildsAfter": node(bench, N2, "/ghosts")["rebuilds"] - rebuilds,
+        }
+    finally:
+        bench.cluster.handover_config({"ghost.testViewerAt": None})
+        node(bench, N2, f"/ghost-watch?grid={case.grid}", "DELETE")
+
+
+def check_detail_approach(case: Case, results: dict) -> None:
+    off, on = results["off"], results["on"]
+    case.check(
+        "off: the ghost becomes full inside the sync distance (the behavior before)",
+        off["outside"] == "shell" and off["switchedAt"] < off["sync"],
+        json.dumps(off),
+    )
+    case.check(
+        "on: the ghost becomes full beyond the sync distance",
+        on["outside"] == "shell" and on["switchedAt"] > on["sync"],
+        json.dumps(on),
+    )
+    case.check(
+        "on: no replacement from there to 500 m and back out to the sync distance",
+        on["rebuildsAfter"] == 0
+        and on["detail"] == "full"
+        and on["churn"]["adds"] == 0
+        and on["churn"]["removes"] == 0,
+        json.dumps(on),
+    )
+    case.check(
+        "on: the new entity's movement is sent at high priority, for a few seconds",
+        on["boosted"] and not on["boostedLater"],
+        json.dumps(on),
+    )
+
+
 def case_keep_entity(bench, case: Case) -> None:
-    """SE-2916: a flip keeps the unit's grid entity on both nodes; ghost.keepEntity off shows the behavior before."""
+    """SE-2916: a flip keeps the unit's grid entity on both nodes; ghost.keepEntity off shows the behavior before.
+    SE-3033: nor does a detail switch replace it where a client has it."""
     results = {}
+    approach = {}
     bench.cluster.handover_config({"ghost.keepEntity": "false"})
     try:
         time.sleep(2)
         results["off"] = round_trips(bench, case)
+        approach["off"] = detail_approach(
+            bench, Case(bench, case.name + "-approach-off", case.index, offset=15000.0)
+        )
     finally:
         bench.cluster.handover_config({"ghost.keepEntity": None})
     time.sleep(2)
+    approach["on"] = detail_approach(
+        bench, Case(bench, case.name + "-approach-on", case.index, offset=17000.0)
+    )
+    bench.record("keep-entity-detail-approach", approach)
+    check_detail_approach(case, approach)
     results["on"] = round_trips(
         bench, Case(bench, case.name + "-on", case.index, offset=5000.0)
     )

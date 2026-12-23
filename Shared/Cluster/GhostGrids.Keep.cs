@@ -47,7 +47,6 @@ internal static partial class GhostGrids
     private static long m_keptStops;
     private static long m_keptUpgrades;
     private static long m_keptStarts;
-    private static long m_heldShells;
     private static readonly Dictionary<string, int> RebuiltStarts = new();
 
     private static object KeptStatus(bool reset)
@@ -64,7 +63,6 @@ internal static partial class GhostGrids
             stops = Interlocked.Read(ref m_keptStops),
             upgrades = Interlocked.Read(ref m_keptUpgrades),
             starts = Interlocked.Read(ref m_keptStarts),
-            heldShells = Interlocked.Read(ref m_heldShells),
             rebuiltStarts = causes,
         };
         if (reset)
@@ -72,7 +70,6 @@ internal static partial class GhostGrids
             Interlocked.Exchange(ref m_keptStops, 0);
             Interlocked.Exchange(ref m_keptUpgrades, 0);
             Interlocked.Exchange(ref m_keptStarts, 0);
-            Interlocked.Exchange(ref m_heldShells, 0);
         }
         return result;
     }

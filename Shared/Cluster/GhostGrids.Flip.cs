@@ -1390,7 +1390,11 @@ internal static partial class GhostGrids
         Building(() =>
         {
             foreach (MyEntity entity in created)
+            {
                 MyEntities.Add(entity);
+                // SE-3033: the clients build this grid anew, also when they had its ghost.
+                Boost(entity.EntityId);
+            }
             return true;
         });
         KeepAsleep(unit, builders, created, neighbors, steady);

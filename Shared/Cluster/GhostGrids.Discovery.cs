@@ -112,10 +112,7 @@ internal static partial class GhostGrids
                 continue;
             Fetching.Add(grid);
             string source = pair.Value.Source;
-            Detail detail =
-                pair.Value.Gap < ClusterConfig.GetInt("ghost.weaponRangeMeters")
-                    ? Detail.Full
-                    : Detail.Shell;
+            Detail detail = pair.Value.Gap < FullRange() ? Detail.Full : Detail.Shell;
             Task.Run(() =>
             {
                 try

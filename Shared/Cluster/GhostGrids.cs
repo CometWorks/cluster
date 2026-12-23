@@ -18,6 +18,7 @@ using Sandbox.Game.GameSystems;
 using Sandbox.Game.Replication;
 using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.World;
+using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Game.ObjectBuilders.ComponentSystem;
@@ -38,8 +39,8 @@ namespace ClusterPlugin;
 /// endpoint, the same peer HTTP path cross-node IGC uses. A record goes out when the receiver's prediction would be
 /// <c>ghost.feedErrorCm</c> off, when the thrust or gyro input changed, or after <c>ghost.feedMaxMs</c>.
 ///
-/// Detail: the shell of the grid (<see cref="GhostShell"/>) beyond <c>ghost.weaponRangeMeters</c> of every player on
-/// this node, the full block list inside it. Placement supplies nearby grids in the heartbeat.
+/// Detail: the shell of the grid (<see cref="GhostShell"/>) beyond the full range (<see cref="FullRange"/>) of every
+/// player on this node, the full block list inside it. Placement supplies nearby grids in the heartbeat.
 /// An operator can also request one with <c>POST /cluster/ghost-watch</c>.
 /// </summary>
 internal static partial class GhostGrids
@@ -95,9 +96,6 @@ internal static partial class GhostGrids
         /// is simulated here.</summary>
         public List<MyEntity> Disabled;
 
-        /// <summary>SE-2916: a switch to the shell is held back now (counted once per hold).</summary>
-        public bool HeldShell;
-
         /// <summary>Read by the replication patches on any thread: swapped whole, never changed in place.</summary>
         public volatile Motion Motion = Motion.Rest;
     }
@@ -130,7 +128,7 @@ internal static partial class GhostGrids
     private static int m_childrenEvery;
     private static double m_maxAge;
     private static long m_sampled;
-    private static int m_weaponRange;
+    private static double m_fullRange;
 
     /// <summary>Ghost entity id -> ghost; any thread (the patches read it).</summary>
     private static readonly ConcurrentDictionary<long, Ghost> ByEntity = new();
@@ -199,6 +197,8 @@ internal static partial class GhostGrids
     private static long m_snapshotBytesOut;
     private static long m_placements;
     private static long m_rebuilds;
+    private static long m_stale;
+    private static long m_nextStaleLog;
     private static readonly Stopwatch Since = Stopwatch.StartNew();
 
     // ------------------------------------------------------------------ error samples (bench)
@@ -335,7 +335,7 @@ internal static partial class GhostGrids
             m_shellEvery = Math.Max(1, ClusterConfig.GetInt("ghost.shellPoseFrames"));
             m_maxAge = ClusterConfig.GetInt("ghost.maxExtrapolationMs") / 1000.0;
             m_sampled = ClusterConfig.GetLong("ghost.sampleGrid");
-            m_weaponRange = ClusterConfig.GetInt("ghost.weaponRangeMeters");
+            m_fullRange = FullRange();
             m_players.Clear();
             foreach (
                 MyPlayer player in MySession.Static?.Players?.GetOnlinePlayers()
@@ -404,7 +404,11 @@ internal static partial class GhostGrids
             m_placements++;
             ghost.Placed = rest || stale;
             if (stale)
+            {
+                if (ghost.Motion.Moving)
+                    NoteStale(ghost, seconds);
                 SetMotion(ghost, false);
+            }
             if (ghost.SourceGrid == sampled)
                 Sample(GhostSamples, wall, matrix.Translation);
         }
@@ -416,8 +420,71 @@ internal static partial class GhostGrids
     {
         bool was = ghost.Motion.Moving;
         ghost.Motion = new Motion(ghost.Pose, ghost.MaxSpeed, m_maxAge, moving);
-        if (was != moving && ghost.Entity != null)
-            MarkDirty(ghost.Entity);
+        if (was == moving || ghost.Entity == null)
+            return;
+        // A start from rest is as urgent as a new copy: the client shows the grid at rest until the snapshots come.
+        if (moving)
+            Boost(ghost.Entity.EntityId);
+        MarkDirty(ghost.Entity);
+    }
+
+    /// <summary>SE-3033: a moving ghost whose feed stopped is held where the last record ends, so its clients see it
+    /// stand still. Counted, and logged at most every ten seconds.</summary>
+    private static void NoteStale(Ghost ghost, double seconds)
+    {
+        Interlocked.Increment(ref m_stale);
+        long now = Environment.TickCount64;
+        if (now < m_nextStaleLog)
+            return;
+        m_nextStaleLog = now + 10_000;
+        Log(
+            "ghost of grid "
+                + ghost.SourceGrid
+                + " stands still: no movement record from "
+                + ghost.Source
+                + " for "
+                + seconds.ToString("F1", CultureInfo.InvariantCulture)
+                + " s ("
+                + Interlocked.Read(ref m_stale)
+                + " stale since the last reset)"
+        );
+    }
+
+    /// <summary>Entity id -> <see cref="Environment.TickCount64"/> until which its movement goes out at high priority;
+    /// any thread (the replication patch reads it).</summary>
+    private static readonly ConcurrentDictionary<long, long> Boosts = new();
+
+    /// <summary>
+    /// SE-3033: a client shows a grid's movement only from its second snapshot on (MySnapshotHistory needs two to
+    /// interpolate), and the game sends a distant grid one every 1 to 128 frames. A grid that was just built under the
+    /// id of one the clients had, or that starts to move, gets <c>ghost.replaceBoostFrames</c> frames of the game's high
+    /// priority, a snapshot every 1 to 8 frames at any range, so the copy stands for as long as its download takes and
+    /// little more. 0 turns it off.
+    /// </summary>
+    internal static void Boost(long entityId)
+    {
+        int frames = ClusterConfig.GetInt("ghost.replaceBoostFrames");
+        if (frames <= 0)
+            return;
+        long now = Environment.TickCount64;
+        foreach (KeyValuePair<long, long> boost in Boosts)
+            if (boost.Value < now)
+                Boosts.TryRemove(boost.Key, out _);
+        Boosts[entityId] = now + frames * 1000L / 60;
+    }
+
+    /// <summary>The physics state group of this entity is sent at the game's high priority now: boosted
+    /// (<see cref="Boost"/>), or a ghost that speeds up as fast as a simulated grid must to count
+    /// (MyEntityPhysicsStateGroupBase.IsHighPriority reads the body's acceleration, which a ghost's body does not
+    /// have).</summary>
+    internal static bool HighPriority(MyEntity entity)
+    {
+        if (Boosts.TryGetValue(entity.EntityId, out long until) && Environment.TickCount64 < until)
+            return true;
+        return Any
+            && MotionOf(entity.EntityId) is { Moving: true } motion
+            && entity.PositionComp.LocalAABB.Size.LengthSquared() > 100f
+            && motion.Pose.SpeedsUp(motion.MaxSpeed);
     }
 
     private static void Sample(List<(long, Vector3D)> samples, long wall, Vector3D origin)
@@ -443,27 +510,12 @@ internal static partial class GhostGrids
     private static void Reconsider(Ghost ghost)
     {
         Detail wanted =
-            NearestPlayer(ghost.Entity.PositionComp.GetPosition()) is double meters
-            && meters < m_weaponRange * (ghost.Built == Detail.Full ? 1.1 : 0.9)
+            NearestPlayer(ghost.Entity.PositionComp.WorldAABB) is double meters
+            && meters < m_fullRange * (ghost.Built == Detail.Full ? 1.1 : 0.9)
                 ? Detail.Full
                 : Detail.Shell;
         if (wanted == ghost.Built)
             return;
-        // SE-2916: a switch to the shell replaces the entity, which a client in sync range sees as the grid's removal
-        // and a new grid: held back while a player on this node is that near.
-        if (
-            wanted == Detail.Shell
-            && KeepEntity
-            && NearestPlayer(ghost.Entity.PositionComp.GetPosition()) is double near
-            && near < VRage.Network.MyLayers.GetSyncDistance()
-        )
-        {
-            if (!ghost.HeldShell)
-                Interlocked.Increment(ref m_heldShells);
-            ghost.HeldShell = true;
-            return;
-        }
-        ghost.HeldShell = false;
         ghost.Rebuilding = true;
         string source = ghost.Source;
         long grid = ghost.SourceGrid;
@@ -491,12 +543,28 @@ internal static partial class GhostGrids
         });
     }
 
-    private static double? NearestPlayer(Vector3D position)
+    /// <summary>
+    /// SE-3033: the range of a player inside which a ghost has its full block list. A detail switch replaces the entity,
+    /// and a client that has the grid sees it removed and a new grid that stands still until its second movement
+    /// snapshot. With <c>ghost.keepEntity</c> the range therefore reaches past what the game replicates (the sync
+    /// distance, and a fifth more for the detail pass and the snapshot fetch of a closing ship), so both switches happen
+    /// where no client of this node has the grid. Off, the weapon range alone decides.
+    /// </summary>
+    private static double FullRange()
+    {
+        int weapons = ClusterConfig.GetInt("ghost.weaponRangeMeters");
+        return KeepEntity ? Math.Max(weapons, 1.2 * MyLayers.GetSyncDistance()) : weapons;
+    }
+
+    /// <summary>How far the nearest player is from the grid's box, along the axis where it is farthest: the game
+    /// replicates what overlaps a cube of the sync distance around a client (MyClient.CalculateLayerOfReplicable), not
+    /// a sphere. Never more than the straight distance.</summary>
+    private static double? NearestPlayer(BoundingBoxD box)
     {
         double? best = null;
         foreach (Vector3D player in m_players)
         {
-            double meters = Vector3D.Distance(player, position);
+            double meters = Vector3D.Max(box.Min - player, player - box.Max).Max();
             if (best == null || meters < best)
                 best = meters;
         }
@@ -630,6 +698,12 @@ internal static partial class GhostGrids
             keep && unit == 0 && detail == Detail.Full && KeepEntity ? Encode(builder) : null;
         ghost.Revision++;
         Prepare(builder, keepIds: keep);
+        // SE-3033: a ghost that moves is built where its feed puts it now, not where the snapshot was taken: a client's
+        // new copy stands at the pose it is built with until its movement snapshots arrive.
+        if (ghost.HasPose && !ghost.Pose.AtRest)
+            builder.PositionAndOrientation = new MyPositionAndOrientation(
+                new Motion(ghost.Pose, ghost.MaxSpeed, m_maxAge, true).Predict(out _, out _)
+            );
         // A ghost with the source's ids replaces an entity that holds them: that one goes first.
         if (keep && old != null)
         {
@@ -680,6 +754,8 @@ internal static partial class GhostGrids
         ghost.Motion = Motion.Rest;
         if (ghost.HasPose)
             SetMotion(ghost, !ghost.Pose.AtRest);
+        // The clients that had the old entity build this one anew (SE-3033).
+        Boost(entity.EntityId);
         Drop(old);
         return new
         {
@@ -1121,6 +1197,7 @@ internal static partial class GhostGrids
                                     / TimeSpan.TicksPerMillisecond
                                 : -1,
                             moving = ghost.Motion.Moving,
+                            highPriority = ghost.Entity != null && HighPriority(ghost.Entity),
                             position = ghost.Entity == null
                                 ? null
                                 : Vec(ghost.Entity.PositionComp.GetPosition()),
@@ -1152,6 +1229,9 @@ internal static partial class GhostGrids
             snapshotBytesOut = Interlocked.Read(ref m_snapshotBytesOut),
             placements = Interlocked.Read(ref m_placements),
             rebuilds = Interlocked.Read(ref m_rebuilds),
+            stale = Interlocked.Read(ref m_stale),
+            fullRangeMeters = FullRange(),
+            syncMeters = MyLayers.GetSyncDistance(),
             kept = KeptStatus(reset),
             ghostSamples = samples ? Samples(GhostSamples) : null,
             truthSamples = samples ? Samples(TruthSamples) : null,
@@ -1168,6 +1248,7 @@ internal static partial class GhostGrids
             Interlocked.Exchange(ref m_feedRecordsOut, 0);
             Interlocked.Exchange(ref m_feedErrors, 0);
             Interlocked.Exchange(ref m_placements, 0);
+            Interlocked.Exchange(ref m_stale, 0);
             lock (GhostSamples)
                 GhostSamples.Clear();
             lock (TruthSamples)

@@ -72,6 +72,16 @@ GhostPose Pose(
     );
 }
 
+// SE-3033: what counts as accelerating for the replication priority, as a simulated grid's body would.
+{
+    Vector3 push = new Vector3(6, 0, 0);
+    Check("speeds up from rest", Pose(a: push).SpeedsUp(100));
+    Check("5 m/s^2 is not enough", !Pose(a: new Vector3(5, 0, 0)).SpeedsUp(100));
+    Check("pushing on at the cap", !Pose(v: new Vector3(100, 0, 0), a: push).SpeedsUp(100));
+    Check("braking at the cap", Pose(v: new Vector3(100, 0, 0), a: -push).SpeedsUp(100));
+    Check("no cap", Pose(v: new Vector3(100, 0, 0), a: push).SpeedsUp(0));
+}
+
 // Rotation: the world-frame angular velocity, integrated in small steps, against one prediction step. Without angular
 // acceleration the closed form is exact, so this checks the multiplication order; with it, the turn is taken about one
 // axis, which is off by a second-order term (about 10 mrad for these values over 1.5 s).
