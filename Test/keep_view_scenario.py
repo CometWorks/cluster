@@ -10,6 +10,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   standing   A stands on the ship's floor in 1 g
   station    A stands on the station
   aboard     A sits, B stands on the same ship
+  slow       A sits, and the target isn't ready for it for 6.5 s: longer than the source's control check waits
   repeat     A sits, ten times there and back
   pace       A sits, once there and back, while blocks and inventories change before, during and after the change
 
@@ -41,7 +42,7 @@ from character_units_scenario import CONFIG, unit_owner
 N1, N2 = "node-1", "node-2"
 A, B = CLIENT_ID, CLIENT_ID + 1
 PROBE = Path(__file__).parent / "KeepViewProbe/KeepViewProbe.xml"
-LEGS = ("seated", "standing", "station", "aboard", "pace", "repeat")
+LEGS = ("seated", "standing", "station", "aboard", "slow", "pace", "repeat")
 
 
 class Probe:
@@ -404,6 +405,25 @@ class Rig:
         self.there_and_back("aboard", self.ship["grid"])
         self.stand(B, self.rest["grid"], z=0.5)
         self.leg("aboard-return", self.ship["grid"], N1)
+
+    def slow(self) -> None:
+        self.sit()
+        ship = self.ship["grid"]
+        for _ in range(2):
+            source, target = (N1, N2) if self.owner(ship) == N1 else (N2, N1)
+            self.node(target, "/debug/hold-adopt?on=true", "POST")
+
+            def release() -> None:
+                time.sleep(6.5)
+                self.node(target, "/debug/hold-adopt?on=false", "POST")
+
+            self.leg("slow", ship, target, release)
+            status = self.node(source, "/control-liveness")
+            self.bench.check(
+                f"slow: {source} leaves a client whose switch is running alone",
+                not status["alarms"],
+                json.dumps(status)[:300],
+            )
 
     def pace(self) -> None:
         self.sit()

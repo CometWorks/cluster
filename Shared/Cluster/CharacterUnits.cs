@@ -247,6 +247,9 @@ internal static class CharacterUnits
     private static readonly ConcurrentDictionary<ulong, long> Leaving = new();
     private static readonly ConcurrentDictionary<ulong, long> Arriving = new();
 
+    /// <summary>The client's body left with a unit, or alone, and the Gateway hasn't said yet that its session followed.</summary>
+    internal static bool IsSent(ulong client) => Sent.ContainsKey(client);
+
     /// <summary>The client's session leaves this node with its body (a flip's follow, a hop or a send).</summary>
     internal static bool IsLeaving(ulong client) =>
         Leaving.TryGetValue(client, out long at) && WallMs - at < TraversalMs;

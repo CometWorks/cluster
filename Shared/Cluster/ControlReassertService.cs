@@ -268,6 +268,14 @@ public static class ControlReassertService
                 continue;
             }
             SilentSince.Remove(player.Id.SteamId);
+            // SE-3007: the session is on its way to the node that took the body's unit, and what it holds here is a ghost
+            // without a body in Havok. A switch between regions can take longer than the window, and a reconnect then
+            // throws out a player who is about to arrive. The Gateway reconnects the client itself when the switch fails.
+            if (CharacterUnits.IsSent(player.Id.SteamId))
+            {
+                UnhealthySince.Remove(player.Id.SteamId);
+                continue;
+            }
             if (!UnhealthySince.TryGetValue(player.Id.SteamId, out double since))
             {
                 UnhealthySince[player.Id.SteamId] = now;
