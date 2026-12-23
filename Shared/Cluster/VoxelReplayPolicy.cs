@@ -15,6 +15,17 @@ internal static class VoxelReplayPolicy
     public static bool NeedsReplay(bool skipped, bool? sameInstance) =>
         skipped || sameInstance == false;
 
+    /// <summary>A unit may start in this storage's rock: every entry up to <paramref name="wanted"/> is in it, or there
+    /// is no rock here, or its base can never be installed. A storage that is <paramref name="unsettled"/> (skipped
+    /// entries, a replay, entries held for a covering one) isn't there yet, whatever its watermark says.</summary>
+    internal static bool Holds(
+        bool hasMap,
+        bool unreplayable,
+        bool unsettled,
+        long applied,
+        long wanted
+    ) => !hasMap || unreplayable || !unsettled && applied >= wanted;
+
     /// <summary>A catalogued base already contains every entry up to its tail; without one the replay starts at the first entry.</summary>
     public static long ReplayFrom(long? baseTail) => baseTail ?? 0;
 

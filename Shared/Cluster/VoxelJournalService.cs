@@ -770,14 +770,14 @@ internal sealed partial class VoxelJournalService
             m_applied.GetValueOrDefault(entry.StorageName),
             entry.StorageName
         );
-        m_cuts.Add(entry, 0, Environment.TickCount64);
+        m_cuts.Add(entry, 0);
         try
         {
             Enqueue(entry, what);
         }
         catch
         {
-            m_cuts.Answer(entry, -1, Environment.TickCount64);
+            m_cuts.Answer(entry, -1);
             m_liveSelfEdits.TryRemove(entry.OperationId, out _);
             throw;
         }
@@ -1095,9 +1095,12 @@ internal sealed partial class VoxelJournalService
                 {
                     IMyStorage previous = voxel.Storage;
                     if (previous.Size != loaded.Size)
+                    {
+                        m_unreplayable[storage] = 0;
                         throw new InvalidDataException(
                             "Regenerated asteroid and base have different sizes"
                         );
+                    }
                     m_applying = true;
                     try
                     {
@@ -2521,8 +2524,8 @@ internal sealed partial class VoxelJournalService
                     if (boxes.Count > 256)
                         boxes.RemoveAt(0);
                 }
-                if (ClusterRuntime.IsServing && !ClusterRuntime.IsWorldAuthority)
-                    m_cuts.Add(entry, entry.Sequence, Environment.TickCount64);
+                if (!ClusterRuntime.IsWorldAuthority)
+                    m_cuts.Add(entry, entry.Sequence);
             }
         }
         finally
@@ -3277,27 +3280,22 @@ internal sealed partial class VoxelJournalService
                                         + refusal.Trim()
                                 );
                                 m_outbox.Acknowledge(id);
-                                m_cuts.Answer(outbound, -1, Environment.TickCount64);
+                                m_cuts.Answer(outbound, -1);
                                 m_liveSelfEdits.TryRemove(outbound.OperationId, out _);
                                 continue;
                             }
                         }
                         response.EnsureSuccessStatusCode();
-                        string answer = response
-                            .Content.ReadAsStringAsync()
-                            .GetAwaiter()
-                            .GetResult();
                         m_cuts.Answer(
                             outbound,
-                            long.TryParse(
-                                answer.Trim(),
-                                NumberStyles.Integer,
-                                CultureInfo.InvariantCulture,
-                                out long sequence
+                            long.Parse(
+                                response
+                                    .Content.ReadAsStringAsync()
+                                    .GetAwaiter()
+                                    .GetResult()
+                                    .Trim(),
+                                CultureInfo.InvariantCulture
                             )
-                                ? sequence
-                                : -1,
-                            Environment.TickCount64
                         );
                     }
                     catch
@@ -3309,6 +3307,7 @@ internal sealed partial class VoxelJournalService
                     m_headRetrying = false;
                 }
                 m_headRetrying = false;
+                m_syncFailing = false;
                 long pass = Interlocked.Increment(ref m_syncPass);
                 Dictionary<string, long> tails = Tails(endpoint, generation);
                 if (tails != null)
@@ -3425,6 +3424,7 @@ internal sealed partial class VoxelJournalService
             }
             catch (Exception exception)
             {
+                m_syncFailing = true;
                 Console.WriteLine(
                     "[ClusterPlugin] voxel_journal sync_failed=true error="
                         + SecretRedactor.Redact(exception.Message)

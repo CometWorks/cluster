@@ -1518,7 +1518,8 @@ internal sealed partial class ClusterControlServer
             {
                 (int shadowStatus, object shadowAnswer) = GhostGrids.OnShadow(
                     context.Request.QueryString["source"],
-                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context),
+                    context.Request.QueryString["voxels"]
                 );
                 Write(
                     context,
@@ -1540,7 +1541,7 @@ internal sealed partial class ClusterControlServer
                 WriteText(
                     context,
                     200,
-                    VoxelJournalService.Instance.Applied(wanted) ? "true" : "false"
+                    Invoke(() => GhostGrids.HoldsCuts(wanted)) ? "true" : "false"
                 );
                 return;
             }
@@ -1667,7 +1668,8 @@ internal sealed partial class ClusterControlServer
                     long.Parse(context.Request.QueryString["unit"], CultureInfo.InvariantCulture),
                     long.Parse(context.Request.QueryString["grant"], CultureInfo.InvariantCulture),
                     int.Parse(context.Request.QueryString["attempt"], CultureInfo.InvariantCulture),
-                    long.Parse(context.Request.QueryString["t"], CultureInfo.InvariantCulture)
+                    long.Parse(context.Request.QueryString["t"], CultureInfo.InvariantCulture),
+                    context.Request.QueryString["voxels"]
                 );
                 Write(
                     context,

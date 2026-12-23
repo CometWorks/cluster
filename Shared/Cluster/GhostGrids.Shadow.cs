@@ -1324,13 +1324,19 @@ internal static partial class GhostGrids
 
     /// <summary>Handler thread: POST /cluster/ghost-shadow?source= with a shadow body. 409 when the unit's state refuses
     /// it (<see cref="UnitNodeState.OnDelta"/>) or a delta does not follow the state this node holds.</summary>
-    internal static (int Status, object Answer) OnShadow(string source, byte[] body)
+    internal static (int Status, object Answer) OnShadow(
+        string source,
+        byte[] body,
+        string position = null
+    )
     {
         if (Volatile.Read(ref UnitFaults.Cut) == 1)
             return (503, new { applied = false, reason = "test: cut" });
         ShadowMessage message = ReadShadow(body);
         Interlocked.Add(ref m_shadowBytesIn, body.Length);
-        (int status, object answer) = MySandboxGameInvoke(() => ApplyShadow(source, message));
+        (int status, object answer) = MySandboxGameInvoke(() =>
+            ApplyShadow(source, message, position)
+        );
         if (message.End && status == 200 && UnitFaults.Take(ref UnitFaults.DropStarted))
             return (
                 503,
@@ -1339,7 +1345,7 @@ internal static partial class GhostGrids
         return (status, answer);
     }
 
-    private static (int, object) ApplyShadow(string source, ShadowMessage message)
+    private static (int, object) ApplyShadow(string source, ShadowMessage message, string position)
     {
         long started = Stopwatch.GetTimestamp();
         // SE-2852: an end marker repeated after this node started at its grant is answered again.
@@ -1513,6 +1519,36 @@ internal static partial class GhostGrids
         Interlocked.Add(ref m_shadowRebuilt, rebuilt);
         Interlocked.Add(ref m_shadowApplyTicks, Stopwatch.GetTimestamp() - started);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        // RefuseEnd too: rock cut near the unit is not here yet. The owner asked before it sent the end marker, so this
+        // is a World Authority or a link that is silent.
+        if (
+            message.End
+            && UnitService.MayStart(message.Unit, message.Grant)
+            && !HoldsCuts(position)
+        )
+        {
+            Interlocked.Increment(ref m_cutRefusals);
+            Log(
+                "unit "
+                    + message.Unit
+                    + " is not started at the end marker of grant "
+                    + message.Grant
+                    + ": this node lacks rock cut near it ("
+                    + position
+                    + "); "
+                    + source
+                    + " resumes it"
+            );
+            return (
+                409,
+                new
+                {
+                    applied = true,
+                    started = false,
+                    reason = "voxels",
+                }
+            );
+        }
         // SE-3029 RefuseEnd: the final state is inside a grid simulated here. No start; the owner asks the Registry,
         // whose probe binds this node, and resumes the unit.
         if (

@@ -537,11 +537,11 @@ public static class ClusterConfig
         // tunnel in all); 12-27 MB/s lost 10-35%. A late-day live journal (3.4 GB, about 300 MB compressed) takes a lone
         // starter about a minute. Read per fetch.
         ["voxel.regionFetchBytesPerSecond"] = "5242880",
-        // SE-2263: how long a unit waits at most for the voxel edits around it. At a flip the source holds the end marker
-        // back until the target has applied the cuts within 50 m of the unit, and always less than flip.queryMs
-        // (GhostGrids.AwaitsCuts); a unit built from its save waits for the journal of the storages it is in
-        // (BeginRecoveryFence). Then it starts anyway and the node logs it. 0 = no wait. Read per flip and per load.
-        ["voxel.fenceSeconds"] = "5",
+        // SE-2263: units start only where the rock cut near them is there (GhostGrids.HoldsCuts, BeginRecoveryFence).
+        // This is how long a flip's source holds the end marker back at most, and always less than flip.queryMs, until
+        // the target has the last cuts. After that the target refuses the unit and it goes back to the source; no unit
+        // starts because time ran out. 0 = emergency switch: units start without the check, and the node logs a warning.
+        ["voxel.fenceSeconds"] = "2",
         // SE-1893, WORLD AUTHORITY: the voxel journal compaction. Every day at compactAt (HH:mm, empty = no daily run) on
         // the wall clock of compactTimeZone (an IANA id such as Europe/Stockholm, or UTC) the WA saves each storage that
         // has journal entries as a base, one storage per frame, and deletes the entries every active node has applied.
