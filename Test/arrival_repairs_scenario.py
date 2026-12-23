@@ -4,11 +4,11 @@
 
 WA + node-1 + node-2 on the Earth fixture, declared Survival (a Creative suit never runs out of power).
 
-  gears     no client needed. Three ships of node-1: one locked to the ground, one that stands on the ground and was
-            unlocked again, one locked to an asteroid. They are unloaded and loaded on node-2, unloaded and loaded there
-            again, flipped to node-1 with their grids built again (ghost.keepEntity off), and the whole cluster stops
-            cleanly and starts. After each start the locked ones are locked to the same body and have not moved, and
-            the unlocked one is unlocked.
+  gears     no client needed. Three ships of node-1: one locked to the ground, one that was locked to an asteroid and
+            unlocked again, one locked to an asteroid (fresh ones for each leg). They are unloaded and loaded on node-2
+            and there again; flipped to node-2 with their grids built again (ghost.keepEntity off); and the cluster
+            stops cleanly and starts. After each start the locked ones are locked to the same body and have not moved,
+            and the unlocked one is unlocked.
   jetpack   a client flies in the planet's gravity and its body changes nodes ten times: after each change the jetpack
             is on at the server and at the client, and the body has not fallen. Then: switched off by the player
             3 s after a change, it stays off; off before a change, it stays off; with an empty tank it stays off.
@@ -71,40 +71,39 @@ def lock(bench, name: str, grid: int, on: bool) -> dict:
 
 
 def spawn_ship(bench, at: list, label: str) -> int:
-    query = f"x={at[0]}&y={at[1]}&z={at[2]}&name={label}"
+    query = f"x={at[0]}&y={at[1]}&z={at[2]}&name={label.replace(' ', '-')}"
     return node(bench, N1, f"/gear-test-spawn?{query}", "POST")["grid"]
 
 
 def locked(state: dict) -> bool:
-    return bool(state.get("exists")) and all(
-        gear["lockMode"] == "Locked" for gear in state["gears"]
-    )
+    gears = state.get("gears") or []
+    return bool(gears) and all(gear["lockMode"] == "Locked" and gear["attached"] for gear in gears)
 
 
-def spawn_locked(bench, at: list, label: str) -> tuple[int, dict]:
-    """A ship over a point, lowered 5 cm at a time until its gear locks to what is below."""
-    grid = spawn_ship(bench, [at[0], at[1] + 6.6, at[2]], label)
+def spawn_locked(bench, at: list, label: str, above: float = 1.0, below: float = 3.0) -> int:
+    """A ship over a point, lowered from ABOVE meters until its gear locks to what is below. Each step stops it, so it
+    neither falls nor tips over on a slope. 0: the gear found nothing to lock to."""
+    grid = spawn_ship(bench, [at[0], at[1] + 6.25 + above, at[2]], label)
     state = {}
-    for _ in range(40):
+    for _ in range(int((above + below) / 0.1)):
         state = lock(bench, N1, grid, True)
         if locked(state):
             break
-        if state["speed"] < 0.05:
-            path = f"/test-position?entity={grid}&relativeTo={grid}&x=0&y=-0.05&z=0"
-            node(bench, N1, path, "POST")
-        time.sleep(0.3)
-    bench.check(f"gears: {label} is locked", locked(state), json.dumps(state)[:400])
-    return grid, state
+        path = f"/test-position?entity={grid}&relativeTo={grid}&x=0&y=-0.1&z=0"
+        node(bench, N1, path, "POST")
+    print(f"{label}: {json.dumps(state)[:600]}", flush=True)
+    return grid if locked(state) else 0
 
 
 def take_offline(bench, grids: list[int]) -> None:
-    for grid in grids:
-        bench.cluster.post(f"/registry/units/unload?unit={grid}")
-    wait_until(
-        lambda: all(row(bench, grid).get("Offline") for grid in grids),
-        90,
-        "gears: the units are offline",
-    )
+    def asked() -> bool:
+        waiting = [grid for grid in grids if not row(bench, grid).get("Offline")]
+        # A node refuses to park a ship that still moves, so it is asked again.
+        for grid in waiting:
+            _try(lambda: bench.cluster.post(f"/registry/units/unload?unit={grid}"))
+        return not waiting
+
+    wait_until(asked, 90, "gears: the units are offline", 5)
 
 
 def load(bench, grids: list[int], name: str) -> None:
@@ -127,43 +126,88 @@ def on_node(bench, grids: list[int], name: str | None) -> None:
     wait_until(simulated, 180, f"gears: the units are simulated on {name or 'a node'}")
 
 
-def case_gears(bench) -> None:
-    site = Site(bench)
-    ground, at_ground = spawn_locked(bench, site.at(40, 0), "ship on the ground")
-    loose, _ = spawn_locked(bench, site.at(-40, 0), "ship to unlock")
-    at_loose = lock(bench, N1, loose, False)
-    rock = [site.origin[0], site.origin[1] + 300000.0, site.origin[2]]
-    path = f"/voxel-test-spawn-asteroid?x={rock[0]}&y={rock[1]}&z={rock[2]}&radius=60"
-    asteroid = node(bench, N1, path, "POST")
-    bench.record("asteroid", asteroid)
-    space, at_space = None, {}
-    for step in range(0, 80):
-        # The rock's top: the first height, from outside, where a gear finds something.
-        height = 80 - step * 1.0
-        if space is None:
-            space = spawn_ship(
-                bench, [rock[0], rock[1] + height + 6.25, rock[2]], "ship on the rock"
-            )
-        else:
-            path = f"/test-position?entity={space}&relativeTo={space}&x=0&y=-1&z=0"
-            node(bench, N1, path, "POST")
-        time.sleep(0.2)
-        at_space = lock(bench, N1, space, True)
-        if locked(at_space):
-            break
+def rock_top(bench, rock: dict, dx: float = 0, dz: float = 0) -> list | None:
+    """Where the line from above to the asteroid's center meets it; None for a hollow one."""
+    x, y, z = rock["center"]
+    above = f"x={x + dx}&y={y + rock['halfExtent']}&z={z + dz}"
+    path = f"/voxel-test-cutout-live?entity={rock['entityId']}&{above}&dry=1"
+    return (_try(lambda: node(bench, N1, path, "POST")) or {}).get("center")
+
+
+def procedural_rocks(bench, near: list, count: int) -> list[dict]:
+    """Asteroids of the game's generator, as live has them: their entity ids are the same on every node. (One made by
+    /voxel-test-spawn-asteroid has another id on each node.) Afterwards only the ships keep them generated.
+    """
+    at = f"x={near[0]}&y={near[1]}&z={near[2]}"
+    node(bench, N1, f"/voxel-test-track-point?{at}&radius=30000", "POST")
+
+    def found() -> list[dict]:
+        path = f"/voxel-test-asteroids?{at}&radius=60000"
+        rocks = []
+        for rock in _try(lambda: node(bench, N1, path)["asteroids"]) or []:
+            if (
+                100 < rock["halfExtent"] < 1500
+                and all(math.dist(rock["center"], other["center"]) > 5000 for other in rocks)
+                and rock_top(bench, rock)
+            ):
+                rocks.append(rock)
+        return rocks[:count] if len(rocks) >= count else []
+
+    rocks = _poll(found, 120, interval=2) or []
+    bench.check("gears: node-1 generated the asteroids", bool(rocks), json.dumps(rocks))
+    return rocks
+
+
+def spawn_ships(bench, site: Site, rock: dict, leg: int) -> dict:
+    """A fresh set for a leg, kilometers from the others: a ship near units of node-2 would go there."""
+
+    def on_rock(dx: float, dz: float, label: str) -> int:
+        top = rock_top(bench, rock, dx, dz)
+        if not top:
+            return 0
+        return spawn_locked(bench, top, label, above=4.0, below=6.0)
+
+    def first(places: list, spawn) -> int:
+        """The first place where the gear gets a hold: a small asteroid is steep."""
+        return next((grid for place in places if (grid := spawn(*place))), 0)
+
+    ships = {
+        "ground": spawn_locked(bench, site.at(40, 4000.0 * leg), f"ground ship {leg}"),
+        "asteroid": first(
+            [(0, 0), (12, 0), (-12, 0)],
+            lambda dx, dz: on_rock(dx, dz, f"rock ship {leg}"),
+        ),
+        # Not on the slope of the ground, where it slides and can't go offline.
+        "unlocked": first(
+            [(40, 0), (-40, 0), (0, 40), (0, -40), (60, 60), (-60, -60)],
+            lambda dx, dz: on_rock(dx, dz, f"rock ship {leg} to unlock"),
+        ),
+    }
     bench.check(
-        "gears: the ship on the rock is locked",
-        locked(at_space),
-        json.dumps(at_space)[:400],
+        f"gears: the ships of leg {leg} are locked",
+        all(ships.values()),
+        json.dumps(ships),
     )
-    ships = {"ground": ground, "unlocked": loose, "asteroid": space}
-    before = {"ground": at_ground, "unlocked": at_loose, "asteroid": at_space}
-    grids = list(ships.values())
-    time.sleep(5)
+    lock(bench, N1, ships["unlocked"], False)
+    # Stopped, a bit off the rock: a ship that drifts can't go offline.
+    path = f"/test-position?entity={ships['unlocked']}&relativeTo={ships['unlocked']}&x=0&y=0.1&z=0"
+    node(bench, N1, path, "POST")
     for name, grid in ships.items():
         wait_until(lambda: row(bench, grid), 30, f"gears: {name} is a unit")
-        before[name] = ship_state(bench, N1, grid)
-    bench.record("gears-before", {"ships": ships, "states": before})
+    time.sleep(4)
+    return ships
+
+
+def case_gears(bench) -> None:
+    site = Site(bench)
+    rocks = procedural_rocks(bench, [0.0, site.origin[1] + 300000.0, 0.0], 3)
+    ships, before = {}, {}
+
+    def fresh(leg: int) -> list[int]:
+        ships.update(spawn_ships(bench, site, rocks[leg], leg))
+        before.update({name: ship_state(bench, N1, grid) for name, grid in ships.items()})
+        bench.record(f"gears-before-{leg}", {"ships": ships, "states": before})
+        return list(ships.values())
 
     def verify(leg: str) -> None:
         time.sleep(8)  # vanilla retries four times, and drops the lock after them
@@ -177,9 +221,7 @@ def case_gears(bench) -> None:
             moved = math.dist(was["position"], state["position"])
             bench.check(
                 f"gears: {leg}: the ship on the {name} is locked to the same body and has not moved",
-                locked(state)
-                and state["gears"][0]["attached"] == was["gears"][0]["attached"]
-                and moved < 0.25,
+                locked(state) and state["gears"][0]["attached"] == was["gears"][0]["attached"] and moved < 0.25,
                 json.dumps(
                     {
                         "moved": round(moved, 3),
@@ -189,52 +231,71 @@ def case_gears(bench) -> None:
                     }
                 ),
             )
+        gears = now["unlocked"]["gears"]
         bench.check(
             f"gears: {leg}: the unlocked ship is not locked",
-            not locked(now["unlocked"]),
-            json.dumps(now["unlocked"]["gears"]),
+            bool(gears) and gears[0]["lockMode"] != "Locked",
+            json.dumps(gears),
         )
 
-    take_offline(bench, grids)
-    load(bench, grids, N2)
-    verify("loaded on node-2")
-    take_offline(bench, grids)
-    load(bench, grids, N2)
-    verify("loaded there again")
-    bench.cluster.handover_config({"ghost.keepEntity": "false"})
-    for grid in grids:
-        bench.cluster.post(f"/registry/units/pin?unit={grid}&node={N1}")
-    on_node(bench, grids, N1)
-    for grid in grids:
-        bench.cluster.post(f"/registry/units/pin?unit={grid}&node=")
-    verify("flipped to node-1")
-    bench.cluster.handover_config({"ghost.keepEntity": "true"})
-    time.sleep(6)
-    stopped = bench.cluster.stop(grace=240)
-    bench.check("gears: the cluster stops cleanly", bool(stopped))
-    bench.cluster.start()
-    bench.cluster.wait_ready(serving=True)
-    bench.cluster.handover_config(CONFIG)
-    for grid in grids:
-        if row(bench, grid).get("Offline"):
-            bench.cluster.post(f"/registry/units/load?unit={grid}&node={N1}")
-    on_node(bench, grids, None)
-    verify("after a clean restart")
+    def offline() -> None:
+        grids = fresh(1)
+        take_offline(bench, grids)
+        load(bench, grids, N2)
+        verify("loaded on node-2")
+        take_offline(bench, grids)
+        load(bench, grids, N2)
+        verify("loaded there again")
+
+    def flip() -> None:
+        grids = fresh(2)
+        bench.cluster.handover_config({"ghost.keepEntity": "false"})
+        time.sleep(3)
+        try:
+            for grid in grids:
+                bench.cluster.post(f"/registry/units/pin?unit={grid}&node={N2}")
+            on_node(bench, grids, N2)
+            for grid in grids:
+                bench.cluster.post(f"/registry/units/pin?unit={grid}&node=")
+            verify("flipped to node-2 and built again")
+        finally:
+            bench.cluster.handover_config({"ghost.keepEntity": "true"})
+
+    def clean_restart() -> None:
+        grids = fresh(0)
+        time.sleep(4)  # a save of each unit
+        stopped = bench.cluster.stop(grace=240)
+        bench.check("gears: the cluster stops cleanly", bool(stopped))
+        bench.cluster.start()
+        bench.cluster.wait_ready(serving=True)
+        bench.cluster.handover_config(CONFIG)
+        for grid in grids:
+            if row(bench, grid).get("Offline"):
+                bench.cluster.post(f"/registry/units/load?unit={grid}&node={N1}")
+        on_node(bench, grids, None)
+        verify("after a clean restart")
+
+    for leg in (offline, flip, clean_restart):
+        try:
+            leg()
+        except Exception as exception:  # noqa: BLE001 - the other legs still tell
+            bench.check(
+                f"gears: {leg.__name__} ran to the end",
+                False,
+                f"{type(exception).__name__}: {exception}"[:400],
+            )
     bench.record(
         "gears-log",
-        {
-            name: _lines(bench, name, r"landing gears locked again")[-20:]
-            for name in (N1, N2)
-        },
+        {name: _lines(bench, name, r"landing gears locked again|gears are left")[-20:] for name in (N1, N2)},
     )
 
 
 # ---------------------------------------------------------------- jetpack
 
 
-def body_node(bench) -> str:
-    rows = bench.cluster.get("/registry/character-units").get("rows") or {}
-    return (rows.get(str(CLIENT_ID)) or {}).get("Node")
+def body_node(bench) -> str | None:
+    """The node that simulates the player's body."""
+    return next((name for name in (N1, N2) if _try(lambda: source_row(bench, name))), None)
 
 
 def hop(bench) -> tuple[str, float]:
@@ -286,18 +347,26 @@ def suit(bench, name: str, **changes) -> dict:
 
 def case_jetpack(bench) -> None:
     api, _ = _join_first(bench)
-    for _ in range(3):
-        if _poll(lambda: steers(bench, body_node(bench)), 15, interval=1):
-            break
-        api, _ = _join_first(bench)
+    here = _poll(lambda: body_node(bench), 60, interval=1)
+    bench.record(
+        "jetpack-start",
+        {
+            "node": here,
+            "rows": bench.cluster.get("/registry/character-units"),
+            "body": here and source_row(bench, here),
+        },
+    )
+    bench.check("jetpack: the player's body is on a node", bool(here))
+    bench.check(
+        "jetpack: its node applies the client's controls",
+        _poll(lambda: steers(bench, here), 30, interval=1),
+    )
     site = Site(bench)
-    here = body_node(bench)
     suit(bench, here, hydrogen=1)
     fly_to(bench, api, site.at(0, 0, 60), here)
     bench.check(
         "jetpack: the client flies in the planet's gravity",
-        bool(source_row(bench, here).get("jetpackOn"))
-        and bool(api.get_character().get("jetpack")),
+        bool(source_row(bench, here).get("jetpackOn")) and bool(api.get_character().get("jetpack")),
         json.dumps(source_row(bench, here))[:400],
     )
     legs = []
@@ -363,7 +432,8 @@ def case_jetpack(bench) -> None:
     bench.record("jetpack-empty-tank", leg)
     bench.check(
         "jetpack: with an empty tank it stays off",
-        leg["off"] and not [at for at in leg["serverOnS"] if at > 1],
+        # The game itself needs some seconds to notice that the tank is empty.
+        leg["off"] and not [at for at in leg["serverOnS"] if at > 12],
         json.dumps(leg)[:700],
     )
     bench.record(
@@ -384,9 +454,7 @@ def run(bench, selected: list[str]) -> None:
         print(f"--- case {name}", flush=True)
         try:
             globals()["case_" + name](bench)
-        except (
-            Exception
-        ) as exception:  # noqa: BLE001 - one case failing must not hide the others
+        except Exception as exception:  # noqa: BLE001 - one case failing must not hide the others
             bench.check(
                 f"{name}: ran to the end",
                 False,
@@ -417,15 +485,9 @@ def main() -> int:
         "2",
         results,
     )
-    print(
-        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
-    )
+    print(f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed")
     for item in outcome.checks:
-        print(
-            ("ok     " if item.passed else "FAILED ")
-            + item.label
-            + (f" - {item.detail}" if item.detail else "")
-        )
+        print(("ok     " if item.passed else "FAILED ") + item.label + (f" - {item.detail}" if item.detail else ""))
     print("PASS" if outcome.passed else "FAIL")
     return 0 if outcome.passed else 1
 
