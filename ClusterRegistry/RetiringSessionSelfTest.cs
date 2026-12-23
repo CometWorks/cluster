@@ -444,6 +444,40 @@ internal static partial class SelfTest
         Check(asked.IsEmpty, "a body that died offline does not come back: " + Asked());
     }
 
+    /// <summary>SE-3032: an online body's target is woken before the source lets go of anything, and a target that
+    /// can't be woken still gets the body.</summary>
+    private static void TestCharacterHopWakes()
+    {
+        foreach (int status in new[] { 200, 404 })
+        {
+            using var bed = new UnitsOnlyGatewayBed();
+            var asked = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            bed.Answer = route =>
+            {
+                asked.Enqueue(route.Split('?')[0]);
+                return route.StartsWith("one/character-wake") ? (status, "{}")
+                    : route.StartsWith("two/character-hop") ? (409, "{}")
+                    : (200, "{}");
+            };
+            object hop = Activator.CreateInstance(
+                typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
+                501UL,
+                "two",
+                "one",
+                7L,
+                -1L,
+                DateTime.UtcNow,
+                false
+            )!;
+            ((Task)bed.Call("FollowBody", hop)!).Wait(10_000);
+            string all = string.Join(",", asked);
+            if (all != "one/character-wake,two/character-hop")
+                throw new InvalidOperationException(
+                    $"character-hop-wakes: the wake answered {status}: {all}"
+                );
+        }
+    }
+
     /// <summary>SE-2974: a node that refuses a hop has changed nothing, so the player keeps the session. A hop that
     /// fails otherwise still ends in a reconnect.</summary>
     private static void TestCharacterHopRefused()

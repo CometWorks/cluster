@@ -1012,7 +1012,9 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   hops to the unit's node: the Registry measures the body's reported place against the units' places (the bounding
   spheres their owners report for placement), the Gateway asks the source to keep the session as sent
   (`/cluster/character-hop`), then moves the body and the session exactly as for a flip (release,
-  arrive, bind, switch, drop). A unit simulated on the body's own node within the same distance keeps the body there,
+  arrive, bind, switch, drop). Before it asks the source, it wakes the target (`/cluster/character-wake`, SE-3032): an
+  empty node ticks at `dormant.hz` until the session is there, and the player waited up to a second for the body. The
+  send of an online body alone does the same; a flip's target runs at the full rate already. A unit simulated on the body's own node within the same distance keeps the body there,
   so it doesn't hop back and forth between two near units. A respawn's summons takes the neighbors of its unit along
   for this reason (see "Respawning in a unit"). One case overrides that (SE-3020): a body alone within
   `character.hopAtMeters` (10 m) of a grid box of another node's unit, and at least 1 m nearer to it than to every
@@ -2109,7 +2111,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
 | `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |
-| `GET /cluster/character-units`, `POST /cluster/character-release?client=&online=`, `/character-die?client=&character=&cause=&attacker=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
+| `GET /cluster/character-units`, `POST /cluster/character-wake?client=`, `/character-release?client=&online=`, `/character-die?client=&character=&cause=&attacker=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
 | `GET /registry/units/offline/grids[?owner=]`, `POST /registry/units/offline/grids`, `GET /registry/units/offline/grids/missing?after=&limit=` | Registry | SE-2945: the offline units' grids for the Entity List, the PCU tab, cycling and `!grids list` (`{unknown, grids: [{unit, offlineAt, grid}]}`, see GatewayAPI.md); a node's rows of one save (`{unit, stamp, grids}`); the offline units without rows, for the nodes' backfill |
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room, or a remote use or pull (its reason in the body, for the log): placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}`, `until` null when the node retires or isn't Active |
 | `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |
