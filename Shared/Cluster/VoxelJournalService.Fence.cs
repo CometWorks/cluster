@@ -323,9 +323,18 @@ internal sealed partial class VoxelJournalService
             return;
         unusable.ReportedMs = now;
         Console.WriteLine(
-            $"[ClusterPlugin] ERROR: voxel_base_unusable storage={storage} units={string.Join(',', units)} failures={unusable.Failures} since_s={(now - unusable.SinceMs) / 1000} error={SecretRedactor.Redact(exception.Message)}: these units wait until the asteroid's saved base can be installed (voxel.fenceSeconds 0 starts them in uncut rock)"
+            $"[ClusterPlugin] ERROR: voxel_base_unusable storage={storage} units={string.Join(',', units)} failures={unusable.Failures} since_s={(now - unusable.SinceMs) / 1000} error={SecretRedactor.Redact(exception.Message)}: these units wait until the asteroid's saved base can be installed (voxel.fenceSeconds 0 starts them in uncut rock, which can destroy them)"
         );
-        GhostGrids.WarnWaiting(units);
+        try
+        {
+            GhostGrids.WarnWaiting(units);
+        }
+        catch (Exception warning)
+        {
+            Console.WriteLine(
+                $"[ClusterPlugin] players were not told of voxel_base_unusable: {warning}"
+            );
+        }
     }
 
     private object FenceStatus() =>

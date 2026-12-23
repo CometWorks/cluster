@@ -1991,7 +1991,8 @@ Every resume waits until the node has applied the voxel edits near the copy it b
 shadow when the source is gone. The asteroids around it are made first, as at a flip, except for a static grid with no
 body or loose item in its save: the game makes none around that. There is no time limit, because a unit built too early
 sits inside rock that is gone elsewhere. The wait blocks no other unit, and the node logs `ERROR: voxel_recovery_fence
-unit=...` with the storages it lacks, every 10 s in the first minute and then every 5 minutes. Setting `voxel.fenceSeconds` to 0 also releases units that already wait. So while the World Authority is silent, a unit near any voxel map does not resume from its auto-save
+unit=...` with the storages it lacks, every 10 s in the first minute and then every 5 minutes. Setting `voxel.fenceSeconds` to 0 also
+releases units that already wait, into uncut rock, which can destroy them. So while the World Authority is silent, a unit near any voxel map does not resume from its auto-save
 or its shadow: the units of a node that dies meanwhile stay away until it answers. A node that closes while a unit
 still waits saves the copy the unit was to be built from as its final state and doesn't wait for it.
 A unit that ran on this node until its copy was taken (stopped for a flip, or parked) has the edits it
@@ -2190,7 +2191,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.leadMs` | 500 | the owner announces T this far ahead; at least the ack's round trip with jitter (see "Near-field bench") |
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
-| `voxel.fenceSeconds` | 2 | after a stop at T the owner holds the end marker back this long at most, and always 1.5 s less than `flip.queryMs`, until the target has the last rock cut near the unit; then the target refuses the unit and it goes back. `0` = emergency switch: units start without the check, at a flip and from a save, and the node logs a warning |
+| `voxel.fenceSeconds` | 2 | after a stop at T the owner holds the end marker back this long at most, and always 1.5 s less than `flip.queryMs`, until the target has the last rock cut near the unit; then the target refuses the unit and it goes back. `0` = emergency switch: units start without the check, at a flip and from a save, also those that already wait, and the node logs a warning. This can put a unit in uncut rock, which can destroy it |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
 | `flip.overlapGuard` | true | a flip's target holds the ack back while the unit will be inside a grid it simulates at T, and does not start a final state that is inside one (SE-3029, see "The flip"); `false` = every takeover starts where it lands |
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |

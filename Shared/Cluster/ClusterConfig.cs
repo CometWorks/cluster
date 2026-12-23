@@ -540,7 +540,8 @@ public static class ClusterConfig
         // SE-2263: units start only where the rock cut near them is there (GhostGrids.HoldsCuts, BeginRecoveryFence).
         // This is how long a flip's source holds the end marker back at most, and always less than flip.queryMs, until
         // the target has the last cuts. After that the target refuses the unit and it goes back to the source; no unit
-        // starts because time ran out. 0 = emergency switch: units start without the check, and the node logs a warning.
+        // starts because time ran out. 0 = emergency switch: units start without the check, also those that already wait,
+        // and the node logs a warning. That can put a unit in uncut rock, which can destroy it.
         ["voxel.fenceSeconds"] = "2",
         // SE-1893, WORLD AUTHORITY: the voxel journal compaction. Every day at compactAt (HH:mm, empty = no daily run) on
         // the wall clock of compactTimeZone (an IANA id such as Europe/Stockholm, or UTC) the WA saves each storage that
