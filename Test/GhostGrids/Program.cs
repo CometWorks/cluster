@@ -80,6 +80,22 @@ GhostPose Pose(
     Check("pushing on at the cap", !Pose(v: new Vector3(100, 0, 0), a: push).SpeedsUp(100));
     Check("braking at the cap", Pose(v: new Vector3(100, 0, 0), a: -push).SpeedsUp(100));
     Check("no cap", Pose(v: new Vector3(100, 0, 0), a: push).SpeedsUp(0));
+
+    // Against the record before, 0.2 s earlier: a rover in gravity drives on at its speed, a falling grid does not.
+    GhostPose After(Vector3 v, Vector3 a) =>
+        Pose(v: v, a: a) with
+        {
+            WallTicks = 1000 + TimeSpan.TicksPerSecond / 5,
+        };
+    Vector3 drive = new Vector3(20, 0, 0),
+        gravity = new Vector3(0, -9.81f, 0);
+    Check("a push that begins", After(drive, push).SpeedsUp(100, Pose(v: drive)));
+    Check("a rover in gravity", !After(drive, gravity).SpeedsUp(100, Pose(v: drive, a: gravity)));
+    Check(
+        "falling",
+        After(drive + gravity * 0.2f, gravity).SpeedsUp(100, Pose(v: drive, a: gravity))
+    );
+    Check("the first record", After(drive, push).SpeedsUp(100, default));
 }
 
 // SE-3033: the clock offset of a link (ClockOffset). An exchange: sent here, received and answered there after the way
