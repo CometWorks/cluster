@@ -2026,7 +2026,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 route = _registry?.ResolveClientRoute(session.ClientId, connected: true);
             }
-            catch (Exception e) when (e is RegistryBusyException or RegistryConflictException)
+            catch (Exception e)
             {
                 last = e.Message;
             }
@@ -3708,6 +3708,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         && node.State == NodeState.Active
                         && node.Serving
                         && !node.Spare
+                        && !_registry.IsRetiring(node.Node)
                         && !string.IsNullOrWhiteSpace(node.ControlEndpoint)
                     )
                     .ToArray();
