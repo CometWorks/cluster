@@ -17,7 +17,8 @@ namespace ClusterTestPlugin;
 /// SE-2906: Havok penetration queries around a point every frame, the kind thrusters, characters, safe zones and
 /// FindFreePlace run. A node crashed in HkWorld_GetPenetrationsShape while many unit shadows turned back into ghosts; a
 /// rig keeps these queries running near units that flip and lose their grants. The shadows were a coincidence: the
-/// crashing query was an armor block's placement check with an empty hull, which PlacementHullTest injects. The
+/// crashing query was an armor block's placement check with an empty hull, which PlacementHullRoutes injects
+/// (/placement-hull-test, called by this rig's shadow-storm case and by P2-PLACEMENT-HULL). The
 /// model routes inject one into a model instead, the branch EmptyModelHullPatch guards and no crash came from.
 /// </summary>
 internal static class PenetrationProbeRoutes
@@ -87,22 +88,6 @@ internal static class PenetrationProbeRoutes
             "/model-shapes-inject",
             context => TestRoutes.Json(context, 200, TestRoutes.OnGameThread(InjectEmptyHull))
         );
-        // POST /placement-hull-test?grid=&empty=[&block=] - see PlacementHullTest.
-        TestRoutes.Add(
-            "POST",
-            "/placement-hull-test",
-            context =>
-            {
-                long grid = TestRoutes.Long(context, "grid");
-                int empty = int.Parse(TestRoutes.Query(context, "empty", "1"));
-                string block = TestRoutes.Query(context, "block");
-                TestRoutes.Json(
-                    context,
-                    200,
-                    TestRoutes.OnGameThread(() => PlacementHullTest(grid, empty, block))
-                );
-            }
-        );
     }
 
     /// <summary>Replaces the collision shapes of the first large-grid block (the size of the probe's grid) whose
@@ -152,141 +137,6 @@ internal static class PenetrationProbeRoutes
         for (int offset = 0x30; offset < 0x40; offset += 4)
             Marshal.WriteInt32(native, offset, unchecked((int)0xff800000));
         return empty;
-    }
-
-    private static int m_emptyBudget;
-    private static readonly System.Collections.Generic.List<HkShape> InjectedHulls = new();
-    private static readonly System.Collections.Generic.List<object> BuiltShapes = new();
-    private static bool m_hullPatches;
-
-    /// <summary>SE-2906, the armor branch of the placement check: MyCubeBlockCollector.AddConvexShape builds the
-    /// block's hull from its cube topology. The next `empty` calls of it get a crash-like empty hull in place of the
-    /// one they built (1: the fix's second build is fine; 2: that one is empty too, so the fix falls back to a box),
-    /// then an armor block's placement is checked next to the grid, and once more without injection for comparison.
-    /// This plugin keeps a reference of its own on every injected hull: when the fix has dropped the creator's
-    /// reference exactly once the count reads 1 afterwards, with or without Bugfixes' PlacementTestShapeLeakPatch.</summary>
-    private static object PlacementHullTest(long gridId, int empty, string subtype)
-    {
-        if (!m_hullPatches)
-        {
-            m_hullPatches = true;
-            var target = AccessTools.Method(
-                typeof(Sandbox.Game.Entities.Cube.MyCubeBlockCollector),
-                "AddConvexShape",
-                new[]
-                {
-                    typeof(Vector3I),
-                    typeof(Vector3I),
-                    typeof(MyCubeBlockDefinition),
-                    typeof(MyBlockOrientation),
-                    typeof(float),
-                    typeof(System.Collections.Generic.List<HkShape>),
-                }
-            );
-            // Around the fix's postfix: the injection runs before it, the look at the result after it
-            new Harmony("ClusterTestPlugin.placement-hull").Patch(
-                target,
-                postfix: new HarmonyMethod(typeof(PenetrationProbeRoutes), nameof(InjectHull))
-                {
-                    priority = Priority.First,
-                }
-            );
-            new Harmony("ClusterTestPlugin.placement-hull").Patch(
-                target,
-                postfix: new HarmonyMethod(typeof(PenetrationProbeRoutes), nameof(SeeHulls))
-                {
-                    priority = Priority.Last,
-                }
-            );
-        }
-        var grid = (MyCubeGrid)MyEntities.GetEntityById(gridId);
-        subtype ??=
-            grid.GridSizeEnum == MyCubeSize.Large ? "LargeBlockArmorBlock" : "SmallBlockArmorBlock";
-        MyCubeBlockDefinition definition = MyDefinitionManager.Static.GetCubeBlockDefinition(
-            new MyDefinitionId(typeof(MyObjectBuilder_CubeBlock), subtype)
-        );
-        long seen = Shared.Patches.EmptyPlacementHullPatch.Seen;
-        long rebuilt = Shared.Patches.EmptyPlacementHullPatch.Rebuilt;
-        long boxed = Shared.Patches.EmptyPlacementHullPatch.Boxed;
-        Shared.Patches.EmptyPlacementHullPatch.LastLine = null;
-
-        InjectedHulls.Clear();
-        m_emptyBudget = empty;
-        bool free = ArmorPlacement(grid, definition);
-        m_emptyBudget = 0;
-        object[] shapes = BuiltShapes.ToArray();
-        int[] injectedReferences = InjectedHulls.Select(hull => hull.ReferenceCount).ToArray();
-        // Drop this plugin's own reference. Where nothing released the creator's one (the fix off and no Bugfixes)
-        // the hull stays behind, as every hull of the game's check does
-        foreach (HkShape hull in InjectedHulls)
-            hull.RemoveReference();
-        InjectedHulls.Clear();
-        bool control = ArmorPlacement(grid, definition);
-
-        return new
-        {
-            block = definition.Id.ToString(),
-            topology = definition.CubeDefinition.CubeTopology.ToString(),
-            free,
-            control,
-            injected = injectedReferences.Length,
-            injectedReferences,
-            shapes,
-            controlShapes = BuiltShapes.ToArray(),
-            seen = Shared.Patches.EmptyPlacementHullPatch.Seen - seen,
-            rebuilt = Shared.Patches.EmptyPlacementHullPatch.Rebuilt - rebuilt,
-            boxed = Shared.Patches.EmptyPlacementHullPatch.Boxed - boxed,
-            line = Shared.Patches.EmptyPlacementHullPatch.LastLine,
-        };
-    }
-
-    private static bool ArmorPlacement(MyCubeGrid grid, MyCubeBlockDefinition definition)
-    {
-        Vector3I at = grid.Max + Vector3I.Right;
-        var settings = new MyGridPlacementSettings { SnapMode = SnapMode.OneFreeAxis };
-        return MyCubeGrid.TestPlacementAreaCube(
-            grid,
-            ref settings,
-            at,
-            at,
-            new MyBlockOrientation(Base6Directions.Direction.Forward, Base6Directions.Direction.Up),
-            definition,
-            0,
-            grid,
-            false,
-            true,
-            true
-        );
-    }
-
-    private static void InjectHull(System.Collections.Generic.List<HkShape> shapes)
-    {
-        if (m_emptyBudget <= 0 || shapes.Count == 0)
-            return;
-        m_emptyBudget--;
-        shapes[^1].RemoveReference();
-        HkShape empty = CrashLikeEmptyHull(out _, out _);
-        empty.AddReference();
-        InjectedHulls.Add(empty);
-        shapes[^1] = empty;
-    }
-
-    /// <summary>The shapes the placement check is about to query with. The fix's second build passes here too, into
-    /// a list of its own; the check's call ends last, so its list is the one that stays.</summary>
-    private static void SeeHulls(System.Collections.Generic.List<HkShape> shapes)
-    {
-        BuiltShapes.Clear();
-        foreach (HkShape shape in shapes)
-            BuiltShapes.Add(
-                new
-                {
-                    type = shape.ShapeType.ToString(),
-                    vertices = shape.ShapeType == HkShapeType.ConvexVertices
-                        ? ((HkConvexVerticesShape)shape).VertexCount
-                        : -1,
-                    references = shape.ReferenceCount,
-                }
-            );
     }
 
     private static string NativeHex(IntPtr native) =>
@@ -402,7 +252,7 @@ internal static class PenetrationProbeRoutes
 
     /// <summary>A projected block's placement check next to the grid, as a welder's or the shipyard's, for the next
     /// block whose check uses its model's collision shapes. The crashes of SE-2906 came through the same call, but
-    /// for armor blocks, which have no such shapes: see PlacementHullTest.</summary>
+    /// for armor blocks, which have no such shapes: see PlacementHullRoutes.</summary>
     private static void TestPlacement(MyCubeGrid grid)
     {
         m_modelBlocks ??= MyDefinitionManager
