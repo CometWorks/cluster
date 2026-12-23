@@ -263,7 +263,7 @@ gas meanwhile counts. The ship flies on during that wait, so the place is one on
 speed against it. The source holds the body there on the ghost. The target puts it there on the grid as it is when the
 body arrives, with the grid's speed at that point added. A body in the air (jetpack, a jump, a ladder) goes along the
 same way within 3 m of a grid when it is slower than 5 m/s against it. A faster one, and any body whose grid the node
-doesn't have, gets the place and velocity in the world it had at T. The place goes behind the body's builder in an XML
+doesn't have, gets a place in the world: the one it had at T, or the last one on the ghost. The place goes behind the body's builder in an XML
 comment, which an older target ignores. Transfers from and to a ghost's inventories are
 refused (`GhostGridPatches.cs`), since the ghost only shows what the target holds. A lethal hit between T and the
 release doesn't kill the body on the source, seated or standing: the hit goes along (`/cluster/character-die`) and the

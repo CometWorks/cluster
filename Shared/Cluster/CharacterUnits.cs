@@ -65,8 +65,8 @@ internal static class CharacterUnits
         // A standing body of a player who is offline: taken at T and closed then (nobody keeps it on its feet here).
         public string Builder;
 
-        // Where an online player's standing body was at T (AtStop): it is held there until it goes, and the release
-        // hands over the live body at this pose.
+        // Where an online player's standing body was at T (AtStop), or on its ship's ghost since (HoldSent): it is held
+        // there until it goes, and the release hands over the live body at this pose.
         public MatrixD? Pose;
         public Vector3 Velocity;
 
@@ -642,8 +642,9 @@ internal static class CharacterUnits
                     is not MyCharacter { IsDead: false, Parent: null, MarkedForClose: false } body
             )
                 continue;
+            // Kept, so that a body whose ghost goes away stays where the ship was last.
             if (sent.Place != null && sent.Place.TryNow(out MatrixD aboard, out _))
-                pose = aboard;
+                sent.Pose = pose = aboard;
             body.PositionComp.SetWorldMatrix(ref pose);
             // Its speed against the ghost, whose own physics is at rest: the client gets both.
             if (body.Physics != null)
@@ -927,7 +928,7 @@ internal static class CharacterUnits
             builder.PositionAndOrientation = new MyPositionAndOrientation(pose);
             builder.LinearVelocity = velocity;
             Log(
-                $"character body {builder.EntityId} put on grid {place.Grid} as it is now: {moved:F1} m from where it was at T, {velocity.Length():F1} m/s"
+                $"character body {builder.EntityId} put on grid {place.Grid} as it is now: {moved:F1} m from where the old node had it, {velocity.Length():F1} m/s"
             );
         }
         // SE-1976 on units: the body keeps the helmet it had on the source, not the Registry's record, which may be a
