@@ -188,7 +188,8 @@ internal static class FastTestHarness
         );
         // POST /fast-test-aboard?ship=&carrier=&entity=[&x=&y=&z=]&vx=&vy=&vz= (SE-3032): in one frame gives every grid of
         // the ship's physical group and the body on it that velocity, without a spin, so the body notices nothing. With
-        // x, y, z it first puts the body at that place of the carrier (a grid of the ship).
+        // x, y, z it first puts the body at that place of the carrier (a grid of the ship). loose= names a crate, a grid
+        // of one large block, that gets the velocity too and is put under the body.
         TestRoutes.Add(
             "POST",
             "/fast-test-aboard",
@@ -197,6 +198,7 @@ internal static class FastTestHarness
                 long ship = TestRoutes.Long(context, "ship");
                 long carrier = TestRoutes.Long(context, "carrier");
                 long entity = TestRoutes.Long(context, "entity");
+                long loose = long.Parse(TestRoutes.Query(context, "loose", "0"));
                 Vector3D? at =
                     TestRoutes.Query(context, "x", "") == ""
                         ? null
@@ -236,6 +238,20 @@ internal static class FastTestHarness
                                 on.Up
                             );
                             body.PositionComp.SetWorldMatrix(ref world);
+                            if (loose != 0)
+                            {
+                                MatrixD under = on;
+                                under.Translation = world.Translation - on.Up * 1.3;
+                                MyEntities
+                                    .GetEntityById(loose)
+                                    .PositionComp.SetWorldMatrix(ref under);
+                            }
+                        }
+                        if (loose != 0)
+                        {
+                            MyEntity crate = MyEntities.GetEntityById(loose);
+                            crate.Physics.LinearVelocity = velocity;
+                            crate.Physics.AngularVelocity = Vector3.Zero;
                         }
                         body.Physics.LinearVelocity = velocity;
                         return Place(entity, carrier);
