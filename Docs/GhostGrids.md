@@ -862,9 +862,11 @@ The cluster services see units (SE-2941):
   | contract finish | an acquisition contract's goods went into the ghost |
   | deleting an offer, accepting one | in the second before the ghost drops its offers: a refund for a contract the owner still offers; an acceptance |
   | store offer, store order | the listing fee was lost |
+  | taking a listing back | it stayed at the owner |
   | selling to a player's store, buying there | the goods went into the ghost, or came out of it while the owner kept them |
   | buying, selling or cash with a cargo container that is a ghost | the goods or the cash were lost or doubled |
   | switching a safe zone | a zone on this node only |
+  | taking items from a ghost's inventory, putting some in, picking up into it, eating from it | the items were doubled or lost (refused since SE-2940, the last two since SE-2849) |
   | welding by hand or ship, building a projection | the components were lost |
   | placing blocks, grinding | nothing: the game skips a grid that isn't `Editable`, as no ghost is |
 
@@ -873,6 +875,13 @@ The cluster services see units (SE-2941):
   silently, a mod's `AddContract` returns no success. Every refusal but a tool's or a projection's is logged as
   `refused at a ghost: REQUEST`. The stores and contracts of an NPC station work at its ghost: they belong to the
   station, not to the block. How long a player can stand at a ghost is the same as for the seats above.
+
+  At the new owner a contract block takes over the last owner's offers in the step that starts the unit
+  (`ContractOffers.AdoptStarted`). It did so up to a second later: a contract posted before was then removed as stale,
+  and the reward was lost.
+
+  Known limit: the client grays a safe zone's switch out until the zone's id changes, and a refusal changes nothing. The
+  switch stays gray at that client until the zone changes or the client gets the station anew.
 
   Not refused: abandoning a contract (the World Authority settles it from anywhere), a mod's `InsertOffer` and
   `InsertOrder` (no fee, the listing ends with the ghost) and a mod's or plugin's own calls on a ghost's inventory

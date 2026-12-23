@@ -222,6 +222,24 @@ internal static class GhostStoreListingPatch
     }
 }
 
+/// <summary>A listing taken back at a copy stays at the owner.</summary>
+[HarmonyPatch(typeof(MyStoreBlock), "CancelStoreItemServer", typeof(long))]
+internal static class GhostStoreCancelPatch
+{
+    private static bool Prefix(MyStoreBlock __instance)
+    {
+        if (!GhostMoney.IsCopy(__instance))
+            return true;
+        MyMultiplayer.RaiseEvent(
+            __instance,
+            x => x.OnCancelStoreItemResult,
+            false,
+            MyEventContext.Current.Sender
+        );
+        return GhostMoney.Refused(__instance, "CancelStoreItemServer");
+    }
+}
+
 /// <summary>
 /// A purchase, sale or cash transaction. Bought goods and withdrawn cash go into the named inventory, sold goods into the
 /// store's grid. A cash machine keeps nothing, so only the inventory counts for it.

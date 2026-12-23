@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import random
+import threading
 import time
 
 from cluster import wait_until
@@ -144,6 +145,16 @@ def _hand_over(bench, partition: int, target: str, client: int | None = None) ->
     _wait_arrival(bench, partition, target)
 
 
+def _post_at_start(ledger: _Ledger, node: str, block: int, answer: dict) -> None:
+    """Post a mod contract at the block as soon as the node simulates it."""
+    deadline = time.monotonic() + HANDOVER_TIMEOUT
+    while time.monotonic() < deadline:
+        if _try(lambda: ledger.node(node, f"/contract-test-offers?block={block}")).get("simulated"):
+            answer.update(_try(lambda: ledger.node(node, f"/contract-test-post-custom?block={block}&reward={REWARD}", "POST")))
+            return
+        time.sleep(0.02)
+
+
 def _steady_holder(bench, ledger: _Ledger, unit: int, block: int) -> str:
     """The node that owns the unit and simulates the block, seen twice 3 s apart. After a restart the Registry can
     name the node the unit is about to leave (it is pinned elsewhere): a post there meets a ghost and is refused."""
@@ -201,13 +212,27 @@ def p3_con_ledger(bench) -> None:
         ledger.wait_callbacks("accept: node-1, where the mod posted, got OnContractAcquired once", "node-1", finished, [acceptor], 0, 0)
 
         # -- the block moves to node-2; the World Authority times the second contract out away from the block --
+        # SE-2849: a post in the first moments of node-2's ownership. The block took the offers of node-1 over up to a
+        # second after the unit had started, so the new offer was dropped as stale and the reward with it.
+        first: dict = {}
+        watcher = threading.Thread(target=_post_at_start, args=(ledger, "node-2", block, first), daemon=True)
+        watcher.start()
         _hand_over(bench, partition, "node-2")
+        watcher.join(30)
         # SE-2849: node-1 keeps the block as a ghost for a while. A post there took the reward, then dropped the offer.
         late = _try(lambda: ledger.node("node-1", f"/contract-test-post-custom?block={block}&reward={REWARD}", "POST"))
         bench.record("post-at-the-ghost", {**late, "offers": ledger.node("node-1", f"/contract-test-offers?block={block}")})
         bench.check("ghost: node-1, which the block has left, takes no post", not late.get("success"), json.dumps(late))
         time.sleep(3)
         expect("ghost: the refused post cost nothing", 0, 0)
+        kept = ledger.node("node-2", f"/contract-test-offers?block={block}")
+        in_place = _node_line(bench, "node-2", f"unit {partition} simulated here from its shadow at the end marker, in place", 5)
+        bench.record("post-at-the-start", {**first, "offers": kept, "inPlace": in_place})
+        _require(bench, "start: node-2 took the post right after it started the unit in place",
+                 bool(first.get("success")) and in_place is not None, json.dumps(first))
+        bench.check("start: node-2 still offers it 3 s later", int(first.get("contractId") or 0) in (kept.get("contracts") or []),
+                    json.dumps({"posted": first, "offers": kept}))
+        expect("start: the post was charged once", -REWARD, 0)
         timed_out = _poll(lambda: not ledger.active(ledger.wa, timed, acceptor).get("active") or None, 150, interval=3)
         bench.check("timeout: the World Authority failed the time-limited contract", timed_out is not None,
                     json.dumps(ledger.everywhere(timed, acceptor))[:400])
