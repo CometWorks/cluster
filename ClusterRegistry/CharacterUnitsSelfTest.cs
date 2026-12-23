@@ -29,16 +29,26 @@ internal static partial class SelfTest
             false
         );
 
-    private static void Report(UnitBed bed, string node, CharacterUnitReport report)
+    private static void Report(
+        UnitBed bed,
+        string node,
+        CharacterUnitReport report,
+        bool built = true
+    )
     {
         NodeRegistration row = bed.Nodes[node];
         // A body aboard is in a unit that is there: its owner reported a place of it before this sample.
-        bool built =
-            report is { Carrier: TestUnit, Transit: false, Dead: false }
+        built =
+            built
+            && report is { Carrier: TestUnit, Transit: false, Dead: false }
             && bed.Row is { Offline: false } unit
             && unit.Owner == new UnitNode(row.Node, row.Epoch);
         if (built)
-            bed.Registry.UnitHeartbeat(row.Node, row.Epoch, [Built(bed)]);
+            bed.Registry.UnitHeartbeat(
+                row.Node,
+                row.Epoch,
+                [Built(bed) with { Place = new UnitPlace(report.X, report.Y, report.Z, 20, true) }]
+            );
         bed.Registry.ReportCharacters(row.Node, row.Epoch, [report], built ? bed.NowMs + 1 : null);
     }
 
@@ -1186,7 +1196,15 @@ internal static partial class SelfTest
     {
         using var bed = new UnitBed();
         bed.Pass(TimeSpan.FromSeconds(1));
-        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit) with { Body = "boarding" });
+        Report(
+            bed,
+            "one",
+            Body(bed.NowMs, carrier: TestUnit) with
+            {
+                Body = "boarding",
+            },
+            built: false
+        );
         bed.Pass(TimeSpan.FromSeconds(90));
         CharacterUnitReport bodyless = Body(bed.NowMs) with { Character = 0, Dead = true };
         Report(bed, "one", bodyless);
