@@ -165,9 +165,10 @@ internal static class GhostHitTestHarness
                     )
                 )
         );
-        // POST /ghost-hit-test-gun?x=&y=&z=&owner=&kind=fixed|turret|rocket|reload|artillery|assault|railgun|
+        // POST /ghost-hit-test-gun?x=&y=&z=&owner=&kind=fixed|turret|interior|rocket|reload|artillery|assault|railgun|
         // smallrailgun|torpedo|warhead -> {grid}: the missile kinds are one fixed weapon firing along world -Z; the
-        // warhead is one armed large warhead on an armor block, which /ghost-hit-test-shoot detonates.
+        // warhead is one armed large warhead on an armor block, which /ghost-hit-test-shoot detonates. neutrals=false:
+        // the turret leaves neutrals alone, as it does when placed.
         TestRoutes.Add(
             "POST",
             "/ghost-hit-test-gun",
@@ -181,7 +182,12 @@ internal static class GhostHitTestHarness
                         kind == "warhead" ? Warhead(At(context), Owner(context))
                         : MissileGuns.ContainsKey(kind)
                             ? MissileGun(At(context), Owner(context), kind)
-                        : Gun(At(context), Owner(context), kind == "turret")
+                        : Gun(
+                            At(context),
+                            Owner(context),
+                            kind,
+                            TestRoutes.Query(context, "neutrals", "true") == "true"
+                        )
                     )
                 );
             }
@@ -325,10 +331,10 @@ internal static class GhostHitTestHarness
         return new { grid = grid.EntityId, blocks = grid.BlocksCount };
     }
 
-    private static object Gun(Vector3D at, long owner, bool turret)
+    private static object Gun(Vector3D at, long owner, string kind, bool neutrals)
     {
         MyObjectBuilder_CubeGrid builder;
-        if (turret)
+        if (kind is "turret" or "interior")
         {
             builder = Grid(at, MyCubeSize.Large, "ghost-hit-turret");
             var battery = Block<MyObjectBuilder_BatteryBlock>(
@@ -340,14 +346,24 @@ internal static class GhostHitTestHarness
             );
             battery.CurrentStoredPower = 3f;
             builder.CubeBlocks.Add(battery);
-            var gun = Block<MyObjectBuilder_LargeGatlingTurret>(
-                "",
-                0,
-                1,
-                0,
-                owner,
-                "ghost-hit-gun"
-            );
+            MyObjectBuilder_TurretBase gun =
+                kind == "interior"
+                    ? Block<MyObjectBuilder_InteriorTurret>(
+                        "LargeInteriorTurret",
+                        0,
+                        1,
+                        0,
+                        owner,
+                        "ghost-hit-gun"
+                    )
+                    : Block<MyObjectBuilder_LargeGatlingTurret>(
+                        "",
+                        0,
+                        1,
+                        0,
+                        owner,
+                        "ghost-hit-gun"
+                    );
             gun.Enabled = false;
             gun.Range = 800;
             builder.CubeBlocks.Add(gun);
@@ -375,11 +391,17 @@ internal static class GhostHitTestHarness
         {
             weapon
                 .GetInventory(0)
-                .AddItems(20, new MyObjectBuilder_AmmoMagazine { SubtypeName = Ammo });
+                .AddItems(
+                    20,
+                    new MyObjectBuilder_AmmoMagazine
+                    {
+                        SubtypeName = kind == "interior" ? "AntiPersonnelTurret_Mag" : Ammo,
+                    }
+                );
             if (weapon is MyLargeTurretBase large)
             {
                 Sandbox.ModAPI.IMyTerminalBlock terminal = large;
-                terminal.SetValueBool("TargetNeutrals", true);
+                terminal.SetValueBool("TargetNeutrals", neutrals);
                 terminal.SetValueBool("TargetStations", true);
                 terminal.SetValueBool("TargetLargeShips", true);
             }

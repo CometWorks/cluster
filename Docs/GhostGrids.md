@@ -456,8 +456,8 @@ it) and the blast's damage pass uses it (`GhostExplosionAttackerPatch`).
 
 An explosion happens on one node: a warhead, an explosive block, a missile's blast. That node damages what it
 simulates; ghosts are indestructible. At the game's own sync point (`MyExplosions.AddExplosion`, where a server sends
-the explosion to its clients) the node also sends it to every node that has a ghost here within
-`explosion.relayMeters` of the center, and to the nodes whose clients fly a copy of the missile that exploded
+the explosion to its clients) the node also sends it to every node that has a ghost here, a grid or a character on
+foot, within `explosion.relayMeters` of the center, and to the nodes whose clients fly a copy of the missile that exploded
 (`Shared/Cluster/GhostGrids.Weapons.cs`, `Shared/Patches/GhostExplosionPatches.cs`). Each of those adds it as an
 explosion of its own: it damages and pushes the grids, characters and floating objects it simulates and sends it to
 its clients. A grid, a character and a floating object are each simulated on one node, so nothing is damaged twice.
@@ -484,6 +484,36 @@ other node behind them and inside the sphere is removed, since a warhead removes
 left. A missile's blast only damages: up to 500 for a rocket (radius 4 m), 3,000 for a torpedo (10 m) and 8,000 for a
 heavy torpedo (15 m), less with distance. The case needs ships of two nodes within one blast radius of each other.
 Characters are not part of it: the game shields no character from a blast, on one node either.
+
+**A character on foot** (`Shared/Cluster/GhostGrids.BodyBlasts.cs`). A ghost character takes no blast damage. Its node
+gets the explosion and applies it to the body once, by the body's own distance from the center. The ghosts on the
+exploding node decide who gets it, not the Registry's list of bodies: that list builds the ghosts, reaches
+`ghostCharacter.rangeMeters` around the node's players and units, is a second old and is not sent to the nodes. With
+`ghostCharacter.enabled=false` a lone character is not reached.
+
+The game takes the player a kill counts for from the explosion's owner entity, the shooter's character, which is not
+on the receiving node. So the explosion also says whether its owner was such a character (`Player`), and the shooter's
+identity stands in for the rest of the game's rules (`GhostBodyBlastDamagePatch`):
+
+| Rule of the game | On the body's node |
+|---|---|
+| World friendly fire off, weapon that respects it (hand launcher): no damage to the shooter and allies on foot | the same, by the shooter's identity |
+| World friendly fire off: a shooter's own blast does not hurt them | the same |
+| The victim's faction has friendly fire off: no damage from a member | the same |
+| A kill by a player costs reputation and raises `PlayerKilledByPlayer` | the same |
+| A warhead's kill counts for nobody | the same: its owner is a block |
+
+A missile that hits a ghost character is not handed over: it explodes at the ghost, on the shooter's node, and its
+blast goes to the body by this relay. On one node the missile's body also strikes the character's: the contact does
+damage of its own and throws the body. This relay carries neither. At full damage a direct rocket kills either way.
+A missile with a health pool also spends it on the character it hits. When the pool covers the health, as with every stock shell and slug, the missile kills, loses that much of
+its pool and flies on without exploding. A ghost never dies on this node, so `GhostBodyMissileHitPatch` lets such a
+missile go on when its pool covers the health the ghost shows; the contact damage goes by the hit relay. That health
+is as old as the ghost, since the feed carries none, which only matters for ammunition of mods with a pool below 100.
+No stock missile may home on a character (`CanSeekCharacters`); one of a mod homes on the ghost and explodes there.
+`explosion.relay` switches the blasts off, `GET /cluster/ghost-missiles` counts them under `bodyBlasts`.
+`Test/ghost_character_blasts_scenario.py` (P2-GHOST-CHARACTER-BLASTS) compares blasts across nodes with the same
+blasts on one node.
 
 **The warhead at the center.** A warhead explodes while it is still in its grid. A ray from another grid ends in the
 warhead's block, and from there the game lets the damage fall off from the center of that cell. With nothing at the
@@ -999,6 +1029,145 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
 - The spawn, encounter and drop directors resolve a player's node through `GET /registry/client-routes`, so they
   follow the row too.
 - A respawn screen's preview of a medical room in a unit summons the unit to the player's node (SE-2936).
+
+### Ghost characters
+
+A character outside a seat is simulated by one node. Another node can show it to its own clients as a ghost character
+([SE-3032](https://tasks.cometworks.se/tasks/SE-3032), `Shared/Cluster/GhostCharacters.cs`): a real character entity
+that no player controls. Clients run the stock game, so the ghost reaches them through the game's own replication,
+like any other character.
+
+- The Registry decides who shows whom (`ClusterRegistry/GhostCharacterDiscovery.cs`). From the places the nodes
+  report it lists, for every node, the living bodies of other nodes within `ghostCharacter.rangeMeters` of one
+  of that node's players or units, and sends the list with the heartbeat answer (`NearbyCharacters`). A unit counts
+  as well as a player, so a base with nobody home has the ghost of an attacker on foot to aim at. The body of a
+  player who left the game is listed too, as one node shows it, but nothing is shown on its account. A character no
+  longer listed stays watched for `ghost.leaseSeconds`, and a dead one for as long as its body lies there. `POST /cluster/ghost-character-watch` adds a watch by hand,
+  for tests.
+- The viewer subscribes to the node of each watched character for `ghost.leaseSeconds` and renews that every 3 s.
+  The source samples each subscribed character every `ghostCharacter.feedFrames` frames and sends the samples of a
+  frame in one batch: position, rotation, velocity, the state a client animates a character from (movement state and
+  flags, jetpack, head angles, speed), the weapon or tool in hand, whether the body is dead, its player's identity,
+  and for a seated character the seat's grid and block.
+- The feed can grow while nodes of two versions run side by side. A batch starts with the sender's version, and every
+  record has a kind and a length: a reader skips the kinds it does not know and the fields after the ones it knows,
+  and takes defaults for the fields an older sender lacks. Each node also names its version when it subscribes, so a
+  sender can ask what the other one understands (`FeedVersionOf`; `feedVersions` in the status). The rules for adding
+  a field or a kind are at the record in `GhostCharacters.Api.cs`; the node self-test `ghost-character-feed` reads a
+  newer and an older batch.
+- A pilot is announced by its node, whatever the Registry lists. The Registry knows players only, by the place of
+  their body, so it misses an NPC and a pilot far from the part of the hull that is near the viewer. Four times a
+  second a node sends every node it feeds a grid to a record of each character in a seat of that grid
+  (`AnnouncePilots`), and the viewer takes such a record as a listing.
+- At the first sample the viewer fetches the character's builder and builds the ghost from it, with an entity id of
+  its own, an empty inventory and `Save` off. It keeps the owner's identity. The ghost never enters the update lists,
+  so it does not walk, fall, use oxygen or die on the viewer. Every frame the viewer puts it where the last sample
+  says the character is now (position plus velocity times the sample's age, for at most
+  `ghostCharacter.maxExtrapolationMs`).
+- The viewer's clients get the ghost's pose from the game's physics state group, and with it the state the source
+  sent in place of the idle ghost's own, so they animate it as they animate any remote player. A change of the
+  weapon in hand is raised to them as the game raises it for a player, and a death as the clients' part of a death.
+- The ghost keeps its body in the physics world, so bullets, turrets and contacts find it. Every damage to a
+  character ends in `MyCharacter.DoDamage`; for a ghost the call is never applied on the viewer. See "Damage to a
+  ghost character" below.
+- A ghost without a sample for `ghostCharacter.lostMs` is closed, and so is one whose character is gone or sat down.
+  The next sample of a watched character builds it again. A seated character has no ghost of its own: the viewer
+  keeps its seat (`TrySeat`, the `Seated` and `LeftSeat` events) for the part that shows a pilot in a ghost grid.
+- A player never sees a ghost of itself: a node shows none of an identity one of its own clients plays (the session
+  is ahead of the body, or behind it, during a hop or a reconnect).
+- When the body itself comes to the viewer (a hop to a unit of that node, a flip of its carrier), the ghost closes
+  before the body is built, and no ghost is built of a character whose body is on the node. On the node the body
+  left, the Registry lists it from its new node, and that node gets a ghost in turn.
+- A viewer takes a sample only from the node it watches the character on, and turns the sample's wall time into its
+  own at receipt (`GhostCharacters.ToLocalTicks`). The clocks of the hosts are taken as equal today; an estimate of
+  the offset per link belongs into that one function, and a hit's time from another node goes through it too.
+- A new ghost's movement is sent to the clients at the game's high priority for `ghost.replaceBoostFrames` frames, as
+  for a rebuilt ghost grid: a client shows movement from its second snapshot on.
+- Other parts of the plugin use `Shared/Cluster/GhostCharacters.Api.cs` only: the lookups of a showing node (is this
+  entity a ghost, of which node, character and identity), those of the simulating node (who shows my character, where
+  it was at a time in the last 2 s) and the events (built, closed with a reason, died, seated, left the seat).
+- A ghost is no body: the character reports to the Registry, the bodies aboard a unit at a flip, the loose entities
+  of a unit and the zone evacuation leave it out.
+
+#### Damage to a ghost character
+
+The viewer takes every `DoDamage` call off the ghost (`Shared/Cluster/GhostCharacters.Hits.cs`,
+`GhostCharacterHitPatch`) and relays it to the node that simulates the body when its cause is on the viewer:
+
+| Damage type | Relayed |
+|---|---|
+| `Bullet`, `Bolt`, `Rocket` (a missile's contact) | yes, with the next frame's batch |
+| `Grind`, `Weld`, `Drill`, `Thruster`, `Wolf`, `Spider` | yes, summed over `ghostCharacter.feedFrames` frames |
+| `Environment` (a contact) | only when the other body is simulated by the viewer and moves at 3 m/s or more: a ship that rams the player. Voxels and resting hulls are left out, because the body's own node sees the same voxels and the player's own speed |
+| `Explosion` | no. The explosion relay brings the blast to the body's node, which damages its own characters; a relayed blast damage would count twice |
+| everything else (suffocation, pressure, temperature, a fall, suicide, types of mods) | no: the body's own node applies those |
+
+A call with no damage is not relayed either. That is what the game passes for a friendly rifle shot and for a tool
+on an ally while the world's friendly fire is off; it decides that on the viewer, from the shooter's identity and the
+ghost's, which is the victim's.
+
+The calls of one cause on one victim (victim, attacker, type, ammunition) become one record with their sum and count.
+A grinder calls every few frames, so a record of it covers a few frames.
+
+A ram is counted differently. On one node the ship throws the body off, and the contact is over after two simulation
+frames. A ghost stays where its body is, so the ship hits it in every frame it takes to pass. So only the calls of the
+first two simulation frames of an unbroken contact of a ship with a player are relayed. The contact is over after a
+second without a call.
+
+Records travel in the weapons batch
+(`POST /cluster/ghost-weapons`, see "The batch"), never as a request of their own. A record carries the victim's id
+on its node, the type, the damage as `DoDamage` got it, the attacker (the character for a hand weapon or tool, else
+the block, grid or bot), the attacker's grid, the identity of the player the game would take for the attacker on one
+node, the ammunition, the nearest point of the attacker's box, where the viewer showed the victim, and the wall time.
+The head shot is in the damage figure; `DoDamage` gets no hit point, so none is sent.
+
+The simulating node checks each record, in this order, and counts every refusal by its reason:
+
+1. `ghostCharacter.hitRelay` is on, the record is whole and its type is one of the relayed ones.
+2. At most `ghostCharacter.maxHitsPerSecond` hits a second from one node and on one character (`rate`).
+3. The victim is a living body on foot that this node simulates (`not simulated here`, `dead`, `seated`).
+4. The attacker is on the sending node as far as this node knows: its player by the cluster's player list, its
+   character or grid by the ghost this node shows of it. An attacker this node knows on another node, or simulates
+   itself, is refused (`attacker not on the sender`); one it knows nothing of is applied and counted as
+   `unverifiedAttacker`.
+5. The damage is at most what the weapon does per hit, times the count: for a bullet the ammunition's larger figure
+   of body and head shot times the largest damage multiplier of any weapon, for a tool 20. Contacts, flames, missile
+   contacts and bites have no fixed figure and are only checked for being a positive number.
+6. The attacker is within reach of where the victim was: a projectile's range plus what both ends can move while
+   it flies, 50 m for a flame, 25 m for the rest.
+7. The viewer showed the victim within `ghostCharacter.hitToleranceCm` of where it was at that time, by the pose
+   history of the feed (`TryPoseAt`). A time newer than the last record is compared with the body as it is now, with
+   the tolerance widened by what the body moved since.
+
+An accepted record is applied by the game's own `DoDamage`, with the attacker's ghost on this node as the attacker
+when there is one. Health, the damage handlers of mods, safe zones, an invulnerable admin, death and the loot bag
+are the game's, on the victim's node. Two things the game does by the attacker's player, who is not on this node, are
+done by the identity in the record: the victim's faction with friendly fire off takes no damage from a member, and a
+kill by a known player costs the killer the reputation of a kill and raises `PlayerKilledByPlayer` (the hunt
+contract's kill) in place of the game's "killed by nobody".
+
+The answer to the batch lists the refused records and the kills. For a kill the viewer shows the kill marker on the
+attacker's HUD, which the game shows by the health of the hit character and a ghost's health never changes. A record
+refused as `not simulated here` is sent once more when the ghost is fed by another node by then (the body hopped).
+The victim's death reaches the viewer's clients with the feed's dead flag. The "hurt" flinch is raised on the ghost
+once per record. Blood and sparks at a bullet's impact are made by each client's own copy of the projectile, so they
+don't depend on the server's `DoDamage`.
+
+`ghostCharacter.hitRelay=false`: the ghost still takes no damage, and nothing is sent or applied.
+`GET /cluster/ghost-character-hits` has the counters of both sides.
+
+Not covered: a ship that rams a player hurts but does not push; the push of a
+bullet; a player who flies into a resting hull of another node is not hurt; the loot bag stays on the victim's
+node; damage types of mods. A blast's call on a pilot shown in a ghost's seat is dropped like that on any ghost
+character, so the pilot takes the blast once, on their own node. `Test/ghost_character_hits_scenario.py` (P2-GHOST-CHARACTER-HITS)
+compares each weapon across nodes with the same hit on one node.
+
+`ghostCharacter.enabled=false` switches all of it off: no node builds, feeds or accepts a ghost character, and a
+watch is refused. `ghostCharacter.rangeMeters=0` stops the Registry's lists only: no character on
+foot appears by itself then.
+`Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS) shows a ghost to a second stock client at 10, 50, 200 and
+500 m, takes the character out of range and back, into a seat and out, to the viewer's node and back, shoots and
+rams the ghost, and stops its feed.
 
 ## Placement
 
@@ -1777,6 +1946,14 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player, or within 1.2 times the game's sync distance if that is more and `ghost.keepEntity` is on |
 | `ghost.keepEntity` | true | a unit's grid keeps its entity through ghost, shadow, sim and stop, and a ghost changes its detail only beyond the game's sync distance (see "Keeping the entity"); `false`: every switch builds the grid again and the detail changes at the weapon range |
 | `ghost.replaceBoostFrames` | 180 | a grid built in place of one the clients had, and a ghost that starts to move, is sent at the game's high priority this long (see "How it works", step 7); 0 = off |
+| `ghostCharacter.enabled` | true | ghost characters (see "Ghost characters"); `false`: none is built, fed or accepted |
+| `ghostCharacter.rangeMeters` | 3000 | the Registry lists a node the bodies of other nodes within this distance of its players and units; `0`: none, so no character on foot appears by itself |
+| `ghostCharacter.feedFrames` | 4 | the source samples a character for the nodes that show it every N frames |
+| `ghostCharacter.lostMs` | 2000 | a ghost character without a sample for this long is closed |
+| `ghostCharacter.maxExtrapolationMs` | 500 | between samples a ghost character moves on by its velocity for at most this long |
+| `ghostCharacter.hitRelay` | true | damage to a ghost character goes to the node that simulates the body; `false`: the ghost takes no damage and none is sent or applied |
+| `ghostCharacter.hitToleranceCm` | 100 | a relayed hit is refused when its victim was shown further than this from where it was; 0: no check |
+| `ghostCharacter.maxHitsPerSecond` | 1000 | relayed hits a second accepted from one node, and on one character; 0: no cap |
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
 | `ghost.testViewerAt` | (empty) | tests: `x,y,z` counts as a player at that point on every node, for the detail switches |
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
@@ -1869,6 +2046,13 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
 | `GET /cluster/ghost-shadow-sent?unit=` | owner, peer | the builders of the state the target acknowledged last, stamp in `X-Shadow-Stamp` |
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
+| `POST /cluster/ghost-character-watch?source=node&character=id` | viewer, operator | show a character of another node as a ghost: `{character, source}`; refused while `ghostCharacter.enabled` is off |
+| `DELETE /cluster/ghost-character-watch[?character=id]` | viewer, operator | drop one ghost character, or all of them |
+| `GET /cluster/ghost-characters[?reset=true]` | both, operator | the ghost characters (`fed` and actual `position`, state, weapon, `dead`, `ageMs` of the last sample), the watches (`manual`: by the watch route, else by the Registry's list), the subscribers, the `seats` of watched characters, why the last ghosts closed (`recentClosed`), and counters: `samplesIn`, `samplesOut`, `feedErrors`, `built`, `closed`, `damage` with the last calls in `recentDamage`, and the work per frame of both roles since the last reset (`usPerFrame`, `usWorstFrame`) |
+| `GET /cluster/ghost-character-hits[?reset=true]` | both, operator | the damage relay of ghost characters: calls on ghosts, hits sent, summed, refused by the peer; hits received, applied, refused by reason, kills; the last 50 records |
+| `GET /cluster/ghost-character-snapshot?character=` | source, peer | the character's builder (XML), on foot or seated |
+| `POST /cluster/ghost-character-subscribe?node=&feed=` | source, peer | body: comma-separated character ids that node shows; empty ends the subscription; `feed` is the feed version it reads |
+| `POST /cluster/ghost-character-feed?source=` | viewer, peer | a batch of character samples (binary: the version, then each record with its kind and length) |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
 | `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), the announcements held and end markers refused for a unit inside a grid (`overlapHolds`, `overlapRefusals`, SE-3029) with the shape tests run for them (`overlapShapeTests`), the owner's announcements answered `overlap` and not counted (`heldAnnouncements`), the refused units resumed in place or built again (`resumesInPlace`, `refusedResumesRebuilt`), the wall of ghosts (`softWall`), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |

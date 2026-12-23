@@ -253,7 +253,12 @@ public static class CharacterRegistryService
             .OfType<MyCharacter>()
             .Concat(seated)
             .Distinct()
-            .Where(character => !character.MarkedForClose && OwnerOf(character) != 0)
+            // SE-3032: a ghost character is another node's body, and carries its owner's identity.
+            .Where(character =>
+                !character.MarkedForClose
+                && OwnerOf(character) != 0
+                && !GhostCharacters.IsGhost(character)
+            )
             .Select(character => new Entry(
                 OwnerOf(character),
                 character.EntityId,
@@ -354,7 +359,11 @@ public static class CharacterRegistryService
         Dictionary<long, Settings> record = cluster.Record.ToDictionary(entry => entry.IdentityId);
         foreach (MyCharacter character in MyEntities.GetEntities().OfType<MyCharacter>().ToArray())
         {
-            if (character.MarkedForClose || !Seeded.Add(character.EntityId))
+            if (
+                character.MarkedForClose
+                || GhostCharacters.IsGhost(character)
+                || !Seeded.Add(character.EntityId)
+            )
                 continue;
             long identityId =
                 MySession

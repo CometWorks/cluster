@@ -1150,6 +1150,15 @@ public static class ClusterRuntime
                     && heartbeat.RootElement.TryGetProperty("NearbyGrids", out JsonElement nearby)
                 )
                     GhostGrids.Discover(nearby);
+                if (!IsWorldAuthority)
+                    GhostCharacters.Discover(
+                        heartbeat.RootElement.TryGetProperty(
+                            "NearbyCharacters",
+                            out JsonElement near
+                        )
+                            ? near
+                            : default
+                    );
                 if (
                     !IsWorldAuthority
                     && heartbeat.RootElement.TryGetProperty("GridsGone", out JsonElement gone)
@@ -1762,6 +1771,7 @@ public static class ClusterRuntime
         try
         {
             GhostGrids.Tick();
+            GhostCharacters.Tick();
             CharacterUnits.HoldSent();
             CharacterUnits.ApplyDeaths();
         }

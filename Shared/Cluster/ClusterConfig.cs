@@ -75,6 +75,22 @@ public static class ClusterConfig
         // save), and a ghost that starts to move, is sent at the game's high priority for this many frames, so the
         // clients' new copy moves after a few frames and not after one to four seconds. 0 = off.
         ["ghost.replaceBoostFrames"] = "180",
+        // SE-3032: ghost characters (GhostCharacters.cs). enabled=false builds, feeds and accepts none. A character is
+        // sampled every feedFrames frames for each node that shows it; a ghost with no sample for lostMs is closed, and
+        // between samples it moves on by its velocity for at most maxExtrapolationMs.
+        ["ghostCharacter.enabled"] = "true",
+        // The Registry lists a node the bodies of other nodes within this range of its players and units; 0: none.
+        ["ghostCharacter.rangeMeters"] = "3000",
+        ["ghostCharacter.feedFrames"] = "4",
+        ["ghostCharacter.lostMs"] = "2000",
+        ["ghostCharacter.maxExtrapolationMs"] = "500",
+        // SE-3032: damage to a ghost character goes to the node that simulates the body (GhostCharacters.Hits.cs).
+        // hitRelay=false: a ghost takes no damage and none is sent or applied. The simulating node refuses a hit whose
+        // victim was shown further than hitToleranceCm from where it was (0: no check), and more than maxHitsPerSecond
+        // hits from one node or on one character (0: no cap).
+        ["ghostCharacter.hitRelay"] = "true",
+        ["ghostCharacter.hitToleranceCm"] = "100",
+        ["ghostCharacter.maxHitsPerSecond"] = "1000",
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",

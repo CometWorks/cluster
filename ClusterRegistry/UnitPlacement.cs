@@ -217,6 +217,7 @@ internal sealed partial class DirectGateway
         var retiring = registry.RetiringNodes().ToHashSet();
         UnitRow[] rows = registry.Units();
         _nearbyGrids = NearbyGrids(rows, registry.UnitPlaceOf, players, served, wake);
+        DiscoverCharacters(registry, rows, served);
         var pending = rows.Where(row => row.Grant != null)
             .GroupBy(row => row.Grant!.Target.Node)
             .ToDictionary(group => group.Key, group => group.Count());

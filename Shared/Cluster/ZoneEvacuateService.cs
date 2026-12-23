@@ -99,6 +99,8 @@ public static class ZoneEvacuateService
                 if (
                     !character.IsDead
                     && character.Parent == null
+                    // SE-3032: a ghost character is another node's body.
+                    && !GhostCharacters.IsGhost(character)
                     && zone.Contains(character.PositionComp.GetPosition())
                 )
                     characters.Add(character);

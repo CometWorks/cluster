@@ -130,6 +130,8 @@ internal sealed partial class GatewayRegistry
                     continue;
                 if (report.Transit)
                     _transitHeard[report.Client] = _clock().ToUnixTimeMilliseconds();
+                if (!closed && !report.Online && !report.Dead && !report.Transit)
+                    NoteOfflineBody(node, report, now);
                 // A body in a flip's final state has no place until the target reports it.
                 if (!closed && report.Online && !report.Dead && !report.Transit)
                     _characterPlaces[report.Client] = (

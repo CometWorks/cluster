@@ -3976,7 +3976,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         Units: units.Length == 0 ? null : units,
                         NearbyGrids: _nearbyGrids.GetValueOrDefault(node.Node) ?? [],
                         GridsGone: _registry.GridsGone() is { Length: > 0 } gone ? gone : null,
-                        RegistryMilliseconds: _registry.NowMs
+                        RegistryMilliseconds: _registry.NowMs,
+                        NearbyCharacters: _nearbyCharacters.GetValueOrDefault(node.Node)
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -7715,7 +7716,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         GridView[]? NearbyGrids = null,
         // SE-2997: grids of units that ended lately with no grid left; null when there are none.
         long[]? GridsGone = null,
-        long RegistryMilliseconds = 0
+        long RegistryMilliseconds = 0,
+        // SE-3032: the characters of other nodes the node shows as ghosts; null when there are none.
+        CharacterView[]? NearbyCharacters = null
     );
 
     /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>

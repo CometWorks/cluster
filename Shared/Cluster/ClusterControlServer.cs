@@ -1456,6 +1456,9 @@ internal sealed partial class ClusterControlServer
             // SE-2940: the Gateway's follow of a body that went with its unit's flip, and the character units status.
             if (CharacterUnits.TryHandle(context, path))
                 return;
+            // SE-3032 ghost characters: the feed, snapshot and subscribe routes are peer routes; the rest the operator's.
+            if (GhostCharacters.TryHandle(context, path))
+                return;
             // SE-2849 ghost grids: ghost-feed, ghost-snapshot and ghost-subscribe are peer routes (N12); ghost-watch and
             // ghosts are the operator's.
             if (
