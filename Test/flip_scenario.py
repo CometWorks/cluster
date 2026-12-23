@@ -91,11 +91,16 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   shared-cells     SE-3029, compiled only, not run: two rows of catwalks half a cell apart on every axis, one a unit
                    of node-1, one simulated on node-2. They share cells and touch nowhere: the shape test finds them
                    clear and the flip goes through
-  wall-stop        SE-3029, compiled only, not run: the unit drifts at 3 m/s toward a station of node-2 that is 12 m
+  inside-fly-out   SE-3029: the soft wall off, as by default. The unit flies into the ghost of a station of node-2 and
+                   stops inside, with a pilot seated. node-2 holds every ack until the grant is given back, and
+                   refuses the end marker when it acks blind; the unit stays where it is on node-1, whole, with its
+                   pilot. Flown out again, it is taken over once it is clear, with every block and the pilot. Red arm:
+                   --red (flip.overlapGuard off), node-2 takes the unit over inside the station
+  wall-stop        SE-3029, ghost.softWallMps 15, compiled only, not run: the unit drifts at 3 m/s toward a station of node-2 that is 12 m
                    ahead. node-1 stops it at the ghost's surface; taken over there with no hold, it pushes the other
                    station on node-2. Red arm: --red (ghost.softWallMps 0), the unit drifts into the ghost
-  wall-eject       SE-3029, compiled only, not run: the unit enters the same station at 16 m/s, too fast for the wall,
-                   with a pilot seated. The flip asked for while it is inside is held by node-2; stopped inside, the
+  wall-eject       SE-3029, ghost.softWallMps 15, compiled only, not run: the unit enters the same station at 16 m/s,
+                   too fast for the wall, with a pilot seated. The flip asked for while it is inside is held by node-2; stopped inside, the
                    unit is put back where it entered, the next announcement is acked and node-2 takes it over clear
                    of the station, with every block and the pilot. Red arm: --red, the unit stays inside and node-2
                    never takes it
@@ -161,6 +166,7 @@ CASES = [
     "touching-taken",
     "inside-rest",
     "shared-cells",
+    "inside-fly-out",
     "wall-stop",
     "wall-eject",
     "placement-idle",
@@ -1472,6 +1478,7 @@ RED = False
 RED_CONFIG = {
     "overlap-refused": {"flip.resumeInPlace": "false"},
     "inside-rest": {"flip.overlapShapes": "false"},
+    "inside-fly-out": {"flip.overlapGuard": "false"},
     "wall-stop": {"ghost.softWallMps": "0"},
     "wall-eject": {"ghost.softWallMps": "0"},
 }
@@ -1819,8 +1826,126 @@ def shared_cells(bench, case: Case) -> None:
     case.check("no block lost on either row", now == full, json.dumps([full, now]))
 
 
+def grant_after_refusal(bench, case: Case) -> int:
+    """Grants the unit to node-2 until its shadow holds the grant; returns how many grants it took. The resumed owner's
+    last query can reach the Registry after a new grant: node-2 is asked, has not started, and the owner keeps the
+    unit at an epoch that outdates the grant. Placement grants again on its own; here the rig does.
+    """
+    for tries in range(1, 4):
+        grant = bench.cluster.post(
+            f"/registry/units/grant?unit={case.grid}&target={N2}"
+        )["grant"]
+
+        def settled():
+            unit = units(bench, N2, case.grid)
+            if unit["role"] == "shadow" and unit["epoch"] == grant:
+                return "shadow"
+            return row(bench, case.grid)["Epoch"] > grant and "outdated"
+
+        if wait_until(settled, 30, f"{case.name}: grant {grant} settles") == "shadow":
+            time.sleep(1.0)
+            return tries
+    raise AssertionError(f"{case.name}: three grants outdated in a row")
+
+
+def case_inside_fly_out(bench, case: Case) -> None:
+    with_overlap_config(
+        bench,
+        case,
+        lambda: inside_fly_out(bench, case),
+        **{"flip.overlapWaitSeconds": "3"},
+    )
+
+
+def inside_fly_out(bench, case: Case) -> None:
+    other = obstacle(bench, case, AHEAD, 0.0, 0.0)
+    ghosted(bench, case, other)
+    pilot = take_seat(bench, case)
+    full = {case.grid: blocks(bench, N1, case.grid), other: blocks(bench, N2, other)}
+    wall = flips(bench, N1)["softWall"]
+    # In at 5 m/s, a speed the wall would stop, and stopped there: a zero move.
+    node(bench, N1, f"/shadow-test-push?grids={case.grid}&mps=5", "POST")
+    wait_until(
+        lambda: entity(bench, N1, case.grid)["position"][0] > case.x + 15.0,
+        20,
+        "inside-fly-out: the unit flies into the ghost",
+        0.1,
+    )
+    node(bench, N1, f"/lifecycle-test-move?grid={case.grid}&dx=0&dy=0&dz=0", "POST")
+    stopped = entity(bench, N1, case.grid)["position"][0]
+    bench.record("inside-fly-out-meters-inside", round(stopped - case.x - 12.0, 1))
+
+    # The target holds the ack until the owner gives the grant back.
+    case.grant()
+    holds = flips(bench, N2)["overlapHolds"]
+    abandons = flips(bench, N1)["abandons"]
+    case.flip()
+    held_until_given_back(bench, case, holds, abandons)
+    check_seat(bench, case, N1, pilot, "after the holds")
+    check_whole(bench, case, full, N1, other)
+
+    # The same with the announcement acked blind: the end marker is refused and node-1 goes on with the unit.
+    grant = case.grant()
+    refusals = flips(bench, N2)["overlapRefusals"]
+    fault(bench, N2, blindAnnounce=1)
+    try:
+        case.flip()
+        wait_until(
+            lambda: flips(bench, N2)["overlapRefusals"] > refusals,
+            30,
+            "inside-fly-out: node-2 does not start on the end marker",
+        )
+        case.owner_is(N1, timeout=60, epoch_above=grant)
+    finally:
+        fault(bench, N2, blindAnnounce=0)
+    check_seat(bench, case, N1, pilot, "after the refused end marker")
+    check_whole(bench, case, full, N1, other)
+    at = entity(bench, N1, case.grid)
+    case.check(
+        "the unit stands where it stopped: nothing moved it",
+        at["speed"] < 0.05 and abs(at["position"][0] - stopped) < 0.1,
+        json.dumps([stopped, at]),
+    )
+
+    # Out again at 5 m/s with the next flip asked for inside: held on the way, taken over once it is clear.
+    bench.cluster.handover_config({"flip.overlapWaitSeconds": "30"})
+    before = last_runs(bench, N1, case.grid)
+    bench.record("inside-fly-out-grants-taken", grant_after_refusal(bench, case))
+    holds = flips(bench, N2)["overlapHolds"]
+    case.flip()
+    wait_until(
+        lambda: flips(bench, N2)["overlapHolds"] > holds,
+        10,
+        "inside-fly-out: node-2 holds the ack while the unit is inside",
+        0.1,
+    )
+    node(bench, N1, f"/shadow-test-push?grids={case.grid}&mps=-5", "POST")
+    simulated_on(bench, "inside-fly-out", N2, case.grid, timeout=40)
+    at = entity(bench, N2, case.grid)
+    case.check(
+        "node-2 took the unit over clear of the second station, flying on",
+        at["position"][0] < case.x + 12.3 and 4 < at["speed"] < 6,
+        json.dumps(at),
+    )
+    time.sleep(2)
+    check_seat(bench, case, N2, pilot, "after the takeover")
+    check_whole(bench, case, full, N2, other)
+    now = flips(bench, N1)["softWall"]
+    case.check(
+        "the wall is off by default: no pair watched, no test, no stop, no put-back",
+        now["pairs"] == 0
+        and all(now[key] == wall[key] for key in ("stops", "ejects", "tests")),
+        json.dumps(now),
+    )
+    case.finish(N2, before, "the state before the announcement")
+
+
+# Off by default: the wall cases turn it on.
+WALL_CONFIG = {"ghost.softWallMps": "15"}
+
+
 def case_wall_stop(bench, case: Case) -> None:
-    with_overlap_config(bench, case, lambda: wall_stop(bench, case))
+    with_overlap_config(bench, case, lambda: wall_stop(bench, case), **WALL_CONFIG)
 
 
 def wall_stop(bench, case: Case) -> None:
@@ -1870,7 +1995,7 @@ def wall_stop(bench, case: Case) -> None:
 
 
 def case_wall_eject(bench, case: Case) -> None:
-    with_overlap_config(bench, case, lambda: wall_eject(bench, case))
+    with_overlap_config(bench, case, lambda: wall_eject(bench, case), **WALL_CONFIG)
 
 
 def wall_eject(bench, case: Case) -> None:

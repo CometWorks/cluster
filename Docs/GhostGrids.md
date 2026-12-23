@@ -195,11 +195,16 @@ clear of the grids it meets. `GET /cluster/unit-flips` counts them (`overlapHold
 `overlapShapeTests`, and on the owner `heldAnnouncements`, `resumesInPlace`, `refusedResumesRebuilt`).
 `flip.overlapGuard` = false turns both checks off.
 
-**Ghosts are solid for slow units.** The guard alone left a ship that had stopped inside a station of another node
-on two nodes: every takeover was refused for as long as it stayed there. So the node that simulates a moving unit
-keeps it out of the ghosts it shows (`Shared/Cluster/GhostGrids.Wall.cs`).
+A ship that stops inside a station of another node stays with its owner: every takeover is held or refused while it
+is inside, the pilot keeps the seat and can fly out, and once the ship is clear the next announcement is acked.
 
-- A grid moving slower than `ghost.softWallMps` (15 m/s) against a ghost is stopped in the frame before its blocks
+**Soft wall, off by default.** `ghost.softWallMps` above 0 makes ghosts solid for slow units: the node that simulates
+a moving unit keeps it out of the ghosts it shows (`Shared/Cluster/GhostGrids.Wall.cs`), so the unit does not end up
+inside. It is off (`0`) because it also acts on ships it should leave alone: a parked ship that a ghost flies into gets
+the ghost's velocity, and putting a ship back moves everything docked to it, a station too. With 15, the speed it was
+written for:
+
+- A grid moving slower than `ghost.softWallMps` against a ghost is stopped in the frame before its blocks
   would enter the ghost's cells: it gets the ghost's velocity and no spin. The test is the cell test with 5 cm of
   tolerance on the pose two frames ahead. The unit stands at the ghost's surface until the Registry brings the two
   onto one node (rest join, the contact rule at rest), where the guard finds it clear and Havok lets it touch.
@@ -217,8 +222,8 @@ open hangar door's block. The stop there lasts until the two are on one node. Co
 ask the game's entity tree for the grids near them (one box query each); a pair found costs a few reads while its
 boxes are apart, and one cell test (two for a slow grid) while they meet. A cell test visits the smaller grid's
 blocks or the bigger grid's cells around the smaller one, whichever is fewer. `softWall` in
-`GET /cluster/unit-flips` has the pairs watched, the stops, the put-backs, the tests and the time. `ghost.softWallMps`
-= 0 turns the wall off.
+`GET /cluster/unit-flips` has the pairs watched, the stops, the put-backs, the tests and the time; all of them stay
+0 while the wall is off.
 
 Not covered: a unit loaded or resumed from a save inside another grid, two units that arrive inside each other in the
 same frame (neither is simulated yet when the first one starts; the second one's end marker is refused), and voxels.
@@ -1763,7 +1768,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.overlapShapes` | true | a pair at rest is decided by the shapes of the blocks that share cells, in the game's placement query (SE-3029); `false` = at rest only a full armor cube inside a full armor cube counts |
 | `flip.overlapWaitSeconds` | 30 | for this long after the target's first `overlap` answer such answers are not counted among `flip.attempts`, and the owner announces again at once; `0` = each one counts |
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
-| `ghost.softWallMps` | 15 | a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts |
+| `ghost.softWallMps` | 0 | above 0 (15 is the speed it was written for), a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts and the overlap guard alone holds a takeover |
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
