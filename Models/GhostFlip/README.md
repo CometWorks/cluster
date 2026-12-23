@@ -76,12 +76,16 @@ variant constants keep the other readings checkable. The code follows the decide
 | `AtT` | At T the source stops if it holds the ack and sends the final state with the end marker; otherwise it keeps the group | steps 3, 4 |
 | `Abandon`, `RegOnAbandon` | Out of attempts, the source keeps the group and gives the grant back | Decision 4 |
 | `OnEnd` | The target starts on the end marker and tells the source and the Registry | step 5 |
+| `HoldAnnounce` | The target answers an announcement with "held" in place of the ack, because the unit would be inside a grid it simulates at T (`Overlap` switch) | SE-3029 |
+| `OnHeld` | The source hears "held" for the T it waits for: that announcement is not one of the `MaxAttempts`, for at most `MaxHolds` of them (the time the source waits for the grid in the way to leave). A "held" that comes after T, or after the wait is used up, counts like an announcement without an answer | SE-3029 |
+| `RefuseEnd` | The target takes the final state of an end marker and does not start, because the unit is inside a grid it simulates. It promises nothing; the stopped source's query and the probe decide (`Overlap` switch) | SE-3029 |
 | `StopSave` | The stopped source writes its final state as the group's auto-save | Decision 2 |
 | `OnStarted` | The source drops its copy once the target started and the final state is saved | Decision 2 |
 | `Report`, `RegOnStarted` | The target repeats its start (heartbeat unit report); the Registry commits the grant | Decision 4 |
 | `Query`, `RegOnQuery` | A stopped source or a shadow without an end marker asks the Registry | "If the link drops after the source stopped" |
 | `RegReprobe`, `OnProbe`, `RegOnAnswer` | The Registry asks the target; its answer binds it and says whether it holds a shadow | Decision 1 |
 | `OnDecision`, `RegResend` | A node acts on a newer owner decision; the Registry repeats a lost one to the owner | |
+| `RegGrantOver`, `OnGrantOver` | The Registry tells a node that reports a shadow that its grant is over (given back, or decided for another node); the shadow of that grant ends (`TellOver` switch) | SE-2849 |
 | `Lose` | A link drop loses a message | "Lost announcement, lost ack, link drop at each step" |
 | `Crash`, `RegLost`, `RegReassign` | A node is lost; the Registry declares it once its lease lapsed and gives its group to another node | "Node loss", decision 2 |
 | `RegUnload`, `OnUnload` | Placement unloads the unit; the owner parks it unless it is in a flip or has started its final pass (see UnitSaves, LatePark) | SE-2880 |
@@ -113,6 +117,8 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `RegResendGrant`, `RegReprobe`, `RegResend` | `UnitMessagesFor`, called by `UnitHeartbeat` |
 | `RegOnAbandon`, `RegOnStarted`, `RegOnAnswer`, `RegOnQuery` | `OnUnitReport` |
 | `Commit`, `SetOwner` | `Commit`, `SetUnitOwner` |
+| `RegGrantOver` | `UnitHeartbeat`: `over` with the reported grant's epoch, in every answer while the node reports that shadow. Also when the unit has no row any more, which the model doesn't have |
+| `OnGrantOver` | `UnitNodeState.OnGrantOver`; `GhostGrids.DowngradeUnit` then makes the shadow a plain ghost |
 | `RegLost`, `RegReassign` | `ReconcileUnits`, from the lease sweep (`ExpireLeases`); `ReassignTarget` picks the owner before the last flip, else the live node with the fewest units |
 | `seen`, `refused`, `uep`, `role`, `flip` | `UnitNodeState.Seen`, `Refused`, `Epoch`, `Role`, `FlipGrant` and `FlipTarget` |
 | `OnDecision`, `OnGrant`, `OnProbe`, `Abandon` | `UnitNodeState.OnDecision`, `OnGrant`, `OnProbe`, `Abandon`; `Apply` takes a heartbeat answer. `OnProbe` answers "started" as `sim` or `parked` at the grant's epoch (finding 7) |
@@ -125,12 +131,15 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `ver` | The state's stamp: wall-time ticks, raised above every stamp the node has seen (`GhostGrids.NextStamp`, `SeenStamp`) |
 | `Announce` | `GhostGrids.TickFlips` and `SendAnnounce` (SE-2852, `Shared/Cluster/GhostGrids.Flip.cs`): T is `flip.leadMs` ahead in wall time |
 | `OnAnnounce` | `GhostGrids.OnAnnounce` (`POST /cluster/ghost-announce`), guarded by `UnitNodeState.MayAck` |
+| `HoldAnnounce` | `GhostGrids.OnAnnounce` answers 409 `overlap` when `OverlapAtT` finds the unit inside a grid simulated there at T (`StartOverlap`, `Shared/Cluster/UnitOverlap.cs`, at rest `ShapeOverlap` in `GhostGrids.Overlap.cs`; `flip.overlapGuard`) |
+| `OnHeld`, `flip.holds`, `MaxHolds` | `SendAnnounce` keeps the attempt answered 409 `overlap` (`FlipState.Held`); `TickFlips` then calls `HeldAnnouncement`, which announces again after 100 ms without waiting for T and counts the answer in `FlipState.Holds` for `flip.overlapWaitSeconds` from the first one. `Announce` and `Abandon` compare `Attempt - Holds` with `flip.attempts` |
 | `OnAck` | The announcement's answer, kept only for its own attempt (`FlipState.Acked`) |
 | `AtT` | `TickFlips` at T: `StopUnit` with the ack (`UnitNodeState.Stop`), else the next attempt |
 | Plugin callbacks at `AtT`, `OnEnd`, `OnStarted` and recovery | `StopUnitNow` captures `PluginHandoverService.Leaving` once after Stop. `SendEnd` and the stopped save carry the same hints. `StartFromShadow` delivers `Arrived` after promotion or rebuild. `DropStopped` calls `Left`, while `Resume` calls `Stayed` for the returning source. The callbacks have no separate ownership transitions. `IgcDeliveryService.UnitStopped`, `UnitReleased` and `UnitArriving` are called at the same points; [FlipMail](#flipmail) models them. |
 | `Abandon` | `TickFlips` after `flip.attempts` announcements: `UnitNodeState.Abandon` |
 | `end` message | `SendEnd`: the final state on the shadow stream with the end marker, repeated until the target answers |
 | `OnEnd` | `GhostGrids.ApplyShadow` with the end marker: `UnitNodeState.OnEnd`, then `StartFromShadow`. The target keeps the resting pose during physics activation (`KeepAsleep`). `Test/unit_rest_pair_scenario.py` checks the effect of gravity outside the model. |
+| `RefuseEnd` | `GhostGrids.ApplyShadow` with the end marker, before `UnitNodeState.OnEnd`: `OverlapAtEnd` finds the final state inside a grid simulated there, and the answer is 409 `overlap`. The source then queries at once (`StoppedUnit.Refused` in `TickFlips`) instead of after `flip.queryMs`; the model's `Query` has no timer, so that is the same step. A repeated end marker has the stamp the shadow holds and is refused (`UnitNodeState.OnDelta`), where the model may start on it |
 | `StopSave`, `MayDrop` | `StopUnit` writes the final state as the auto-save; `GhostGrids.StoppedSaved` is the `mayDrop` of `OnDecision` |
 | `OnStarted` | The end marker's answer (`started`), then `UnitNodeState.OnStarted` in `TickFlips` |
 | `Query` | `UnitService.SetQuery`: a stopped owner without "started", a shadow without a state or end marker, after `flip.queryMs` |
@@ -160,6 +169,8 @@ Where the code differs from the model:
 - A node's role changes the grids it holds: `sim` simulates them, `stopped` holds the final state with the grids closed,
   `shadow` and `ghost` hold copies that are never simulated. Since SE-2946 every grid is in a unit; before, a unit's
   grids left the partitions (`UnitService.IsUnitGrid`), so no partition save or recovery held a second copy.
+- `OnGrantOver` ends the shadow of one unit. In the code a merge can have moved a grid of it into the shadow of
+  another unit by then; `GhostGrids.Downgrade` leaves that grid alone. The model has one group and no grids.
 - A node resumes a unit it owns only while it serves: the node's startup clean-up drops grids built before that, and
   `TickFlips` resumes the unit afterwards. A unit whose grids this node held live at its epoch and that are gone since
   (a player deleted them) is not brought back from a copy; the model has no deletion.
@@ -177,7 +188,10 @@ Where the code differs from the model:
 - Placement (SE-2881, `ClusterRegistry/UnitPlacement.cs`) only takes the model's placement actions: `RegLoad`,
   `RegGrant`, `RegWithdraw`, `RegUnload` and `RegKeep`, which the model lets happen at any time, so its rule needs
   no model of its own. The players' meeting rule (SE-3020, `UnitRestPlacement.MeetPairs`) is one more reason for
-  a `RegGrant`.
+  a `RegGrant`, and so is the contact course rule (SE-3026, `UnitContactCourse`). That rule also keeps the other
+  rules from granting a unit for a quiet time, and every rule from granting a unit to the node of one it touches
+  before the takeover would be over (SE-3029); both only withhold a `RegGrant`. It reads the reports the nodes send
+  already and changes neither a report nor the flip.
 - `RegUnload` is placement's and has no fairness, like `RegWithdraw`. A grant drops a pending unload, so the owner
   never meets both; the model lets both exist and has the owner refuse to park in a flip. Placement grants a
   unit with a pending unload in one case (SE-2981): a retiring node's unit that a player, a pin or a summons of
@@ -213,6 +227,16 @@ Where the code differs from the model:
   not change who simulates.
 - A grant is revoked by the source (`Abandon`), by a recovery, or by placement (`RegWithdraw`), which
   goes through the same probe as a recovery.
+- The model has no grids and no positions. With `Overlap` on, the target is free to hold any
+  announcement and to refuse any end marker, each once per message, which covers every way the
+  check in the code can come out (SE-3029).
+- The model has no clock for the source's wait: `MaxHolds` is the number of "held" answers that
+  fit into `flip.overlapWaitSeconds`. The code announces again as soon as it has the answer, the
+  model at `AtT`; without real time the two are the same step.
+- A refused group resumes on the source as any frozen one (`OnDecision`). That the code reuses
+  the entity it kept (`GhostGrids.ResumeInPlace`) and that the source keeps slow groups out of
+  ghosts (`GhostGrids.Wall.cs`) is below the model: neither changes who simulates or from which
+  version.
 
 ## Properties
 
@@ -225,37 +249,49 @@ Where the code differs from the model:
 | L1 | `KeepsSimulating` | Once failures stop, the group is simulated again: no lost group, no group frozen for good |
 | L2 | `StopResolves` | A stopped source does not hold the final state for good |
 | L3 | `GrantSettles` | Every grant is used or given back |
+| L5 | `ShadowEnds` | A shadow does not outlive its grant for good |
 | S5 | `OfflineNone` | No node simulates an offline unit |
 | L4 | `ParkResolves` | A parked owner does not stay parked for good: the unit goes offline or is simulated again |
 | S6 | `OfflineAsked` | The unit goes offline only while an unload is pending: an unload that placement withdrew, or dropped for a grant, never takes it offline |
 
 ## Runs
 
-Three nodes in every run. Constants in the order ticks, grants, attempts, losses, crashes; the
+Three nodes in every run unless named. Constants in the order ticks, grants, attempts, losses, crashes; the
 switches are `probe`, `ResumeNewest`, `SaveAtStop`, `PreferPrevious` and `Withdraw` on unless named
-(`Withdraw` is off in the five plan configurations that are expected to fail). On sirius
+(`Withdraw` is off in the five plan configurations that are expected to fail; `Overlap` is off and
+`MaxHolds` is 0 unless named). On sirius
 (Linux, 2026-12-19), `check.sh GhostFlip --all` with 8 workers and a 16 GB heap. The manual `OfflineUnits` rows
 ran on other Linux hosts the same day, `ValidatedOfflineFull` with 14 workers; they are from before `RegKeep` and
 finding 7 (SE-2969) and were not run again. The CI `OfflineUnits` rows, the two `Keep` rows included, ran with
 `RegKeep` on ai1 (Linux, 2026-12-22) with CI's 4 workers and 6 GB heap, three runs at a time.
 
+SE-2849 (`TellOver`, off only in `ShadowKept` and the five plan configurations that are expected to fail): on 2026-12-23 every configuration ran again with
+18 workers and a 30 GB heap (Linux), except the manual ones other than `ValidatedTwoLosses`. Their rows still show the
+runs without it.
+
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Validated` | 2, 1, 2, 1, 1 | S1 to S4 hold | 60,633,705, 13,974,304 | 76 s |
-| `ValidatedLive` | 0, 1, 1, 1, 1 | L1 to L3 hold | 1,316,069, 359,184 | 30 s |
-| `PlanGrantee` | 2, 1, 2, 2, 1; `Arbiter = "grantee"`, the other switches off | S1 violated | 8,930, 3,343 | 1 s |
-| `PlanRow` | same; `Arbiter = "row"` | S1 violated | 574,609, 144,807 | 1 s |
-| `ResumeOwnCopy` | 2, 1, 2, 2, 1; `ResumeNewest = FALSE` | S4 violated | 2,785,086, 608,804 | 4 s |
-| `DropAtStart` | 2, 1, 2, 2, 1; `SaveAtStop = FALSE` | S4 violated | 1,802,408, 405,319 | 2 s |
-| `AnyNodeOnLoss` | 2, 1, 2, 2, 1; `PreferPrevious = FALSE` | S4 violated | 3,947,773, 847,961 | 4 s |
-| `ValidatedTwoLosses` (manual) | 2, 1, 2, 2, 1 | S1 to S4 hold | 392,337,049, 71,159,632 | 434 s |
+| `Validated` | 2, 1, 2, 1, 1 | S1 to S4 hold | 132,036,545, 28,787,712 | 219 s |
+| `ValidatedLive` | 0, 1, 1, 1, 1 | L1 to L3 hold | 2,927,949, 748,544 | 153 s |
+| `PlanGrantee` | 2, 1, 2, 2, 1; `Arbiter = "grantee"`, the other switches off | S1 violated | 9,768, 3,669 | 1 s |
+| `PlanRow` | same; `Arbiter = "row"` | S1 violated | 842,324, 210,135 | 2 s |
+| `ResumeOwnCopy` | 2, 1, 2, 2, 1; `ResumeNewest = FALSE` | S4 violated | 3,214,487, 700,320 | 4 s |
+| `DropAtStart` | 2, 1, 2, 2, 1; `SaveAtStop = FALSE` | S4 violated | 2,037,906, 456,114 | 3 s |
+| `AnyNodeOnLoss` | 2, 1, 2, 2, 1; `PreferPrevious = FALSE` | S4 violated | 4,230,442, 918,870 | 5 s |
+| `ValidatedTwoLosses` (manual) | 2, 1, 2, 2, 1 | S1 to S4 hold | 868,735,441, 148,954,696 | 2153 s (10 workers, 18 GB) |
 | `ValidatedTwoGrantsNoLoss` (manual) | 1, 2, 1, 0, 1 | S1 to S4 hold | 551,365,347, 146,367,016 | 1140 s |
 | `ValidatedLiveTwoAttempts` (manual) | 1, 1, 2, 1, 1 | L1 to L3 hold | 28,796,649, 6,982,408 | 911 s |
-| `ValidatedOffline` | 1, 1, 1, 1, 0; `OfflineUnits`, 1 unload | S1 to S6 hold | 45,024,791, 9,055,588 | 211 s |
-| `ValidatedOfflineCrash` | 1, 1, 1, 0, 1; `OfflineUnits`, 1 unload | S1 to S6 hold | 44,151,917, 12,745,776 | 260 s |
-| `ValidatedOfflineLive` | 0, 1, 1, 0, 0; `OfflineUnits`, 1 unload | L1 to L4 hold | 762,975, 223,468 | 104 s |
-| `ValidatedOfflineKeep` | 1, 0, 1, 1, 1; `OfflineUnits`, 2 unloads | S1 to S6 hold | 18,709,387, 4,153,736 | 76 s |
-| `ValidatedOfflineKeepLive` | 0, 0, 1, 0, 0; `OfflineUnits`, 2 unloads | L1 to L4 hold | 39,855, 12,140 | 6 s |
+| `ValidatedOffline` | 1, 1, 1, 1, 0; `OfflineUnits`, 1 unload | S1 to S6 hold | 100,007,475, 19,059,244 | 171 s |
+| `ValidatedOfflineCrash` | 1, 1, 1, 0, 1; `OfflineUnits`, 1 unload | S1 to S6 hold | 97,558,913, 26,337,056 | 219 s |
+| `ValidatedOfflineLive` | 0, 1, 1, 0, 0; `OfflineUnits`, 1 unload | L1 to L4 hold | 1,711,199, 469,132 | 100 s |
+| `ValidatedOfflineKeep` | 1, 0, 1, 1, 1; `OfflineUnits`, 2 unloads | S1 to S6 hold | 18,779,531, 4,169,400 | 30 s |
+| `ValidatedOfflineKeepLive` | 0, 0, 1, 0, 0; `OfflineUnits`, 2 unloads | L1 to L4 hold | 39,855, 12,140 | 3 s |
+| `ValidatedOverlap` | 2, 1, 2, 1, 1; `Overlap` | S1 to S4 hold | 293,749,109, 64,697,480 | 511 s |
+| `ValidatedOverlapLive` | 0, 1, 1, 1, 1; `Overlap` | L1 to L3 hold | 4,619,161, 1,189,160 | 265 s |
+| `ValidatedOverlapHolds` | 1, 1, 1, 1, 1; `Overlap`, 2 holds | S1 to S4 hold | 67,999,575, 16,226,972 | 128 s |
+| `ValidatedOverlapHoldsLive` | 0, 1, 1, 1, 1; `Overlap`, 1 hold | L1 to L3 hold | 10,113,653, 2,610,752 | 421 s |
+| `ShadowKept` | 0, 2, 1, 0, 0; two nodes, `Overlap`, `TellOver = FALSE` | L5 violated | 168,163, 55,209 | 4 s |
+| `ShadowOver` | same; `TellOver` | L1 to L3 and L5 hold | 7,714,793, 2,138,140 | 467 s |
 | `ValidatedOfflineFull` (manual) | 1, 1, 1, 1, 1; `OfflineUnits`, 1 unload | S1 to S5 hold | 819,690,075, 172,635,472 | 1249 s |
 | `ValidatedOfflineLiveCrash` (manual) | 0, 1, 1, 0, 1; `OfflineUnits`, 1 unload | L1 to L4 hold | 12,103,091, 3,612,056 | 1029 s (8 workers) |
 | `ValidatedOfflineTwoUnloads` (manual) | 2, 1, 1, 1, 1; `OfflineUnits`, 2 unloads | not finished: over 326M distinct states after 42 min on 8 workers | | |
@@ -271,6 +307,12 @@ with 2 unloads after 101 million distinct states (depth 28) and 1, 1, 1, 0, 0 wi
 
 `PlanGrantee` and `PlanRow` check only S1, the others only S4, so each shows the property its
 switch carries.
+
+`Overlap` (SE-3029) is off in every configuration but the four named after it, so the other rows'
+state counts are from before the switch existed and should not change: no "held" is sent there, and
+`OnHeld` never fires. The same holds for the first two `Overlap` rows, where `MaxHolds` is 0. The
+two `Holds` rows have not been checked with TLC; with `OnHeld` the module only went through the
+SANY parser.
 
 ## Findings
 
@@ -329,6 +371,13 @@ grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Regis
    `OfflineUnits` configuration has. Rule: an owner that started at the grant and has parked since still answers
    "started" (`OnProbe`). The code meets this only when a heartbeat answer arrives after a later one; the rule is in
    `UnitNodeState.OnProbe`, checked by `GhostGridsChecks`.
+
+8. **A shadow outlives a grant that was given back (L5, `ShadowKept`, SE-2849).** `Abandon` leaves the row at its
+   epoch, and the target of a second grant has seen that epoch: it ignores the answer to its query and stays a shadow
+   until a later grant or decision. In the game the unit was deleted meanwhile and its ghost stayed for good. Rule:
+   the Registry answers a reported shadow of a grant that is no longer pending with that grant's epoch
+   (`RegGrantOver`). A new owner epoch at the give-back would end it too, but the owner would then resume a unit whose
+   grids a player had just deleted.
 
 Findings 5 and 6 refine decisions 1 to 3 and were not asked separately.
 

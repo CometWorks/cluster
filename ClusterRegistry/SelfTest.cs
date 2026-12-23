@@ -91,12 +91,19 @@ internal static partial class SelfTest
         ("retiring-bodyless", TestRetiringBodyless),
         ("retiring-offline-body", TestRetiringOfflineBody),
         ("character-hop-refused", TestCharacterHopRefused),
+        ("character-hop-wakes", TestCharacterHopWakes),
         ("retiring-bodyless-again", TestRetiringBodylessAgain),
         ("character-follow-retry", TestCharacterFollowRetry),
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("respawn-neighbors", TestRespawnNeighbors), // SE-3020
         ("players-meet", TestPlayersMeet), // SE-3020
+        ("contact-course", TestContactCourse), // SE-3026
+        ("contact-course-regions", TestContactCourseRegions), // SE-3026
+        ("contact-course-at-rest", TestContactCourseAtRest), // SE-3026
+        ("contact-course-held", TestContactCourseHeld), // SE-3026
+        ("rider-in-transit", TestRiderInTransit), // SE-3026
+        ("region-on-foot", TestRegionOnFoot), // SE-3026
         ("start-wait", TestStartWait), // SE-3008
         ("units-held-aboard", TestHeldAboard), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),
@@ -210,6 +217,7 @@ internal static partial class SelfTest
         ("unit-save-fenced", TestUnitSaveFenced),
         ("unit-cleanup-scope", TestUnitCleanupScope),
         ("ghost-discovery", TestGhostDiscovery),
+        ("ghost-character-discovery", TestGhostCharacterDiscovery),
         ("unit-offline-credit-once", TestUnitOfflineCreditOnce),
         ("unit-save-backup-restore", TestUnitSaveBackupRestore),
         ("unit-owner-row", TestUnitOwnerRow),
@@ -219,6 +227,7 @@ internal static partial class SelfTest
         ("unit-regroup-refused", TestUnitRegroupRefused),
         ("unit-regroup-end", TestUnitRegroupEnd),
         ("unit-end-guard", TestUnitEndGuard),
+        ("unit-missing-grids", TestUnitMissingGrids), // SE-2849
         ("unit-regroup-newer-save", TestUnitRegroupNewerSave),
         ("unit-regroup-lineage", TestUnitRegroupLineage),
         ("unit-regroup-far-riders", TestUnitRegroupFarRiders),

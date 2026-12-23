@@ -470,6 +470,7 @@ internal sealed partial class DirectGateway
             await BeginBodyMove();
             moving = true;
             source = ControlNode(registry, follow.Source, closed: true);
+            await WakeTarget(follow);
             try
             {
                 await PostNode(

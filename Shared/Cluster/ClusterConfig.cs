@@ -52,7 +52,8 @@ public static class ClusterConfig
         // the last record and then holds the ghost. Its clients get the pose predicted for each snapshot, while the entity on
         // the node moves every poseFrames frames (shellPoseFrames for a shell), its blocks that keep their own world matrix
         // every childrenEvery-th move (each move when it comes to rest). A ghost gets its full block list within
-        // weaponRangeMeters of a player on this node (10 % hysteresis), the shell beyond.
+        // weaponRangeMeters of a player on this node, or with keepEntity within 1.2 times the game's sync distance if that
+        // is more (10 % hysteresis), the shell beyond.
         // testDelayMs/testJitterMs (one way, a normal sample, 0 in production) hold each received batch back, in order;
         // sampleGrid records the true and the ghost's position of that source grid id every frame for the bench.
         ["ghost.feedErrorCm"] = "20",
@@ -66,9 +67,35 @@ public static class ClusterConfig
         ["ghost.shellPoseFrames"] = "30",
         ["ghost.childrenEvery"] = "6",
         ["ghost.weaponRangeMeters"] = "2000",
-        // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and a
-        // full ghost a player is within sync range of is not switched to the shell. False builds it again at each switch.
+        // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and
+        // a ghost changes between shell and full only beyond the game's sync distance (SE-3033). False builds it again at
+        // each switch and changes the detail at weaponRangeMeters.
         ["ghost.keepEntity"] = "true",
+        // SE-3033: a grid built in place of one the clients had (a ghost rebuilt, a unit started from its shadow or its
+        // save), and a ghost that starts to move, is sent at the game's high priority for this many frames, so the
+        // clients' new copy moves after a few frames and not after one to four seconds. 0 = off.
+        ["ghost.replaceBoostFrames"] = "180",
+        // SE-3032: ghost characters (GhostCharacters.cs). enabled=false builds, feeds and accepts none. A character is
+        // sampled every feedFrames frames for each node that shows it; a ghost with no sample for lostMs is closed, and
+        // between samples it moves on by its velocity for at most maxExtrapolationMs.
+        ["ghostCharacter.enabled"] = "true",
+        // The Registry lists a node the bodies of other nodes within this range of its players and units; 0: none.
+        ["ghostCharacter.rangeMeters"] = "3000",
+        ["ghostCharacter.feedFrames"] = "4",
+        ["ghostCharacter.lostMs"] = "2000",
+        ["ghostCharacter.maxExtrapolationMs"] = "500",
+        // The pilot in a ghost's seat (GhostCharacters.Seat.cs); false: a ghost's seats stay empty. A client that has
+        // the ghost when someone sits down must get the pilot as an entity first: it stands at the seat until every
+        // such client has it, at most pilotAttachMs.
+        ["ghostCharacter.pilots"] = "true",
+        ["ghostCharacter.pilotAttachMs"] = "1500",
+        // SE-3032: damage to a ghost character goes to the node that simulates the body (GhostCharacters.Hits.cs).
+        // hitRelay=false: a ghost takes no damage and none is sent or applied. The simulating node refuses a hit whose
+        // victim was shown further than hitToleranceCm from where it was (0: no check), and more than maxHitsPerSecond
+        // hits from one node or on one character (0: no cap).
+        ["ghostCharacter.hitRelay"] = "true",
+        ["ghostCharacter.hitToleranceCm"] = "100",
+        ["ghostCharacter.maxHitsPerSecond"] = "1000",
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",
@@ -78,6 +105,31 @@ public static class ClusterConfig
         // truth at the hit point; the simulating node keeps this much pose history for the rewind.
         ["ghost.hitToleranceCm"] = "300",
         ["ghost.hitHistoryMs"] = "2000",
+        // SE-2860: a missile (rocket, shell, railgun slug, torpedo) on course for a ghost is handed to the node that
+        // simulates it (GhostGrids.Missiles.cs); false leaves every missile on the node that fired it, where it flies
+        // through ghosts. The course counts when it passes a ghost's box within the margin plus the blast radius.
+        ["missile.handover"] = "true",
+        ["missile.courseMarginMeters"] = "10",
+        // SE-2860: an explosion is copied to every node with a ghost within relayMeters of it (GhostGrids.Weapons.cs):
+        // that node damages what it simulates and shows it to its clients. false leaves an explosion on its node.
+        ["explosion.relay"] = "true",
+        ["explosion.relayMeters"] = "3000",
+        // SE-2860: a ghost's blocks shield what is behind them from a blast, as the grid would on its own node; false
+        // leaves a blast's rays to Havok, where a ghost has no body.
+        ["explosion.ghostShield"] = "true",
+        // SE-2860: true makes an explosion take the grids in its sphere nearest first (GhostGrids.BlastOrder), so a
+        // grid's damage does not depend on the order the node's pruning tree returns them in. Off by default: it
+        // changes what every blast at more than one grid does compared with the stock game, where a grid that happens
+        // to be taken before the one in front of it lowers that one's damage (Docs/GhostGrids.md, "The order of the
+        // grids").
+        ["explosion.nearestGridFirst"] = "false",
+        // SE-2860: a node tells the nodes that ghost one of its grids which blocks took damage or are gone, and
+        // their ghosts show it (GhostGrids.Damage.cs); false leaves a ghost as it was built.
+        ["ghost.damageFeed"] = "true",
+        // SE-2860: a ghost's blocks never explode, take no damage as entities and are not removed as destroyed on the
+        // node that only shows them (GhostExplosionPatches.cs); false lets an armed ghost warhead inside any blast
+        // on that node explode there as well.
+        ["ghost.inertBlocks"] = "true",
         // SE-2851, unit shadows (GhostGrids.Shadow.cs): the owner of a granted unit sends the grant's target a state of
         // the unit every intervalMs (the headers and changed blocks of its grids). SE-2893: the owner of a unit looks at it
         // once per unit.saveSeconds or sooner on passenger changes (0 disables both) and writes its auto-save to the
@@ -108,6 +160,29 @@ public static class ClusterConfig
         ["flip.attempts"] = "3",
         ["flip.queryMs"] = "5000",
         ["flip.auto"] = "false",
+        // SE-3029: a flip's target makes no unit physical inside a grid it simulates (blocks interpenetrating by more than
+        // flip.overlapToleranceCm, GhostGrids.StartOverlap): it holds the ack back while the unit will be inside one at
+        // T, and refuses an end marker whose final state is inside one. false: every takeover starts where it lands.
+        ["flip.overlapGuard"] = "true",
+        ["flip.overlapToleranceCm"] = "25",
+        // SE-3029: a pair at rest is decided by the shapes of the blocks that share cells, in the game's own placement
+        // query (GhostGrids.ShapeOverlap), so a ship stopped inside a station is not taken over and a landed or docked
+        // one is. false: at rest only a full armor cube inside a full armor cube counts.
+        ["flip.overlapShapes"] = "true",
+        // SE-3029: for this long after the target first answered an announcement with "overlap", such answers are not
+        // counted among flip.attempts: the owner announces again at once, and the takeover comes with the first T at
+        // which the unit is clear. 0: every such answer counts, and the grant goes back after flip.attempts.
+        ["flip.overlapWaitSeconds"] = "30",
+        // SE-3029: a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated
+        // (GhostGrids.ResumeInPlace; one grid, ghost.keepEntity on). false: it is built again from its final state.
+        ["flip.resumeInPlace"] = "true",
+        // SE-3029: a ghost is solid for a unit simulated here that moves slower than this against it, m/s
+        // (GhostGrids.Wall.cs): the unit is stopped before its blocks enter the ghost's cells, and one found inside is
+        // put back where it last was free. The speed to turn it on with is the Registry's unit.contactWaitMps (15): faster
+        // pairs are the contact rule's. 0: off, every unit passes through every ghost and the overlap guard alone keeps
+        // a takeover from starting inside a grid. Off by default: the wall also stops or moves ships it should leave
+        // alone (a parked ship that a ghost flies into, a ship docked to a station).
+        ["ghost.softWallMps"] = "0",
         // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
         // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants. SE-2946: on by default, since
         // with the partitions gone nothing else places a unit; "false" stops the placement (tests, emergencies).
@@ -125,6 +200,13 @@ public static class ClusterConfig
         // when placement doesn't bring the unit to it within character.hopSeconds.
         ["character.hopMeters"] = "50",
         ["character.hopSeconds"] = "3",
+        // SE-3032: true: a body on foot that changes nodes stays on its player's client. false: the client loses it at
+        // the change and gets it streamed again by the new node. The node the body leaves reads it at each change. Turn
+        // it on once every node runs a build with this key.
+        ["character.keepBody"] = "false",
+        // SE-3032: a body standing on a ship, or slow against it, that changes nodes with the ship arrives at its place on
+        // the ship. false: at the place in the world the ship had when it stopped on the old node.
+        ["character.keepPlaceOnGrid"] = "true",
         // SE-2940: a body sent with a unit's flip and not taken over within this is asked for again, and again after it.
         ["character.followRetrySeconds"] = "15",
         // SE-2913: placement's grants in flight to one node, and its loads on one node per pass, at most.
@@ -169,6 +251,15 @@ public static class ClusterConfig
         // SE-2943: an offline unit loads with at most this many units it rests on or that rest on it, the nearest first
         // (placement, UnitRestPlacement.Neighbors).
         ["unit.restPullMax"] = "10",
+        // SE-3034: a respawn request of a player who already controls its living body is ignored, and the unit that body
+        // stands on is no remote use. false: vanilla assigns the body again, and the client can lose its controls.
+        ["control.ignoreLateRespawn"] = "true",
+        // SE-3034: a pulled grid goes to the client in its first update layer. false: sent without a layer, it can be
+        // removed from the client and created again, and a remote control taken in between is lost.
+        ["control.pullInLayer"] = "true",
+        // SE-3034: a client's remote control take that the block can't grant yet (the antenna link of a grid pulled here
+        // needs some frames) waits this long before the game refuses it. 0: refused at once.
+        ["control.takeWaitSeconds"] = "3",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a
         // reconnect. The bots of cleanup.botSteamIds are skipped: their packets never name a controlled entity. SE-2953: the
@@ -637,6 +728,7 @@ public static class ClusterConfig
         "import.thawEnsureGroups",
         "import.thawEnsureSpace",
         "import.warmup",
+        // The Registry reads this one for the contact course of two units (SE-3026); the nodes skip it.
         "lookahead.maxSpeed",
         "offline.graceSeconds",
         "offline.leadSeconds",

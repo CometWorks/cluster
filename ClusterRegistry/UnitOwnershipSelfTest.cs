@@ -77,6 +77,14 @@ internal static partial class SelfTest
                 }
             );
 
+        /// <summary>Time passes, less than a lease; every node heartbeats after it.</summary>
+        public void Wait(double seconds)
+        {
+            m_now += TimeSpan.FromSeconds(seconds);
+            foreach (NodeRegistration row in Nodes.Values)
+                Registry.Heartbeat(row.Node, row.Epoch);
+        }
+
         public long NowMs => m_now.ToUnixTimeMilliseconds();
 
         /// <summary>A Gateway restart: the rows come back from the store.</summary>
@@ -210,9 +218,27 @@ internal static partial class SelfTest
             "grant given back"
         );
         UnitAssert(!UnitHas(bed.Beat("one"), UnitMessage.GrantType, grant), "no more grant");
+        // RegGrantOver (SE-2849): the target's shadow of the returned grant is told, of the pending one it is not.
+        UnitAssert(
+            UnitHas(
+                bed.Beat("two", UnitReportOf(UnitReport.Shadow, grant)),
+                UnitMessage.Over,
+                grant
+            ),
+            "the shadow of the returned grant hears that it is over"
+        );
         UnitAssert(
             bed.Registry.GrantUnit(TestUnit, "three") == 3,
             "the next grant takes a new epoch"
+        );
+        UnitAssert(
+            !UnitHas(bed.Beat("three", UnitReportOf(UnitReport.Shadow, 3)), UnitMessage.Over, 3)
+                && UnitHas(
+                    bed.Beat("two", UnitReportOf(UnitReport.Shadow, grant)),
+                    UnitMessage.Over,
+                    grant
+                ),
+            "the pending grant's shadow stays, the older one still ends"
         );
     }
 

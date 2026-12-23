@@ -54,7 +54,10 @@ public static class EmptyPlacementHullPatch
     [ThreadStatic]
     private static List<HkShape> m_scratch;
 
-    private static bool Prepare() => EmptyModelHullPatch.Enabled;
+    /// <summary>The fix's switch, which EmptyModelHullPatch owns: one variable turns both patches off.</summary>
+    internal static bool Enabled => EmptyModelHullPatch.Enabled;
+
+    private static bool Prepare() => Enabled;
 
     private static MethodBase TargetMethod() =>
         AccessTools.Method(

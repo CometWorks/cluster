@@ -1456,6 +1456,9 @@ internal sealed partial class ClusterControlServer
             // SE-2940: the Gateway's follow of a body that went with its unit's flip, and the character units status.
             if (CharacterUnits.TryHandle(context, path))
                 return;
+            // SE-3032 ghost characters: the feed, snapshot and subscribe routes are peer routes; the rest the operator's.
+            if (GhostCharacters.TryHandle(context, path))
+                return;
             // SE-2849 ghost grids: ghost-feed, ghost-snapshot and ghost-subscribe are peer routes (N12); ghost-watch and
             // ghosts are the operator's.
             if (
@@ -1582,12 +1585,7 @@ internal sealed partial class ClusterControlServer
                 string hitBody = Encoding.UTF8.GetString(
                     ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
                 );
-                Write(
-                    context,
-                    200,
-                    "application/json",
-                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(GhostGrids.OnHit(hitBody)))
-                );
+                AnswerLater(context, GhostGrids.OnHit(hitBody));
                 return;
             }
             if (
@@ -1606,6 +1604,39 @@ internal sealed partial class ClusterControlServer
                     "application/json",
                     Encoding.UTF8.GetBytes(
                         JsonSerializer.Serialize(GhostGrids.HitStatus(resetHits))
+                    )
+                );
+                return;
+            }
+            // SE-2860: missiles crossing nodes and explosions. ghost-weapons is a peer route (N12); ghost-missiles is
+            // the operator's.
+            if (
+                path.EndsWith("/ghost-weapons", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                string weapons = Encoding.UTF8.GetString(
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                AnswerLater(context, GhostGrids.OnWeapons(weapons));
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-missiles", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                bool resetMissiles = string.Equals(
+                    context.Request.QueryString["reset"],
+                    "true",
+                    StringComparison.OrdinalIgnoreCase
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(GhostGrids.MissileStatus(resetMissiles))
                     )
                 );
                 return;
@@ -1673,7 +1704,9 @@ internal sealed partial class ClusterControlServer
                             context.Request.QueryString["grid"],
                             CultureInfo.InvariantCulture
                         ),
-                        context.Request.QueryString["detail"]
+                        context.Request.QueryString["detail"],
+                        // Tests: the source's entity ids, as a unit's discovered ghost has them.
+                        context.Request.QueryString["keepIds"] == "true"
                     ),
                     "DELETE" => GhostGrids.Unwatch(
                         context.Request.QueryString["grid"] is string unwatched
@@ -3400,16 +3433,21 @@ internal sealed partial class ClusterControlServer
     /// adopt the client without a fresh join handshake. Used by a cross-node respawn, where the client keeps its
     /// loaded world but every replicable it holds belongs to the node it is leaving.
     /// </summary>
-    internal static string DetachClientView(ulong client)
+    /// <param name="carried">SE-3032: what the client keeps, its own body; it leaves the view here without a destroy.</param>
+    internal static string DetachClientView(ulong client, List<IMyReplicable> carried = null)
     {
         // KnownSectors are deliberately left empty so the destination node re-streams its own planet sectors.
-        ClientHandoverState snapshot = ReplicationServerPatch.ExportDetached(client);
+        ClientHandoverState snapshot = ReplicationServerPatch.ExportDetached(client, carried);
         snapshot.MirrorHeld = RemotePlayerMirrorService.HeldBy(client); // SE-1192
         AdminPlayerMarkers.Withdraw(client); // SE-1596
         string encoded = ClientHandoverCodec.Write(snapshot);
         int destroyed = ReplicationServerPatch.Prune(client, snapshot);
+        if (carried != null)
+            ReplicationServerPatch.LetGo(client, carried[0]);
         ReplicationServerPatch.Finish(client);
-        Log("client-view detach client=" + client + " destroyed=" + destroyed);
+        Log(
+            $"client-view detach client={client} destroyed={destroyed} carried={snapshot.Replicables.Count}"
+        );
         return encoded;
     }
 
@@ -3422,13 +3460,55 @@ internal sealed partial class ClusterControlServer
         return count;
     }
 
-    internal static void SleepIsland(MyCubeGrid grid)
+    /// <summary>Havok's hkpEntity::deactivate. The wrapper's own Deactivate only asks for it.</summary>
+    private static readonly Action<IntPtr> DeactivateBody = HarmonyLib.AccessTools.MethodDelegate<
+        Action<IntPtr>
+    >(HarmonyLib.AccessTools.Method(typeof(Havok.HkEntity), "HkRigidBody_Deactivate"));
+
+    /// <summary>
+    /// Game thread: puts the grid's body to sleep, and what is really connected to it. Havok keeps unrelated bodies in one
+    /// island (MinDesiredIslandSize 2) and stops every body it puts to sleep, so a ship flying 500 m away could stand
+    /// still (SE-3029). DeactivateBody splits the island first; HkWorld.DeactivateSimulationIslandRigidBodies then puts
+    /// the part of its first member to sleep instead, whichever body was asked for. A body that moved and still fell
+    /// asleep is woken with its speed, and the grid with it: false.
+    /// </summary>
+    internal static bool SleepIsland(MyCubeGrid grid)
     {
-        Havok.HkWorld world = grid.Physics.HavokWorld;
-        if (world != null)
-            world.DeactivateSimulationIslandRigidBodies(grid.Physics.RigidBody);
-        else
-            grid.Physics.RigidBody.Deactivate();
+        Havok.HkRigidBody body = grid.Physics.RigidBody;
+        Havok.HkSimulationIslandRef island = body.GetSimulationIsland();
+        if (!island.IsValid)
+        {
+            body.Deactivate();
+            return true;
+        }
+        // Asleep with an earlier grid of its heap: walking the members once more for each grid of a large one adds up.
+        if (!island.IsActive())
+            return true;
+        List<(Havok.HkRigidBody Body, Vector3 Linear, Vector3 Angular)> moving = [];
+        for (int i = island.GetEntityCount() - 1; i >= 0; i--)
+            if (
+                island.GetEntity(i) is { } member
+                && member != body
+                && !(
+                    member.UserObject is VRage.Game.Components.MyPhysicsComponentBase physics
+                        ? GhostGrids.OnlyFalls(physics)
+                        : member.LinearVelocity.LengthSquared() < 0.01f
+                )
+            )
+                moving.Add((member, member.LinearVelocity, member.AngularVelocity));
+        DeactivateBody(body.NativeObject);
+        bool slept = true;
+        foreach ((Havok.HkRigidBody member, Vector3 linear, Vector3 angular) in moving)
+        {
+            // Zero speed too: an earlier one of the list may have woken this one again.
+            if (member.IsActive && member.LinearVelocity == linear)
+                continue;
+            member.Activate();
+            member.LinearVelocity = linear;
+            member.AngularVelocity = angular;
+            slept = false;
+        }
+        return slept;
     }
 
     internal static IEnumerable<MyCubeGrid> LiveGrids(List<MyCubeGrid> grids) =>
@@ -3580,6 +3660,65 @@ internal sealed partial class ClusterControlServer
             return false;
         byte[] supplied = SHA256.HashData(Encoding.UTF8.GetBytes(value.Substring(prefix.Length)));
         return CryptographicOperations.FixedTimeEquals(supplied, m_adminTokenHash);
+    }
+
+    /// <summary>
+    /// SE-2860: answers a request once the game thread did its work, without a thread waiting for it. A fight sends tens
+    /// of weapon requests a frame, and <see cref="Invoke"/> on the one listener thread serves one a frame while every
+    /// other control request queues. The work is queued before this returns, so requests keep their order.
+    /// Null work: nothing was done and nothing will be, 503.
+    /// </summary>
+    private static async void AnswerLater<T>(HttpListenerContext context, Task<T> work)
+    {
+        int status = 200;
+        string contentType = "application/json";
+        string text;
+        try
+        {
+            if (work == null)
+                (status, contentType, text) = (503, "text/plain", "too many requests are waiting");
+            else
+                text = JsonSerializer.Serialize(await work.ConfigureAwait(false));
+        }
+        catch (Exception e)
+        {
+            Log("ERROR: " + context.Request.Url?.AbsolutePath + " failed: " + e);
+            (status, contentType, text) = (500, "text/plain", e.GetType().Name + ": " + e.Message);
+        }
+        try
+        {
+            Write(context, status, contentType, Encoding.UTF8.GetBytes(text));
+        }
+        catch (Exception)
+        {
+            // The caller gave up on its request.
+        }
+    }
+
+    /// <summary>As <see cref="Invoke"/>, without a thread that waits and without its time limit: everything queued by
+    /// the next frame runs in that frame, in the order of the calls.</summary>
+    internal static Task<T> InvokeAsync<T>(Func<T> action)
+    {
+        if (MySandboxGame.Static == null)
+            throw new InvalidOperationException("Game is not running");
+        TaskCompletionSource<T> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Interlocked.Increment(ref WaitForTargetFrameRateSeams.PendingControlCalls);
+        MySandboxGame.Static.Invoke(
+            () =>
+            {
+                Interlocked.Decrement(ref WaitForTargetFrameRateSeams.PendingControlCalls);
+                try
+                {
+                    done.SetResult(action());
+                }
+                catch (Exception e)
+                {
+                    done.SetException(e);
+                }
+            },
+            "ClusterPlugin control request"
+        );
+        return done.Task;
     }
 
     internal static T Invoke<T>(Func<T> action)

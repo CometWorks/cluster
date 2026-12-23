@@ -601,6 +601,8 @@ internal static class ContractTestRoutes
                             {
                                 block,
                                 here = MyEntities.GetEntityById(block) is MyContractBlock,
+                                simulated = MyEntities.GetEntityById(block) is MyContractBlock host
+                                    && !UnitHolders.IsCopy(host.CubeGrid),
                                 contracts = offered,
                             };
                     })

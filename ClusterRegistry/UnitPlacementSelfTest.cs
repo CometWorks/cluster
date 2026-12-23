@@ -128,6 +128,14 @@ internal static partial class SelfTest
                 == DirectGateway.UnitMove.None,
             "a unit on its pin node stays (never unloaded)"
         );
+        // SE-3034: a remote use summons its unit again every 30 s, also while the grant to that node is under way.
+        var arriving = PlacedRow();
+        arriving.Grant = new UnitGrant(new UnitNode("two", 1), 2);
+        UnitAssert(
+            DirectGateway.DecidePinned(arriving, "two", TimeSpan.FromHours(1), served).Move
+                == DirectGateway.UnitMove.None,
+            "a unit already granted to the summoning node gets no second grant, and the grant is not withdrawn"
+        );
         var pinnedOffline = PlacedRow();
         pinnedOffline.Offline = true;
         UnitAssert(

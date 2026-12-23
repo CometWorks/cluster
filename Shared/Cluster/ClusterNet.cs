@@ -138,6 +138,10 @@ public static class ClusterNet
                     or "ghost-shadow-sent"
                     or "ghost-announce"
                     or "ghost-hit"
+                    or "ghost-weapons"
+                    or "ghost-character-feed"
+                    or "ghost-character-snapshot"
+                    or "ghost-character-subscribe"
             || route == "partitions"
                 && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             || route.EndsWith("-execute", StringComparison.Ordinal)

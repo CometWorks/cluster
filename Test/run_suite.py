@@ -66,6 +66,7 @@ from scenarios_region_homes import SCENARIOS_REGION_HOMES  # noqa: E402
 from scenarios_region_gridbackups import SCENARIOS_REGION_GRIDBACKUPS  # noqa: E402
 from scenarios_region_link_loss import SCENARIOS_REGION_LINK_LOSS  # noqa: E402
 from units_only_region_scenario import SCENARIOS_UNITS_ONLY_REGION  # noqa: E402
+from unit_contact_region_scenario import SCENARIOS_UNIT_CONTACT_REGION  # noqa: E402
 from scenarios_region_voxel import SCENARIOS_REGION_VOXEL  # noqa: E402
 from scenarios_region_catchup import SCENARIOS_REGION_CATCHUP  # noqa: E402
 from scenarios_region_window_crash import SCENARIOS_REGION_WINDOW_CRASH  # noqa: E402
@@ -118,6 +119,7 @@ from scenarios_contracts import SCENARIOS_CONTRACTS  # noqa: E402
 from scenarios_contract_crash import SCENARIOS_CONTRACT_CRASH  # noqa: E402
 from scenarios_contract_replaced import SCENARIOS_CONTRACT_REPLACED  # noqa: E402
 from scenarios_store_replaced import SCENARIOS_STORE_REPLACED  # noqa: E402
+from scenarios_placement_hull import SCENARIOS_PLACEMENT_HULL  # noqa: E402
 from scenarios_admin_menu import SCENARIOS_ADMIN_MENU  # noqa: E402
 from scenarios_wa_config import SCENARIOS_WA_CONFIG  # noqa: E402
 from scenarios_voxel_fence import SCENARIOS_VOXEL_FENCE  # noqa: E402
@@ -146,6 +148,7 @@ SCENARIOS = {
     **SCENARIOS_REGION_GRIDBACKUPS,
     **SCENARIOS_REGION_LINK_LOSS,
     **SCENARIOS_UNITS_ONLY_REGION,
+    **SCENARIOS_UNIT_CONTACT_REGION,
     **SCENARIOS_REGION_WINDOW_CRASH,
     **SCENARIOS_REGION_EARLY_LAPSE,
     **SCENARIOS_REGION_LINK_STALL,
@@ -205,6 +208,7 @@ SCENARIOS = {
     **SCENARIOS_WA_CONFIG,
     **SCENARIOS_VOXEL_FENCE,
     **SCENARIOS_VOXEL_REGIONS,
+    **SCENARIOS_PLACEMENT_HULL,
 }
 #: The longest a single scenario may take; used for the network-window guard.
 SCENARIO_BUDGET = timedelta(minutes=float(os.environ.get("CLUSTER_TEST_SCENARIO_BUDGET_MINUTES", "30")))

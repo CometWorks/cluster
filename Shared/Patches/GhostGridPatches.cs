@@ -5,6 +5,7 @@ using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Replication.History;
 using Sandbox.Game.Replication.StateGroups;
+using Shared.Patches;
 using VRage.Game.Entity;
 using VRage.Network;
 using VRageMath;
@@ -14,7 +15,8 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2849: what keeps a ghost grid (<see cref="GhostGrids"/>) a picture. The update orchestrator never takes the grid,
 /// its blocks or its subparts, so nothing of it runs; and the replication sends its clients the velocities the ghost
-/// moves with, which a body out of the Havok world does not have, and keeps its physics state group dirty while it moves.
+/// moves with, which a body out of the Havok world does not have, keeps its physics state group dirty while it moves
+/// and gives it the priority a simulated grid would have.
 /// Every patch returns at once while the node has no ghost.
 /// </summary>
 [HarmonyPatch(typeof(MyParallelEntityUpdateOrchestrator))]
@@ -73,6 +75,25 @@ internal static class GhostDirtyPatch
 }
 
 /// <summary>
+/// SE-3033: the game sends a grid's movement at high priority while its body accelerates. A ghost's body is out of the
+/// Havok world and never does, so the ghost's fed acceleration counts instead, and so does a grid just built in place
+/// of one the clients had (<see cref="GhostGrids.Boost"/>).
+/// </summary>
+[HarmonyPatch(
+    typeof(MyEntityPhysicsStateGroupBase),
+    nameof(MyEntityPhysicsStateGroupBase.IsHighPriority),
+    MethodType.Getter
+)]
+internal static class GhostPriorityPatch
+{
+    private static void Postfix(MyEntityPhysicsStateGroupBase __instance, ref bool __result)
+    {
+        if (!__result && __instance.Entity != null && GhostGrids.HighPriority(__instance.Entity))
+            __result = true;
+    }
+}
+
+/// <summary>
 /// SE-2851: a shadow state (<see cref="ShadowCapture"/>) builds the grid's builder without running the scripts' Save():
 /// vanilla runs it only when the world is saved, and the stream takes a state every second. The builder then carries the
 /// Storage the script holds now.
@@ -112,10 +133,12 @@ internal static class GhostInventoryTransferPatch
 internal static class GhostInventory
 {
     internal static bool Refuses(MyEntity owner) =>
-        GhostGrids.IsGhost(owner) || CharacterUnits.InventoryFrozen(owner);
+        GhostGrids.IsGhost(owner)
+        || GhostMoney.IsCopy(owner)
+        || CharacterUnits.InventoryFrozen(owner);
 }
 
-/// <summary>SE-2940: nor is anything dropped out of a ghost's inventory.</summary>
+/// <summary>SE-2940: nor is anything dropped out of a ghost's inventory, picked up into it or eaten from it.</summary>
 [HarmonyPatch]
 internal static class GhostInventoryDropPatch
 {
@@ -123,6 +146,8 @@ internal static class GhostInventoryDropPatch
     {
         yield return AccessTools.Method(typeof(MyInventory), "DropItem_Implementation");
         yield return AccessTools.Method(typeof(MyInventory), "RemoveItemsAt_Request");
+        yield return AccessTools.Method(typeof(MyInventory), "PickupItem_Implementation");
+        yield return AccessTools.Method(typeof(MyInventory), "InventoryConsumeItem_Implementation");
     }
 
     private static bool Prefix(MyInventory __instance) => !GhostInventory.Refuses(__instance.Owner);

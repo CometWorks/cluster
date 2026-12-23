@@ -369,6 +369,88 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-2849: a node asks about grids whose ghosts get no feed. Only one that no unit has is named, and only
+    /// when it is still in none 2 s later.</summary>
+    private static void TestUnitMissingGrids()
+    {
+        using var bed = new UnitBed();
+        void Tell(long unit, params long[] grids) =>
+            bed.Beat(
+                "one",
+                new UnitReport(
+                    unit,
+                    UnitReport.Sim,
+                    1,
+                    Place: new UnitPlace(1, 2, 3, 4, false, ViewGrids: grids)
+                )
+            );
+        // Asked once, after a pause that ends what was asked before; the other nodes' heartbeats look again.
+        long[] Ask(params long[] grids)
+        {
+            bed.Wait(7);
+            bed.Registry.GridsGone(grids);
+            bed.Wait(1.5);
+            bed.Registry.GridsGone();
+            bed.Wait(1.5);
+            return bed.Registry.GridsGone();
+        }
+        Regroup(bed, "one", [RegroupPart(9101, 0, 100, 2), RegroupPart(9102, 0, 100, 1)]);
+        Tell(9101, 9101, 91);
+        Tell(TestUnit, TestUnit);
+        UnitAssert(Ask(91, 92).Length == 0, "a unit has not told its grids: no answer");
+        Tell(9102, 9102);
+        UnitAssert(bed.Registry.GridsGone([92]).Length == 0, "not at the first ask");
+        UnitAssert(Ask(91, 92, 9102).SequenceEqual([92L]), "only the grid in no unit is gone");
+        // Merge 9102 into 9101. The owner has not told the new list yet, and may hang before it does.
+        Regroup(
+            bed,
+            "one",
+            [RegroupPart(9101, 1, 200, 3) with { From = [9101, 9102] }],
+            [new UnitRegroupEnd(9102, 1)]
+        );
+        UnitAssert(Ask(9102).Length == 0, "a merged unit's grid is not gone");
+        // One of its grids is deleted; the unit lives on.
+        Tell(9101, 9101, 91);
+        UnitAssert(Ask(9101, 91, 9102).SequenceEqual([9102L]), "a deleted grid of a unit is gone");
+        // Missing at two single looks only: once with the grid back in between, once with nobody looking in between.
+        bed.Wait(7);
+        bed.Registry.GridsGone([91, 92]);
+        bed.Wait(1.5);
+        Tell(9101, 9101, 91, 92);
+        bed.Registry.GridsGone();
+        Tell(9101, 9101, 91);
+        UnitAssert(bed.Registry.GridsGone([92]).Length == 0, "a grid that was back starts anew");
+        bed.Wait(1.5);
+        UnitAssert(bed.Registry.GridsGone([92]).Length == 0, "and is not gone 1.5 s later");
+        bed.Wait(7);
+        UnitAssert(bed.Registry.GridsGone([92]).Length == 0, "nobody looked for 7 s: starts anew");
+        bed.Wait(3);
+        UnitAssert(bed.Registry.GridsGone().SequenceEqual([92L]), "named 3 s after that");
+        // A loaded unit without a list blocks the answer, unless its owner has no copy of it.
+        bed.Wait(7);
+        bed.Registry.CreateUnit(9110, "one");
+        UnitAssert(Ask(92).Length == 0, "a unit has not told its grids: no answer");
+        bed.Beat("one", new UnitReport(9110, UnitReport.Sim, 1, NoCopy: true));
+        UnitAssert(Ask(92, 9110).SequenceEqual([92L]), "a unit without a copy doesn't block");
+        // The merge's owner still reports the ended unit: its game thread has not taken the answer yet.
+        bed.Wait(7);
+        Tell(9102, 9102);
+        UnitAssert(
+            Ask(92, 9102).SequenceEqual([92L]),
+            "the merged grid stays while its owner stalls"
+        );
+        Tell(9101, 9101, 91);
+        // A node simulates a unit whose row the Registry lost.
+        Tell(9109, 9109, 99);
+        UnitAssert(Ask(99, 9109).Length == 0, "a grid some node simulates is not gone");
+        // An ended unit's shadow hears that it is over; the row is gone.
+        UnitAssert(
+            bed.Beat("two", new UnitReport(9102, UnitReport.Shadow, 5))
+                .Any(x => x.Unit == 9102 && x.Type == UnitMessage.Over && x.Epoch == 5),
+            "the shadow of an ended unit hears that it is over"
+        );
+    }
+
     /// <summary>Review finding 2: a save newer than the regroup (the final save of the old grouping at a clean stop)
     /// wins. The whole regroup is refused and nothing of it is written, so neither grids are lost nor duplicated.</summary>
     private static void TestUnitRegroupNewerSave()

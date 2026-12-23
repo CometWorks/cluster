@@ -1,6 +1,8 @@
 // SE-2849: checks of the ghost movement record and the shell filter; SE-2850: the node side of unit ownership;
 // SE-2939: the unit pass (UnitRegroupPlanner).
 // Prints a line per check and PASS or FAIL.
+using System.Net;
+using System.Text.Json;
 using ClusterPlugin;
 using VRageMath;
 
@@ -40,6 +42,27 @@ GhostPose Pose(
     Check("codec round trip", back == pose);
 }
 
+// SE-3032: the characters' feed between nodes of two versions
+{
+    byte[] batch = GhostFeedFrames.Write(
+        250,
+        new[] { ((byte)1, new byte[] { 1, 2 }), ((byte)99, new byte[300]), ((byte)1, new byte[0]) }
+    );
+    (byte version, List<(byte Kind, byte[] Body)> records) = GhostFeedFrames.Read(batch);
+    Check(
+        "feed frames: a newer sender's kinds and lengths",
+        version == 250
+            && records.Select(x => (int)x.Kind).SequenceEqual(new[] { 1, 99, 1 })
+            && records.Select(x => x.Body.Length).SequenceEqual(new[] { 2, 300, 0 })
+    );
+    Check(
+        "feed frames: a batch cut short gives what is whole",
+        GhostFeedFrames.Read(batch[..100]).Records.Count == 1
+            && GhostFeedFrames.Read(batch[..2]).Records.Count == 0
+            && GhostFeedFrames.Read(Array.Empty<byte>()) is (0, { Count: 0 })
+    );
+}
+
 // Constant velocity and acceleration
 {
     MatrixD m = Pose(v: new Vector3(10, 0, 0)).Predict(2, 100, out Vector3 v, out _);
@@ -70,6 +93,32 @@ GhostPose Pose(
         Math.Abs(m.Translation.X - 280) < 1e-3 && Math.Abs(v.X - 80) < 1e-4,
         $"{m.Translation.X} {v.X}"
     );
+}
+
+// SE-3033: what counts as accelerating for the replication priority, as a simulated grid's body would.
+{
+    Vector3 push = new Vector3(6, 0, 0);
+    Check("speeds up from rest", Pose(a: push).SpeedsUp(100));
+    Check("5 m/s^2 is not enough", !Pose(a: new Vector3(5, 0, 0)).SpeedsUp(100));
+    Check("pushing on at the cap", !Pose(v: new Vector3(100, 0, 0), a: push).SpeedsUp(100));
+    Check("braking at the cap", Pose(v: new Vector3(100, 0, 0), a: -push).SpeedsUp(100));
+    Check("no cap", Pose(v: new Vector3(100, 0, 0), a: push).SpeedsUp(0));
+
+    // Against the record before, 0.2 s earlier: a rover in gravity drives on at its speed, a falling grid does not.
+    GhostPose After(Vector3 v, Vector3 a) =>
+        Pose(v: v, a: a) with
+        {
+            WallTicks = 1000 + TimeSpan.TicksPerSecond / 5,
+        };
+    Vector3 drive = new Vector3(20, 0, 0),
+        gravity = new Vector3(0, -9.81f, 0);
+    Check("a push that begins", After(drive, push).SpeedsUp(100, Pose(v: drive)));
+    Check("a rover in gravity", !After(drive, gravity).SpeedsUp(100, Pose(v: drive, a: gravity)));
+    Check(
+        "falling",
+        After(drive + gravity * 0.2f, gravity).SpeedsUp(100, Pose(v: drive, a: gravity))
+    );
+    Check("the first record", After(drive, push).SpeedsUp(100, default));
 }
 
 // Rotation: the world-frame angular velocity, integrated in small steps, against one prediction step. Without angular
@@ -243,6 +292,21 @@ foreach (
     Check("may start on the end marker", started.MayStart(6));
     started.Role = UnitNodeState.Sim;
     Check("answer started", started.OnProbe(6) == (6, true, false) && started.Refused == 0);
+
+    // SE-2849: the grant was given back and the unit's epoch is one this node has seen, so no decision ends the shadow.
+    var over = new UnitNodeState(7);
+    over.OnDecision(3, "one", "two", true);
+    Check("over: shadows grant 5", over.OnDelta(5, 100, 0));
+    over.Apply([("over", 4, null, 0)], "two", true);
+    Check("over: an answer about an older grant is ignored", over.Role == UnitNodeState.Shadow);
+    over.Apply([("over", 5, null, 0)], "two", true);
+    Check(
+        "over: a plain ghost, and no late state of that grant makes a shadow again",
+        over.Role == UnitNodeState.Ghost
+            && !over.MayShadow(5)
+            && over.MayShadow(6)
+            && over.Report()?.Role == UnitNodeState.Ghost
+    );
 
     // SE-2943: a flip target queues a reconcile as the shadow; the end marker starts the unit before the game thread
     // runs it. The reconcile reads the role when it runs: the node is the owner and keeps the grids it just started.
@@ -1071,6 +1135,703 @@ foreach (
         threw = true;
     }
     Check("build queue: a failed build is not counted as waiting", threw && broken.Count == 0);
+}
+
+// SE-3029: the overlap test of a takeover (UnitOverlap). Large cells are 2.5 m, small ones 0.5 m; the tolerance is
+// the default of flip.overlapToleranceCm.
+{
+    const float large = 2.5f,
+        small = 0.5f,
+        tolerance = 0.25f;
+
+    UnitOverlap.Body Grid(
+        float size,
+        MatrixD world,
+        IEnumerable<Vector3I> cells,
+        int kind = UnitOverlap.Cube
+    )
+    {
+        HashSet<Vector3I> set = cells.ToHashSet();
+        Vector3I min = Vector3I.MaxValue,
+            max = Vector3I.MinValue;
+        foreach (Vector3I cell in set)
+        {
+            min = Vector3I.Min(min, cell);
+            max = Vector3I.Max(max, cell);
+        }
+        return new UnitOverlap.Body
+        {
+            World = world,
+            CellSize = size,
+            Min = min,
+            Max = max,
+            Blocks = set.Select(cell => (cell, cell, kind == UnitOverlap.Cube)),
+            At = cell => set.Contains(cell) ? kind : UnitOverlap.Empty,
+        };
+    }
+
+    IEnumerable<Vector3I> Box(Vector3I min, Vector3I max)
+    {
+        for (int x = min.X; x <= max.X; x++)
+        for (int y = min.Y; y <= max.Y; y++)
+        for (int z = min.Z; z <= max.Z; z++)
+            yield return new Vector3I(x, y, z);
+    }
+
+    MatrixD At(double x, double y = 0, double z = 0) =>
+        MatrixD.CreateTranslation(new Vector3D(x, y, z));
+
+    // Any block counts for a moving pair, only a full armor cube inside a full armor cube for one at rest.
+    int Moving(UnitOverlap.Body a, UnitOverlap.Body b) =>
+        UnitOverlap.Test(a, b, tolerance, cubesOnly: false).Cells;
+    int Resting(UnitOverlap.Body a, UnitOverlap.Body b) =>
+        UnitOverlap.Test(a, b, tolerance, cubesOnly: true).Cells;
+
+    // Two ships of 3 x 3 x 3 large armor cubes (7.5 m), the second moved along X.
+    IEnumerable<Vector3I> ship = Box(new Vector3I(-1), new Vector3I(1));
+    UnitOverlap.Body a = Grid(large, At(1000), ship);
+    UnitOverlap.Body Other(double gap) => Grid(large, At(1000 + 7.5 + gap), ship);
+
+    (int inside, float depth) = UnitOverlap.Test(
+        a,
+        Grid(large, At(1001, 0.5, 0.3), ship),
+        0.25f,
+        false
+    );
+    Check(
+        "overlap: one ship inside the other",
+        inside > 20 && depth > 1,
+        $"{inside} cells, {depth:F2} m"
+    );
+    Check("overlap: the same pair at rest", Resting(a, Grid(large, At(1001, 0.5, 0.3), ship)) > 20);
+    Check("overlap: a full block deep", Moving(a, Other(-2.5)) > 0 && Resting(a, Other(-2.5)) > 0);
+    Check("overlap: half a meter deep", Moving(a, Other(-0.5)) > 0);
+    (_, depth) = UnitOverlap.Test(a, Other(-0.5), tolerance, false);
+    Check("overlap: the depth is reported", Math.Abs(depth - 0.5f) < 0.01f, $"{depth:F3} m");
+    Check(
+        "overlap: hulls that touch are clear",
+        Moving(a, Other(0)) == 0 && Resting(a, Other(0)) == 0
+    );
+    Check("overlap: a landing gear 5 cm into the pad is clear", Moving(a, Other(-0.05)) == 0);
+    Check("overlap: 20 cm is within the tolerance", Moving(a, Other(-0.2)) == 0);
+    Check("overlap: a gap is clear", Moving(a, Other(0.3)) == 0 && Moving(a, Other(50)) == 0);
+    Check(
+        "overlap: the order of the grids does not matter",
+        Moving(Other(-0.5), a) == Moving(a, Other(-0.5))
+    );
+
+    // A corner of a ship turned 45 degrees pokes into the other's side: no corner of the other is inside it.
+    MatrixD turned = MatrixD.CreateRotationZ(Math.PI / 4);
+    turned.Translation = new Vector3D(1000 + 3.75 + 3.75 * Math.Sqrt(2) - 1, 0, 0);
+    Check("overlap: a turned ship's corner 1 m inside", Moving(a, Grid(large, turned, ship)) > 0);
+    turned.Translation = new Vector3D(1000 + 3.75 + 3.75 * Math.Sqrt(2) + 0.1, 0, 0);
+    Check("overlap: a turned ship's corner 10 cm away", Moving(a, Grid(large, turned, ship)) == 0);
+
+    // A hangar: a shell of large cubes around 5 x 5 x 5 empty cells (12.5 m inside, from -6.25 to 6.25).
+    UnitOverlap.Body hangar = Grid(
+        large,
+        At(0),
+        Box(new Vector3I(-3), new Vector3I(3))
+            .Where(cell =>
+                Math.Max(Math.Max(Math.Abs(cell.X), Math.Abs(cell.Y)), Math.Abs(cell.Z)) == 3
+            )
+    );
+    // A small ship of 5 x 3 x 5 small cubes: 2.5 x 1.5 x 2.5 m, its belly at y - 0.75.
+    IEnumerable<Vector3I> smallShip = Box(new Vector3I(-2, -1, -2), new Vector3I(2, 1, 2));
+    UnitOverlap.Body Parked(double y, MatrixD? turn = null)
+    {
+        MatrixD world = turn ?? MatrixD.Identity;
+        world.Translation = new Vector3D(0, y, 0);
+        return Grid(small, world, smallShip);
+    }
+    Check(
+        "overlap: parked on the hangar floor with 3 cm of clearance",
+        Moving(hangar, Parked(-6.25 + 0.75 + 0.03)) == 0 && Resting(hangar, Parked(-5.47)) == 0
+    );
+    Check("overlap: parked on the floor, touching", Moving(hangar, Parked(-5.5)) == 0);
+    Check(
+        "overlap: floating in the hangar, turned",
+        Moving(hangar, Parked(0, MatrixD.CreateFromYawPitchRoll(0.5, 0.3, 0.2))) == 0
+    );
+    Check(
+        "overlap: a small ship sunk 1 m into the floor",
+        Moving(hangar, Parked(-6.5)) > 0 && Resting(hangar, Parked(-6.5)) > 0
+    );
+    Check("overlap: a small ship inside the wall", Moving(hangar, Parked(-7.5)) == 75);
+
+    // A station ring in the XY plane, 25 m in radius, and a ship flying through along Z.
+    UnitOverlap.Body ring = Grid(
+        large,
+        At(0),
+        Enumerable
+            .Range(0, 360)
+            .Select(degree => new Vector3I(
+                (int)Math.Round(10 * Math.Cos(degree * Math.PI / 180)),
+                (int)Math.Round(10 * Math.Sin(degree * Math.PI / 180)),
+                0
+            ))
+    );
+    Check(
+        "overlap: a ship in the hollow of a ring",
+        Moving(ring, Grid(large, At(0), ship)) == 0
+            && Moving(ring, Grid(large, At(3, -4, 1), ship)) == 0
+            && Moving(ring, Grid(small, At(0), smallShip)) == 0
+    );
+    Check("overlap: a ship crossing the ring's rim", Moving(ring, Grid(large, At(24), ship)) > 0);
+
+    // At rest only cube in cube counts: a rover on a ramp shares the cells of the slope blocks, and a sloped hull
+    // lying on a pad shares the cells of the pad's cubes.
+    IEnumerable<Vector3I> strip = Box(new Vector3I(0), new Vector3I(3, 0, 0));
+    UnitOverlap.Body ramp = Grid(large, At(0), strip, UnitOverlap.Block);
+    UnitOverlap.Body pad = Grid(large, At(0), strip);
+    UnitOverlap.Body rover = Grid(small, At(2.5, 0.4, 0), smallShip);
+    UnitOverlap.Body slopes = Grid(small, At(2.5, 0.4, 0), smallShip, UnitOverlap.Block);
+    Check("overlap: a rover parked on a ramp is clear", Resting(ramp, rover) == 0);
+    Check("overlap: a sloped hull lying on a pad is clear", Resting(pad, slopes) == 0);
+    Check("overlap: a rover at rest inside the pad's cubes", Resting(pad, rover) > 0);
+    Check(
+        "overlap: a ship flying through the ramp's blocks",
+        Moving(ramp, rover) > 0 && Moving(pad, slopes) > 0
+    );
+    Check(
+        "overlap: a tolerance larger than the cells switches the test off",
+        UnitOverlap.Test(a, Other(-2.5), 6, false).Cells == 0
+    );
+
+    // The cells found are the first grid's, whichever of the two is sampled: the blocks the shape test looks at.
+    HashSet<Vector3I> found = new();
+    UnitOverlap.Test(a, Other(-0.5), tolerance, false, found);
+    Check(
+        "overlap: the cells found are the first grid's facing side",
+        found.Count == 9 && found.All(cell => cell.X == 1),
+        string.Join(" ", found)
+    );
+    found.Clear();
+    UnitOverlap.Test(Parked(-6.5), hangar, tolerance, false, found);
+    Check(
+        "overlap: the small grid's two layers found in the big one's floor",
+        found.Count == 50 && found.All(cell => cell.Y <= 0),
+        string.Join(" ", found)
+    );
+    found.Clear();
+    UnitOverlap.Test(hangar, Parked(-6.5), tolerance, false, found);
+    Check(
+        "overlap: the big grid's cells found under the small one",
+        found.Count == 1 && found.Contains(new Vector3I(0, -3, 0)),
+        string.Join(" ", found)
+    );
+
+    // With the block count known, a grid is walked by its cells around the other one where that is fewer: the same
+    // answer as by its blocks.
+    UnitOverlap.Body Counted(UnitOverlap.Body body) =>
+        new()
+        {
+            World = body.World,
+            CellSize = body.CellSize,
+            Min = body.Min,
+            Max = body.Max,
+            Count = 1000000,
+            Blocks = body.Blocks,
+            At = body.At,
+        };
+    MatrixD poked = MatrixD.CreateRotationZ(Math.PI / 4);
+    poked.Translation = new Vector3D(1000 + 3.75 + 3.75 * Math.Sqrt(2) - 1, 0, 0);
+    (UnitOverlap.Body, UnitOverlap.Body)[] pairs =
+    [
+        (a, Other(-0.5)),
+        (a, Other(0.3)),
+        (a, Grid(large, poked, ship)),
+        (hangar, Parked(-6.5)),
+        (hangar, Parked(0, MatrixD.CreateFromYawPitchRoll(0.5, 0.3, 0.2))),
+        (ring, Grid(large, At(24), ship)),
+        (pad, rover),
+    ];
+    Check(
+        "overlap: walked by cells or by blocks, the same answer",
+        pairs.All(pair =>
+            new[] { false, true }.All(cubes =>
+                UnitOverlap.Test(pair.Item1, pair.Item2, tolerance, cubes)
+                == UnitOverlap.Test(Counted(pair.Item1), Counted(pair.Item2), tolerance, cubes)
+            )
+        )
+    );
+}
+
+// SE-3032: the pilot in a ghost's seat, step by step
+{
+    // A seat of a full ghost whose client has the grid, before anything was fetched.
+    GhostSeatPlan.Facts seat = new(
+        Enabled: true,
+        BodyHere: false,
+        SeatShown: true,
+        SeatFree: true,
+        HasBuilder: false,
+        Fetching: false,
+        HasPuppet: false,
+        Attached: false,
+        Standing: false,
+        ClientsHaveGrid: true,
+        ClientsHavePuppet: false,
+        StoodMs: 0,
+        MaxStandMs: 1500
+    );
+    void Step(string name, GhostSeatPlan.Facts facts, GhostSeatPlan.Step expected)
+    {
+        GhostSeatPlan.Step step = GhostSeatPlan.Next(facts);
+        Check("seat: " + name, step == expected, $"{step}");
+    }
+    Step("no builder: fetched", seat, GhostSeatPlan.Step.Fetch);
+    Step("being fetched: waits", seat with { Fetching = true }, GhostSeatPlan.Step.Wait);
+    GhostSeatPlan.Facts built = seat with { HasBuilder = true };
+    Step("builder here: built", built, GhostSeatPlan.Step.Build);
+    built = built with { HasPuppet = true };
+    Step("a client has the grid only: stands first", built, GhostSeatPlan.Step.Stand);
+    Step(
+        "no client has the grid: sits at once",
+        built with
+        {
+            ClientsHaveGrid = false,
+        },
+        GhostSeatPlan.Step.Attach
+    );
+    GhostSeatPlan.Facts standing = built with { Standing = true, StoodMs = 100 };
+    Step("standing, not at every client yet: waits", standing, GhostSeatPlan.Step.Wait);
+    Step(
+        "standing, at every client: sits",
+        standing with
+        {
+            ClientsHavePuppet = true,
+        },
+        GhostSeatPlan.Step.Attach
+    );
+    Step("stood too long: sits", standing with { StoodMs = 1500 }, GhostSeatPlan.Step.Attach);
+    GhostSeatPlan.Facts sits = built with { Attached = true };
+    Step("sits: kept", sits, GhostSeatPlan.Step.Keep);
+    // One character, never two, and no puppet without its ghost seat.
+    foreach (GhostSeatPlan.Facts has in new[] { built, standing, sits })
+    {
+        Step("the body is here: closed", has with { BodyHere = true }, GhostSeatPlan.Step.Close);
+        Step("no ghost seat: closed", has with { SeatShown = false }, GhostSeatPlan.Step.Close);
+        Step("the seat is taken: closed", has with { SeatFree = false }, GhostSeatPlan.Step.Close);
+        Step("switched off: closed", has with { Enabled = false }, GhostSeatPlan.Step.Close);
+    }
+    Step(
+        "the body is here, no puppet: none is built",
+        seat with
+        {
+            HasBuilder = true,
+            BodyHere = true,
+        },
+        GhostSeatPlan.Step.Wait
+    );
+}
+
+// SE-3032: the damage relay of ghost characters (GhostCharacterHitRules)
+{
+    Check(
+        "hits: what a weapon, a tool, a ram or a bite of this node does is relayed",
+        new[]
+        {
+            "Bullet",
+            "Bolt",
+            "Rocket",
+            "Grind",
+            "Weld",
+            "Drill",
+            "Thruster",
+            "Environment",
+            "Wolf",
+        }.All(GhostCharacterHitRules.Relayed)
+    );
+    Check(
+        "hits: a blast and what a body does to itself are not relayed",
+        !new[]
+        {
+            "Explosion",
+            "Suicide",
+            "Asphyxia",
+            "LowPressure",
+            "Temperature",
+            "Fall",
+            "Hunger",
+            "",
+        }.Any(GhostCharacterHitRules.Relayed)
+    );
+    Check(
+        "hits: bullets go at once, a ram and a grinder are summed",
+        !GhostCharacterHitRules.IsSteady("Bullet")
+            && GhostCharacterHitRules.IsSteady("Environment")
+            && GhostCharacterHitRules.IsSteady("Grind")
+    );
+
+    Vector3D victim = new(1000, 0, 0);
+    string Refusal(
+        float damage = 10,
+        int count = 1,
+        float cap = 30,
+        Vector3D? from = null,
+        Vector3D? shown = null,
+        double reach = 800,
+        double tolerance = 1
+    ) =>
+        GhostCharacterHitRules.Refusal(
+            damage,
+            count,
+            cap,
+            from ?? new Vector3D(500, 0, 0),
+            shown ?? victim,
+            victim,
+            reach,
+            tolerance
+        );
+    Check("hits: a plain hit is applied", Refusal() == null);
+    Check("hits: the head shot figure is the cap", Refusal(30) == null && Refusal(30.5f) != null);
+    Check(
+        "hits: a sum of calls is capped by its count",
+        Refusal(90, 3) == null && Refusal(91, 3) == "damage above the weapon's"
+    );
+    Check("hits: no figure, no cap", Refusal(5000, cap: 0) == null);
+    Check(
+        "hits: nothing, negative, not a number and no count are malformed",
+        new[]
+        {
+            Refusal(0),
+            Refusal(-1),
+            Refusal(float.NaN),
+            Refusal(float.PositiveInfinity),
+            Refusal(count: 0),
+        }.All(reason => reason == "malformed")
+    );
+    Check(
+        "hits: beyond the weapon's reach",
+        Refusal(from: new Vector3D(100, 0, 0)) == "out of range"
+            && Refusal(from: new Vector3D(200, 0, 0)) == null
+    );
+    Check(
+        "hits: an unknown attacker has no place to check",
+        GhostCharacterHitRules.Refusal(10, 1, 30, null, victim, victim, 800, 1) == null
+    );
+    Check(
+        "hits: shown within the tolerance of where the victim was",
+        Refusal(shown: victim + new Vector3D(0, 0.9, 0)) == null
+            && Refusal(shown: victim + new Vector3D(0, 1.1, 0)) == "beyond the tolerance"
+            && Refusal(shown: victim + new Vector3D(0, 50, 0), tolerance: 0) == null
+    );
+    // A body at 100 m/s, fed every 67 ms with 5 ms on the way, shown and hit at any moment between two samples. The
+    // clock of the showing node is a millisecond behind, equal or a millisecond ahead.
+    foreach (double offset in new[] { -0.001, 0, 0.001 })
+    {
+        const double measured = 1000,
+            transit = 0.005,
+            speed = 100;
+        double worst = 0,
+            off = 0;
+        for (double since = 0; since <= 0.075; since += 0.005)
+        {
+            double now = measured + transit + since;
+            (double age, long stamp) = GhostCharacterHitRules.Shown(
+                (long)(measured * TimeSpan.TicksPerSecond),
+                now + offset - measured,
+                0.5
+            );
+            double shownAt = speed * (measured + age);
+            worst = Math.Max(
+                worst,
+                Math.Abs(shownAt - speed * (stamp / (double)TimeSpan.TicksPerSecond))
+            );
+            off = Math.Max(off, Math.Abs(shownAt - speed * (now + offset)));
+        }
+        Check(
+            $"hits: clocks {offset} s apart, the moment a ghost shows is where its body was then",
+            worst < 0.001
+        );
+        Check(
+            $"hits: clocks {offset} s apart, a ghost is off its body by the clocks only, not by the sample's way",
+            off < 0.001
+        );
+    }
+    Check(
+        "hits: a ghost whose feed stops shows its last extrapolated moment",
+        GhostCharacterHitRules.Shown(1000, 3, 0.5) == (0.5, 1000 + TimeSpan.TicksPerSecond / 2)
+    );
+    // A rifle round: 800 m at 400 m/s is 2 s of flight, in which both ends move up to 100 m/s.
+    Check(
+        "hits: reach of a projectile, a tool and a flame",
+        GhostCharacterHitRules.Reach("Bullet", 800, 400, 100) == 1200
+            && double.IsInfinity(GhostCharacterHitRules.Reach("Rocket", 0, 0, 100))
+            && GhostCharacterHitRules.Reach("Grind", 0, 0, 100) == 25
+            && GhostCharacterHitRules.Reach("Thruster", 0, 0, 100) == 50
+    );
+    Check(
+        "hits: a tool's figure",
+        GhostCharacterHitRules.ToolCap("Weld") == 20
+            && GhostCharacterHitRules.ToolCap("Environment") == 0
+    );
+
+    GhostCharacterHitRules.Rate rate = new();
+    bool first = rate.Take("node-2", 600, 0, 1000);
+    bool second = rate.Take("node-2", 400, 500, 1000);
+    bool over = rate.Take("node-2", 1, 900, 1000);
+    bool other = rate.Take("node-3", 1000, 900, 1000);
+    bool next = rate.Take("node-2", 1000, 1000, 1000);
+    Check(
+        "hits: the rate cap counts hits per key and second",
+        first && second && !over && other && next,
+        $"{first} {second} {over} {other} {next}"
+    );
+    Check("hits: a cap of 0 admits everything", rate.Take("node-2", 1_000_000, 1000, 0));
+    rate.Trim(5000);
+    Check("hits: an ended window is dropped", rate.Take("node-2", 1000, 5000, 1000));
+
+    // A ram calls every frame: 4 frames become one record; a bullet's record is due at once.
+    GhostCharacterHitRules.Sums<(long, long, string), float[]> sums = new();
+    int records = 0;
+    for (int frame = 0; frame < 4; frame++)
+        if (
+            sums.Add(
+                (1, 2, "Environment"),
+                frame * 16,
+                64,
+                () => new[] { 5f, 1 },
+                sum =>
+                {
+                    sum[0] += 5;
+                    sum[1]++;
+                }
+            )
+        )
+            records++;
+    sums.Add((1, 3, "Bullet"), 48, 0, () => new[] { 12f, 1 }, _ => { });
+    List<float[]> early = sums.Due(48);
+    List<float[]> late = sums.Due(64);
+    Check(
+        "hits: calls of one cause on one victim are summed into one record",
+        records == 1
+            && early.Count == 1
+            && early[0][0] == 12
+            && late.Count == 1
+            && late[0][0] == 20
+            && late[0][1] == 4
+            && sums.Count == 0,
+        $"{records} {early.Count} {late.Count}"
+    );
+
+    // A ship passes through a ghost for 20 frames, comes back 2 s later, and a second ship hits meanwhile.
+    GhostCharacterHitRules.Contacts<string> rams = new(quietMs: 1000, frames: 2);
+    int counted = Enumerable
+        .Range(0, 80)
+        .Count(call => rams.Counts("ship", call / 4 * 16, call / 4));
+    Check("hits: a ram counts with all calls of its first two frames", counted == 8, $"{counted}");
+    Check(
+        "hits: a ram that lasts longer than the pause stays one contact",
+        !Enumerable.Range(1, 5).Any(step => rams.Counts("ship", 304 + step * 900, 19 + step * 54))
+    );
+    Check("hits: another ship's ram counts by itself", rams.Counts("other", 4900, 300));
+    Check("hits: a ram after a pause counts again", rams.Counts("ship", 304 + 4500 + 1000, 350));
+}
+
+// SE-2860: weapon batches. A node that stands still (SIGSTOP, a long frame) answers late or not at all.
+{
+    HttpRequestException refused = new(HttpRequestError.ConnectionError, "connection refused");
+    TaskCanceledException timedOut = new("timed out");
+    int posts = 0;
+    (string Answer, bool Undelivered, string Failure) Deliver(params object[] outcomes)
+    {
+        posts = 0;
+        return WeaponRelay
+            .Send(
+                () =>
+                    outcomes[Math.Min(posts++, outcomes.Length - 1)] switch
+                    {
+                        Exception failure => Task.FromException<string>(failure),
+                        object answer => Task.FromResult((string)answer),
+                    },
+                giveUpMs: 200,
+                pauseMs: 5
+            )
+            .GetAwaiter()
+            .GetResult();
+    }
+    Check("delivery: answered", Deliver("a") == ("a", false, null) && posts == 1);
+    Check(
+        "delivery: nobody there, the missiles fly on here",
+        Deliver(refused).Undelivered && posts == 2
+    );
+    Check(
+        "delivery: a late answer after timeouts counts",
+        Deliver(timedOut, timedOut, "a").Answer == "a"
+    );
+    (string answer, bool undelivered, _) = Deliver(timedOut);
+    Check(
+        "delivery: no answer, the fate is unknown and nothing is put back",
+        answer == null && !undelivered && posts > 2,
+        $"{posts} posts"
+    );
+    Check(
+        "delivery: a refusal after a timeout does not prove that the first post was not taken",
+        Deliver(timedOut, refused) is { Answer: null, Undelivered: false }
+    );
+    Check(
+        "delivery: 503 and 403 took nothing, 500 and 504 may have",
+        WeaponRelay.NotTaken(
+            new HttpRequestException("busy", null, HttpStatusCode.ServiceUnavailable)
+        )
+            && WeaponRelay.NotTaken(new HttpRequestException("no", null, HttpStatusCode.Forbidden))
+            && !WeaponRelay.NotTaken(
+                new HttpRequestException("failed", null, HttpStatusCode.InternalServerError)
+            )
+            && !WeaponRelay.NotTaken(
+                new HttpRequestException("proxy", null, HttpStatusCode.GatewayTimeout)
+            )
+            && !WeaponRelay.NotTaken(
+                new HttpRequestException(HttpRequestError.ResponseEnded, "connection broke")
+            )
+    );
+}
+{
+    WeaponInbox<string, string> inbox = new(limit: 3, keepMs: 1000);
+    List<string> applied = [];
+    string Apply(string batch)
+    {
+        applied.Add(batch);
+        return batch == "bad" ? throw new InvalidOperationException("bad batch") : "took " + batch;
+    }
+    Task<string> second = inbox.Put("a", 2, "a2", out bool added2);
+    Task<string> first = inbox.Put("a", 1, "a1", out bool added1);
+    Task<string> repeat = inbox.Put("a", 2, "a2 again", out bool addedAgain);
+    Check("inbox: a waiting batch repeated gets the same answer", repeat == second && !addedAgain);
+    Check("inbox: nothing is applied before the game thread comes", applied.Count == 0);
+    inbox.Put("a", 3, "a3", out _);
+    Check(
+        "inbox: a source over its limit is turned away",
+        inbox.Put("a", 4, "a4", out bool added4) == null && !added4
+    );
+    Check("inbox: a repeat is answered even then", inbox.Put("a", 1, "a1", out _) == first);
+    Task<string> other = inbox.Put("b", 1, "b1", out bool addedB);
+    Check("inbox: another source is not", other != null && addedB && added1 && added2);
+    foreach (string source in new[] { "a", "a", "b", "a", "a" })
+        inbox.ApplyNext(source, Apply, 0);
+    Check(
+        "inbox: each source in its own order, once",
+        applied.SequenceEqual(["a1", "a2", "b1", "a3"]),
+        string.Join(" ", applied)
+    );
+    Check("inbox: answers", first.Result == "took a1" && second.Result == "took a2");
+    Check(
+        "inbox: a repeat after the answer applies nothing",
+        inbox.Put("a", 2, "a2", out bool addedLate).Result == "took a2" && !addedLate
+    );
+    Check(
+        "inbox: a batch turned away can come again",
+        inbox.Put("a", 4, "a4", out added4) != null && added4
+    );
+    inbox.ApplyNext("a", Apply, 500);
+    Task<string> bad = inbox.Put("a", 5, "bad", out _);
+    inbox.ApplyNext("a", Apply, 1400);
+    Check("inbox: a failure is an answer", bad.IsFaulted && bad.Exception != null);
+    Check(
+        "inbox: answers are forgotten by age, not by number",
+        inbox.Put("a", 4, "a4", out bool added5) != null
+            && !added5
+            && inbox.Put("a", 1, "a1", out bool addedOld) != null
+            && addedOld
+    );
+}
+{
+    // Damage waits for the explosions before it, not for the ones that follow.
+    HeldUntil<string> held = new();
+    List<(long Frame, string Item)> shown = [];
+    for (long frame = 0; frame < 300; frame++)
+    {
+        // An explosion every frame, done 5 frames on, and its damage.
+        held.Add(frame + 5, "blast " + frame);
+        while (held.TryTake(frame, out string item))
+            shown.Add((frame, item));
+    }
+    Check(
+        "held damage: shown 6 frames after its blast in an endless battle",
+        shown.Count == 294
+            && shown.Select((due, index) => due == (index + 6, "blast " + index)).All(ok => ok),
+        $"{shown.Count} shown"
+    );
+}
+{
+    // Ghosts on a line, a blast of 20 m at 100: every ray meets what a scan of all ghosts finds.
+    double[] ghosts = Enumerable.Range(0, 500).Select(index => (double)index).ToArray();
+    int scans = 0;
+    NearBlast<double> near = new();
+    List<double> Near(double center, double reach, long frame) =>
+        near.Of(
+            new Vector3D(center, 0, 0),
+            reach,
+            frame,
+            () =>
+            {
+                scans++;
+                return ghosts;
+            },
+            ghost => Math.Abs(ghost - center)
+        );
+    bool all = true;
+    for (int ray = 0; ray < 1000; ray++)
+        all &= Near(100, 20, 7).Count == 41;
+    Check("near blast: one scan for all rays", all && scans == 1, $"{scans} scans");
+    Check(
+        "near blast: a ray from farther out widens it",
+        Near(100, 25, 7).Count == 51 && scans == 2
+    );
+    Check(
+        "near blast: the wider list serves the shorter ray",
+        Near(100, 20, 7).Count == 51 && scans == 2
+    );
+    Check("near blast: another center", Near(300, 20, 7).Count == 41 && scans == 3);
+    Check("near blast: the ghosts of another frame", Near(300, 20, 8).Count == 41 && scans == 4);
+}
+{
+    double[][] parts =
+    [
+        [1, 2],
+        [double.NaN],
+        [3, double.PositiveInfinity],
+        [4],
+    ];
+    bool throws = false;
+    try
+    {
+        JsonSerializer.Serialize(parts);
+    }
+    catch (ArgumentException)
+    {
+        throws = true;
+    }
+    double[][] sendable = WeaponRelay.Sendable(parts);
+    Check(
+        "a NaN or an infinity costs its own part only",
+        throws && sendable.SequenceEqual([parts[0], parts[3]])
+    );
+}
+
+// SE-3029: which resting bodies stay awake because a moving one may be in their island (RestIslands).
+{
+    // Boxes of 10 m in a row along X, by the gaps between them.
+    bool[] WithMoving(int mover, params double[] gaps)
+    {
+        List<BoundingBoxD> boxes = new() { new(Vector3D.Zero, new Vector3D(10)) };
+        foreach (double gap in gaps)
+        {
+            double x = boxes[^1].Max.X + gap;
+            boxes.Add(new(new Vector3D(x, 0, 0), new Vector3D(x + 10, 10, 10)));
+        }
+        return RestIslands.WithMoving(boxes, boxes.Select((_, i) => i == mover).ToArray());
+    }
+    string Text(bool[] reached) => string.Concat(reached.Select(x => x ? '1' : '0'));
+
+    Check("rest islands: nothing moves, all may sleep", Text(WithMoving(-1, 0, 0)) == "000");
+    Check("rest islands: a ship 0.2 m off a resting station", Text(WithMoving(0, 0.2)) == "11");
+    Check("rest islands: a ship 1.3 m off", Text(WithMoving(0, 1.3)) == "10");
+    Check("rest islands: over a pile to its far end", Text(WithMoving(0, 0, 0, 0, 0)) == "11111");
+    Check("rest islands: a pile apart from it sleeps", Text(WithMoving(0, 0, 5, 0)) == "1100");
+    Check("rest islands: the mover in the middle", Text(WithMoving(2, 5, 0.1, 0.1)) == "0111");
 }
 
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");

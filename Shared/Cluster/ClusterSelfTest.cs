@@ -83,6 +83,8 @@ internal static partial class ClusterSelfTest
         ("network-id-prefetch", NetworkIdPrefetch),
         ("network-id-lockfree", NetworkIdLockFree),
         ("inventory-message-ids", InventoryMessageIds),
+        ("carried-body-ids", CarriedBodyIds),
+        ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
         ("physical-groups", PhysicalGroupRules),
@@ -120,6 +122,7 @@ internal static partial class ClusterSelfTest
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
         ("unit-save-trigger", GhostGrids.QueueUnitSavesSelfTest),
         ("ghost-seats", GhostGrids.EmptySeatsRules), // SE-2955
+        ("ghost-character-feed", GhostCharacters.FeedVersionRules), // SE-3032
     };
 
     /// <summary>
@@ -881,6 +884,59 @@ internal static partial class ClusterSelfTest
             "another client's hold is untouched by all of that"
         );
         ReplicationClientViewPatch.Finish(server, other);
+    }
+
+    private static void CarriedBodyIds()
+    {
+        Dictionary<string, uint[]> theirs = new() { ["7"] = [11, 12], ["7/a;b:c"] = [13] };
+        Dictionary<string, uint[]> read = CarriedBody.Read(CarriedBody.Write(theirs));
+        Assert(
+            read.Count == 2
+                && read["7"].SequenceEqual(theirs["7"])
+                && read["7/a;b:c"].SequenceEqual(theirs["7/a;b:c"]),
+            "a body's ids survive the wire"
+        );
+        Dictionary<string, uint[]> ours = new() { ["7"] = [21, 22], ["7/a;b:c"] = [23] };
+        Assert(CarriedBody.Mismatch(ours, theirs, _ => false) == null, "equal bodies line up");
+        Assert(CarriedBody.Mismatch(null, theirs, _ => false) != null, "no body here");
+        Assert(CarriedBody.Floats(true, 9.8f), "a jetpack holds the body up");
+        Assert(CarriedBody.Floats(false, 0f), "no natural gravity pulls it down");
+        Assert(!CarriedBody.Floats(false, 9.8f), "it would sink through the missing floor");
+        Assert(CarriedBody.Mismatch(ours, theirs, id => id == 13) != null, "a taken id");
+        ours["7"] = [21];
+        Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a state group less");
+        ours["7"] = [21, 22];
+        ours["7/d"] = [24];
+        Assert(
+            CarriedBody.Mismatch(ours, theirs, _ => false) == null,
+            "a part the client never had"
+        );
+        theirs["7/e"] = [14];
+        Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a replicable more there");
+    }
+
+    private static void GridPlaceWire()
+    {
+        GridPlace sent = new(
+            72057594071482374,
+            MatrixD.CreateWorld(
+                new Vector3D(27.5, 1.3, -1e-7),
+                Vector3D.Normalize(new Vector3D(1, 0, 2)),
+                Vector3D.Up
+            ),
+            new Vector3(-1.5f, 0, 1e-9f)
+        );
+        static bool Same(MatrixD a, MatrixD b) =>
+            Vector3D.Distance(a.Translation, b.Translation) < 1e-9
+            && Vector3D.Distance(a.Forward, b.Forward) < 1e-9
+            && Vector3D.Distance(a.Up, b.Up) < 1e-9;
+        GridPlace read = GridPlace.Read("<x/>" + sent.Comment() + "<!--netids 1:2-->");
+        Assert(
+            read.Grid == sent.Grid && Same(read.Pose, sent.Pose) && read.Velocity == sent.Velocity,
+            "a body's place on its grid survives the wire"
+        );
+        Assert(GridPlace.Read("<x/>") == null, "no place came along");
+        Assert(!sent.TryNow(out _, out _), "no such grid here");
     }
 
     private static void InventoryMessageIds()

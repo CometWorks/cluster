@@ -1916,6 +1916,33 @@ internal static class MovedRoutes
         );
         TestRoutes.Add(
             "POST",
+            "/rc-test-client-request",
+            (context, path) =>
+            {
+                long block = QueryLong(context, "block");
+                ulong client = (ulong)QueryLong(context, "client");
+                bool release = context.Request.QueryString["release"] == "true";
+                string result = Invoke(() =>
+                    JsonSerializer.Serialize(RcTestHarness.ClientRequest(block, client, release))
+                );
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/rc-test-radio",
+            (context, path) =>
+            {
+                ulong client = (ulong)QueryLong(context, "client");
+                bool on = context.Request.QueryString["on"] == "true";
+                string result = Invoke(() =>
+                    JsonSerializer.Serialize(RcTestHarness.Radio(client, on))
+                );
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
             "/rc-test-release",
             (context, path) =>
             {
@@ -3388,6 +3415,22 @@ internal static class MovedRoutes
                 bool on = context.Request.QueryString["on"] == "true";
                 ClusterSeams.HoldArrive = on ? () => true : null;
                 Log("hold-arrive " + (on ? "armed" : "cleared"));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"on\":" + (on ? "true" : "false") + "}")
+                );
+            }
+        );
+        // SE-3032: POST ?on=true makes an arriving body get new network ids until ?on=false.
+        TestRoutes.Add(
+            "POST",
+            "/debug/refuse-body-ids",
+            (context, path) =>
+            {
+                bool on = context.Request.QueryString["on"] == "true";
+                ClusterSeams.RefuseBodyIds = on ? () => true : null;
                 Write(
                     context,
                     200,

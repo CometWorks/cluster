@@ -357,12 +357,14 @@ internal sealed class PluginServices
                 Node = node,
             };
         }
-        // SE-2995: a body outside a seat and a loose entity exist on one node only (a ghost or shadow is grids with
-        // empty seats), so the node that has one holds it. Anything else (a voxel, a safe zone, a grid no unit
-        // has yet) is on every node or not placed: unowned.
+        // SE-2995: a body outside a seat and a loose entity exist on one node only, so the node that has one holds
+        // it. A ghost character (SE-3032) is only the picture of a body another node holds: a plugin that took it for
+        // the body would store or delete a player who is elsewhere. That one and anything else (a voxel, a safe zone,
+        // a grid no unit has yet) is unowned.
         VRage.Game.Entity.MyEntity holder = entity.GetTopMostParent() ?? entity;
         LooseResidence.Kind kind =
-            holder is Sandbox.Game.Entities.Character.MyCharacter ? LooseResidence.Kind.Body
+            GhostCharacters.IsGhost(holder) ? LooseResidence.Kind.Other
+            : holder is Sandbox.Game.Entities.Character.MyCharacter ? LooseResidence.Kind.Body
             : GhostGrids.IsLooseEntity(holder) ? LooseResidence.Kind.Loose
             : LooseResidence.Kind.Other;
         long adopter = kind == LooseResidence.Kind.Other ? 0 : GhostGrids.AdoptedBy(top);

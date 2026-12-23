@@ -19,6 +19,7 @@ using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Game.ModAPI;
+using VRage.Network;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
 using VRage.Utils;
@@ -64,10 +65,13 @@ internal static class CharacterUnits
         // A standing body of a player who is offline: taken at T and closed then (nobody keeps it on its feet here).
         public string Builder;
 
-        // Where an online player's standing body was at T (AtStop): it is held there until it goes, and the release
-        // hands over the live body at this pose.
+        // Where an online player's standing body was at T (AtStop), or on its ship's ghost since (HoldSent): it is held
+        // there until it goes, and the release hands over the live body at this pose.
         public MatrixD? Pose;
         public Vector3 Velocity;
+
+        // SE-3032: the same on its ship, which flies on meanwhile. Null: only the place in the world counts.
+        public GridPlace Place;
         public long SentMs;
 
         // When this node last asked the Gateway for the follow of a body sent with a unit.
@@ -473,7 +477,11 @@ internal static class CharacterUnits
         foreach (MyEntity entity in MyEntities.GetEntities())
         {
             if (entity is MyCharacter standing)
-                yield return standing;
+            {
+                // SE-3032: a ghost character is another node's body.
+                if (!GhostCharacters.IsGhost(standing))
+                    yield return standing;
+            }
             else if (entity is MyCubeGrid grid && !GhostGrids.IsGhost(grid))
                 // MyRemoteControl.Pilot can be operating the grid from a different unit.
                 foreach (MyCockpit seat in grid.GetFatBlocks<MyCockpit>())
@@ -494,10 +502,10 @@ internal static class CharacterUnits
     }
 
     /// <summary>
-    /// The unit a body is aboard, or 0: seated in one of its seats, or inside one of its grids' boxes grown by
-    /// <see cref="StandMeters"/>, among the live unit grids here. The one rule for "aboard": the flip takes these
-    /// bodies along at T, the row names the unit as the carrier, and a unit that parks or unloads may keep only these in
-    /// its save. Any other body is a body alone, with a Registry save of its own (game thread).
+    /// The unit a body is aboard, or 0, among the live unit grids here: seated in one of its seats, else standing on one
+    /// of its grids, else inside one of its grids' boxes grown by <see cref="StandMeters"/>. The one rule for "aboard":
+    /// the flip takes these bodies along at T, the row names the unit as the carrier, and a unit that parks or unloads
+    /// may keep only these in its save. Any other body is a body alone, with a Registry save of its own (game thread).
     /// </summary>
     internal static long CarrierOf(MyCharacter body) => CarrierOf(body, CarrierBoxes());
 
@@ -508,10 +516,36 @@ internal static class CharacterUnits
             long unit = UnitService.UnitOf(seatGrid.EntityId);
             return unit != 0 && boxes.Exists(box => box.Unit == unit) ? unit : 0;
         }
+        if (FloorOf(body, boxes) is var floor and not 0)
+            return floor;
         Vector3D position = body.PositionComp.GetPosition();
         foreach ((long unit, BoundingBoxD box) in boxes)
             if (box.Contains(position) == ContainmentType.Contains)
                 return unit;
+        return 0;
+    }
+
+    /// <summary>The live unit here whose grid is under the body's feet, or 0: a ghost, the ground or nothing. A crate,
+    /// rover or shuttle inside another unit's box doesn't count either: its own floor leaves with that unit.</summary>
+    private static long FloorOf(MyCharacter body, List<(long Unit, BoundingBoxD Box)> boxes)
+    {
+        foreach (MyCubeGrid floor in GridPlace.Floors(body).OfType<MyCubeGrid>())
+        {
+            long unit = GhostGrids.IsGhost(floor) ? 0 : UnitService.UnitOf(floor.EntityId);
+            if (
+                unit != 0
+                && boxes.Exists(box => box.Unit == unit)
+                && (
+                    floor.IsStatic
+                    || !boxes.Exists(box =>
+                        box.Unit != unit
+                        && box.Box.Contains(floor.PositionComp.WorldAABB)
+                            == ContainmentType.Contains
+                    )
+                )
+            )
+                return unit;
+        }
         return 0;
     }
 
@@ -557,9 +591,11 @@ internal static class CharacterUnits
                 SentMs = WallMs,
                 Death = Dying.Remove(client, out var due) ? due.Damage : null,
             };
+            if (!seated)
+                entry.Place = GridPlace.Of(body, grids, StandMeters);
             if (!seated && !online)
             {
-                entry.Builder = Serialize(body);
+                entry.Builder = Serialize(body, entry);
                 body.Close();
             }
             // SE-2947: an online player's standing body stays live here until the release, but its unit turns into a
@@ -587,13 +623,18 @@ internal static class CharacterUnits
         List<BoundingBoxD> boxes = grids
             .Select(grid => grid.PositionComp.WorldAABB.GetInflated(StandMeters))
             .ToList();
+        List<(long Unit, BoundingBoxD Box)> live = CarrierBoxes();
         foreach (MyEntity entity in MyEntities.GetEntities().ToArray())
             if (
                 entity is MyCharacter standing
                 && !standing.MarkedForClose
+                // SE-3032: a ghost character is another node's body.
+                && !GhostCharacters.IsGhost(standing)
                 && boxes.Any(box =>
                     box.Contains(standing.PositionComp.GetPosition()) == ContainmentType.Contains
                 )
+                // SE-3032: on the deck of a unit that stays here. It would arrive where that deck is a ghost, and fall.
+                && (FloorOf(standing, live) is var floor && (floor == 0 || floor == unit))
             )
                 Take(standing, seated: false);
         foreach (SentBody body in sent)
@@ -615,8 +656,9 @@ internal static class CharacterUnits
         }
     }
 
-    /// <summary>Game thread, every frame: holds the standing bodies sent with a unit where they were at T, so none
-    /// falls through the ghost's floor and is hurt by the landing. One that sat down meanwhile is left alone.</summary>
+    /// <summary>Game thread, every frame: holds the standing bodies sent with a unit where they were at T, on the ship's
+    /// ghost as it flies on (SE-3032) or in the world, so none falls through the ghost's floor and is hurt by the
+    /// landing. One that sat down meanwhile is left alone.</summary>
     internal static void HoldSent()
     {
         if (Sent.IsEmpty)
@@ -629,9 +671,18 @@ internal static class CharacterUnits
                     is not MyCharacter { IsDead: false, Parent: null, MarkedForClose: false } body
             )
                 continue;
+            Vector3 velocity = Vector3.Zero;
+            if (sent.Place != null && sent.Place.TryNow(out MatrixD aboard, out Vector3 along))
+            {
+                // Kept, so that a body whose ghost goes away stays where the ship was last.
+                sent.Pose = pose = aboard;
+                // A ghost's own physics is at rest, and the client gets the difference. A unit that resumed here moves.
+                if (!GhostGrids.IsGhostGrid(sent.Place.Grid))
+                    velocity = along;
+            }
             body.PositionComp.SetWorldMatrix(ref pose);
             if (body.Physics != null)
-                body.Physics.LinearVelocity = Vector3.Zero;
+                body.Physics.LinearVelocity = velocity;
         }
     }
 
@@ -834,7 +885,11 @@ internal static class CharacterUnits
         }
     }
 
-    private static string Serialize(MyCharacter body, SentBody at = null)
+    private static string Serialize(
+        MyCharacter body,
+        SentBody at = null,
+        List<IMyReplicable> carried = null
+    )
     {
         MyObjectBuilder_EntityBase builder = body.GetObjectBuilder(true);
         if (at?.Pose is MatrixD pose && builder is MyObjectBuilder_Character character)
@@ -845,6 +900,10 @@ internal static class CharacterUnits
         using MemoryStream stream = new MemoryStream();
         if (!MyObjectBuilderSerializerKeen.SerializeXML(stream, builder))
             throw new InvalidDataException("the character did not serialize");
+        if (at?.Place != null)
+            stream.Write(Encoding.UTF8.GetBytes(at.Place.Comment()));
+        if (carried != null)
+            stream.Write(Encoding.UTF8.GetBytes(CarriedBody.IdComment(carried)));
         return Convert.ToBase64String(stream.ToArray());
     }
 
@@ -889,12 +948,33 @@ internal static class CharacterUnits
                 builder.PositionAndOrientation = seat;
             }
         }
+        // SE-3032: on its ship as it is now. No search for a free place: it stood right there, and a search can end behind
+        // a wall.
+        string xml = Encoding.UTF8.GetString(stream.ToArray());
+        if (
+            GridPlace.Read(xml) is GridPlace place
+            && place.TryNow(out MatrixD pose, out Vector3 velocity)
+        )
+        {
+            double moved = builder.PositionAndOrientation is MyPositionAndOrientation before
+                ? Vector3D.Distance((Vector3D)before.Position, pose.Translation)
+                : 0;
+            builder.PositionAndOrientation = new MyPositionAndOrientation(pose);
+            builder.LinearVelocity = velocity;
+            Log(
+                $"character body {builder.EntityId} put on grid {place.Grid} as it is now: {moved:F1} m from where the old node had it, {velocity.Length():F1} m/s"
+            );
+        }
         // SE-1976 on units: the body keeps the helmet it had on the source, not the Registry's record, which may be a
         // report or more behind (an open helmet of record in vacuum killed the player).
         CharacterRegistryService.NoteHandedOver([builder]);
+        GhostCharacters.MakeWay(builder.EntityId);
         MyEntity created =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
             ?? throw new InvalidOperationException("the character was not created");
+        // SE-3032: now, before a client here gets the body.
+        if (created is MyCharacter body)
+            CarriedBody.TakeIds(body, xml);
         return created.EntityId;
     }
 
@@ -912,7 +992,8 @@ internal static class CharacterUnits
             context.Request.HttpMethod != "POST"
             || route
                 is not (
-                    "character-hop"
+                    "character-wake"
+                    or "character-hop"
                     or "character-bodyless"
                     or "character-release"
                     or "character-arrive"
@@ -934,6 +1015,15 @@ internal static class CharacterUnits
         int status = 200;
         switch (route)
         {
+            case "character-wake":
+            {
+                // SE-3032: an online body is about to come. A dormant node ran at dormant.hz until the session arrived,
+                // and the player waited for the body that long. The answer comes from the first frame at the full rate.
+                ClusterRuntime.Wake(10);
+                ClusterControlServer.Invoke(() => true);
+                answer = "{}";
+                break;
+            }
             case "character-hop":
             {
                 // The Gateway moves an online body alone to another node (its client's session goes with it): from
@@ -1040,11 +1130,15 @@ internal static class CharacterUnits
                         // At no health the target would let it die unseen as soon as its player takes control.
                         standing.StatComp.Health.Value = 1;
                     sent.Released = true;
-                    string state =
-                        online && ReplicationServerPatch.HasClient(client)
-                            ? WithBody(ClusterControlServer.DetachClientView(client), sent)
-                            : null;
-                    string body = standing == null ? sent.Builder : Serialize(standing, sent);
+                    bool switches = online && ReplicationServerPatch.HasClient(client);
+                    List<IMyReplicable> carried = switches
+                        ? CarriedBody.Of(client, standing)
+                        : null;
+                    string state = switches
+                        ? WithBody(ClusterControlServer.DetachClientView(client, carried), sent)
+                        : null;
+                    string body =
+                        standing == null ? sent.Builder : Serialize(standing, sent, carried);
                     Interlocked.Increment(ref m_released);
                     // The Gateway passes it on to character-die as it is. A copy of a body that arrived elsewhere
                     // (settle) took the late hit alone.
@@ -1310,7 +1404,7 @@ internal static class CharacterUnits
         {
             if (entity is MyCharacter standing)
             {
-                all.Add(BodyInfo(standing, false));
+                all.Add(BodyInfo(standing, GhostCharacters.IsGhost(standing)));
                 continue;
             }
             // A seated body is a child of its seat; so is one a seat's hierarchy built without seating it (T-0226).
@@ -1330,6 +1424,8 @@ internal static class CharacterUnits
             identity = body.GetPlayerIdentityId(),
             seated = body.Parent is MyCockpit { Pilot: not null } seat && seat.Pilot == body,
             ghost,
+            // SE-3032: a picture of another node's body, on foot or in a ghost's seat.
+            puppet = GhostCharacters.IsGhost(body),
             dead = body.IsDead,
             closing = body.MarkedForClose,
         };

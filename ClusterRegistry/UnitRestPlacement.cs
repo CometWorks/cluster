@@ -27,10 +27,32 @@ internal static class UnitRestPlacement
     /// <summary>Two units at rest whose boxes are within the join gap: <see cref="Mover"/> goes to
     /// <see cref="Keeper"/>'s node.</summary>
     /// <see cref="Meet"/>: a pair of <see cref="MeetPairs"/>, which rests on nothing.
-    internal readonly record struct Pair(Body Mover, Body Keeper, double Gap, bool Meet = false)
+    /// <see cref="Course"/>: a pair of <see cref="UnitContactCourse.Pairs"/> (SE-3026).
+    internal readonly record struct Pair(
+        Body Mover,
+        Body Keeper,
+        double Gap,
+        bool Meet = false,
+        Approach? Course = null
+    )
     {
         internal bool Split => Mover.Node != Keeper.Node;
     }
+
+    /// <summary>SE-3026: how a pair on a contact course comes together: its closing speed in m/s, the horizon it was
+    /// found with, the seconds until the units touch (0 when they may touch already, infinite when they never do)
+    /// and the seconds a takeover ordered now may need. <see cref="Late"/> (SE-3029): the units touch before that
+    /// takeover is over and fast enough to break, so the mover would start on the keeper's node inside the keeper.
+    /// Such a pair waits until the units have passed or stopped. <see cref="AtRest"/>: neither unit moves; they are
+    /// parked in contact range of a ship that a player may fly off with (<see cref="UnitContactCourse.Parked"/>).</summary>
+    internal readonly record struct Approach(
+        double Closing,
+        double Seconds,
+        double Contact,
+        double Takeover,
+        bool Late,
+        bool AtRest = false
+    );
 
     /// <summary>The gap between two boxes [minX, minY, minZ, maxX, maxY, maxZ]; 0 when they touch or overlap. The same
     /// as the node's <c>UnitRegroupPlanner.BoxGap</c>, which ClusterRegistry does not compile.</summary>
@@ -198,8 +220,22 @@ internal static class UnitRestPlacement
         IReadOnlySet<string> held
     )
     {
-        string why = pair.Meet
-            ? $"its player meets the player aboard unit {pair.Keeper.Unit} on {pair.Keeper.Node} ({pair.Gap:F0} m)"
+        string why =
+            pair.Course is { AtRest: true }
+                ? $"parked {pair.Gap:F0} m from unit {pair.Keeper.Unit} on {pair.Keeper.Node}: a ship in their contact "
+                    + "range has a player aboard or beside it"
+            : pair.Course is var (closing, seconds, contact, takeover, _, _)
+                ? $"on a contact course with unit {pair.Keeper.Unit} on {pair.Keeper.Node} (gap {pair.Gap:F0} m, "
+                    + $"closing {closing:F0} m/s, horizon {seconds:0.#} s"
+                    + (
+                        !double.IsFinite(contact) ? ")"
+                        : contact <= 0
+                            ? ", may touch already: the node holds the takeover while blocks touch)"
+                        : $", contact in {contact:F1} s, takeover within {takeover:F1} s"
+                            + (contact < takeover ? ", slow enough to bump)" : ")")
+                    )
+            : pair.Meet
+                ? $"its player meets the player aboard unit {pair.Keeper.Unit} on {pair.Keeper.Node} ({pair.Gap:F0} m)"
             : $"rests on unit {pair.Keeper.Unit} on {pair.Keeper.Node} ({pair.Gap:F1} m)";
         if (busy(pair.Mover.Unit) || busy(pair.Keeper.Unit))
             return new DirectGateway.UnitDecision(

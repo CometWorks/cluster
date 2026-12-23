@@ -36,6 +36,7 @@ internal static partial class GhostGrids
             long now = Environment.TickCount64;
             foreach (long id in RetryAfter.Keys.Where(id => !next.ContainsKey(id)).ToArray())
                 RetryAfter.Remove(id);
+            AskSilent(now);
             foreach (Ghost ghost in Ghosts.Values.ToArray())
             {
                 if (ghost.Unit != 0 || !ghost.Auto || !ghost.KeepIds)
@@ -61,8 +62,42 @@ internal static partial class GhostGrids
         });
     }
 
+    private static long[] m_silent;
+    private static long m_silentAsked;
+
+    /// <summary>Heartbeat thread: the grids to ask the Registry about, once each; null with none.</summary>
+    internal static long[] TakeSilent() => Interlocked.Exchange(ref m_silent, null);
+
     /// <summary>
-    /// Heartbeat thread (SE-2997): the Registry's grids of units that ended with no grid left. A plain ghost of one
+    /// Game thread (SE-2849): the plain ghosts that got no pose for 5 s, in view or not. A source sends one at least
+    /// every <c>ghost.feedMaxMs</c> (2 s), so its grid is gone or the source is silent, and only the Registry can tell
+    /// which: it names the grids no unit has in <c>GridsGone</c> (<see cref="DropGone"/>). Without an answer the ghost
+    /// stays. Each ghost is asked about every 3 s, 200 at a time.
+    /// </summary>
+    private static void AskSilent(long now)
+    {
+        Ghost[] silent = Ghosts
+            .Values.Where(ghost =>
+                ghost.Unit == 0
+                && ghost.Auto
+                && ghost.KeepIds
+                && now - ghost.FedMs >= 5000
+                && now - ghost.AskedMs >= 3000
+            )
+            .OrderBy(ghost => ghost.AskedMs)
+            .Take(200)
+            .ToArray();
+        if (silent.Length == 0)
+            return;
+        foreach (Ghost ghost in silent)
+            ghost.AskedMs = now;
+        Interlocked.Add(ref m_silentAsked, silent.Length);
+        Volatile.Write(ref m_silent, silent.Select(ghost => ghost.SourceGrid).ToArray());
+    }
+
+    /// <summary>
+    /// Heartbeat thread (SE-2997): the Registry's grids of units that ended with no grid left, and those of
+    /// <see cref="AskSilent"/> that are in no unit. A plain ghost of one
     /// goes now: the unit's owner before a flip keeps its grids as ghosts (<see cref="AdoptGhosts"/>) with no lease
     /// running, and a discovered ghost would stay for <c>ghost.leaseSeconds</c>. A shadow or a simulated grid of that
     /// id is left alone, and so is a ghost somebody else's unit now holds (the unit pass regrouped it meanwhile): the
@@ -84,7 +119,7 @@ internal static partial class GhostGrids
                 Ghosts.Remove(id);
                 Drop(ghost.Entity);
                 dropped = true;
-                Log("ghost of grid " + id + " dropped: its unit ended");
+                Log("ghost of grid " + id + " dropped: its unit ended or no unit has it");
             }
             if (dropped)
                 Interlocked.Exchange(ref m_nextSubscribeMs, 0);
@@ -112,10 +147,7 @@ internal static partial class GhostGrids
                 continue;
             Fetching.Add(grid);
             string source = pair.Value.Source;
-            Detail detail =
-                pair.Value.Gap < ClusterConfig.GetInt("ghost.weaponRangeMeters")
-                    ? Detail.Full
-                    : Detail.Shell;
+            Detail detail = pair.Value.Gap < FullRange() ? Detail.Full : Detail.Shell;
             Task.Run(() =>
             {
                 try

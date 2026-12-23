@@ -803,9 +803,11 @@ def p3_sun_01(bench) -> None:
 
     # Leg 2: promote (replicates cluster-wide through the WA) and set for real.
     bench.cluster.node("node-1", f"/promote-test?userId={CLIENT_ID}&level=4", "POST")
-    wait_until(lambda: bench.cluster.node(attached, f"/promote-test?userId={CLIENT_ID}")
-               .get("level") == 4 or None,
-               90, "the promotion to replicate to the client's node")
+    # All nodes, not only the client's: node-1 shows the new level at once, then the old one again until the World
+    # Authority has the promotion, and a request in between is refused.
+    wait_until(lambda: all(bench.cluster.node(node, f"/promote-test?userId={CLIENT_ID}")
+                           .get("promoted") == 4 for node in before) or None,
+               90, "every node to have the promotion")
     api.set_time_of_day(target)
 
     def applied():

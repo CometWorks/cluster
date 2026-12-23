@@ -21,6 +21,8 @@ CONSTANTS
     MaxTicks,       \* simulation steps that change the group's state
     MaxGrants,      \* handovers the Registry may grant
     MaxAttempts,    \* announcements of one flip before the source gives it up
+    MaxHolds,       \* announcements answered "held" that do not count among them (SE-3029): what
+                    \* fits into the time the source waits for the grid in the way to leave
     MaxLosses,      \* messages lost (a link drop loses whatever was on the wire)
     MaxCrashes,     \* node processes lost
     Arbiter,        \* how the Registry decides a frozen group while a grant is pending:
@@ -39,14 +41,21 @@ CONSTANTS
                     \* and drops its copy only once that is written. FALSE: it drops the copy as
                     \* soon as it hears that the target started.
     OfflineUnits,   \* TRUE: placement may unload the group (SE-2880): park, save, offer, offline
-    MaxUnloads      \* unloads placement may ask for
+    MaxUnloads,     \* unloads placement may ask for
+    Overlap,        \* TRUE: the target may find the group inside a grid it simulates (SE-3029): it
+                    \* then answers an announcement without the ack, or the end marker without
+                    \* starting
+    TellOver        \* TRUE: the Registry tells a node that reports a shadow that its grant is over
+                    \* (SE-2849). FALSE: only a decision newer than what it has seen ends a shadow
 
 ASSUME /\ First \in Nodes
        /\ Withdraw \in BOOLEAN
-       /\ {MaxTicks, MaxGrants, MaxAttempts, MaxLosses, MaxCrashes} \subseteq Nat
+       /\ {MaxTicks, MaxGrants, MaxAttempts, MaxHolds, MaxLosses, MaxCrashes} \subseteq Nat
        /\ Arbiter \in {"grantee", "row", "probe"}
        /\ ResumeNewest \in BOOLEAN /\ SaveAtStop \in BOOLEAN /\ PreferPrevious \in BOOLEAN
        /\ OfflineUnits \in BOOLEAN /\ MaxUnloads \in Nat
+       /\ Overlap \in BOOLEAN
+       /\ TellOver \in BOOLEAN
 
 VARIABLES
     reg,        \* the Registry, durable: owner row (Offline when unloaded) and its epoch, pending
@@ -76,7 +85,7 @@ Reg == "registry"
 NoNode == "none"
 Offline == "offline"
 NoGrant == [to |-> NoNode, ep |-> 0]
-NoFlip == [to |-> NoNode, g |-> 0, att |-> 0, phase |-> "idle"]
+NoFlip == [to |-> NoNode, g |-> 0, att |-> 0, holds |-> 0, phase |-> "idle"]
 
 Max(a, b) == IF a >= b THEN a ELSE b
 
@@ -167,7 +176,8 @@ OnGrant(m) ==
     /\ m.type = "grant"
     /\ alive[n] /\ role[n] = "sim"
     /\ m.g > uep[n] /\ m.g > flip[n].g /\ m.g > seen[n]
-    /\ flip' = [flip EXCEPT ![n] = [to |-> m.node, g |-> m.g, att |-> 0, phase |-> "idle"]]
+    /\ flip' = [flip EXCEPT ![n] = [to |-> m.node, g |-> m.g, att |-> 0, holds |-> 0,
+                                     phase |-> "idle"]]
     /\ Send(Msg("delta", n, m.node, m.g, ver[n], 0, NoNode, FALSE))
     /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, save, hi, ticks, grantsUsed,
                    losses, crashes, unlSeen>>
@@ -190,23 +200,56 @@ OnDelta(m) ==
 (* The flip *)
 
 \* "I release at wall time T", at least one link delay ahead. The attempt number stands for T.
+\* An announcement the target answered "held" in time is not one of the MaxAttempts (OnHeld).
 Announce(n) ==
     /\ Simulating(n)
-    /\ flip[n].to # NoNode /\ flip[n].phase = "idle" /\ flip[n].att < MaxAttempts
+    /\ flip[n].to # NoNode /\ flip[n].phase = "idle"
+    /\ flip[n].att - flip[n].holds < MaxAttempts
     /\ flip' = [flip EXCEPT ![n].att = @ + 1, ![n].phase = "announced"]
     /\ Send(Msg("announce", n, flip[n].to, flip[n].g, 0, flip[n].att + 1, NoNode, FALSE))
     /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, save, hi, ticks, grantsUsed,
                    losses, crashes, unlSeen>>
 
+\* The target's answers to one announcement: the ack, or "held" (SE-3029). It gives one of them.
+Ack(m) == Msg("ack", m.to, m.from, m.g, 0, m.att, NoNode, FALSE)
+Held(m) == Msg("held", m.to, m.from, m.g, 0, m.att, NoNode, FALSE)
+
 OnAnnounce(m) ==
-    LET t == m.to
-        ack == Msg("ack", t, m.from, m.g, 0, m.att, NoNode, FALSE)
-    IN  /\ m.type = "announce"
-        /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g
-        /\ ack \notin msgs
-        /\ Send(ack)
-        /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks,
-                       grantsUsed, losses, crashes, unlSeen>>
+    LET t == m.to IN
+    /\ m.type = "announce"
+    /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g
+    /\ Ack(m) \notin msgs /\ Held(m) \notin msgs
+    /\ Send(Ack(m))
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks,
+                   grantsUsed, losses, crashes, unlSeen>>
+
+\* SE-3029: where the group will be at T it is inside a grid the target simulates. Started there,
+\* the two would tear each other apart. The shadow answers this announcement without the ack, so the
+\* source keeps the group at T (AtT) and announces again, or gives the grant back when it is out of
+\* attempts (Abandon).
+HoldAnnounce(m) ==
+    LET t == m.to IN
+    /\ Overlap
+    /\ m.type = "announce"
+    /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g
+    /\ Ack(m) \notin msgs /\ Held(m) \notin msgs
+    /\ Send(Held(m))
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks,
+                   grantsUsed, losses, crashes, unlSeen>>
+
+\* SE-3029: the source hears "held" for the T it waits for. The grid in the way may leave, so this
+\* announcement is not counted among the attempts: the source announces again for as long as it
+\* waits (MaxHolds answers fit into that time). A "held" that comes after T, or after the wait is
+\* used up, changes nothing, and its announcement counts like one that got no answer.
+OnHeld(m) ==
+    LET n == m.to IN
+    /\ m.type = "held"
+    /\ alive[n] /\ role[n] = "sim"
+    /\ flip[n].g = m.g /\ flip[n].att = m.att /\ flip[n].phase = "announced"
+    /\ flip[n].holds < MaxHolds
+    /\ flip' = [flip EXCEPT ![n].holds = @ + 1, ![n].phase = "held"]
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, msgs, save, hi, ticks,
+                   grantsUsed, losses, crashes, unlSeen>>
 
 \* Only the ack of this T counts.
 OnAck(m) ==
@@ -226,7 +269,7 @@ OnAck(m) ==
 \* Stayed for a local resume. A crash before capture may lose hints (the SDK allows this).
 AtT(n) ==
     /\ Simulating(n)
-    /\ flip[n].phase \in {"announced", "acked"}
+    /\ flip[n].phase \in {"announced", "held", "acked"}
     /\ IF flip[n].phase = "acked"
           THEN /\ role' = [role EXCEPT ![n] = "stopped"]
                /\ Send(Msg("end", n, flip[n].to, flip[n].g, ver[n], 0, NoNode, FALSE))
@@ -239,7 +282,8 @@ AtT(n) ==
 \* Out of attempts, the source keeps the group and gives the grant back. A grant is used once.
 Abandon(n) ==
     /\ Simulating(n)
-    /\ flip[n].to # NoNode /\ flip[n].phase = "idle" /\ flip[n].att = MaxAttempts
+    /\ flip[n].to # NoNode /\ flip[n].phase = "idle"
+    /\ flip[n].att - flip[n].holds = MaxAttempts
     /\ flip' = [flip EXCEPT ![n] = NoFlip]
     /\ seen' = [seen EXCEPT ![n] = Max(@, flip[n].g)]
     /\ Send(Msg("abandon", n, Reg, flip[n].g, 0, 0, NoNode, FALSE))
@@ -253,6 +297,26 @@ RegOnAbandon(m) ==
     /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, msgs, save, hi, ticks,
                    grantsUsed, losses, crashes, unlSeen>>
 
+\* The target's answer to an end marker it does not start on (SE-3029).
+NoStart(m) == Msg("overlap", m.to, m.from, m.g, 0, 0, NoNode, FALSE)
+
+\* SE-3029: the final state puts the group inside a grid the target simulates (the hold at the
+\* announcement looked ahead and missed it). The shadow takes the final state and does not start.
+\* It makes no promise: the stopped source asks the Registry (Query), whose probe binds the target
+\* as for any frozen group, and the source resumes. Once this answer is lost the model lets a
+\* repeated end marker start the target (the grid in the way may have left). The code allows less:
+\* a repeated final state has the stamp the shadow holds and is refused.
+RefuseEnd(m) ==
+    LET t == m.to IN
+    /\ Overlap
+    /\ m.type = "end"
+    /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g /\ seen[t] < m.g
+    /\ NoStart(m) \notin msgs
+    /\ ver' = [ver EXCEPT ![t] = m.v]
+    /\ Send(NoStart(m))
+    /\ UNCHANGED <<reg, alive, role, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes, unlSeen>>
+
 \* The target starts simulating only when the end marker arrives, and tells the source (which may
 \* then drop its copy) and the Registry (which moves its row). The final version includes
 \* the resting pose. Restoring Havok sleep on arrival is local to the target, before its
@@ -261,6 +325,7 @@ OnEnd(m) ==
     LET t == m.to IN
     /\ m.type = "end"
     /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g /\ seen[t] < m.g
+    /\ NoStart(m) \notin msgs
     /\ role' = [role EXCEPT ![t] = "sim"]
     /\ ver' = [ver EXCEPT ![t] = m.v]
     /\ seen' = [seen EXCEPT ![t] = m.g]
@@ -412,6 +477,32 @@ OnDecision(m) ==
                /\ UNCHANGED uep
     /\ UNCHANGED <<reg, alive, refused, msgs, save, hi, ticks, grantsUsed, losses, crashes, unlSeen>>
 
+\* SE-2849: a node reports a shadow of a grant that is no longer pending (given back, or decided),
+\* and the row doesn't name it as the owner. The Registry says so, with that grant's epoch. An
+\* answer to its query names the owner at the row's epoch, which a grant given back leaves as it
+\* was, so a node that has seen that epoch ignores it. The code gives the same answer when the unit
+\* has no row any more; the model has no end of a unit.
+RegGrantOver(n) ==
+    LET m == Msg("over", Reg, n, uep[n], 0, 0, NoNode, FALSE) IN
+    /\ TellOver
+    /\ alive[n] /\ role[n] = "shadow" /\ reg.grant.ep # uep[n] /\ reg.owner # n
+    /\ m \notin msgs
+    /\ Send(m)
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes, unlSeen>>
+
+\* The shadow of that grant ends; one of a newer grant stays. A late delta or end marker of the
+\* grant finds it refused.
+OnGrantOver(m) ==
+    LET n == m.to IN
+    /\ m.type = "over"
+    /\ alive[n] /\ role[n] = "shadow" /\ uep[n] = m.g
+    /\ role' = [role EXCEPT ![n] = "ghost"]
+    /\ ver' = [ver EXCEPT ![n] = 0]
+    /\ refused' = [refused EXCEPT ![n] = Max(@, m.g)]
+    /\ UNCHANGED <<reg, alive, uep, seen, flip, msgs, save, hi, ticks, grantsUsed, losses,
+                   crashes, unlSeen>>
+
 \* The owner's heartbeat, abstracted: the Registry tells the owner again when its decision was lost.
 RegResend ==
     /\ reg.owner # Offline /\ reg.owner \notin reg.lost
@@ -525,7 +616,8 @@ OnUnload(m) ==
     /\ m.type = "unload"
     /\ Simulating(n) /\ uep[n] = m.g /\ flip[n] = NoFlip /\ m.att > unlSeen[n]
     /\ role' = [role EXCEPT ![n] = "parked"]
-    /\ flip' = [flip EXCEPT ![n] = [to |-> NoNode, g |-> 0, att |-> m.att, phase |-> "parked"]]
+    /\ flip' = [flip EXCEPT ![n] = [to |-> NoNode, g |-> 0, att |-> m.att, holds |-> 0,
+                                     phase |-> "parked"]]
     /\ unlSeen' = [unlSeen EXCEPT ![n] = m.att]
     /\ UNCHANGED <<reg, alive, ver, uep, seen, refused, msgs, save, hi, ticks, grantsUsed,
                    losses, crashes>>
@@ -617,7 +709,8 @@ Init ==
 
 Deliver(m) ==
     \/ OnGrant(m) \/ OnDelta(m) \/ OnAnnounce(m) \/ OnAck(m) \/ OnEnd(m) \/ OnStarted(m)
-    \/ OnProbe(m) \/ OnDecision(m)
+    \/ HoldAnnounce(m) \/ OnHeld(m) \/ RefuseEnd(m)
+    \/ OnProbe(m) \/ OnDecision(m) \/ OnGrantOver(m)
     \/ RegOnStarted(m) \/ RegOnQuery(m) \/ RegOnAnswer(m) \/ RegOnAbandon(m)
     \/ OnUnload(m) \/ OnRefuse(m) \/ RegOnOffer(m)
 
@@ -625,7 +718,7 @@ Next ==
     \/ \E m \in msgs : Deliver(m) \/ Lose(m)
     \/ \E n \in Nodes : \/ Tick(n) \/ AutoSave(n) \/ RegGrant(n)
                         \/ Announce(n) \/ AtT(n) \/ Abandon(n) \/ Query(n)
-                        \/ StopSave(n) \/ Report(n)
+                        \/ StopSave(n) \/ Report(n) \/ RegGrantOver(n)
                         \/ Crash(n) \/ RegLost(n)
                         \/ ParkSave(n) \/ Offer(n) \/ RegLoad(n) \/ Unpark(n)
     \/ RegResend \/ RegResendGrant \/ RegReprobe \/ RegReassign \/ RegWithdraw \/ RegUnload
@@ -642,6 +735,7 @@ FairSpec ==
     /\ \A n \in Nodes : /\ WF_vars(Announce(n)) /\ WF_vars(AtT(n)) /\ WF_vars(Abandon(n))
                         /\ WF_vars(Query(n)) /\ WF_vars(RegLost(n))
                         /\ WF_vars(StopSave(n)) /\ WF_vars(Report(n))
+                        /\ WF_vars(RegGrantOver(n))
                         /\ WF_vars(ParkSave(n)) /\ WF_vars(Offer(n))
     /\ WF_vars(RegResend) /\ WF_vars(RegResendGrant) /\ WF_vars(RegReprobe)
     /\ WF_vars(RegReassign)
@@ -699,5 +793,9 @@ GrantSettles == reg.grant # NoGrant ~> reg.grant = NoGrant
 
 \* L4. An owner does not hold a parked group for good: it goes offline or thaws (SE-2880).
 ParkResolves == \A n \in Nodes : role[n] = "parked" ~> role[n] # "parked"
+
+\* L5. A shadow does not outlive its grant for good (SE-2849): it starts, or goes back to a ghost.
+ShadowEnds == \A n \in Nodes :
+    role[n] = "shadow" /\ reg.grant.ep # uep[n] ~> role[n] # "shadow" \/ reg.grant.ep = uep[n]
 
 =============================================================================

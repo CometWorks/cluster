@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Linq;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Cube;
 using VRage;
 using VRage.Game;
 using VRage.ObjectBuilders;
@@ -53,6 +54,55 @@ internal static class BlueprintTestRoutes
                 );
             }
         );
+        // POST /rover-test-drive?grid=&propulsion=[&speed=] (SE-3033): every suspension of the grid drives the grid
+        // forward at this propulsion override (0..1) up to speed m/s; 0 sets the parking brake.
+        TestRoutes.Add(
+            "POST",
+            "/rover-test-drive",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                float propulsion = (float)TestRoutes.Double(context, "propulsion");
+                float speed = float.Parse(
+                    TestRoutes.Query(context, "speed", "10"),
+                    CultureInfo.InvariantCulture
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Drive(id, propulsion, speed))
+                );
+            }
+        );
+    }
+
+    private static object Drive(long id, float propulsion, float speed)
+    {
+        var grid =
+            MyEntities.GetEntityById(id) as MyCubeGrid
+            ?? throw new ArgumentException("No grid " + id);
+        MyMotorSuspension[] wheels = grid.GetFatBlocks<MyMotorSuspension>().ToArray();
+        foreach (MyMotorSuspension wheel in wheels)
+        {
+            // The wheels of the two sides turn about opposite axes.
+            float side = Math.Sign(Vector3D.Dot(wheel.WorldMatrix.Up, grid.WorldMatrix.Right));
+            wheel.IsParkingEnabled = propulsion == 0;
+            wheel.SpeedLimit = speed * 3.6f;
+            wheel.PropulsionOverride = side * propulsion;
+        }
+        grid.GridSystems.WheelSystem.HandBrake = propulsion == 0;
+        return new
+        {
+            wheels = wheels.Length,
+            attached = wheels.Count(wheel => wheel.TopGrid != null),
+            working = wheels.Count(wheel => wheel.IsWorking),
+            forward = new[]
+            {
+                grid.WorldMatrix.Forward.X,
+                grid.WorldMatrix.Forward.Y,
+                grid.WorldMatrix.Forward.Z,
+            },
+        };
     }
 
     private static object Spawn(

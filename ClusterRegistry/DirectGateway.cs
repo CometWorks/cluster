@@ -3975,8 +3975,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             _registry.LeaseGuarantee(node.Node).TotalMilliseconds,
                         Units: units.Length == 0 ? null : units,
                         NearbyGrids: _nearbyGrids.GetValueOrDefault(node.Node) ?? [],
-                        GridsGone: _registry.GridsGone() is { Length: > 0 } gone ? gone : null,
-                        RegistryMilliseconds: _registry.NowMs
+                        GridsGone: _registry.GridsGone(request.SilentGrids) is { Length: > 0 } gone
+                            ? gone
+                            : null,
+                        RegistryMilliseconds: _registry.NowMs,
+                        NearbyCharacters: _nearbyCharacters.GetValueOrDefault(node.Node)
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -7662,7 +7665,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2940: the bodies the node holds, and its online players without one (CharacterUnits.cs).
         CharacterUnitReport[]? Characters = null,
         // SE-2982: the RegistryMilliseconds the node last had when it sampled them.
-        long? CharactersAsOf = null
+        long? CharactersAsOf = null,
+        // SE-2849: grids the node shows as ghosts and gets no feed for; GridsGone names those in no unit.
+        long[]? SilentGrids = null
     );
 
     private sealed record AccountingClockRequest(
@@ -7715,7 +7720,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         GridView[]? NearbyGrids = null,
         // SE-2997: grids of units that ended lately with no grid left; null when there are none.
         long[]? GridsGone = null,
-        long RegistryMilliseconds = 0
+        long RegistryMilliseconds = 0,
+        // SE-3032: the characters of other nodes the node shows as ghosts; null when there are none.
+        CharacterView[]? NearbyCharacters = null
     );
 
     /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>

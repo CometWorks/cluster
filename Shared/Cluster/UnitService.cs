@@ -146,6 +146,12 @@ internal static class UnitService
             return States.TryGetValue(unit, out UnitNodeState state) && state.MayAck(grant);
     }
 
+    internal static bool MayStart(long unit, long grant)
+    {
+        lock (Lock)
+            return States.TryGetValue(unit, out UnitNodeState state) && state.MayStart(grant);
+    }
+
     internal static bool Stop(long unit, long grant) => Change(unit, state => state.Stop(grant));
 
     internal static bool OnEnd(long unit, long grant) => Change(unit, state => state.OnEnd(grant));

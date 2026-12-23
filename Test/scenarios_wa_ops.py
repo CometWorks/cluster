@@ -7,6 +7,8 @@ node-1 (``_join``):
 * ``P2-WA-04``  - remote-control arbitration: a cross-unit take through the antenna chain,
   the on-demand unit pull after
   the station moves to node-2, the far-broadcaster HUD signal and the remote terminal across nodes;
+* ``P2-RESPAWN-LATE`` - respawn requests that arrive when the player already controls its new body are ignored, and the
+  client keeps its controls (SE-3034);
 * ``P2-WA-06b`` - pod respawn with least-loaded placement on a Survival world: a fresh partition on
   node-2, the registry and client route follow it, it is capturable, the respawn cooldown
   replicates, the WA's own drop schedule fires, and an inventory-full purchase refunds;
@@ -30,6 +32,7 @@ The two chaos scenarios share ``_wa_failover``: WA kill -> lease fence -> replac
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import shutil
@@ -391,8 +394,10 @@ def p2_wa_04(bench) -> None:
 
     A local remote-control take works through the antenna chain. After a flip, the absent-replicable
     demand summons the station back to the player's node for the take or terminal request.
+    CLUSTER_TEST_KEEP_CONTROL=false is the red run of SE-3034: its fixes switched off.
     """
     api, identity, client_partition, grid, block, rc_partition = _rc_ready(bench)
+    _keep_control_switch(bench)
 
     def status() -> dict:
         return bench.cluster.node("node-1", f"/rc-test-status?block={block}")
@@ -486,12 +491,23 @@ def p2_wa_04(bench) -> None:
             )
             asked = accepted_pulls() - before
             _unpin(bench, rc_partition)
+            # SE-3034: the node summons a unit in remote use again while it lasts. On purpose here once a second, before,
+            # during and after the flip: none of these summons may cost the client the control it takes.
+            summons = 0
+            while not click.done() and time.time() - clicked < 90:
+                bench.cluster.post(
+                    f"/registry/units/summon?unit={rc_partition}&node=node-1",
+                    body="remote use",
+                )
+                summons += 1
+                time.sleep(1)
             result = click.result()
         bench.record(
             label,
             {
                 "pullAfterSeconds": after,
                 "pulls": accepted_pulls() - before,
+                "summons": summons,
                 "result": result,
             },
         )
@@ -541,7 +557,32 @@ def p2_wa_04(bench) -> None:
     current = status()
     bench.check("node-1 reports the client controlling the pulled block",
                 current.get("controlled") is True and current.get("controllingIdentity") == identity, json.dumps(current))
+
+    # SE-3034: another summons for the unit that is already here changes neither the unit nor the control.
+    def row() -> dict:
+        return next((r for r in _owners(bench) if r["Unit"] == rc_partition), {})
+
+    epoch = row().get("Epoch")
+    bench.cluster.post(
+        f"/registry/units/summon?unit={rc_partition}&node=node-1",
+        body="remote use",
+    )
+    time.sleep(5)
+    after = {
+        "row": row(),
+        "server": status(),
+        "client": _try(api.get_remote_control, block),
+    }
+    bench.record("rc-control-summoned-again", after)
+    bench.check(
+        "a summons for the station already on node-1 leaves its epoch and the control alone",
+        after["row"].get("Epoch") == epoch
+        and after["server"].get("controllingIdentity") == identity
+        and after["client"].get("controlledByMe") is True,
+        json.dumps(after)[:400],
+    )
     bench.cluster.node("node-1", f"/rc-test-release?block={block}", "POST")
+    _take_waits(bench, block, identity)
 
     # A second flip forces the terminal to use a fresh pull.
     moved = _move_unit(bench, rc_partition, "node-2", timeout=300)
@@ -606,10 +647,164 @@ def p2_wa_04(bench) -> None:
     closed = _try(api.close_remote_terminal)
     bench.check("the remote terminal screen was open at close time", closed.get("wasOpen") is True, json.dumps(closed))
 
+    # SE-3034: the pulled grid was sent without a layer, and the next state sync wanted to remove it from the client
+    # again. When the client had it by then, it was removed and created once more, without its controller. The line shows
+    # the attempt, also in a run in which the client was not ready and kept the first copy.
+    removals = _lines(
+        bench,
+        "node-1",
+        r"Trying to remove entity with name cluster-rc-host.* not yet replicated",
+    )
+    bench.check(
+        "node-1 never tried to remove the pulled station from the client",
+        not removals,
+        str(removals)[:300],
+    )
     bench.check("the client never disconnected", not _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected"))
     bench.check("the client process is alive", bench.clients[CLIENT_ID].alive())
     bench.check("the client's character is alive", bench.living_character(CLIENT_ID) is not None)
     bench.exercised(grid=grid, block=block, unit=rc_partition, pulls=accepted_pulls())
+
+
+def _take_waits(bench, block: int, identity: int) -> None:
+    """SE-3034: a take the block can't grant yet waits for control.takeWaitSeconds. The suit radio stands in for the
+    antenna link that a grid pulled a moment ago may lack. CLUSTER_TEST_TAKE_WAIT=0 is the red run."""
+
+    def request(release: bool = False) -> None:
+        query = f"block={block}&client={CLIENT_ID}&release={str(release).lower()}"
+        bench.cluster.node("node-1", f"/rc-test-client-request?{query}", "POST")
+
+    def radio(on: bool) -> None:
+        bench.cluster.node(
+            "node-1",
+            f"/rc-test-radio?client={CLIENT_ID}&on={str(on).lower()}",
+            "POST",
+        )
+        time.sleep(1)  # the receivers scan every 10 frames
+
+    def controller() -> int:
+        return bench.cluster.node("node-1", f"/rc-test-status?block={block}").get(
+            "controllingIdentity"
+        )
+
+    seen = {}
+    radio(False)
+    request()
+    seen["no link"] = controller()
+    radio(True)
+    seen["link in time"] = controller()
+    bench.cluster.node("node-1", f"/rc-test-release?block={block}", "POST")
+    radio(False)
+    request()
+    request(release=True)
+    radio(True)
+    seen["released meanwhile"] = controller()
+    radio(False)
+    request()
+    time.sleep(4)
+    radio(True)
+    seen["link too late"] = controller()
+    bench.record("rc-control-take-waits", seen)
+    bench.check(
+        "a take waits for the antenna link, and no longer than its time or the player's release",
+        seen
+        == {
+            "no link": 0,
+            "link in time": identity,
+            "released meanwhile": 0,
+            "link too late": 0,
+        },
+        json.dumps(seen),
+    )
+
+
+def _keep_control_switch(bench) -> None:
+    """SE-3034: CLUSTER_TEST_KEEP_CONTROL=false switches the fixes off, for a red run. CLUSTER_TEST_TAKE_WAIT=0 refuses a
+    take at once that the block can't grant yet."""
+    value = os.environ.get("CLUSTER_TEST_KEEP_CONTROL")
+    wait = os.environ.get("CLUSTER_TEST_TAKE_WAIT")
+    config = {}
+    if value is not None:
+        config = {"control.ignoreLateRespawn": value, "control.pullInLayer": value}
+    if wait is not None:
+        config["control.takeWaitSeconds"] = wait
+    if config:
+        bench.record("keep-control-switch", bench.cluster.handover_config(config))
+        time.sleep(10)  # every node applies the document with a heartbeat
+
+
+def p2_respawn_late(bench) -> None:
+    """SE-3034: a respawn request that arrives when the player already controls its new body costs no control.
+
+    The respawn screen stays open while the room's unit is summoned, loaded and streamed, so a second click on Respawn
+    can reach the node after the body exists. Vanilla assigned the body once more, and the client, which held it
+    already, reported from then on that it controls nothing. The request goes in through the node's route here, at a
+    time when the client surely holds its body. CLUSTER_TEST_KEEP_CONTROL=false is the red run."""
+    api = _join(bench)
+    _keep_control_switch(bench)
+    node = "node-1"
+
+    def row() -> dict:
+        rows = bench.cluster.node(node, "/characters").get("characters") or []
+        return next(
+            (
+                {
+                    key: r.get(key)
+                    for key in ("entityId", "clientGate", "framesSinceControls")
+                }
+                for r in rows
+                if r.get("controllingSteamId") == CLIENT_ID
+            ),
+            {},
+        )
+
+    def steers() -> bool:
+        return "gate=applied" in str(row().get("clientGate"))
+
+    _require(
+        bench,
+        "node-1 applies the client's controls after the spawn",
+        bool(_poll(steers, 30)),
+        json.dumps(row()),
+    )
+    before = row()
+    for _ in range(3):
+        bench.cluster.node(
+            node, f"/respawn-test-request?userId={CLIENT_ID}&respawnEntityId=0", "POST"
+        )
+        time.sleep(2)
+    ignored = _lines(bench, node, rf"respawn request ignored client={CLIENT_ID} ")
+    bench.check(
+        "node-1 ignored the three late requests", len(ignored) == 3, str(ignored)[:300]
+    )
+    # The loss shows at the client's next state packet. Five looks, so one packet in between cannot hide it.
+    seen = []
+    for _ in range(5):
+        time.sleep(1)
+        seen.append(row())
+    bench.record("respawn-late", {"before": before, "after": seen})
+    bench.check(
+        "node-1 still applies the client's controls",
+        all("gate=applied" in str(r.get("clientGate")) for r in seen),
+        json.dumps(seen)[:400],
+    )
+    bench.check(
+        "the client keeps the same body",
+        all(r.get("entityId") == before.get("entityId") for r in seen),
+        json.dumps(seen)[:400],
+    )
+    view = _try(api.get_view)
+    bench.check(
+        "the client controls its body",
+        view.get("controlledEntityId") == before.get("entityId"),
+        json.dumps(view)[:300],
+    )
+    repaired = _lines(bench, node, rf"control_map_repaired client={CLIENT_ID} ")
+    bench.check(
+        "node-1's own control map never lost the body", not repaired, str(repaired)[:300]
+    )
+    bench.assert_move_probe(CLIENT_ID, "after-late-respawn", legs=("jetpack",))
+    bench.exercised(requests=3, ignored=len(ignored))
 
 
 def p2_wa_04_flip(bench) -> None:
@@ -1982,10 +2177,16 @@ def p2_drop_cap(bench) -> None:
     _require(bench, "a drop moved away to a partition of its own", moved.get("moved") is True, json.dumps(moved))
     bench.cluster.node(holder, f"/drop-test-deadline?grid={parked}&seconds=150", "POST")
     deadline = time.time() + 150
+    # Some drop prefabs carry a timer block, a programmable block or a connector. The node observes those for
+    # offline.observeSeconds (180 by default) before it parks the unit, longer than the wait below.
     bench.record(
         "config-offline",
         bench.cluster.handover_config(
-            {"offline.enabled": "true", "unit.idleSeconds": "5"}
+            {
+                "offline.enabled": "true",
+                "unit.idleSeconds": "5",
+                "offline.observeSeconds": "5",
+            }
         ),
     )
     arm()
@@ -2313,6 +2514,7 @@ SCENARIOS_WA_OPS = {
     "P2-WA-04-FLIP": (p2_wa_04_flip, "no remote-control take while the station's unit is in flight, a normal one after", "3"),
     "P2-WA-04-BACK": (p2_wa_04_back, "SE-2964: a take and a terminal change on a stopped station are refused, and work after the flip is given back", "3"),
     "P2-WA-04": (p2_wa_04, "antenna relay chain, remote terminal, on-demand pull", "3"),
+    "P2-RESPAWN-LATE": (p2_respawn_late, "SE-3034: a second respawn request of a living player costs no control", "3"),
     "P2-WA-RC-HOME": (p2_wa_rc_home, "DIS-0205: a remote-controlling client stays with its body", "3"),
     "P2-WA-06b": (p2_wa_06b, "cross-node pod respawn with least-loaded placement", "3"),
     "P2-WA-06c": (p2_wa_06c, "WA killed holding a cross-node respawn arbitration", "4"),

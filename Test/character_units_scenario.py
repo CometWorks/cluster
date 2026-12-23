@@ -43,6 +43,21 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
   parkitems as items. The ship is unloaded under the standing client, which puts its gold into the station and logs off.
             The ship loads on the other node without a copy of the body, and the gold exists once
   saveburst run alone. The client boards and leaves the ship every 1.5 s: unit.passengerSaveSeconds bounds its saves
+  keepbody  run alone. SE-3032: 10 changes of node each way in flight, 5 each way over the ship and 5 standing in 1 g, a drill in hand.
+            The client never loses its body, its jetpack or its look, and its inventory goes on following the node. A
+            last change with the ids refused shows the old way: the body goes and comes back, and still takes its input.
+            CLUSTER_TEST_KEEP_BODY=false leaves the key at its default, off, and turns it on for the last change
+  wake      run alone. SE-3032: a body alone goes to an empty node three times. The node is dormant before each, wakes
+            before the source lets the body go, and is dormant again afterwards. Records how long the client had no body
+  underway  run alone. SE-3032: the player stands on a ship under way that changes nodes: at rest, at 30 and 100 m/s, turning,
+            at 5 m/s2 along the deck and with the deck dropping, in a closed room, on a rotor's top, and when the source
+            takes the ship back. It keeps its place on the ship as the server sees it. A player on a station or a second
+            ship beside a slow ship stays there, and one on the slow ship goes, though the second ship's box holds it too.
+            Then the second ship takes its player along. A player on a loose block on the deck goes with the ship.
+            Without a change the accelerating ship shows what the game does alone.
+            CLUSTER_TEST_UNDERWAY_RED=true also runs each with character.keepPlaceOnGrid off
+            CLUSTER_TEST_UNDERWAY_PART picks parts: 1 = 30 m/s, 2 = beside another unit, 3 = 100 m/s, room and rest,
+            4 = rotor, taken back, accelerating and with character.keepBody on, 5 = on a loose block
   cleanstop run alone. The cluster stops cleanly right after an online player's body changed, alone in space and then
             aboard the ship: the body is back with the change after each start
 
@@ -55,7 +70,9 @@ import argparse
 import json
 import math
 import os
+import re
 import signal
+import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -112,6 +129,9 @@ ALONE = (
     "saveburst",
     "cleanstop",
     "hops",
+    "keepbody",
+    "underway",
+    "wake",
 )
 HOPS = 12
 CONFIG = {
@@ -258,6 +278,8 @@ class Run:
                     b.get("entity") == character
                     or b.get("ghost")
                     and b.get("identity") == identity
+                    # SE-3032: the picture of the pilot in the ghost's seat is no copy of the body.
+                    and not b.get("puppet")
                 )
             ]
             return not stale
@@ -2274,6 +2296,801 @@ def case_cleanstop(run: Run) -> None:
             and row.get("Carrier") == (run.grid if where == "aboard" else 0),
             json.dumps({"copies": copies, "carrier": row.get("Carrier")})[:300],
         )
+
+
+class BodyWatch:
+    """What the client shows of its own body, sampled as fast as it answers. A 503 (no character) is a sample too: the
+    API's own call repeats it after a pause and would hide the gap."""
+
+    def __init__(self, api, ship: int = 0):
+        self.api, self.ship, self.samples, self.ships = api, ship, [], []
+        self._stop = threading.Event()
+
+    def __enter__(self):
+        self._threads = [threading.Thread(target=self._body, daemon=True)]
+        if self.ship:
+            self._threads.append(threading.Thread(target=self._grid, daemon=True))
+        for thread in self._threads:
+            thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self._stop.set()
+        for thread in self._threads:
+            thread.join(10)
+
+    def _body(self) -> None:
+        while not self._stop.is_set():
+            try:
+                answer = self.api._client.request(
+                    "GET", f"{self.api.base_url}/v1/character", timeout=20
+                )
+                body = answer.json() if answer.status_code == 200 else {}
+                body = body.get("Data") or body.get("data") or body
+            except Exception:  # noqa: BLE001 - no character is what is measured
+                body = {}
+            self.samples.append(
+                (time.monotonic(), body if body.get("position") else None)
+            )
+
+    def _grid(self) -> None:
+        while not self._stop.is_set():
+            try:
+                answer = self.api._client.request(
+                    "POST",
+                    f"{self.api.base_url}/v1/grids/ops",
+                    json={"gets": [{"type": "grid_list"}]},
+                    timeout=20,
+                )
+                there = answer.status_code == 200 and str(self.ship) in answer.text
+            except Exception:  # noqa: BLE001 - as for the body
+                there = False
+            self.ships.append((time.monotonic(), there))
+
+    @staticmethod
+    def _gap(samples: list) -> int:
+        """The longest time without the thing, in ms."""
+        longest, last = 0.0, samples[0][0]
+        missing = False
+        for at, there in samples:
+            if there:
+                if missing:
+                    longest = max(longest, at - last)
+                last, missing = at, False
+            else:
+                missing = True
+        return round(1000 * max(longest, samples[-1][0] - last if missing else 0))
+
+    def summary(self, asked: float) -> dict:
+        bodies = [body for _, body in self.samples if body]
+        before = [b for at, b in self.samples if b and at < asked][-1]
+        steps = [
+            math.dist(a["position"], b["position"]) for a, b in zip(bodies, bodies[1:])
+        ]
+        turn = max(
+            math.degrees(
+                math.acos(
+                    max(
+                        -1.0,
+                        min(
+                            1.0,
+                            sum(x * y for x, y in zip(before["forward"], b["forward"])),
+                        ),
+                    )
+                )
+            )
+            for b in bodies
+        )
+        return {
+            "samples": len(self.samples),
+            "goneMs": self._gap(self.samples),
+            "shipGoneMs": self._gap(self.ships) if self.ships else None,
+            "entities": sorted({b.get("entityId") for b in bodies}),
+            "jetpack": sorted({str(b.get("jetpack")) for b in bodies}),
+            "states": sorted({str(b.get("state")) for b in bodies}),
+            "weapons": sorted(
+                {str((b.get("weapon") or {}).get("type")) for b in bodies}
+            ),
+            "healthMin": min(b.get("health") or 0 for b in bodies),
+            "turnDeg": round(turn, 1),
+            "largestStepM": round(max(steps, default=0), 2),
+            "farthestM": round(
+                max(math.dist(before["position"], b["position"]) for b in bodies), 2
+            ),
+            "endsOffM": round(math.dist(before["position"], bodies[-1]["position"]), 2),
+        }
+
+
+def case_keepbody(run: Run) -> None:
+    bench, api = run.bench, run.api
+    keep = os.environ.get("CLUSTER_TEST_KEEP_BODY") != "false"
+    if keep:
+        bench.cluster.handover_config({"character.keepBody": "true"})
+    result = _try(bench.cluster.node, N1, "/self-test?section=carried-body-ids") or {}
+    run.check(
+        "keepbody: node self-test section `carried-body-ids` passes",
+        result.get("ok") is True and result.get("ran") == ["carried-body-ids"],
+        json.dumps(result)[:300],
+    )
+    here = board(run)
+    api.character_equip("HandDrillItem")
+    time.sleep(2)
+    before = connected_at(bench)
+
+    def gold_seen() -> float:
+        """The gold in the client's own copy of its inventory."""
+        items = (_try(api.get_character_inventory) or {}).get("items") or []
+        return sum(i["amountRaw"] / 1e6 for i in items if i["subtypeId"] == MARK[1])
+
+    def steers(node: str) -> bool:
+        rows = (_try(bench.cluster.node, node, "/characters") or {}).get(
+            "characters"
+        ) or []
+        return any(
+            r.get("controllingSteamId") == CLIENT_ID
+            and "gate=applied" in str(r.get("clientGate"))
+            for r in rows
+        )
+
+    def change(kind: str, move_it, ship: int = 0) -> dict:
+        source = node_of(bench)
+        target = N1 if source == N2 else N2
+        with BodyWatch(api, ship) as watch:
+            time.sleep(1)
+            asked = time.monotonic()
+            move_it(source, target)
+            moved = _poll(lambda: node_of(bench) == target, 30, interval=0.1)
+            time.sleep(3)
+        leg = {"kind": kind, "to": target, "moved": bool(moved)}
+        leg |= watch.summary(asked)
+        leg["steers"] = bool(_poll(lambda: steers(target), 15))
+        # The next change of the inventory has to reach the client: its delta continues the source's count.
+        _try(give_mark, bench, target)
+        leg["inventoryFollows"] = bool(
+            _poll(
+                lambda: (m := marked(bench, target)) is not None
+                and abs(gold_seen() - m) < 0.01,
+                15,
+            )
+        )
+        if not leg["inventoryFollows"]:
+            leg["gold"] = [gold_seen(), marked(bench, target)]
+        print("CHANGE " + json.dumps(leg), flush=True)
+        return leg
+
+    def hop(source: str, target: str) -> None:
+        """The Gateway's own move of a body alone, without a unit to go to."""
+        bench.cluster.post(
+            f"/registry/character-units/follow?client={CLIENT_ID}&source={source}&target={target}&unit=0&grant=-1"
+        )
+
+    legs = []
+    for _ in range(10):
+        legs.append(change("aboard", lambda _, to: run.flip("aboard", to), run.grid))
+
+    # On a station's floor in 1 g, jetpack off.
+    ship, here = run.grid, node_of(bench)
+    x, y, z = _character(api)["position"]
+    station = bench.cluster.node(
+        here,
+        f"/shadow-test-spawn?x={x + 250}&y={y}&z={z + 100}&owner=0&pb=0&gravity=1&name=keepbody-station",
+        "POST",
+    )["grid"]
+    make_unit(bench, station, here)
+    # Feet on the armor row, in a column with nothing on top.
+    body = body_row(bench)["Character"]
+    bench.cluster.node(
+        here,
+        f"/test-position?entity={body}&relativeTo={body}&x=280&y=1.3&z=100",
+        "POST",
+    )
+    for _ in range(4):
+        if not (_character(api) or {}).get("jetpack"):
+            break
+        api.set_input_state(keys=["X"], mode="enqueue")
+        time.sleep(2)
+    run.grid = station
+    stands = _poll(
+        lambda: body_row(bench).get("Carrier") == station
+        and (_character(api) or {}).get("state") == "standing",
+        30,
+    )
+    run.check(
+        "keepbody: the client stands on the station",
+        bool(stands),
+        json.dumps([body_row(bench).get("Carrier"), _character(api)])[:400],
+    )
+    for _ in range(10):
+        legs.append(change("standing", lambda _, to: run.flip("standing", to), station))
+    run.grid = ship
+
+    # 2 km off the ship on the jetpack, W held on every second hop.
+    bench.cluster.node(
+        node_of(bench),
+        f"/test-position?entity={body}&relativeTo={body}&y=2000",
+        "POST",
+    )
+    time.sleep(3)
+    if not (_character(api) or {}).get("jetpack"):
+        api.set_input_state(keys=["X"], mode="enqueue")
+        time.sleep(2)
+    for number in range(20):
+        if number % 2:
+            api.set_input_state(keys=["W"], mode="override")
+            time.sleep(3)
+        legs.append(change("flying" if number % 2 else "hovering", hop))
+        _try(api.clear_input_state)
+        time.sleep(2)
+    bench.record("keepbody", legs)
+    run.check(
+        "keepbody: every change happened, without a reconnect",
+        all(leg["moved"] for leg in legs) and connected_at(bench) == before,
+        str([leg["kind"] for leg in legs if not leg["moved"]]),
+    )
+    for label, bad in (
+        ("the client never loses its body", lambda leg: leg["goneMs"] > 0),
+        ("the body stays one entity", lambda leg: len(leg["entities"]) != 1),
+        (
+            "the drill stays in its hand",
+            lambda leg: len(leg["weapons"]) != 1 or "None" in leg["weapons"],
+        ),
+        (
+            "the jetpack stays on in flight",
+            lambda leg: leg["kind"] != "standing" and leg["jetpack"] != ["True"],
+        ),
+        (
+            "the standing body stays on the floor",
+            lambda leg: leg["kind"] == "standing"
+            and (leg["states"] != ["standing"] or leg["endsOffM"] > 0.1),
+        ),
+        ("nobody is hurt", lambda leg: leg["healthMin"] < 100),
+        ("the view doesn't turn", lambda leg: leg["turnDeg"] > 2),
+        ("the body takes its input", lambda leg: not leg["steers"]),
+        ("its inventory follows", lambda leg: not leg["inventoryFollows"]),
+    ):
+        failed = [leg for leg in legs if bad(leg)]
+        run.check(
+            f"keepbody: {label}",
+            not failed,
+            f"{len(failed)} of {len(legs)}: {json.dumps(failed[:2])}"[:600],
+        )
+
+    if not keep:
+        # The key needs no restart: the source of the next change reads it.
+        bench.cluster.handover_config({"character.keepBody": "true"})
+        time.sleep(5)
+        leg = change("switched on", hop)
+        run.check(
+            "keepbody: switched on while the cluster runs, the next change keeps the body",
+            leg["moved"] and leg["goneMs"] == 0,
+            json.dumps(leg)[:400],
+        )
+        return
+
+    # The way back: the target refuses the ids, and the client gets a new body as before.
+    for node in (N1, N2):
+        bench.cluster.node(node, "/debug/refuse-body-ids?on=true", "POST")
+    try:
+        leg = change("refused", hop)
+    finally:
+        for node in (N1, N2):
+            bench.cluster.node(node, "/debug/refuse-body-ids?on=false", "POST")
+    run.check(
+        "keepbody: with the ids refused the client gets its body again",
+        leg["moved"]
+        and leg["entities"] == legs[0]["entities"]
+        and leg["steers"]
+        and leg["inventoryFollows"]
+        and _character(api) is not None,
+        json.dumps(leg)[:600],
+    )
+
+
+class DeckWatch:
+    """Where the client shows its body on the ship: its place in the ship's own axes, None while either is missing."""
+
+    def __init__(self, api, ship: int):
+        self.api, self.ship, self.samples = api, ship, []
+        self._stop = threading.Event()
+        cells = ([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1])
+        self._ops = [
+            {
+                "target": "grid",
+                "entityId": ship,
+                "method": "GridIntegerToWorld",
+                "args": {"pos": cell},
+            }
+            for cell in cells
+        ]
+
+    def __enter__(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self._stop.set()
+        self._thread.join(10)
+
+    def frame(self) -> list | None:
+        """The ship's origin and its three axes, a block long each."""
+        try:
+            result = self.api.call(self._ops)
+            points = [result.call(i)["world"] for i in range(4)]
+        except Exception:  # noqa: BLE001 - no ship is what is measured
+            return None
+        return [points[0]] + [[a - b for a, b in zip(p, points[0])] for p in points[1:]]
+
+    def _run(self) -> None:
+        after = self.frame()
+        while not self._stop.is_set():
+            before = after
+            try:
+                answer = self.api._client.request(
+                    "GET", f"{self.api.base_url}/v1/character", timeout=20
+                )
+                body = answer.json() if answer.status_code == 200 else {}
+                body = body.get("Data") or body.get("data") or body
+            except Exception:  # noqa: BLE001 - as for the ship
+                body = {}
+            at = time.monotonic()
+            after = self.frame()
+            place = None
+            if before and after and body.get("position"):
+                # Both move: the ship as it was halfway between the calls before and after the body's.
+                origin = [(a + b) / 2 for a, b in zip(before[0], after[0])]
+                offset = [a - b for a, b in zip(body["position"], origin)]
+                place = [
+                    sum(a * b for a, b in zip(offset, axis)) / 2.5 for axis in after[1:]
+                ]
+            self.samples.append((at, body if body.get("position") else None, place))
+
+    def summary(self, asked: float) -> dict:
+        start = [p for at, _, p in self.samples if p and at < asked][-1]
+        later = [s for s in self.samples if s[0] >= asked]
+        placed = [(at, math.dist(start, p), p) for at, _, p in later if p]
+        off = [at for at, meters, _ in placed if meters > 0.5]
+        worst = max(placed, key=lambda row: row[1])
+        bodies = [b for _, b, _ in later if b]
+        return {
+            "samples": len(later),
+            "bodyGoneMs": BodyWatch._gap([(at, b) for at, b, _ in later]),
+            "placeGoneMs": BodyWatch._gap([(at, p) for at, _, p in later]),
+            "worstOffM": round(worst[1], 2),
+            "worstMove": [round(a - b, 2) for a, b in zip(worst[2], start)],
+            "offForMs": round(1000 * (off[-1] - off[0])) if off else 0,
+            "endsOffM": round(placed[-1][1], 2),
+            "states": sorted({str(b.get("state")) for b in bodies}),
+            "healthMin": min(b.get("health") or 0 for b in bodies),
+        }
+
+
+def case_underway(run: Run) -> None:
+    bench, api = run.bench, run.api
+    board(run)
+    body = body_row(bench)["Character"]
+    x, y, z = _character(api)["position"]
+    legs, ships = [], {}
+    pair_layouts = ("beside", "hangar", "inside", "crate")
+    red = os.environ.get("CLUSTER_TEST_UNDERWAY_RED") == "true"
+
+    def place(name: str, carrier: int) -> dict:
+        """The body's place on the grid as this node has both, in one frame."""
+        return bench.cluster.node(
+            name, f"/fast-test-velocity?entity={body}&relativeTo={carrier}"
+        )
+
+    def ship_for(layout: str, axis: str) -> dict:
+        """layout: deck (one open row), room (a closed one on it), rotor (the player stands on its turning top), crate
+        (on a loose block on the deck), beside and hangar (right next to the ship on a station or on a second ship, which
+        stay) or inside (on the ship, within the box of the second ship, which stays).
+        """
+        # The two ships of a pair fly apart, so each leg gets a new pair.
+        key = (layout, axis, len(ships) if layout in pair_layouts else 0)
+        if key in ships:
+            return ships[key]
+        here = node_of(bench)
+        spawned = bench.cluster.node(
+            here,
+            f"/shadow-test-spawn?x={x}&y={y + 4000 * (1 + len(ships))}&z={z}&owner=0&pb=0&static=0&gravity=1"
+            f"&thrust={axis}&room={int(layout == 'room')}&rotor={int(layout == 'rotor')}&name=underway-{layout}-{axis}",
+            "POST",
+        )
+        ship = {
+            "grid": spawned["grid"],
+            "carrier": spawned["grid"],
+            "at": (27.5, 1.3, 0),
+        }
+        if layout == "rotor":
+            ship |= {"carrier": spawned["top"], "at": (0, 1.6, 0)}
+        if layout == "crate":
+            ship["at"] = (27.5, 3.9, 0)
+            crate = bench.cluster.node(
+                here,
+                f"/trash-test-spawn?x={x + 27.5}&y={y + 4000 * (1 + len(ships)) + 2.6}&z={z}",
+                "POST",
+            )["grid"]
+            ship |= {"loose": crate, "other": crate}
+            # This route builds the grid in the background.
+            _poll(lambda: place(here, crate).get("found"), 10, interval=0.1)
+            make_unit(bench, crate, here)
+        elif layout in pair_layouts:
+            # At 2.7 m each ship is inside the other's box, which is 3 m larger.
+            gap = 2.7 if layout == "inside" else 4
+            other = bench.cluster.node(
+                here,
+                f"/shadow-test-spawn?x={x}&y={y + 4000 * (1 + len(ships))}&z={z + gap}&owner=0&pb=0&gravity=1"
+                f"&static={int(layout == 'beside')}&name=underway-other-{layout}-{axis}",
+                "POST",
+            )["grid"]
+            ship["other"] = other
+            if layout != "inside":
+                ship["carrier"] = other
+            make_unit(bench, other, here)
+        make_unit(bench, ship["grid"], here)
+        ships[key] = ship
+        return ship
+
+    def leg(layout: str, axis: str, motion: str, change: bool, turn: int) -> dict:
+        """motion: rest, 3, 30 or 100 (m/s), turning (30 m/s and 0.3 rad/s), accelerating (5 m/s2) or resumes (30 m/s,
+        and the source takes the ship back)."""
+        ship = ship_for(layout, axis)
+        grid, carrier = ship["grid"], ship["carrier"]
+        run.grid = grid
+        for _ in range(3):
+            here = node_of(bench)
+            if unit_owner(bench, grid) == here:
+                break
+            # A player left behind on the way before, or on the station, can be on the other node.
+            run.flip("underway: the ship comes back", here)
+            time.sleep(2)
+        if other := ship.get("other"):
+            make_unit(bench, other, here)
+            _poll(
+                lambda: place(here, other).get("found")
+                and not place(here, other)["ghostShip"],
+                30,
+            )
+        # The player stands on what stays here. It is followed in the world, which both nodes have.
+        stays = layout in ("beside", "hangar")
+        # Where two boxes hold the player the row can name either unit.
+        on = {carrier} if stays else {grid, ship.get("other", grid)}
+        base = -1 if stays else carrier
+        target = N1 if here == N2 else N2
+        aboard = f"/fast-test-aboard?ship={grid}&carrier={carrier}&entity={body}&loose={ship.get('loose', 0)}"
+        drive = f"/ghost-test-drive?grid={grid}&period=0"
+        mass = bench.cluster.node(
+            here, drive + "&yaw=0.000001&thrust=0.000001", "POST"
+        )["mass"]
+        spot = "&x={}&y={}&z={}".format(*ship["at"])
+        # The ship stops some frames after the body does, so the body is put down once it stands.
+        for at in ("", spot):
+            bench.cluster.node(here, f"{aboard}{at}&vx=0&vy=0&vz=0", "POST")
+            time.sleep(0.5)
+        for _ in range(4):
+            if not (_character(api) or {}).get("jetpack"):
+                break
+            api.set_input_state(keys=["X"], mode="enqueue")
+            time.sleep(2)
+        stands = _poll(
+            lambda: body_row(bench).get("Carrier") in on
+            and (_character(api) or {}).get("state") == "standing"
+            and math.dist(place(here, carrier)["place"], ship["at"]) < 1,
+            30,
+        )
+        if not stands:
+            print(
+                f"NOT STANDING {layout}: {body_row(bench)} {(_character(api) or {}).get('state')} {place(here, carrier)}",
+                flush=True,
+            )
+        time.sleep(1.5)
+        speed = {"3": 3, "100": 100, "rest": 0, "accelerating": 0}.get(motion, 30)
+        if speed:
+            # Back and forth, so the ships stay in their places.
+            for at in ("", spot):
+                if at and stays:
+                    break
+                bench.cluster.node(
+                    here, f"{aboard}{at}&vx={speed * (-1) ** turn}&vy=0&vz=0", "POST"
+                )
+                time.sleep(0.5)
+        if motion == "turning":
+            bench.cluster.node(here, f"{drive}&yaw=0.3&thrust=0.000001", "POST")
+        if motion == "accelerating":
+            bench.cluster.node(
+                here, f"{drive}&yaw=0.000001&thrust={5 * mass / 345600:.4f}", "POST"
+            )
+        time.sleep(1.5)
+        server, stop = [], threading.Event()
+
+        def follow() -> None:
+            while not stop.is_set():
+                for name in (here, target):
+                    seen = _try(place, name, base) or {}
+                    if seen.get("found"):
+                        server.append((time.monotonic(), name, seen))
+                time.sleep(0.03)
+
+        with DeckWatch(api, carrier) as watch:
+            thread = threading.Thread(target=follow, daemon=True)
+            thread.start()
+            time.sleep(1.2)
+            asked = time.monotonic()
+            if motion == "resumes":
+                # The target never gets the end marker: the source stops, then takes the ship back and goes on.
+                bench.cluster.handover_config(
+                    {"flip.attempts": "1000", "flip.queryMs": "3000"}
+                )
+                resumed = rf"character of client {CLIENT_ID} stays: unit {grid} resumed"
+                times = len(_lines(bench, here, resumed))
+                fault(bench, here, end=1000000)
+                bench.cluster.post(f"/registry/units/pin?unit={grid}&node={target}")
+                moved = _poll(
+                    lambda: len(_lines(bench, here, resumed)) > times, 40, interval=0.1
+                )
+                bench.cluster.post(f"/registry/units/pin?unit={grid}&node=")
+                target = here
+            elif stays:
+                run.flip("underway", target)
+                time.sleep(2)
+                moved, target = node_of(bench) == here, here
+            elif change:
+                run.flip("underway", target)
+                moved = _poll(lambda: node_of(bench) == target, 30, interval=0.1)
+            else:
+                target, moved = here, True
+                time.sleep(3.5)
+            switched = time.monotonic()
+            time.sleep(3)
+            stop.set()
+            thread.join(10)
+        along = True
+        if layout == "hangar":
+            # Now the second ship goes, and its player with it.
+            run.grid = carrier
+            other_node = N1 if here == N2 else N2
+            run.flip("underway: the second ship", other_node)
+            _poll(lambda: node_of(bench) == other_node, 30)
+            time.sleep(2)
+            seen = place(other_node, carrier)
+            along = (
+                body_row(bench).get("Carrier") == carrier
+                and seen.get("found", False)
+                and math.dist(seen["place"], ship["at"]) < 5
+            )
+        if motion == "resumes":
+            fault(bench, here, end=0)
+            _poll(lambda: node_of(bench) == unit_owner(bench, grid), 30)
+            target = node_of(bench)
+        bench.cluster.node(
+            unit_owner(bench, grid), f"{drive}&yaw=0.000001&thrust=0.000001", "POST"
+        )
+        if motion == "resumes":
+            target = here
+        # The body itself, not another node's picture of it.
+        real = [(at, name, s) for at, name, s in server if not s["ghostBody"]]
+        start = [s for at, _, s in real if at < asked][-1]
+        there = [(at, s) for at, name, s in real if name == target and at >= asked]
+        client = [(at, p) for at, _, p in watch.samples if p]
+        client_start = [p for at, p in client if at < asked][-1]
+
+        def off(rows, first, at):
+            """How far from its first place, in the first sample from AT on."""
+            return next(
+                (round(math.dist(first, p), 2) for t, p in rows if t >= at), None
+            )
+
+        on_target = [(at, s["place"]) for at, s in there]
+        row = {
+            "layout": layout,
+            "axis": axis,
+            "motion": motion,
+            "change": change,
+            "to": target,
+            "moved": bool(moved),
+            "stood": bool(stands),
+            "secondShip": along,
+            "speed": [
+                round(math.hypot(*s["shipSpeed"]), 1)
+                for s in (start, there[-1][1] if there else start)
+            ],
+            # On the node that has it: its first moment there, 1 s after the change, at the end.
+            "serverOffM": [
+                off(on_target, start["place"], asked),
+                off(on_target, start["place"], switched + 1),
+                (
+                    round(math.dist(start["place"], on_target[-1][1]), 2)
+                    if on_target
+                    else None
+                ),
+            ],
+            "clientOffM": [
+                off(client, client_start, switched + 1),
+                round(math.dist(client_start, client[-1][1]), 2),
+            ],
+            "health": [start["health"], there[-1][1]["health"] if there else 0],
+            "serverMove": (
+                [round(a - b, 2) for a, b in zip(on_target[-1][1], start["place"])]
+                if on_target
+                else None
+            ),
+            "first": there[0][1] if there else None,
+        }
+        seen = watch.summary(asked)
+        row |= {
+            k: seen[k] for k in ("bodyGoneMs", "placeGoneMs", "worstOffM", "states")
+        }
+        row["aboard"] = body_row(bench).get("Carrier") in on
+        print("UNDERWAY " + json.dumps(row), flush=True)
+        row["trace"] = [
+            [round(at - asked, 3), name, s["ghostBody"], s["ghostShip"], s["place"]]
+            for at, name, s in server
+        ]
+        return row
+
+    def rows(
+        layout, axis, motion, times, change=True, keep_place=True, keep_body=False
+    ):
+        bench.cluster.handover_config(
+            {
+                "character.keepPlaceOnGrid": str(keep_place).lower(),
+                "character.keepBody": str(keep_body).lower(),
+            }
+        )
+        time.sleep(5)
+        mine = [leg(layout, axis, motion, change, turn) for turn in range(times)]
+        for row in mine:
+            row |= {"keepPlace": keep_place, "keepBody": keep_body}
+        legs.extend(mine)
+        bench.record("underway", legs)
+        failed = [
+            row
+            for row in mine
+            if not (row["moved"] and row["stood"] and row["secondShip"])
+            or not row["aboard"]
+            or row["serverOffM"][-1] is None
+            # From the crate, which stays behind, down to the deck.
+            or row["serverOffM"][-1] > (4 if layout == "crate" else 1)
+            or row["health"][1] < row["health"][0]
+        ]
+        label = (
+            f"{layout}, {motion}{' against ' + axis if motion == 'accelerating' else ''}, "
+            f"{'change' if change else 'NO change'}, keepPlaceOnGrid={str(keep_place).lower()}"
+            f"{', keepBody=true' if keep_body else ''}"
+        )
+        detail = (
+            f"{len(failed)} of {len(mine)} off; server first/1 s/end {[row['serverOffM'] for row in mine]} m; "
+            f"client 1 s/end {[row['clientOffM'] for row in mine]} m; aboard {[row['aboard'] for row in mine]}; "
+            f"health {[row['health'][1] for row in mine]}"
+        )
+        if keep_place:
+            run.check(
+                f"underway: {label}: the player keeps its place", not failed, detail
+            )
+        else:
+            print(f"RED {label}: {detail}", flush=True)
+
+    both = (False, True) if red else (True,)
+
+    def pairs(*plan, times=4):
+        for layout, axis, motion in plan:
+            for keep_place in both:
+                rows(layout, axis, motion, times, keep_place=keep_place)
+
+    part = os.environ.get("CLUSTER_TEST_UNDERWAY_PART", "12345")
+    if "1" in part:
+        pairs(("deck", "x", "30"))
+    if "2" in part:
+        # Within the ship's box and 3 m, but on another unit: the player stays when the ship goes alone.
+        pairs(("beside", "x", "3"), ("hangar", "x", "3"), ("inside", "x", "3"), times=2)
+    if "3" in part:
+        pairs(
+            ("deck", "x", "100"),
+            ("room", "x", "30"),
+            ("room", "x", "turning"),
+            ("deck", "x", "rest"),
+        )
+    if "5" in part:
+        pairs(("crate", "x", "30"), times=2)
+    if "4" in part:
+        pairs(("rotor", "x", "30"))
+        rows("deck", "x", "resumes", 2)
+        # What the ship alone does to its player, without a change of node.
+        rows("deck", "x", "accelerating", 4, change=False)
+        rows("deck", "y", "accelerating", 4, change=False)
+        pairs(
+            ("room", "x", "accelerating"),
+            ("room", "y", "accelerating"),
+            ("deck", "x", "accelerating"),
+            ("deck", "y", "accelerating"),
+        )
+        rows("deck", "x", "30", 4, keep_body=True)
+        rows("room", "x", "accelerating", 4, keep_body=True)
+
+
+def bodyless_ms(api, stop: threading.Event, gaps: list) -> None:
+    """Adds the longest time the client showed no body of its own. Asks without the API's own call, which repeats a 503
+    (no character) after a pause and would hide the gap."""
+    longest, seen = 0.0, time.monotonic()
+    while not stop.is_set():
+        try:
+            answer = api._client.request(
+                "GET", f"{api.base_url}/v1/character", timeout=20
+            )
+            there = answer.status_code == 200
+        except Exception:  # noqa: BLE001 - no character is what is measured
+            there = False
+        now = time.monotonic()
+        longest = max(longest, now - seen)
+        if there:
+            seen = now
+    gaps.append(round(1000 * longest))
+
+
+def case_wake(run: Run) -> None:
+    bench, api = run.bench, run.api
+    here = board(run)
+    other = N2 if here == N1 else N1
+    # Off the ship, so nothing but the hop moves the body.
+    place(run, here, y=2000)
+    time.sleep(3)
+    before = connected_at(bench)
+
+    def dormant() -> bool:
+        diag = _try(bench.cluster.node, other, "/diag") or {}
+        return bool((diag.get("health") or {}).get("dormant"))
+
+    def hop(target: str) -> int:
+        source, stop, gaps = node_of(bench), threading.Event(), []
+        watch = threading.Thread(target=bodyless_ms, args=(api, stop, gaps))
+        watch.start()
+        time.sleep(1)
+        bench.cluster.post(
+            f"/registry/character-units/follow?client={CLIENT_ID}&source={source}&target={target}&unit=0&grant=-1"
+        )
+        moved = _poll(lambda: node_of(bench) == target, 30, interval=0.1)
+        time.sleep(3)
+        stop.set()
+        watch.join()
+        return gaps[0] if moved else -1
+
+    legs = []
+    for _ in range(3):
+        slept = bool(_poll(dormant, 90))
+        legs.append({"slept": slept, "goneMs": hop(other), "backMs": hop(here)})
+        print("HOP " + json.dumps(legs[-1]), flush=True)
+    bench.record("wake", legs)
+    run.check(
+        "wake: every hop happened, without a reconnect",
+        all(leg["goneMs"] >= 0 and leg["backMs"] >= 0 for leg in legs)
+        and connected_at(bench) == before,
+        json.dumps(legs),
+    )
+    run.check(
+        "wake: the empty node was dormant before each hop",
+        all(leg["slept"] for leg in legs),
+        json.dumps(legs),
+    )
+    run.check(
+        "wake: the empty node is dormant again after the last hop",
+        bool(_poll(dormant, 90)),
+    )
+    # The console log alone: the game log repeats each line under another time stamp.
+    text = (bench.run_root / f"{other}.log").read_text(errors="replace")
+    woken = re.findall(r"dormant=false \(woken by the control plane\)", text)
+    arrived = re.findall(r"client \d+ arrived: entity", text)
+    run.check(
+        "wake: the move woke it each time",
+        len(woken) >= len(arrived) == 3,
+        f"{len(woken)} wakes, {len(arrived)} arrivals",
+    )
+    # The first one also pays for code that runs for the first time.
+    run.check(
+        "wake: the client waits for its body about as long as on the way to a busy node",
+        max(leg["goneMs"] for leg in legs[1:])
+        <= max(leg["backMs"] for leg in legs[1:]) + 300,
+        json.dumps(legs),
+    )
 
 
 def node_pid(bench, name: str) -> int | None:

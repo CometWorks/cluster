@@ -1,0 +1,309 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.GameSystems;
+using VRage.Game.ModAPI;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2860: a ghost shows the damage of the grid it pictures. The node that simulates a grid notes every block of it
+/// that takes damage or leaves the grid (destroyed, ground off, moved to the other grid of a split) while another
+/// node ghosts the grid, and every <see cref="DamageFlushFrames"/> frames sends those cells as they are then to the
+/// nodes that ghost it, in the weapon batch (GhostGrids.Weapons.cs). The receiver sets the integrity on its ghost's
+/// blocks and removes the ones that are gone, a destroyed one with the game's destruction effect, and the game
+/// replicates that to its clients.
+///
+/// Not carried: the bending of the armor (bones), and blocks that are added or welded. A ghost gets those when it is
+/// built again.
+/// </summary>
+internal static partial class GhostGrids
+{
+    private const int DamageFlushFrames = 6;
+
+    /// <summary>Per grid and flush. The rest waits for the next flush.</summary>
+    private const int MaxDamageCells = 5000;
+
+    /// <summary>The grids another node ghosts, as of the last flush; any thread (the damage handlers read it).</summary>
+    private static readonly ConcurrentDictionary<long, byte> Fed = new();
+
+    /// <summary>Grid -> cell -> whether the block there was destroyed; any thread.</summary>
+    private static readonly ConcurrentDictionary<
+        long,
+        ConcurrentDictionary<Vector3I, bool>
+    > Touched = new();
+
+    /// <summary>Game thread: the grids whose removed blocks are noted.</summary>
+    private static readonly HashSet<long> DamageWatched = new();
+    private static MyDamageSystem m_damageHooked;
+
+    /// <summary>Cells put into a message: once per grid and flush, whatever the number of nodes that get it, and
+    /// again each time the block is hit after a flush.</summary>
+    private static long m_damageCellsSent;
+
+    /// <summary>Cells of the messages for a ghost this node shows.</summary>
+    private static long m_damageCellsReceived;
+
+    /// <summary>Of those, the cells that changed the ghost, and the ones it already showed that way. The rest are
+    /// cells the ghost has no block in: a ghost of less than full detail has no blocks inside the hull.</summary>
+    private static long m_damageCellsApplied;
+    private static long m_damageCellsSame;
+    private static long m_damageRefused;
+
+    private static bool DamageFeed => ClusterConfig.GetBool("ghost.damageFeed");
+
+    // ================================================================== source
+
+    /// <summary>Game thread, every frame before the weapon batch is posted.</summary>
+    private static void TickDamage()
+    {
+        if (m_frame % DamageFlushFrames != 0)
+            return;
+        if (Subscribers.IsEmpty || !DamageFeed)
+        {
+            Fed.Clear();
+            Touched.Clear();
+            return;
+        }
+        // The damage system belongs to the session: hooked again after a reload.
+        if (MyDamageSystem.Static is { } system && system != m_damageHooked)
+        {
+            m_damageHooked = system;
+            system.RegisterAfterDamageHandler(
+                int.MaxValue,
+                (target, _) =>
+                {
+                    if (target is MySlimBlock block)
+                        Touch(block.CubeGrid.EntityId, block.Position, false);
+                }
+            );
+        }
+        foreach (long id in Fed.Keys)
+            if (!PoseHistory.ContainsKey(id))
+                Fed.TryRemove(id, out _);
+        foreach (long id in PoseHistory.Keys)
+        {
+            Fed.TryAdd(id, 0);
+            if (!DamageWatched.Contains(id) && MyEntities.GetEntityById(id) is MyCubeGrid grid)
+                WatchDamage(grid);
+        }
+        foreach ((long id, ConcurrentDictionary<Vector3I, bool> cells) in Touched)
+        {
+            if (cells.IsEmpty)
+                continue;
+            if (
+                !Fed.ContainsKey(id)
+                || MyEntities.GetEntityById(id) is not MyCubeGrid { MarkedForClose: false } grid
+            )
+            {
+                Touched.TryRemove(id, out _);
+                continue;
+            }
+            if (Capture(grid, cells) is not { } message)
+                continue;
+            foreach (Subscriber subscriber in Subscribers.Values)
+                if (Array.IndexOf(subscriber.Grids, id) >= 0)
+                    To(subscriber.Node).Damage.Add(message);
+        }
+    }
+
+    /// <summary>Game thread: a grid's removed blocks are noted from now on: destroyed, razed and moved by a split
+    /// alike. The damage system tells of none of them when an explosion removes a block.</summary>
+    private static void WatchDamage(MyCubeGrid grid)
+    {
+        long id = grid.EntityId;
+        if (!DamageWatched.Add(id))
+            return;
+        ((VRage.ModAPI.IMyEntity)grid).OnClose += closed =>
+        {
+            DamageWatched.Remove(id);
+            Fed.TryRemove(id, out byte _);
+            Touched.TryRemove(id, out ConcurrentDictionary<Vector3I, bool> _);
+        };
+        ((IMyCubeGrid)grid).OnBlockRemoved += slim =>
+        {
+            if (slim is MySlimBlock block)
+                Touch(id, block.Position, block.IsDestroyed && !block.IsMovedBySplit);
+        };
+    }
+
+    private static void Touch(long grid, Vector3I cell, bool destroyed)
+    {
+        if (Fed.ContainsKey(grid))
+            Touched
+                .GetOrAdd(grid, _ => new ConcurrentDictionary<Vector3I, bool>())
+                .AddOrUpdate(cell, destroyed, (_, was) => was || destroyed);
+    }
+
+    /// <summary>Game thread: the touched cells of a grid as they are now, taken out of the set. A block's damage is
+    /// applied to its integrity later in the frame it was dealt in, or in the next: such a cell waits.</summary>
+    private static DamageMessage Capture(
+        MyCubeGrid grid,
+        ConcurrentDictionary<Vector3I, bool> cells
+    )
+    {
+        List<int> destroyed = new List<int>();
+        List<int> removed = new List<int>();
+        List<int> changed = new List<int>();
+        List<float> integrity = new List<float>();
+        int count = 0;
+        foreach (Vector3I cell in cells.Keys)
+        {
+            if (count >= MaxDamageCells)
+                break;
+            MySlimBlock block = grid.GetCubeBlock(cell);
+            if (
+                block is { AccumulatedDamage: > 0 }
+                || !cells.TryRemove(cell, out bool wasDestroyed)
+            )
+                continue;
+            count++;
+            List<int> list =
+                block != null ? changed
+                : wasDestroyed ? destroyed
+                : removed;
+            list.Add(cell.X);
+            list.Add(cell.Y);
+            list.Add(cell.Z);
+            if (block == null)
+                continue;
+            integrity.Add(block.BuildIntegrity);
+            integrity.Add(block.Integrity);
+        }
+        if (count == 0)
+            return null;
+        Interlocked.Add(ref m_damageCellsSent, count);
+        return new DamageMessage
+        {
+            Grid = grid.EntityId,
+            Destroyed = destroyed.ToArray(),
+            Removed = removed.ToArray(),
+            Changed = changed.ToArray(),
+            Integrity = integrity.ToArray(),
+        };
+    }
+
+    /// <summary>Pool thread: a batch was not delivered. Its cells are sent again as they are then.</summary>
+    private static void DamageUndelivered(DamageMessage[] messages)
+    {
+        foreach (DamageMessage message in messages)
+        {
+            foreach (Vector3I cell in Cells(message.Destroyed))
+                Touch(message.Grid, cell, true);
+            foreach (Vector3I cell in Cells(message.Removed).Concat(Cells(message.Changed)))
+                Touch(message.Grid, cell, false);
+        }
+    }
+
+    private static IEnumerable<Vector3I> Cells(int[] flat)
+    {
+        for (int index = 0; index + 2 < (flat?.Length ?? 0); index += 3)
+            yield return new Vector3I(flat[index], flat[index + 1], flat[index + 2]);
+    }
+
+    // ================================================================== receiver
+
+    /// <summary>Game thread: the damage of a grid the sending node simulates, shown on this node's ghost of it; null
+    /// when done, else why not. Removed directly and not razed: a raze asks the safe zones, and a destroyed block
+    /// has its own message to the clients. The ghost is never tested for a split (nothing of it is updated): the
+    /// cells of the part that split off come as removed, and that part comes as a ghost of its own.</summary>
+    private static string ShowDamage(string source, DamageMessage message)
+    {
+        if (!DamageFeed)
+            return "ghost.damageFeed is off";
+        int cells =
+            (message.Destroyed?.Length ?? 0)
+            + (message.Removed?.Length ?? 0)
+            + (message.Changed?.Length ?? 0);
+        if (
+            cells > MaxDamageCells * 3
+            || cells % 3 != 0
+            || (message.Integrity?.Length ?? 0) != (message.Changed?.Length ?? 0) / 3 * 2
+        )
+            return "malformed";
+        if (
+            !Ghosts.TryGetValue(message.Grid, out Ghost ghost)
+            || ghost.Entity is not { MarkedForClose: false } grid
+        )
+            return null; // The ghost went away meanwhile; the next one is built from the grid as it is.
+        if (ghost.Source != source)
+            return "grid " + message.Grid + " is not simulated on " + source;
+        // SE-2916: the ghost no longer shows the builder it remembers.
+        ghost.State = null;
+        ghost.Revision++;
+        int applied = 0;
+        int same = 0;
+        int index = 0;
+        foreach (Vector3I cell in Cells(message.Changed))
+        {
+            float build = message.Integrity[index++];
+            float integrity = message.Integrity[index++];
+            if (
+                grid.GetCubeBlock(cell) is not { } block
+                || float.IsNaN(build)
+                || float.IsNaN(integrity)
+            )
+                continue;
+            if (block.BuildIntegrity == build && block.Integrity == integrity)
+            {
+                same++;
+                continue;
+            }
+            block.SetIntegrity_Server(build, integrity, MyIntegrityChangeEnum.Damage, 0);
+            applied++;
+        }
+        Vector3I min = Vector3I.MaxValue;
+        Vector3I max = Vector3I.MinValue;
+        foreach (
+            (int[] flat, bool effect) in new[]
+            {
+                (message.Destroyed, true),
+                (message.Removed, false),
+            }
+        )
+        foreach (Vector3I cell in Cells(flat))
+        {
+            if (grid.GetCubeBlock(cell) is not { } block)
+                continue;
+            min = Vector3I.Min(min, block.Min);
+            max = Vector3I.Max(max, block.Max);
+            if (effect)
+                grid.EnqueueDestroyedBlock(block.Position);
+            else
+                grid.EnqueueRemovedBlock(block.Position);
+            grid.RemoveBlockInternal(block, close: true, markDirtyDisconnects: false);
+            applied++;
+        }
+        if (min != Vector3I.MaxValue)
+        {
+            // The grid's own send is a scheduled update, and a ghost has none.
+            grid.SendRemovedBlocks();
+            grid.Physics?.AddDirtyArea(min, max);
+        }
+        Interlocked.Add(ref m_damageCellsReceived, cells / 3);
+        Interlocked.Add(ref m_damageCellsApplied, applied);
+        Interlocked.Add(ref m_damageCellsSame, same);
+        return null;
+    }
+
+    /// <summary>The blocks of one grid that changed, as flat x, y, z triples of their cells.</summary>
+    internal sealed class DamageMessage
+    {
+        public long Grid { get; set; }
+
+        /// <summary>Gone, shown with the destruction effect.</summary>
+        public int[] Destroyed { get; set; }
+
+        /// <summary>Gone without one: ground off, or moved to the other grid of a split.</summary>
+        public int[] Removed { get; set; }
+        public int[] Changed { get; set; }
+
+        /// <summary>Build integrity and integrity of each changed cell.</summary>
+        public float[] Integrity { get; set; }
+    }
+}

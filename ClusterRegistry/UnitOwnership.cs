@@ -221,6 +221,8 @@ internal sealed partial class GatewayRegistry
                         && last.Place.ViewGrids is { Length: > 0 } grids
                     )
                         _gridsGone.Add((DateTime.UtcNow, grids));
+                    else
+                        MoveViewGrids(end.Unit, regroup);
                     EndUnit(row, $"ended by {node} ({regroup.Why ?? "regroup"})");
                     ended.Add(end.Unit);
                 });
@@ -398,18 +400,99 @@ internal sealed partial class GatewayRegistry
     /// SE-2997: the grids of the units that ended in the last <see cref="GridsGoneFor"/> with no grid left (deleted,
     /// ground down, stored, destroyed), for every node's heartbeat answer. A node that shows a ghost of one drops it:
     /// the node that owned the unit before a flip, and any node whose players were near. Nothing else tells them:
-    /// the owner's ghost feed just stops answering for the grid.
+    /// the owner's ghost feed just stops answering for the grid. <paramref name="silent"/>: the grids whose ghosts get
+    /// no feed on the asking node; those in no unit are named too (<see cref="MissingGrids"/>).
     /// </summary>
-    internal long[] GridsGone()
+    internal long[] GridsGone(IReadOnlyList<long>? silent = null)
     {
         lock (_lock)
         {
-            if (_gridsGone.Count == 0)
-                return [];
             DateTime oldest = DateTime.UtcNow - GridsGoneFor;
             _gridsGone.RemoveAll(x => x.At < oldest);
-            return [.. _gridsGone.SelectMany(x => x.Grids).Distinct()];
+            return [.. _gridsGone.SelectMany(x => x.Grids).Union(MissingGrids(silent ?? []))];
         }
+    }
+
+    /// <summary>SE-2849: the grids asked about that no unit has, since when.</summary>
+    private readonly Dictionary<long, DateTimeOffset> _gridsMissing = [];
+    private DateTimeOffset _gridsMissingChecked;
+    private DateTimeOffset _gridsMissingLogged;
+
+    /// <summary>SE-2849: the grids of units a node simulates and the Registry has no row of, as of the node's last
+    /// heartbeat: they are not missing. A crash lost the row, or the node has not taken the answer to its regroup yet
+    /// (its game thread stalls) and still reports the unit that ended.</summary>
+    private readonly Dictionary<UnitNode, long[]> _gridsWithoutRow = [];
+
+    /// <summary>
+    /// SE-2849: the grids of <paramref name="asked"/> that no unit has, under the lock: deleted from a unit that lives on,
+    /// or ended with it unseen. None until every loaded unit has told its grids, so not right after a Gateway restart or
+    /// a split. A grid is named once every node's heartbeat in 2 s found it missing: a node's report may be taken in the
+    /// middle of a regroup. A grid of an offline unit whose list a Gateway restart lost counts as missing, and so does
+    /// one of a unit its owner has no copy of: no node simulates it, and its ghost comes back when the unit loads.
+    /// </summary>
+    private IEnumerable<long> MissingGrids(IReadOnlyList<long> asked)
+    {
+        DateTimeOffset now = _clock();
+        // Nobody looked in between: what was missing then says nothing about since then.
+        if (now - _gridsMissingChecked > TimeSpan.FromSeconds(6))
+            _gridsMissing.Clear();
+        if (asked.Count == 0 && _gridsMissing.Count == 0)
+            return [];
+        _gridsMissingChecked = now;
+        HashSet<long> known =
+        [
+            .. _gridsWithoutRow.Where(x => !UnitNodeLost(x.Key)).SelectMany(x => x.Value),
+        ];
+        foreach (UnitRow row in _state.Units.Values)
+            if (
+                _unitPlaces.TryGetValue(row.Unit, out var last)
+                && last.Place.ViewGrids is { Length: > 0 } grids
+            )
+                known.UnionWith(grids);
+            else if (row.Offline || _unitNoCopy.GetValueOrDefault(row.Unit, -1) == row.Epoch)
+                known.Add(row.Unit);
+            else
+            {
+                _gridsMissing.Clear();
+                if (now - _gridsMissingLogged >= TimeSpan.FromMinutes(1))
+                {
+                    _gridsMissingLogged = now;
+                    Console.WriteLine(
+                        $"Unit {row.Unit}: {row.Owner.Node} has not reported its grids at epoch {row.Epoch}; no ghost of a missing grid is dropped until it does"
+                    );
+                }
+                return [];
+            }
+        foreach (long grid in asked)
+            _gridsMissing.TryAdd(grid, now);
+        foreach ((long grid, DateTimeOffset since) in _gridsMissing)
+            if (known.Contains(grid) || now - since > GridsGoneFor)
+                _gridsMissing.Remove(grid);
+        return _gridsMissing
+            .Where(x => now - x.Value >= TimeSpan.FromSeconds(2))
+            .Select(x => x.Key)
+            .ToArray();
+    }
+
+    /// <summary>SE-2849: the grids of a unit that ends in a merge are in the units made from it. Their owner tells so in
+    /// its next heartbeat; until then the grids are not missing, also when the owner hangs. An owner whose game thread alone
+    /// stalls still reports the ended unit (<see cref="_gridsWithoutRow"/>).</summary>
+    private void MoveViewGrids(long ended, UnitRegroup regroup)
+    {
+        if (!_unitPlaces.TryGetValue(ended, out var from) || from.Place.ViewGrids is not { } grids)
+            return;
+        foreach (UnitRegroupPart part in regroup.Units ?? [])
+            if (
+                part.From?.Contains(ended) == true
+                && _unitPlaces.TryGetValue(part.Unit, out var to)
+            )
+                _unitPlaces[part.Unit] = (
+                    to.Place with
+                    {
+                        ViewGrids = [.. (to.Place.ViewGrids ?? []).Union(grids)],
+                    },
+                    to.At
+                );
     }
 
     private void EndUnit(UnitRow row, string why)
@@ -723,14 +806,31 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
-            if (_state.Units.Count == 0)
+            if (_state.Units.Count == 0 && reports is not { Count: > 0 })
                 return [];
             var from = new UnitNode(node, epoch);
             bool changed = false;
             var replies = new List<UnitMessage>();
+            _gridsWithoutRow.Remove(from);
             foreach (UnitReport report in reports ?? [])
+            {
                 if (_state.Units.TryGetValue(report.Unit, out UnitRow? row))
                     changed |= OnUnitReport(row, from, report, replies);
+                else if (report.Place?.ViewGrids is { Length: > 0 } alive)
+                    _gridsWithoutRow[from] =
+                    [
+                        .. _gridsWithoutRow.GetValueOrDefault(from, []),
+                        .. alive,
+                    ];
+                // RegGrantOver (SE-2849): the grant was given back or decided, or the unit ended. A target that has seen
+                // the row's epoch ignores a decision at it, and an ended unit has nobody to name.
+                if (
+                    report.Role == UnitReport.Shadow
+                    && row?.Grant?.Epoch != report.Epoch
+                    && row?.Owner != from
+                )
+                    replies.Add(new UnitMessage(report.Unit, UnitMessage.Over, report.Epoch));
+            }
             if (changed)
                 PersistOwnership();
             return [.. UnitMessagesFor(from), .. replies];
@@ -1267,6 +1367,12 @@ internal sealed partial class GatewayRegistry
                 : null;
     }
 
+    /// <summary>SE-3026: the seconds since the report that carried the unit's place; 0 without one.</summary>
+    internal double UnitPlaceAge(long unit) =>
+        _unitPlaces.TryGetValue(unit, out var place)
+            ? (DateTime.UtcNow - place.At).TotalSeconds
+            : 0;
+
     /// <summary>SE-2881: how long the unit's pending grant has been pending (since this Gateway process granted it).</summary>
     internal TimeSpan? UnitGrantAge(long unit)
     {
@@ -1568,6 +1674,9 @@ internal sealed record UnitMessage(
 
     /// <summary>SE-2880: to a parked owner: the offer of unload <see cref="Number"/> is refused, simulate on.</summary>
     public const string Refuse = "refuse";
+
+    /// <summary>SE-2849: to a node with a shadow: the grant at <see cref="Epoch"/> is over, or its unit is.</summary>
+    public const string Over = "over";
 
     /// <summary>SE-2880: the owner a decision names for an offline unit.</summary>
     public const string NoOwner = "";

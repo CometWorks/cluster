@@ -21,7 +21,10 @@ namespace ClusterRegistry;
 ///   such a unit is granted to the drain's receiver, which drops a pending unload, or that unload is withdrawn while
 ///   the client still loads (<see cref="DecideSessionAboard"/>);
 /// - SE-2899: a fast player (on foot or riding, at <c>unit.fastMps</c> or more) counts for none of these until it slows
-///   down.
+///   down;
+/// - SE-3026: two units of different nodes on a contact course come onto one node before they touch
+///   (<see cref="ContactPairs"/>), and no rule above grants one of them away until
+///   <c>unit.contactQuietSeconds</c> after that course ended.
 ///
 /// SE-2940: the players are the online characters the nodes report (<see cref="GatewayRegistry.CharacterPlaces"/>).
 ///
@@ -214,6 +217,7 @@ internal sealed partial class DirectGateway
         var retiring = registry.RetiringNodes().ToHashSet();
         UnitRow[] rows = registry.Units();
         _nearbyGrids = NearbyGrids(rows, registry.UnitPlaceOf, players, served, wake);
+        DiscoverCharacters(registry, rows, served);
         var pending = rows.Where(row => row.Grant != null)
             .GroupBy(row => row.Grant!.Target.Node)
             .ToDictionary(group => group.Key, group => group.Count());
@@ -286,6 +290,10 @@ internal sealed partial class DirectGateway
             LoadingKeepsUnit,
             spread
         );
+        HashSet<long> contactHeld =
+        [
+            .. _unitContacts.Keys.SelectMany(key => new[] { key.Item1, key.Item2 }),
+        ];
         double join = HandoverSetting("unit.restJoinMeters", 1);
         int pullMax = (int)HandoverSetting("unit.restPullMax", 10);
         List<UnitRestPlacement.Body> offline =
@@ -396,6 +404,20 @@ internal sealed partial class DirectGateway
                             )
                                 return false;
                             if (LoadingKeepsUnit(row, decision))
+                                return false;
+                            // SE-3026: a unit the contact rule brought to its partner is not granted away by another
+                            // rule, and none is granted to the node of a unit it touches before the takeover is
+                            // over (SE-3029). A drain and a pin still move it.
+                            if (
+                                decision.Move == UnitMove.Grant
+                                && (
+                                    contactHeld.Contains(row.Unit)
+                                    || decision.Node != null
+                                        && _unitLate.Contains((row.Unit, decision.Node))
+                                )
+                                && !retiring.Contains(row.Owner.Node)
+                                && PinOf(row.Unit, now, served, retiring) == null
+                            )
                                 return false;
                             if (!pacer.Admit(decision))
                                 return false;
@@ -552,9 +574,25 @@ internal sealed partial class DirectGateway
                     .Where(pair => spread?.Overloaded(pair.Keeper.Node) != true),
             ];
         }
+        // SE-3026: units on a contact course come together too. A node over its load budget takes them all the same:
+        // two ships that pass through each other are worse than a slow node.
+        pairs =
+        [
+            .. pairs,
+            .. ContactPairs(
+                registry,
+                rows,
+                served,
+                now,
+                unit => PinOf(unit, now, served, retiring),
+                spread != null
+            ),
+        ];
         foreach (
             UnitRestPlacement.Pair pair in UnitRestPlacement.Moves(
                 pairs
+                    // SE-3029: no pair brings a unit to the node of one it touches before the takeover is over.
+                    .Where(pair => !_unitLate.Contains((pair.Mover.Unit, pair.Keeper.Node)))
                     .Where(pair => !(Pinned(pair.Mover.Unit) && Pinned(pair.Keeper.Unit)))
                     .Select(pair =>
                         Pinned(pair.Mover.Unit)
@@ -571,7 +609,8 @@ internal sealed partial class DirectGateway
             bound.UnionWith([pair.Mover.Unit, pair.Keeper.Unit]);
             if (
                 _unitAsked.TryGetValue(pair.Mover.Unit, out DateTime asked)
-                && now - asked < UnitDecisionSpacing
+                && now - asked
+                    < (pair.Course is { AtRest: false } ? UnitContactSpacing : UnitDecisionSpacing)
             )
                 continue;
             UnitDecision decision = UnitRestPlacement.Decide(pair, Busy, retiring, held);
@@ -584,9 +623,54 @@ internal sealed partial class DirectGateway
             try
             {
                 long epoch = registry.GrantUnit(pair.Mover.Unit, decision.Node!);
+                string from = RegionOfNode(pair.Mover.Node),
+                    to = RegionOfNode(decision.Node!);
+                bool regions = pair.Course != null && from != to;
                 Console.WriteLine(
                     $"Unit placement: unit {pair.Mover.Unit} granted to {decision.Node} at {epoch}: {decision.Why}"
+                        + (
+                            pair.Course != null && spread?.Overloaded(decision.Node!) == true
+                                ? $"; {decision.Node} is over its load budget and takes it all the same"
+                                : ""
+                        )
+                        + (regions ? $"; a region move, {to}<-{from}" : "")
                 );
+                if (regions)
+                {
+                    // The region tier counts it as a move of its own: the mover's dwell starts now, so the tier
+                    // takes it home no sooner than that, and GET /admin/v1/regions shows it.
+                    ulong[] clients =
+                    [
+                        .. registry
+                            .CharacterUnits()
+                            .Where(x => x.Value.Carrier == pair.Mover.Unit)
+                            .Select(x => x.Key),
+                    ];
+                    NoteUnitRegionMove(
+                        [(ulong)pair.Mover.Unit, .. clients.Select(BodyKey)],
+                        from,
+                        to,
+                        clients.Length != 0,
+                        now
+                    );
+                }
+                if (pair.Course != null)
+                {
+                    if (Pinned(pair.Keeper.Unit))
+                        _unitHeldMoves[pair.Mover.Unit] = (pair.Keeper.Node, now, false);
+                    // The mover left the partners this rule brought it to before.
+                    foreach (
+                        (long, long) left in _unitContacts
+                            .Where(x => x.Value.Mover == pair.Mover.Unit)
+                            .Select(x => x.Key)
+                            .ToArray()
+                    )
+                        _unitContacts.Remove(left);
+                    _unitContacts[ContactKey(pair.Mover.Unit, pair.Keeper.Unit)] = (
+                        pair.Mover.Unit,
+                        now
+                    );
+                }
                 if (registry.UnitPlaceOf(pair.Mover.Unit) is { LoadUs: var load })
                 {
                     _spreadLoad[decision.Node!] =
@@ -605,6 +689,384 @@ internal sealed partial class DirectGateway
         }
         return bound;
     }
+
+    /// <summary>SE-3026: the last move of each unit to a held unit's node, for <c>unit.contactHeldSeconds</c>, and
+    /// whether the unit got there.</summary>
+    private readonly Dictionary<long, (string Node, DateTime At, bool Arrived)> _unitHeldMoves = [];
+
+    /// <summary>SE-3026: each loaded unit's place at the last pass and the heading known then.</summary>
+    private Dictionary<long, (double[] At, double[]? Heading)> _unitHeadings = [];
+
+    /// <summary>SE-3026: the pairs the contact rule brought together, by (lower id, higher id): the unit it moved and
+    /// when the two were last on a contact course. Kept in memory: after a Gateway restart the other rules are free
+    /// to move such a unit at once.</summary>
+    private readonly Dictionary<(long, long), (long Mover, DateTime OnCourse)> _unitContacts = [];
+
+    /// <summary>SE-3029: the units no rule grants to the given node in this pass: a unit of that node is on a contact
+    /// course with it and they touch before a takeover would be over (<see cref="UnitRestPlacement.Approach.Late"/>).
+    /// Kept from pass to pass so the log names a pair once.</summary>
+    private HashSet<(long Unit, string Node)> _unitLate = [];
+
+    /// <summary>SE-3026: a contact course asks again this soon after the last decision on its mover.
+    /// <see cref="UnitDecisionSpacing"/> is longer than the whole horizon. A pair at rest has that time.</summary>
+    private static readonly TimeSpan UnitContactSpacing = TimeSpan.FromSeconds(2);
+
+    private static (long, long) ContactKey(long a, long b) => a < b ? (a, b) : (b, a);
+
+    /// <summary>
+    /// SE-3026: the pairs of loaded units on a contact course (<see cref="UnitContactCourse"/>) whose two nodes differ,
+    /// the soonest contact first, for <see cref="PlaceRestPairs"/> to grant the mover to the keeper's node. The units
+    /// are not merged. <c>unit.contactSeconds</c> is the horizon (7 s; 0 turns the rule off), <c>unit.contactMeters</c>
+    /// the contact range (50 m), <c>unit.contactSteerMps2</c> the sideways acceleration a pilot may turn in with
+    /// (10 m/s2). The closing speed is the pair's own and counts up to twice <c>lookahead.maxSpeed</c>, the world's top
+    /// speed, where a deployment sets it. A unit moves when its owner reports <c>unit.restSpeedCms</c> or more; a
+    /// fast unit (SE-2899) is left out. A pinned or summoned unit never moves for a course. A mover still comes to a
+    /// summoned unit and to the lobby unit, but not to one an administrator pinned (<see cref="PinUnit"/>): a test
+    /// keeps a target on another node than the ship flying at it that way.
+    ///
+    /// A ship that a player steers by remote control, or that another player uses from afar while its pilot docks, is
+    /// summoned for as long as that lasts, so it could not dock at a unit of another node. When it approaches one
+    /// within the contact range, slower than <c>unit.contactWaitMps</c>, that unit comes to it instead
+    /// (<c>unit.contactHeld</c>, false turns that off): within a region, not when that unit is held as well or is
+    /// beside another held unit on its own node, and not when it would take the node over <c>unit.nodeLoadUs</c>. It
+    /// stays until the quiet time after the two parted or the hold ended, and comes to a held ship again no sooner than
+    /// <c>unit.contactHeldSeconds</c> (120 s) after the last time.
+    ///
+    /// The horizon covers the time from the units crossing its distance to the mover running on the keeper's node.
+    /// The owner measures a place once a second, its heartbeat carries it once a second and this pass runs once a
+    /// second, so the grant comes up to 3 s after the crossing, 1.5 s on average. From the grant to the unit running
+    /// on the new node took 0.8 to 2.3 s in the test flights of SE-3026 and SE-3029;
+    /// <c>unit.contactTakeoverSeconds</c> (2.5 s) is what a takeover may take. A pair whose boxes touch sooner than
+    /// that, counted from places as old as they may be, and that closes in at <c>unit.contactWaitMps</c> (15 m/s) or
+    /// faster is not ordered at all (SE-3029): the takeover would end with the units inside each other. A slower
+    /// pair and one whose boxes overlap already are ordered; the node holds a takeover while blocks touch. The first
+    /// pass that sees a pair sees it up to 2 s inside the horizon and needs up to 4.5 s to contact, which is why the
+    /// horizon is 7 s.
+    ///
+    /// No unit goes back and forth. A unit this rule moved stays with that partner while their course lasts, so a
+    /// ship between two stations of two nodes moves once. The other rules grant neither unit of such a pair away until
+    /// <c>unit.contactQuietSeconds</c> (40 s) after the course ended (<see cref="_unitContacts"/>); a new contact
+    /// course still moves it at once.
+    ///
+    /// Two units on nodes of two regions are a pair as well, with a horizon of their own,
+    /// <c>unit.contactRegionSeconds</c> (10 s; 0 leaves such pairs alone), and
+    /// <c>unit.contactRegionTakeoverSeconds</c> (3.5 s) for the takeover across the region link. The mover's players
+    /// play across that link afterwards, so the unit with more players aboard keeps
+    /// (<see cref="UnitContactCourse.KeepsAcross"/>), and the region tier takes the mover home once it has left
+    /// (<see cref="RegionMoveWaitsFor"/>).
+    ///
+    /// Units at rest come together as well, around a ship that a player is aboard or beside
+    /// (<see cref="UnitContactCourse.Parked"/>; <c>unit.contactAtRest</c>, false turns that off): such a ship can
+    /// be at a connector 12 m away before a takeover ordered at its first movement is over. The players are the
+    /// online bodies the nodes report (<see cref="GatewayRegistry.CharacterPlaces"/>), bots included.
+    /// </summary>
+    private List<UnitRestPlacement.Pair> ContactPairs(
+        GatewayRegistry registry,
+        UnitRow[] rows,
+        HashSet<string> served,
+        DateTime now,
+        Func<long, string?> pinOf,
+        bool loadCounts
+    )
+    {
+        bool pinned(long unit) => pinOf(unit) != null;
+        double seconds = HandoverSetting("unit.contactSeconds", 7);
+        if (seconds <= 0)
+        {
+            _unitHeadings.Clear();
+            _unitContacts.Clear();
+            _unitLate = [];
+            return [];
+        }
+        double restMps = HandoverSetting("unit.restSpeedCms", 50) / 100;
+        double fastMps = HandoverSetting("unit.fastMps", 500);
+        double regionSeconds = HandoverSetting("unit.contactRegionSeconds", 10);
+        Dictionary<long, int> aboard = regionSeconds > 0 ? PlayersAboard(registry) : [];
+        double meters = HandoverSetting("unit.contactMeters", 50);
+        CharacterPlace[] bodies = UnitContactAtRestOn ? registry.CharacterPlaces() : [];
+        // A ship that may fly off at any moment: a player of its node is aboard it, or on foot within the contact
+        // range of it. A station goes nowhere, whoever stands on it.
+        bool Crewed(UnitRow row, UnitPlace place) =>
+            !place.Static
+            && bodies.Any(body =>
+                body.Node == row.Owner.Node
+                && (
+                    body.Carrier == row.Unit
+                    || body.Carrier == 0 && BodyGap(place, body.X, body.Y, body.Z) <= meters
+                )
+            );
+        Dictionary<long, UnitPlace> placed = [];
+        var crafts = new List<UnitContactCourse.Craft>();
+        var headings = new Dictionary<long, (double[] At, double[]? Heading)>();
+        foreach (UnitRow row in rows)
+        {
+            if (
+                row.Offline
+                || !served.Contains(row.Owner.Node)
+                || registry.UnitPlaceOf(row.Unit) is not { } place
+            )
+                continue;
+            double[] at = [place.X, place.Y, place.Z];
+            double[]? heading = UnitContactCourse.Heading(
+                _unitHeadings.TryGetValue(row.Unit, out var seen) ? seen : null,
+                at
+            );
+            headings[row.Unit] = (at, heading);
+            // The owner measures the speed from positions, so one teleport (a jump drive, a respawn) reads as
+            // thousands of m/s for a sample: such a unit is left out like a fast one.
+            if (place.Fast || place.Speed >= fastMps)
+                continue;
+            bool moving = place.Speed >= restMps;
+            placed[row.Unit] = place;
+            crafts.Add(
+                new UnitContactCourse.Craft(
+                    ContactBody(row, place),
+                    [.. at, place.Radius],
+                    !moving ? [0, 0, 0]
+                        : heading is [var x, var y, var z]
+                            ? [x * place.Speed, y * place.Speed, z * place.Speed]
+                        : null,
+                    moving,
+                    RegionOfNode(row.Owner.Node),
+                    // The owner measured the place up to 1 s before the heartbeat that carried it.
+                    registry.UnitPlaceAge(row.Unit) + 1,
+                    place.Speed,
+                    aboard.GetValueOrDefault(row.Unit),
+                    !moving && Crewed(row, place)
+                )
+            );
+        }
+        _unitHeadings = headings;
+        // The world's top speed, where the deployment sets it (360 with Relative Top Speed at 360 m/s).
+        double topSpeed = HandoverSetting("lookahead.maxSpeed", 0);
+        List<UnitRestPlacement.Pair> courses = UnitContactCourse.Pairs(
+            crafts,
+            meters,
+            seconds,
+            HandoverSetting("unit.contactSteerMps2", 10),
+            topSpeed > 0 ? 2 * topSpeed : double.MaxValue,
+            HandoverSetting("unit.contactTakeoverSeconds", 2.5),
+            HandoverSetting("unit.contactWaitMps", 15),
+            regionSeconds,
+            HandoverSetting("unit.contactRegionTakeoverSeconds", 3.5),
+            UnitContactAtRestOn,
+            // Between two regions units at rest come together only where the region tier would leave the mover:
+            // at a keeper that a player who stays is at.
+            (keeper, mover) =>
+                StayingPlayers(keeper.Body.Node, mover.Body.Unit, mover.Region, bodies)
+                    .Any(body =>
+                        BodyGap(placed[keeper.Body.Unit], body.X, body.Y, body.Z) <= meters
+                    )
+        );
+        // SE-3029: a takeover that ends while the two units are inside each other tears both apart. A fast pair
+        // whose boxes touch sooner than a takeover may take is not ordered, by this rule or another one, until the
+        // units have passed or stopped; passing through each other as ghosts harms neither.
+        HashSet<(long Unit, string Node)> late = [];
+        // A pair whose grant is in flight comes inside the takeover's time on every flight: it is not late, it is
+        // on its way, and the log must not say that it was refused.
+        HashSet<(long Unit, string Node)> granted =
+        [
+            .. rows.Where(row => row.Grant != null)
+                .Select(row => (row.Unit, row.Grant!.Target.Node)),
+        ];
+        foreach (
+            UnitRestPlacement.Pair pair in courses.Where(pair =>
+                pair.Split
+                && pair.Course is { Late: true }
+                && !granted.Contains((pair.Mover.Unit, pair.Keeper.Node))
+                && !granted.Contains((pair.Keeper.Unit, pair.Mover.Node))
+            )
+        )
+        {
+            late.Add((pair.Mover.Unit, pair.Keeper.Node));
+            late.Add((pair.Keeper.Unit, pair.Mover.Node));
+            if (
+                !_unitLate.Contains((pair.Mover.Unit, pair.Keeper.Node))
+                && pair.Course is var (closing, _, contact, takeover, _, _)
+            )
+                Console.WriteLine(
+                    $"Unit placement: unit {pair.Mover.Unit} not granted to {pair.Keeper.Node}: on a contact course "
+                        + $"with unit {pair.Keeper.Unit} (gap {pair.Gap:F0} m, closing {closing:F0} m/s), contact in "
+                        + $"{contact:F1} s is sooner than a takeover within {takeover:F1} s; "
+                        + "they stay on two nodes until they have passed or stopped"
+                );
+        }
+        _unitLate = late;
+        foreach (UnitRestPlacement.Pair pair in courses)
+        {
+            (long, long) key = ContactKey(pair.Mover.Unit, pair.Keeper.Unit);
+            if (_unitContacts.TryGetValue(key, out var together))
+                _unitContacts[key] = (together.Mover, now);
+        }
+        bool heldDocks = UnitContactHeldOn;
+        double budget = HandoverSetting("unit.nodeLoadUs", 600000);
+        double dockMps = HandoverSetting("unit.contactWaitMps", 15);
+        // A unit held on its node by a summons, not by an administrator's or the lobby's pin.
+        bool Summoned(UnitRestPlacement.Body body) =>
+            pinOf(body.Unit) == body.Node
+            && !_unitPins.ContainsKey(body.Unit)
+            && LobbyPinOf(body.Unit) == null;
+        // The mover may not leave its node: the keeper comes to it, when the mover approaches it as slowly as a ship
+        // that docks. A keeper that is held, or beside another held unit on its own node, stays.
+        bool KeeperComes(UnitRestPlacement.Pair pair) =>
+            heldDocks
+            && pair.Course is { AtRest: false, Closing: > 0 } course
+            && course.Closing < dockMps
+            && pair.Gap <= meters
+            && Summoned(pair.Mover)
+            && !_unitHeldMoves.GetValueOrDefault(pair.Keeper.Unit).Arrived
+            && !pinned(pair.Keeper.Unit)
+            && RegionOfNode(pair.Mover.Node) == RegionOfNode(pair.Keeper.Node)
+            && !(
+                loadCounts
+                && _spreadLoad.GetValueOrDefault(pair.Mover.Node)
+                    + (registry.UnitPlaceOf(pair.Keeper.Unit)?.LoadUs ?? 0)
+                    > budget
+            )
+            && !courses.Any(other =>
+                !other.Split
+                && (
+                    other.Mover.Unit == pair.Keeper.Unit && pinned(other.Keeper.Unit)
+                    || other.Keeper.Unit == pair.Keeper.Unit && pinned(other.Mover.Unit)
+                )
+            );
+        // One such move per unit in unit.contactHeldSeconds: two held ships taking turns, or one that comes and goes
+        // while a player elsewhere takes the unit back, would move a base every few seconds. A grant that never got
+        // the unit there does not count.
+        TimeSpan apart = TimeSpan.FromSeconds(HandoverSetting("unit.contactHeldSeconds", 120));
+        foreach ((long unit, (string node, DateTime at, bool arrived)) in _unitHeldMoves.ToArray())
+            if (now - at >= apart)
+                _unitHeldMoves.Remove(unit);
+            else if (!arrived && registry.UnitOwner(unit)?.Owner.Node == node)
+                _unitHeldMoves[unit] = (node, at, true);
+        // A unit that came to a held one stays while the two are in contact range, also when the held one stops: the
+        // other rules would take it back to its nearest player and the next movement would fetch it again.
+        if (heldDocks)
+            foreach (((long a, long b) key, (long mover, _)) in _unitContacts.ToArray())
+                if (
+                    pinned(mover == key.a ? key.b : key.a)
+                    && placed.TryGetValue(key.a, out UnitPlace? one)
+                    && placed.TryGetValue(key.b, out UnitPlace? two)
+                    && BodyGap(one, two.X, two.Y, two.Z) - two.Radius <= meters
+                )
+                    _unitContacts[key] = (mover, now);
+        TimeSpan quiet = TimeSpan.FromSeconds(HandoverSetting("unit.contactQuietSeconds", 40));
+        foreach (
+            (long, long) over in _unitContacts
+                .Where(x => now - x.Value.OnCourse > quiet)
+                .Select(x => x.Key)
+                .ToArray()
+        )
+            _unitContacts.Remove(over);
+        Dictionary<long, long> staysWith = [];
+        foreach (((long a, long b), (long mover, DateTime onCourse)) in _unitContacts)
+            if (onCourse == now)
+                staysWith[mover] = mover == a ? b : a;
+        return
+        [
+            .. courses
+                .Where(pair => pair.Split)
+                .Select(pair =>
+                    KeeperComes(pair)
+                        ? pair with
+                        {
+                            Mover = pair.Keeper,
+                            Keeper = pair.Mover,
+                        }
+                        : pair
+                )
+                .Where(pair =>
+                    !pinned(pair.Mover.Unit)
+                    && !_unitPins.ContainsKey(pair.Keeper.Unit)
+                    && !(
+                        staysWith.TryGetValue(pair.Mover.Unit, out long partner)
+                        && partner != pair.Keeper.Unit
+                    )
+                ),
+        ];
+    }
+
+    /// <summary>SE-3026: whether units at rest around a crewed ship come together
+    /// (<see cref="UnitContactCourse.Parked"/>). On unless <c>unit.contactAtRest</c> is false.</summary>
+    private bool UnitContactAtRestOn =>
+        _registry != null
+        && (
+            !_registry.HandoverConfig().Values.TryGetValue("unit.contactAtRest", out string? value)
+            || !bool.TryParse(value, out bool on)
+            || on
+        );
+
+    /// <summary>SE-3026: whether a unit comes to a ship that a summons holds on its node and that approaches it to
+    /// dock. On unless <c>unit.contactHeld</c> is false.</summary>
+    private bool UnitContactHeldOn =>
+        _registry != null
+        && (
+            !_registry.HandoverConfig().Values.TryGetValue("unit.contactHeld", out string? value)
+            || !bool.TryParse(value, out bool on)
+            || on
+        );
+
+    /// <summary>SE-3026: whether the region tier leaves pinned and summoned units alone. On unless
+    /// <c>unit.keepMoved</c> is false, which turns off the Registry's part as well (CharacterPlaces).</summary>
+    private bool UnitKeepMovedOn =>
+        _registry != null
+        && (
+            !_registry.HandoverConfig().Values.TryGetValue("unit.keepMoved", out string? value)
+            || !bool.TryParse(value, out bool on)
+            || on
+        );
+
+    /// <summary>SE-3026: whether the region tier counts the players on foot beside a carrier and leaves a body alone
+    /// beside a unit where it is. On unless <c>unit.regionOnFoot</c> is false.</summary>
+    private bool UnitRegionOnFootOn =>
+        _registry != null
+        && (
+            !_registry.HandoverConfig().Values.TryGetValue("unit.regionOnFoot", out string? value)
+            || !bool.TryParse(value, out bool on)
+            || on
+        );
+
+    /// <summary>How far a body at the point is from a unit: from its nearest grid box where the owner reports
+    /// them, else from its sphere. 0 inside.</summary>
+    internal static double BodyGap(UnitPlace place, double x, double y, double z)
+    {
+        double[] point = [x, y, z, x, y, z];
+        return place.GridBoxes is { Length: > 0 } boxes
+            ? boxes.Min(box => UnitRestPlacement.BoxGap(point, box))
+            : Math.Max(
+                0,
+                Math.Sqrt(
+                    (place.X - x) * (place.X - x)
+                        + (place.Y - y) * (place.Y - y)
+                        + (place.Z - z) * (place.Z - z)
+                ) - place.Radius
+            );
+    }
+
+    /// <summary>A unit as the contact rule ranks it. A moving unit reports no grid boxes: its union box decides the
+    /// keeper.</summary>
+    private static UnitRestPlacement.Body ContactBody(UnitRow row, UnitPlace place) =>
+        new(
+            row.Unit,
+            row.Owner.Node,
+            place.Box ?? [],
+            place.GridBoxes ?? (place.Box is { Length: 6 } box ? [box] : []),
+            place.AtRest,
+            place.Static
+        );
+
+    /// <summary>How many connected players are aboard each unit, for the keeper of a pair of two regions. Bots
+    /// weigh nothing, as in the region tier.</summary>
+    private Dictionary<long, int> PlayersAboard(GatewayRegistry registry) =>
+        registry
+            .CharacterUnits()
+            .Where(x =>
+                x.Value is { Carrier: not 0, Character: not 0, Dead: false }
+                && _clients.ContainsKey(x.Key)
+                && !IgnoredForRegion(x.Key, _costModel)
+            )
+            .GroupBy(x => x.Value.Carrier)
+            .ToDictionary(group => group.Key, group => group.Count());
 
     /// <summary>SE-2940: placement's players: the characters on serving nodes, without the fast ones (SE-2899).</summary>
     internal static List<PlayerPlace> PlayersOf(

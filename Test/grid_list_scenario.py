@@ -143,9 +143,10 @@ def run(bench) -> None:
         return grid, position
 
     def hud() -> set:
+        # What the client received: a headless client has no chat HUD
         return {
-            (m.get("sender"), m.get("text"), m.get("timestamp"))
-            for m in api.get_chat_messages().get("hud") or []
+            (m.get("Sender"), m.get("Text"), m.get("Sequence"))
+            for m in api.get_chat_messages().get("messages") or []
         }
 
     def grids_list(command: str = "!ess grids list") -> str:
@@ -321,7 +322,10 @@ def run(bench) -> None:
     # Woken: a node has it, and it is listed once
     cluster.post(f"/registry/units/load?unit={new_unit}&node={home}")
     wait_until(lambda: offline_grid(new_grid) is None, 120, f"{NEW} loaded")
-    reply = grids_list()
+    # The Registry drops the offline row about a second before the node simulates the unit: neither has it meanwhile
+    deadline = time.monotonic() + 10
+    while NEW not in (reply := grids_list()) and time.monotonic() < deadline:
+        pass
     bench.check(
         "a woken grid is listed once, not as offline",
         reply.count(NEW) == 1
