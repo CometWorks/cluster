@@ -320,7 +320,8 @@ the simulated grid, and the simulated grid closed at T for a new ghost. A burst 
 - **Ghost to shadow.** The first state is applied to the ghost as a delta (see "Apply" above).
 - **Shadow to sim.** The shadow's entity goes back into the Havok world at the final state's pose and velocities and
   into the update lists. Its scripts are compiled and made again from their storage, as a build does, and resting
-  grids are kept asleep as for a build (`unit.keepAsleep`).
+  grids are kept asleep as for a build (`unit.keepAsleep`). A pilot aboard is put into the kept seat
+  (`GhostGrids.Pilot.cs`, see below).
 - **Detail.** A ghost of a unit keeps the source's ids when a detail switch builds it again. The switch between the
   shell and the full grid happens only beyond the range the game replicates to a client (SE-3033, see "How it works"),
   so no client has the grid when its entity is replaced.
@@ -330,12 +331,27 @@ The grid is still built again where its entity can't be kept:
 - a change no applier covers, at the upgrade to a shadow or in a later state;
 - a ghost that is a shell, or whose blocks a hit changed, when it becomes a shadow;
 - a start from a unit of more than one grid (rotor, piston and wheel subgrids attach in their first update after a
-  build), a locked landing gear or connected connector, a pilot, or game logic that isn't the game's own, whose state
+  build), a locked landing gear or connected connector, a pilot whose body this node has already (one that left
+  moments ago), or game logic that isn't the game's own, whose state
   in memory the shadow doesn't follow. `GET /cluster/ghosts` counts these under `kept.rebuiltStarts`, by cause;
 - the switch between a shell and the full grid, which happens where no client of the node has the grid;
 - a resume from the auto-save or from a stopped copy (frozen units, a reassigned unit).
 
-`GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place.
+**A pilot aboard** ([SE-3033](https://tasks.cometworks.se/tasks/SE-3033)). Built again at the takeover, a ship was
+missing on the target's clients for 0.9 to 1.6 s. Started in place it never leaves them:
+
+- While the ship is a shadow, who sits in it and in what state is no change to its entity.
+- At the end marker the body is made from the seat's builder and put into the seat as the game does for a seat that is
+  built with its pilot. It is made before anything of the shadow changes, so the unit can still be built again when
+  that fails.
+- The game sends a seated body as the ids of the seat and the body only, since a client builds both with the grid. A
+  client that has the grid already has no such body. The clients that had the ship at the takeover get the body once
+  with its full builder, and hear again 10, 20, 40 and 80 frames later who sits in the seat.
+- `flip.startWithPilotInPlace` = false builds such a unit again. Only the target decides this and no message changed,
+  so nodes with and without it work together.
+
+`GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place, `pilots` seated in kept
+ships and `pilotBodiesSent` to clients.
 The flip rig's `keep-entity` case counts the grid adds and removes on both nodes over four flips (`/entity-churn` of the
 test plugin).
 
@@ -674,6 +690,45 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
 
 The ghost routes travel the peer channel `N12` (`ClusterNet.ChannelOf`), on the same node control endpoints
 cross-node IGC uses.
+
+### Wall time between nodes
+
+A movement record, the time a shot or a missile showed a ghost, an explosion's anchor and a flip's T carry the
+sender's wall time, and the receiver compares it with its own. Two hosts' clocks differ, and every 100 ms of
+difference moved a ghost by 10 m at 100 m/s and made the hit rewind look up the wrong moment. `NodeClock`
+([SE-3033](https://tasks.cometworks.se/tasks/SE-3033)) is the one place that knows the difference:
+
+- **Measure.** For every node it exchanges messages with, a node asks that node's wall time over the control link
+  (`GET /cluster/ghost-clock`, on the connections the feed uses): once a second for the first eight answers, then
+  every 5 s, and no more a minute after the link was last used (the estimate stays for its next use). One exchange
+  gives an offset, the node's time less
+  the middle of this node's send and receive time, and a round trip. The estimate follows the exchange with the
+  shortest round trip of the last eight, a quarter of the way per exchange, so a slow answer does not move it.
+- **Step.** Two exchanges with one clock can differ by half their round trips. One that differs by 10 ms more means
+  a clock was set: the window is dropped and the estimate takes the new value at once.
+- **Use.** A sender stamps with `NodeClock.UtcTicks`. A receiver passes every time of another node through
+  `NodeClock.ToLocal(node, ticks)` once, at receipt, and works in its own wall time from there: the feed's records
+  (`OnFeed`), a hit's and a missile's shown time and an anchor's time before the pose history is read, and T before
+  the overlap test and the start timer.
+- **What is left.** The estimate is exact when the link takes as long one way as the other and off by half the
+  difference when it does not, so never by more than half the round trip. Two nodes on one host or one LAN: well
+  under a millisecond. Across regions with a 150 ms round trip and, say, 90 ms one way and 60 ms back: 15 ms, which
+  is 1.5 m at 100 m/s; 75 ms at the very worst. The two nodes of a link measure on their own, so each side's error
+  is its own.
+- **See it.** `clock` in `GET /cluster/ghosts` lists the links: `offsetMs` (the other node's clock ahead of this
+  one), `roundTripMs`, `ageMs` of the last answer, `samples`, `steps`, `failures`, `refused`. `largeOffsets` counts the answers
+  that left an estimate past 250 ms, and the log says so at most once a minute: the correction covers it, but such
+  hosts need their time synchronization looked at.
+- **Old and new nodes together.** A node of a build without the route (0.4.0) answers 401, 403 or 404 and logs each
+  try, so it is asked once a minute and both sides take the clocks as equal, as that build does. Back with a build
+  that has the route it asks this node in turn (`ghost-clock?source=`), which ends the wait at once.
+- **Off.** `node.clockOffset=false` stops the exchanges and takes the clocks as equal, as before. Until a link's
+  first answer is back (some milliseconds after the first subscription) its times also pass unchanged; a record
+  that came in before can make the ghost ignore the next records for as long as the offset is, once.
+
+Tests skew one node with `node.testClockSkewMs=node-2:800`: that node's `NodeClock.UtcTicks` runs 800 ms ahead, as
+a host with a wrong clock would. `Test/ghost_clock_scenario.py` (P2-GHOST-CLOCK) flies a ship at 100 m/s past a gun
+of the other node, with no skew, with the skew and the correction off, and with both on.
 
 ## Offline units
 
@@ -1705,6 +1760,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player, or within 1.2 times the game's sync distance if that is more and `ghost.keepEntity` is on |
 | `ghost.keepEntity` | true | a unit's grid keeps its entity through ghost, shadow, sim and stop, and a ghost changes its detail only beyond the game's sync distance (see "Keeping the entity"); `false`: every switch builds the grid again and the detail changes at the weapon range |
 | `ghost.replaceBoostFrames` | 180 | a grid built in place of one the clients had, and a ghost that starts to move, is sent at the game's high priority this long (see "How it works", step 7); 0 = off |
+| `node.clockOffset` | true | measure the wall clock offset to every node this node exchanges ghost messages with and correct their times for it (see "Wall time between nodes"); `false`: no exchanges, the hosts' clocks are taken as equal |
+| `node.testClockSkewMs` | (empty) | tests: `node:milliseconds` moves that node's wall clock for the ghost messages by that much |
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
 | `ghost.testViewerAt` | (empty) | tests: `x,y,z` counts as a player at that point on every node, for the detail switches |
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
@@ -1725,6 +1782,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
 | `flip.overlapShapes` | true | a pair at rest is decided by the shapes of the blocks that share cells, in the game's placement query (SE-3029); `false` = at rest only a full armor cube inside a full armor cube counts |
 | `flip.overlapWaitSeconds` | 30 | for this long after the target's first `overlap` answer such answers are not counted among `flip.attempts`, and the owner announces again at once; `0` = each one counts |
+| `flip.startWithPilotInPlace` | true | a unit with a pilot aboard starts in the entity its shadow had and the pilot is put into the kept seat (one grid, `ghost.keepEntity` on, see "Keeping the entity"); `false` = it is built again and the target's clients download it anew |
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
 | `ghost.softWallMps` | 15 | a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts |
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
@@ -1788,10 +1846,11 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | --- | --- | --- |
 | `POST /cluster/ghost-watch?source=node&grid=id[&detail=auto\|full\|shell][&keepIds=true]` | viewer, operator | ghost a grid of another node: `{grid, ghost, detail, blocks, snapshotBytes}`. `keepIds=true` gives the ghost the source's entity ids, as a unit's discovered ghost has them (the missile tests need the launcher block by its id) |
 | `DELETE /cluster/ghost-watch[?grid=id]` | viewer, operator | drop one ghost, or all of them |
-| `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, `stale` (SE-3033: moving ghosts held because their feed stopped for `ghost.maxExtrapolationMs`), and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `rebuiltStarts` by cause); `fullRangeMeters` and `syncMeters` are the detail range in force and the game's sync distance, and each ghost has `highPriority` (its movement goes out at the game's high priority now); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
+| `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, `stale` (SE-3033: moving ghosts held because their feed stopped for `ghost.maxExtrapolationMs`), and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `rebuiltStarts` by cause); `fullRangeMeters` and `syncMeters` are the detail range in force and the game's sync distance, and each ghost has `highPriority` (its movement goes out at the game's high priority now); `clock` is the wall clock offset per link (see "Wall time between nodes"); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
 | `GET /cluster/ghost-snapshot?grid=&detail=` | source, peer | the grid's gzip'd builder |
 | `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
+| `GET /cluster/ghost-clock?source=` | both, peer | this node's wall time in ticks, for the offset the asking node keeps of the link (SE-3033) |
 | `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
 | `GET /cluster/ghost-shadow-sent?unit=` | owner, peer | the builders of the state the target acknowledged last, stamp in `X-Shadow-Stamp` |
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
@@ -1873,15 +1932,16 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
 - Nothing decides which grids to ghost; the bench and operators ask for each one.
 - Between moves the ghost entity on its node lags the predicted pose by up to `ghost.poseFrames` frames of motion
   (5 m at 100 m/s with the defaults), which matters for whatever touches it on the node, not for the clients.
-- A unit that starts on a node with a pilot aboard is built again there (see "Keeping the entity"), so the clients of
-  that node see the ship removed and a new one. `ghost.replaceBoostFrames` shortens the pause to the download of the
-  grid; keeping the entity needs the pilot's body put into the kept seat
-  ([SE-3033](https://tasks.cometworks.se/tasks/SE-3033)).
+- A unit that can't start in place (subgrids, a connected connector, and the other causes under "Keeping the entity")
+  is built again, so the clients of that node see the ship removed and a new one. `ghost.replaceBoostFrames` shortens
+  the pause to the download of the grid.
 - A ghost whose feed stops is held where its last record ends after `ghost.maxExtrapolationMs`, and its clients see
   it stand still until the next record. The node counts it (`stale`) and logs it at most every ten seconds.
-- The prediction and the hit rewind compare the wall clocks of the two nodes. A clock offset between two hosts shows
-  as the ghost's speed times the offset (10 m for 100 ms at 100 m/s), ahead or behind. Nothing measures or corrects
-  it yet, so the hosts of a cluster need synchronized clocks.
+- The prediction and the hit rewind compare the wall clocks of the two nodes. The offset between two hosts is
+  measured and corrected (see "Wall time between nodes"); what is left is half the difference between the link's two
+  directions, at most half its round trip, times the ghost's speed (1.5 m at 100 m/s for 15 ms). The character
+  reports to the Registry, the join holds and the deadlines a grid carries to another node (drop container, trash
+  removal, meteor lifetime) still compare two hosts' clocks as they are.
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to
   its node, and a blast next to it damages the real grid there (see "Hits on ghosts"). Placement puts two units on a
   contact course on one node first (see "Placement"), a pair of two regions included.

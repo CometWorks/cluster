@@ -108,6 +108,7 @@ internal static partial class SelfTest
                 ("/cluster/transfer-accept-execute", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/respawn-execute", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/partition-of", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
+                ("/cluster/ghost-clock", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/ghost-feed", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/ghost-snapshot", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/ghost-subscribe", "POST", ClusterNet.ControlAccess.JoinOrAdmin),

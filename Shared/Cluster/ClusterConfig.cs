@@ -75,6 +75,15 @@ public static class ClusterConfig
         // save), and a ghost that starts to move, is sent at the game's high priority for this many frames, so the
         // clients' new copy moves after a few frames and not after one to four seconds. 0 = off.
         ["ghost.replaceBoostFrames"] = "180",
+        // SE-3033: a node measures how far each other node's wall clock is from its own (NodeClock.cs, exchanges over
+        // the control link, the one with the shortest round trip of the last eight counts) and corrects every wall time
+        // another node sends for it: the ghosts' movement records, the time a shot or a missile showed a ghost, a flip's
+        // T. What is left is half the difference between the link's two directions. false takes the hosts' clocks as
+        // equal, as before, and stops the exchanges.
+        ["node.clockOffset"] = "true",
+        // Tests: "node:milliseconds" moves that node's wall clock by that much for those messages, as a host with a
+        // wrong clock would. Empty = none.
+        ["node.testClockSkewMs"] = "",
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",
@@ -155,6 +164,10 @@ public static class ClusterConfig
         // SE-3029: a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated
         // (GhostGrids.ResumeInPlace; one grid, ghost.keepEntity on). false: it is built again from its final state.
         ["flip.resumeInPlace"] = "true",
+        // SE-3033: a unit with a pilot aboard starts in the entity its ghost had and the pilot's body is put into the kept
+        // seat (GhostGrids.Pilot.cs; one grid, ghost.keepEntity on), so the target's clients keep the ship at the
+        // takeover. false: it is built again, and they download it anew.
+        ["flip.startWithPilotInPlace"] = "true",
         // SE-3029: a ghost is solid for a unit simulated here that moves slower than this against it, m/s
         // (GhostGrids.Wall.cs): the unit is stopped before its blocks enter the ghost's cells, and one found inside is
         // put back where it last was free. The same speed as the Registry's unit.contactWaitMps: faster pairs are the
@@ -939,6 +952,25 @@ public static class ClusterConfig
                 ? point
                 : throw new ArgumentException(
                     "Config key " + key + " expects a point x,y,z, got " + value
+                );
+        }
+        // SE-3033, tests: "node:milliseconds", or empty for none.
+        if (key == "node.testClockSkewMs")
+        {
+            string skew = (value ?? string.Empty).Trim();
+            int colon = skew.LastIndexOf(':');
+            return
+                skew.Length == 0
+                || colon > 0
+                    && int.TryParse(
+                        skew.Substring(colon + 1),
+                        NumberStyles.Integer,
+                        CultureInfo.InvariantCulture,
+                        out _
+                    )
+                ? skew
+                : throw new ArgumentException(
+                    "Config key " + key + " expects node:milliseconds, got " + value
                 );
         }
         // SE-2849: an entity id does not fit an int.

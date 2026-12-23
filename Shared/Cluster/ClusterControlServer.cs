@@ -1464,6 +1464,7 @@ internal sealed partial class ClusterControlServer
             )
             {
                 int records = GhostGrids.OnFeed(
+                    context.Request.QueryString["source"],
                     ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
                 );
                 Write(
@@ -1471,6 +1472,23 @@ internal sealed partial class ClusterControlServer
                     200,
                     "application/json",
                     Encoding.UTF8.GetBytes("{\"records\":" + records + "}")
+                );
+                return;
+            }
+            // SE-3033: this node's wall time, for the clock offset a peer keeps of this link (NodeClock).
+            if (
+                path.EndsWith("/ghost-clock", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                NodeClock.Asked(context.Request.QueryString["source"]);
+                Write(
+                    context,
+                    200,
+                    "text/plain",
+                    Encoding.UTF8.GetBytes(
+                        NodeClock.UtcTicks.ToString(CultureInfo.InvariantCulture)
+                    )
                 );
                 return;
             }

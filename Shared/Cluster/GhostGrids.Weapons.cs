@@ -202,10 +202,11 @@ internal static partial class GhostGrids
     /// simulated grid as it is.</summary>
     private static Anchor AnchorOf(MyCubeGrid grid)
     {
-        long now = DateTime.UtcNow.Ticks;
+        long now = NodeClock.UtcTicks;
         if (!ByEntity.TryGetValue(grid.EntityId, out Ghost ghost))
             return new Anchor
             {
+                Node = NodeId,
                 Grid = grid.EntityId,
                 Pose = Mat(grid.WorldMatrix),
                 WallTicks = now,
@@ -213,6 +214,7 @@ internal static partial class GhostGrids
         bool moving = ghost.Motion is { Moving: true };
         return new Anchor
         {
+            Node = NodeId,
             Grid = ghost.SourceGrid,
             Pose = Mat(moving ? ghost.Motion.Predict(out _, out _) : grid.WorldMatrix),
             WallTicks = moving || ghost.PlacedTicks == 0 ? now : ghost.PlacedTicks,
@@ -579,7 +581,13 @@ internal static partial class GhostGrids
         )
             return MatrixD.Identity;
         MatrixD now = grid.WorldMatrix;
-        MatrixD truth = PoseAt(anchor.Grid, anchor.WallTicks, now, DateTime.UtcNow.Ticks) ?? now;
+        MatrixD truth =
+            PoseAt(
+                anchor.Grid,
+                NodeClock.ToLocal(anchor.Node, anchor.WallTicks),
+                now,
+                NodeClock.UtcTicks
+            ) ?? now;
         bool asSeen =
             Vector3D.Distance(shown.Translation, truth.Translation)
             <= ClusterConfig.GetInt("ghost.hitToleranceCm") / 100.0;
@@ -762,9 +770,10 @@ internal static partial class GhostGrids
     }
 
     /// <summary>A grid as the sender has it: its id on the node that simulates it, its pose on the sender and the
-    /// wall time of that pose.</summary>
+    /// wall time of that pose, by the clock of <see cref="Node"/> (the sender).</summary>
     internal sealed class Anchor
     {
+        public string Node { get; set; }
         public long Grid { get; set; }
         public double[] Pose { get; set; }
         public long WallTicks { get; set; }

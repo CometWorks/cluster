@@ -1606,6 +1606,11 @@ internal static partial class GhostGrids
             return null;
         left.CubeBlocks = before;
         right.CubeBlocks = after;
+        if (PilotInPlace)
+        {
+            IgnorePilots(left);
+            IgnorePilots(right);
+        }
         List<string> paths = ImportRoundTrip
             .DiffPaths(left, right)
             .Where(path => DeltaClassifier.Classify(path) != DeltaClassifier.Tier.Pose)

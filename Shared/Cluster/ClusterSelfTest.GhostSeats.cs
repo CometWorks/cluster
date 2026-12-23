@@ -66,5 +66,47 @@ internal static partial class GhostGrids
             );
         if (builder.EntityId != 128_014_564_749_527_614 || builder.CubeBlocks.Count != 2)
             throw new InvalidOperationException("ghost-seats: the shadow's ids or blocks changed");
+        ShadowPilotRules(pilot);
+    }
+
+    /// <summary>
+    /// SE-3033: a shadow's seats are empty, so a pilot who breathes, looks around or sits down is no change to its
+    /// entity (<see cref="IgnorePilots"/>). A change of the seat itself still is one.
+    /// </summary>
+    private static void ShadowPilotRules(long pilot)
+    {
+        static MyObjectBuilder_CubeGrid Ship(MyObjectBuilder_Character body, float built) =>
+            new MyObjectBuilder_CubeGrid
+            {
+                CubeBlocks = new List<MyObjectBuilder_CubeBlock>
+                {
+                    new MyObjectBuilder_Cockpit
+                    {
+                        EntityId = 128_014_564_749_527_615,
+                        Pilot = body,
+                        PilotJetpackEnabled = body == null ? null : true,
+                        IsInFirstPersonView = body != null,
+                        BuildPercent = built,
+                    },
+                },
+            };
+        static int Changes(MyObjectBuilder_CubeGrid before, MyObjectBuilder_CubeGrid after)
+        {
+            IgnorePilots(before);
+            IgnorePilots(after);
+            return ImportRoundTrip.DiffPaths(before, after).Count;
+        }
+        MyObjectBuilder_Character Body(float energy) =>
+            new MyObjectBuilder_Character
+            {
+                EntityId = pilot,
+                Battery = new MyObjectBuilder_Battery { CurrentCapacity = energy },
+            };
+        if (Changes(Ship(Body(1), 1), Ship(Body(0.5f), 1)) != 0)
+            throw new InvalidOperationException("ghost-seats: a pilot's state rebuilds the shadow");
+        if (Changes(Ship(null, 1), Ship(Body(1), 1)) != 0)
+            throw new InvalidOperationException("ghost-seats: sitting down rebuilds the shadow");
+        if (Changes(Ship(Body(1), 1), Ship(Body(1), 0.5f)) == 0)
+            throw new InvalidOperationException("ghost-seats: a change of the seat is not seen");
     }
 }

@@ -110,8 +110,10 @@ with no block lost; the first two now also seat a body in the unit and check tha
 announcements are not counted. `inside-rest` puts the second station's armor into the unit's functional blocks (the
 shapes decide at rest), `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
 `wall-stop` lets the unit drift at a ghost at 3 m/s, and `wall-eject` flies it in at 16 m/s and stops it inside. The
-four new cases and the changed checks of the first two are compiled only, not run yet. `--red` runs the cases with
-their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`, `ghost.softWallMps`), where they have to fail. Each case checks that the nodes' role histories never overlap in
+four new cases and the changed checks of the first two are compiled only, not run yet. `pilot-aboard` (SE-3033,
+compiled only, not run yet) flips a ship with a body in its seat and checks that node-2 replaces no grid and seats the
+same body. `--red` runs the cases with their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`,
+`ghost.softWallMps`, `flip.startWithPilotInPlace`), where they have to fail. Each case checks that the nodes' role histories never overlap in
 `sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
 With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
 and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.
@@ -163,7 +165,10 @@ starts it again: the start is Warm and the grid is back on one node, in its unit
 (P2-GHOST-HITS, SE-2853) shoots at a ghost: node-2 shows node-1's armor wall as a ghost and fires a fixed gatling gun and
 a gatling turret at it, then fires again after node-1 moved the wall out of the line while node-2's pose feed was held
 back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, and that the shots beyond
-`ghost.hitToleranceCm` are rejected. `python Test/ghost_missiles_scenario.py [--kinds rocket,railgun,warhead]`
+`ghost.hitToleranceCm` are rejected. `python Test/ghost_clock_scenario.py` (P2-GHOST-CLOCK, SE-3033) flies a ship of
+node-1 at 100 m/s past a gun of node-2 three times: with equal clocks, with node-2's wall clock 800 ms ahead
+(`node.testClockSkewMs`) and `node.clockOffset` off, where the ghost has to be about 80 m from the ship and every hit
+rejected, and with the correction on, where the ghost is back at the ship and the hits count. `python Test/ghost_missiles_scenario.py [--kinds rocket,railgun,warhead]`
 (P2-GHOST-MISSILES, SE-2860) fires a rocket launcher, artillery, an assault cannon, a railgun and a torpedo launcher
 once each at a ghost wall and once at the same wall with the gun on the wall's node, and checks that the missile
 crossed, that both walls lost the same blocks and the same integrity within 2 %, and that the shooter's node got the

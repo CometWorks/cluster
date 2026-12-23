@@ -401,8 +401,7 @@ internal static partial class GhostGrids
             ElapsedSeconds = missile.m_elapsedTime,
             Grid = ghost.SourceGrid,
             Displayed = Mat(moving ? ghost.Motion.Predict(out _, out _) : ghost.Entity.WorldMatrix),
-            WallTicks =
-                moving || ghost.PlacedTicks == 0 ? DateTime.UtcNow.Ticks : ghost.PlacedTicks,
+            WallTicks = moving || ghost.PlacedTicks == 0 ? NodeClock.UtcTicks : ghost.PlacedTicks,
             Hops = flight?.Hops ?? 0,
             Shown = (flight?.Shown ?? Array.Empty<string>()).Append(NodeId).Distinct().ToArray(),
             Attacker = flight?.Attacker ?? Attacker(missile),
@@ -633,7 +632,13 @@ internal static partial class GhostGrids
 
         MatrixD now = grid.WorldMatrix;
         MatrixD displayed = Mat(message.Displayed);
-        MatrixD truth = PoseAt(message.Grid, message.WallTicks, now, DateTime.UtcNow.Ticks) ?? now;
+        MatrixD truth =
+            PoseAt(
+                message.Grid,
+                NodeClock.ToLocal(message.Source, message.WallTicks),
+                now,
+                NodeClock.UtcTicks
+            ) ?? now;
         double error = Vector3D.Distance(displayed.Translation, truth.Translation);
         bool asSeen = error <= ClusterConfig.GetInt("ghost.hitToleranceCm") / 100.0;
         MatrixD toNow = MatrixD.Invert(asSeen ? displayed : truth) * now;
