@@ -1279,6 +1279,19 @@ s after the move. A respawn holds the unit of its room for `unit.summonSeconds`.
 removes the pin, so a pinned ship stays out of its pilot's region for that long. Logged once: `Region move: unit 9803
 stays on one, not to eu: it is pinned or summoned to one`.
 
+Players on foot count too (SE-3026). A ship docked at a station is one unit with it, so a visitor aboard could take the
+station to the visitor's region while its owner stood beside it. The owner hopped after it, the tier sent the owner's
+body home alone, and it hopped back, again at every dwell. Beside a unit means on its node and within
+`character.hopMeters` of its sphere, which is where the hop rule brings a body back from.
+
+- A player on foot beside a carrier counts for the carrier's region like one aboard. The group goes where more of its
+  weight is, and stays within the hysteresis of 0.5.
+- A body alone beside a unit of its node goes nowhere by itself. Logged once: `Region move: client 852's body alone
+  stays on one, not to eu: it is beside unit 9851`. It goes home with the unit it steps on or boards, or once it is away
+  from every unit.
+
+`unit.regionOnFoot` = false turns both rules off. Self-test: `region-on-foot`.
+
 A player aboard goes with the unit (SE-3026, `GatewayRegistry.CharacterPlaces`). After a flip the unit runs
 on its new node for a second or more while its rider's session is still on the way. The rider counts for placement on the new node from
 the flip on, at the unit's place, and holds the unit there (`HeldCarriers`) if the session takes longer than 10 s.
@@ -1422,6 +1435,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactRegionSeconds` | 10 | the contact course's horizon for two units on nodes of two regions, in place of `unit.contactSeconds`: longer, since the takeover crosses the region link; 0: such pairs are left alone and the region tier waits for no unit beside a carrier, while pairs of one region go on (Registry, see "Placement") |
 | `unit.contactRegionTakeoverSeconds` | 3.5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
 | `unit.contactAtRest` | true | units at rest within `unit.contactMeters` of a ship that a player is aboard or beside come onto one node before anything moves; false: only a unit that moves is brought over (Registry) |
+| `unit.regionOnFoot` | true | players on foot beside a unit count for its region, and a body alone beside a unit isn't sent to another region (SE-3026); false: only players aboard count (Registry) |
 | `unit.keepMoved` | true | a player aboard a unit that has moved counts on its new node before that node reports the player, and the region tier leaves a pinned or summoned unit alone (SE-3026); false: a nearby player of another node can win the unit in those seconds (Registry) |
 | `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
 | `unit.contactTakeoverSeconds` | 2.5 | what a takeover may take: a pair on a contact course whose boxes touch sooner than this plus the age of its places, and that closes in at `unit.contactWaitMps` or faster, is not brought onto one node, by any rule, until the units have passed or slowed down (Registry, SE-3029) |
