@@ -196,6 +196,7 @@ def _dead_part(bench, config, region_gateway, tries: str) -> None:
             screens = [s.get("type") for s in _quietly(lambda: bench.apis[3].list_screens()) or []]
             return {
                 "grid": (_quietly(lambda: bench.cluster.node("node-1", view)) or {}).get("grid"),
+                "pending": _quietly(lambda: bench.cluster.node("node-1", "/stream-test-pending?client=3")),
                 "nodeBody": body,
                 "nodeRow": _quietly(lambda: _character_rows(bench).get(3)),
                 "screen": "MyGuiScreenMedicals" in screens,
@@ -209,11 +210,23 @@ def _dead_part(bench, config, region_gateway, tries: str) -> None:
 
         before = seen()
         wait_until(lambda: _try_suicide(bench.apis[3]), 90, "client 3's suicide confirmation")
+        died = time.time()
         time.sleep(0.2)
         netem.cut(config, True)
-        time.sleep(60)
+        during = []
+        while time.time() < died + 60:
+            answer = _quietly(lambda: bench.cluster.node("node-1", "/stream-test-pending?client=3")) or {}
+            now = {
+                "s": round(time.time() - died, 1),
+                "grid": grid in [p["entity"] for p in answer.get("pending") or []],
+            }
+            now |= {k: answer.get(k) for k in ("position", "inView", "pending")}
+            if not during or any(during[-1][k] != now[k] for k in now if k != "s"):
+                during.append(now)
+            time.sleep(1)
         netem.cut(config, False)
         returned = time.time()
+        print("  [INFO]", label, json.dumps({"grid": grid, "duringTheCut": during})[:4000], flush=True)
         spawned = None
         while spawned is None and time.time() < returned + SETTLE_S:
             if _quietly(lambda: bench.wait_spawned(3, timeout=10)):
