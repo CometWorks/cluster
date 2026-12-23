@@ -27,8 +27,9 @@ internal static class AbandonedBody
             !ClusterConfig.GetBool("character.closedBodyBag")
             || body.IsDead
             || body.MarkedForClose
-            // The node it goes to has a living copy with the same items.
+            // The node it goes to, or went to with its ship, has a living copy with the same items.
             || CharacterUnits.InTransit(body.EntityId)
+            || GhostGrids.IsGhost(body)
             || body.GetInventoryBase() is not MyInventory inventory
             || inventory.GetItemsCount() == 0
             || body.Physics == null
@@ -45,9 +46,7 @@ internal static class AbandonedBody
         spawn.m_spawnInventory = inventory;
         spawn.SpawnBackpack(body);
         inventory.Clear();
-        // The save that holds the bag no longer holds the body: a crash brings back one of them, never both.
-        if (unit != 0)
-            GhostGrids.CarrierChanged(unit);
+        GhostGrids.SaveWithBags(unit, body.m_deadPlayerIdentityId);
         return true;
     }
 }
