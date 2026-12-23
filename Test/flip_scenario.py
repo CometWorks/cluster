@@ -1826,6 +1826,28 @@ def shared_cells(bench, case: Case) -> None:
     case.check("no block lost on either row", now == full, json.dumps([full, now]))
 
 
+def grant_after_refusal(bench, case: Case) -> int:
+    """Grants the unit to node-2 until its shadow holds the grant; returns how many grants it took. The resumed owner's
+    last query can reach the Registry after a new grant: node-2 is asked, has not started, and the owner keeps the
+    unit at an epoch that outdates the grant. Placement grants again on its own; here the rig does.
+    """
+    for tries in range(1, 4):
+        grant = bench.cluster.post(
+            f"/registry/units/grant?unit={case.grid}&target={N2}"
+        )["grant"]
+
+        def settled():
+            unit = units(bench, N2, case.grid)
+            if unit["role"] == "shadow" and unit["epoch"] == grant:
+                return "shadow"
+            return row(bench, case.grid)["Owner"]["Epoch"] > grant and "outdated"
+
+        if wait_until(settled, 30, f"{case.name}: grant {grant} settles") == "shadow":
+            time.sleep(1.0)
+            return tries
+    raise AssertionError(f"{case.name}: three grants outdated in a row")
+
+
 def case_inside_fly_out(bench, case: Case) -> None:
     with_overlap_config(
         bench,
@@ -1888,7 +1910,7 @@ def inside_fly_out(bench, case: Case) -> None:
     # Out again at 5 m/s with the next flip asked for inside: held on the way, taken over once it is clear.
     bench.cluster.handover_config({"flip.overlapWaitSeconds": "30"})
     before = last_runs(bench, N1, case.grid)
-    case.grant()
+    bench.record("inside-fly-out-grants-taken", grant_after_refusal(bench, case))
     holds = flips(bench, N2)["overlapHolds"]
     case.flip()
     wait_until(
