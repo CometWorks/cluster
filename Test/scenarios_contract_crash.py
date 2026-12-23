@@ -12,6 +12,8 @@
   character gets the package back. A second recovery, from a save taken after that, finds the package in the save and
   adds none. The player then delivers it once and is paid once. Red before SE-1923: the recovered character has no
   package.
+* ``P3-CON-COURIER-FLIP``, ``-CLOSE`` and ``-STOP`` - the same acceptance, but the player's ship changes nodes, its node
+  is closed, or the cluster stops cleanly, before the next periodic save. The package is still there and pays once.
 """
 
 from __future__ import annotations
@@ -38,8 +40,8 @@ from scenarios_contracts import (
     _node_line,
     _restart,
 )
-from scenarios_core import _lines
-from scenarios_recovery import RECOVERY_TIMEOUT
+from scenarios_core import _lines, _move_unit
+from scenarios_recovery import RECOVERY_TIMEOUT, _epoch, _wait_exit
 from scenarios import _all_partitions
 from scenarios_saves import unit_stamp
 from scenarios_wa_ops import _poll, _require, _try
@@ -169,8 +171,49 @@ def p3_con_settle_crash(bench) -> None:
     )
 
 
+def _courier_flips(bench, origin: str, unit: int) -> None:
+    _move_unit(bench, unit, next(n for n in REGULAR if n != origin), timeout=300)
+
+
+def _courier_node_closes(bench, origin: str, unit: int) -> None:
+    epoch = _epoch(bench, origin)
+    bench.cluster.post(
+        f"/registry/nodes/close?node={origin}&epoch={epoch}&forceAfterSeconds=30",
+        timeout=120,
+    )
+    _wait_exit(bench, origin, 240)
+
+
+def _courier_cluster_stops(bench, origin: str, unit: int) -> None:
+    stopped = bench.cluster.stop(grace=240)
+    bench.check("the cluster stops cleanly", bool(stopped))
+    bench.kill_client(CLIENT_ID)
+    bench.cluster.start()
+    bench.cluster.wait_ready(serving=True)
+
+
 def p3_con_courier_rollback(bench) -> None:
     """SE-1923 - a courier recovered from a save older than its acceptance gets its package back, once."""
+    _courier(bench)
+
+
+def p3_con_courier_flip(bench) -> None:
+    """SE-1923 - the ship under the courier changes nodes right after the acceptance: the package goes along."""
+    _courier(bench, _courier_flips)
+
+
+def p3_con_courier_close(bench) -> None:
+    """SE-1923 - the courier's node is closed right after the acceptance: its final saves hold the package."""
+    _courier(bench, _courier_node_closes)
+
+
+def p3_con_courier_stop(bench) -> None:
+    """SE-1923 - the cluster stops cleanly right after the acceptance: its final saves hold the package."""
+    _courier(bench, _courier_cluster_stops)
+
+
+def _courier(bench, leave=None) -> None:
+    """A player accepts a courier and its node goes away before the next periodic save: by a crash, or by ``leave``."""
     bench.start_cluster(nodes=[*REGULAR, "wa-1"])
     bench.record(
         "config-sync-deposit",
@@ -233,6 +276,40 @@ def p3_con_courier_rollback(bench) -> None:
         def restored_lines(node: str) -> list[str]:
             return _lines(bench, node, rf"contract_package_restored id={contract} ")
 
+        def deliver(serving: str) -> None:
+            """Delivered once, paid once."""
+            for part in {sp, ep}:
+                _hand_over(bench, part, serving)
+
+            def delivered():
+                answer = rpc(serving, "finish", end)
+                return (
+                    answer
+                    if not (answer.get("contract") or {}).get("active")
+                    and answer.get("packagesAfter") == 0
+                    else None
+                )
+
+            answer = _poll(delivered, 60, interval=5)
+            bench.check(
+                "the player delivered the package",
+                answer is not None,
+                json.dumps(answer)[:500],
+            )
+            ledger.wait_balance(
+                "delivered: reward and collateral paid once",
+                payer,
+                paid + COLLATERAL + REWARD,
+            )
+            replay = rpc(serving, "finish", end)
+            bench.record("finish-replay", replay)
+            time.sleep(5)
+            bench.check(
+                "a second delivery request pays nothing more",
+                ledger.balance(payer) == paid + COLLATERAL + REWARD,
+                f"balance {ledger.balance(payer)}",
+            )
+
         before = rpc(origin, "status", start)
         character = before["character"]
         _require(
@@ -248,7 +325,8 @@ def p3_con_courier_rollback(bench) -> None:
         baseline = unit_stamp(bench, partition)
 
         # -- accepted while periodic unit saves are paused: the newest player save predates the grant --
-        bench.cluster.handover_config({"unit.saveSeconds": "0"})
+        if leave is None:
+            bench.cluster.handover_config({"unit.saveSeconds": "0"})
         queued = rpc(origin, "queue-accept", start)
         _require(
             bench,
@@ -295,6 +373,27 @@ def p3_con_courier_rollback(bench) -> None:
             {"local": local, "baselineSave": baseline, "playerPartition": partition},
         )
 
+        if leave is not None:
+            _try(lambda: bench.cluster.post("/automatic/resume"))
+            leave(bench, origin, partition)
+            serving, after = reattach("courier-moved")
+            bench.record("after-leave", {"local": after, "serving": serving})
+            bench.check(
+                "the same character still holds exactly one package",
+                after["identity"] == payer
+                and after["character"] == character
+                and after["packagesAfter"] == 1,
+                json.dumps(after)[:500],
+            )
+            # The World Authority settles the payments of a gone node 30 s after it last saw them.
+            time.sleep(45)
+            bench.check(
+                "the collateral stays debited once",
+                ledger.balance(payer) == paid,
+                f"balance {ledger.balance(payer)}",
+            )
+            deliver(serving)
+            return
         _restart(bench, origin, partition)
         bench.cluster.handover_config({"unit.saveSeconds": None})
         serving, after = reattach("courier-recovered")
@@ -358,38 +457,7 @@ def p3_con_courier_rollback(bench) -> None:
             str(restored_lines(serving)),
         )
 
-        # -- delivered once, paid once --
-        for part in {sp, ep}:
-            _hand_over(bench, part, serving)
-
-        def delivered():
-            answer = rpc(serving, "finish", end)
-            return (
-                answer
-                if not (answer.get("contract") or {}).get("active")
-                and answer.get("packagesAfter") == 0
-                else None
-            )
-
-        answer = _poll(delivered, 60, interval=5)
-        bench.check(
-            "the player delivered the package",
-            answer is not None,
-            json.dumps(answer)[:500],
-        )
-        ledger.wait_balance(
-            "delivered: reward and collateral paid once",
-            payer,
-            paid + COLLATERAL + REWARD,
-        )
-        replay = rpc(serving, "finish", end)
-        bench.record("finish-replay", replay)
-        time.sleep(5)
-        bench.check(
-            "a second delivery request pays nothing more",
-            ledger.balance(payer) == paid + COLLATERAL + REWARD,
-            f"balance {ledger.balance(payer)}",
-        )
+        deliver(serving)
     finally:
         _try(lambda: bench.cluster.post("/automatic/resume"))
     bench.exercised(
@@ -501,6 +569,21 @@ SCENARIOS_CONTRACT_CRASH = {
     "P3-CON-COURIER-ROLLBACK": (
         p3_con_courier_rollback,
         "SE-1923: a courier recovered from a save before its acceptance gets its package back once",
+        "3",
+    ),
+    "P3-CON-COURIER-FLIP": (
+        p3_con_courier_flip,
+        "SE-1923: a courier whose ship changes nodes right after the acceptance keeps its package",
+        "3",
+    ),
+    "P3-CON-COURIER-CLOSE": (
+        p3_con_courier_close,
+        "SE-1923: a courier whose node is closed right after the acceptance keeps its package",
+        "3",
+    ),
+    "P3-CON-COURIER-STOP": (
+        p3_con_courier_stop,
+        "SE-1923: a courier keeps its package over a clean stop right after the acceptance",
         "3",
     ),
 }
