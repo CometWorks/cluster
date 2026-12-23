@@ -1061,7 +1061,15 @@ internal sealed partial class VoxelJournalService
     {
         if (m_installing.IsEmpty)
             return;
-        foreach (var (storage, task) in m_installing.ToArray())
+        // Each install blocks its thread; a node that takes over many units has many asteroids to install. The bases that
+        // failed go last: their holder is down and they would keep the slots from the others.
+        var installs = m_installing.ToArray();
+        int running = installs.Count(x => x.Value is { IsCompleted: false });
+        foreach (
+            var (storage, task) in installs.OrderBy(x =>
+                m_baseFetchFailed.TryGetValue(x.Key, out long at) ? at : long.MinValue
+            )
+        )
         {
             if (task == null)
             {
@@ -1071,9 +1079,8 @@ internal sealed partial class VoxelJournalService
                     m_replaying.TryRemove(storage, out _);
                     continue;
                 }
-                // Each blocks a pool thread; a node that takes over many units has many asteroids to install.
                 if (
-                    m_installing.Values.Count(x => x is { IsCompleted: false }) < MaxInstalls
+                    running < MaxInstalls
                     && (
                         !m_baseFetchFailed.TryGetValue(storage, out long failed)
                         || Environment.TickCount64 - failed
@@ -1082,7 +1089,15 @@ internal sealed partial class VoxelJournalService
                             )
                     )
                 )
-                    m_installing[storage] = Task.Run(() => PrepareReplay(storage));
+                {
+                    running++;
+                    m_installing[storage] = Task.Factory.StartNew(
+                        () => PrepareReplay(storage),
+                        CancellationToken.None,
+                        TaskCreationOptions.LongRunning,
+                        TaskScheduler.Default
+                    );
+                }
                 continue;
             }
             if (!task.IsCompleted)
