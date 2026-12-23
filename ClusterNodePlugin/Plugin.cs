@@ -13,8 +13,8 @@ using VRage.Plugins;
 #if !LOCAL_BUILD
 using System.Reflection;
 
-[assembly: AssemblyVersion("0.4.31.0")]
-[assembly: AssemblyFileVersion("0.4.31.0")]
+[assembly: AssemblyVersion("0.4.32.0")]
+[assembly: AssemblyFileVersion("0.4.32.0")]
 
 #endif
 
