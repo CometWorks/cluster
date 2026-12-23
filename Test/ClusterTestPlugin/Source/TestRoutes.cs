@@ -72,6 +72,7 @@ internal static class TestRoutes
         ShadowTestHarness.Register();
         PenetrationProbeRoutes.Register(); // SE-2906 penetration queries, empty model and placement hulls
         GhostHitTestHarness.Register();
+        CharacterDamageRoutes.Register(); // SE-3032 what hurt the characters simulated here
         GpsTestRoutes.Register(); // #1405 GPS requests and table digests per node
         DuplicateTestHarness.Register();
         PluginStorageRoutes.Register();

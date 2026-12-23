@@ -171,6 +171,12 @@ which node-1 simulates. It checks that the stock client lists the ghost where th
 runs, sprints, crouches and flies at 10, 50, 200 and 500 m, that a fixed gun, a turret and a ramming ship reach the
 ghost's damage call while the body takes none of it, that the ghost keeps its height on a block node-2 only shows, and
 that it closes when its feed stops and when its character dies. It needs `PLANET_WORLD_ARCHIVE` and about 30 GB of RAM.
+`python Test/ghost_character_hits_scenario.py` (P2-GHOST-CHARACTER-HITS, SE-3032) fires each weapon twice at the first
+client, by the node that simulates it and by the node that shows its ghost, and compares the damage calls the body got:
+a fixed gun, a gatling and an interior turret, a rocket's contact, a ramming ship, the second client's rifle and
+grinder. Turrets leave a neutral and a faction mate alone, forged records are refused each with its reason,
+`ghostCharacter.hitRelay=false` hurts nobody, a faction with friendly fire off is spared, and a kill counts for the
+shooter. The same world and RAM.
 
 The original ghost-grid upgrade and rollback rigs require a build that still serves partitions.
 [Their last integration revision](https://github.com/CometWorks/cluster/tree/fc4946f1/Test) keeps
