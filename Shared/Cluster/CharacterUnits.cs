@@ -1061,12 +1061,11 @@ internal static class CharacterUnits
                     List<IMyReplicable> carried = switches
                         ? CarriedBody.Of(client, standing)
                         : null;
-                    // Before the detach, which takes the body out of the client's view here.
-                    string body =
-                        standing == null ? sent.Builder : Serialize(standing, sent, carried);
                     string state = switches
                         ? WithBody(ClusterControlServer.DetachClientView(client, carried), sent)
                         : null;
+                    string body =
+                        standing == null ? sent.Builder : Serialize(standing, sent, carried);
                     Interlocked.Increment(ref m_released);
                     // The Gateway passes it on to character-die as it is. A copy of a body that arrived elsewhere
                     // (settle) took the late hit alone.

@@ -2387,7 +2387,8 @@ class BodyWatch:
 
 def case_keepbody(run: Run) -> None:
     bench, api = run.bench, run.api
-    if value := os.environ.get("CLUSTER_TEST_KEEP_BODY"):
+    value = os.environ.get("CLUSTER_TEST_KEEP_BODY")
+    if value:
         bench.cluster.handover_config({"character.keepBody": value})
     result = _try(bench.cluster.node, N1, "/self-test?section=carried-body-ids") or {}
     run.check(
@@ -2537,6 +2538,18 @@ def case_keepbody(run: Run) -> None:
             not failed,
             f"{len(failed)} of {len(legs)}: {json.dumps(failed[:2])}"[:600],
         )
+
+    if value == "false":
+        # The key needs no restart: the source of the next change reads it.
+        bench.cluster.handover_config({"character.keepBody": "true"})
+        time.sleep(5)
+        leg = change("switched on", hop)
+        run.check(
+            "keepbody: switched on while the cluster runs, the next change keeps the body",
+            leg["moved"] and leg["goneMs"] == 0,
+            json.dumps(leg)[:400],
+        )
+        return
 
     # The way back: the target refuses the ids, and the client gets a new body as before.
     for node in (N1, N2):
