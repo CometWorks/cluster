@@ -1887,9 +1887,9 @@ internal static partial class GhostGrids
         );
 
     // A node that takes over a dead node's units resumes hundreds at once. Each read blocks its thread until the Registry
-    // answers; without a limit they took every pool thread, no answer was handled any more, the heartbeat's included,
-    // and the Registry declared this node dead too.
-    private const int ParallelSaveReads = 4;
+    // answers. On pool threads they left none to handle an answer, the heartbeat's included, and the Registry declared
+    // this node dead too. So they run on threads of their own, a limited number at a time.
+    private const int ParallelSaveReads = 16;
     private const int SaveReadAttempts = 30;
     private static readonly SemaphoreSlim SaveReads = new(ParallelSaveReads);
 
@@ -1909,7 +1909,12 @@ internal static partial class GhostGrids
             await SaveReads.WaitAsync();
             try
             {
-                return FetchUnitSave(unit);
+                return await Task.Factory.StartNew(
+                    () => FetchUnitSave(unit),
+                    CancellationToken.None,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default
+                );
             }
             catch (Exception exception)
                 when (exception is HttpRequestException or TaskCanceledException
