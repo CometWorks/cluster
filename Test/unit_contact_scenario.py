@@ -58,6 +58,9 @@ CONFIG = {
     "flip.leadMs": "300",
     # No player is near: keep placement from unloading the units while a case runs.
     "unit.idleSeconds": "3600",
+    # A respawn at the ship's medical room holds the ship on that node like a pin, 90 s by default. Both clients respawn
+    # there, and a held unit neither moves nor takes a partner.
+    "unit.summonSeconds": "10",
 }
 SPEED = 90
 HEADON_SPEED = 50
@@ -235,10 +238,10 @@ def parked_lines(bench, a: int, b: int) -> list[str]:
 PARKED: dict = {}
 
 
-def park(bench, x_gap: float = 12.0) -> tuple[int, Craft]:
+def park(bench, x_gap: float = 12.0, keep_pin: bool = False) -> tuple[int, Craft]:
     """Client 1 seated in its ship on one node, a station of the other node about `x_gap` m from the ship with
     client 2 on foot beside it. Returns the ship's unit and the station. Set up once per run, with
-    unit.contactAtRest false when it is new.
+    unit.contactAtRest false when it is new. `keep_pin` leaves the station pinned to its node.
     """
     if PARKED:
         return PARKED["ship"], PARKED["station"]
@@ -290,8 +293,12 @@ def park(bench, x_gap: float = 12.0) -> tuple[int, Craft]:
             180,
             f"client 2 beside the station on {there}",
         )
+        # The station's node has to report client 2 before the pin goes, or the station follows client 2's last place on
+        # the other node. The hold of client 2's respawn on the ship ends in this time too.
+        time.sleep(15)
     finally:
-        bench.cluster.post(f"/registry/units/pin?unit={station.grid}&node=")
+        if not keep_pin:
+            bench.cluster.post(f"/registry/units/pin?unit={station.grid}&node=")
     bench.record(
         "parked",
         {
@@ -431,7 +438,7 @@ def rider_check(bench, case: str, there: str, ship: int, send, rounds: int) -> N
 
 
 def case_rider(bench, x: float) -> None:
-    ship, station = park(bench, x_gap=400)
+    ship, station = park(bench, x_gap=400, keep_pin=True)
     here, there = unit_owner(bench, ship), station.owner()
 
     def move(target: str) -> None:
