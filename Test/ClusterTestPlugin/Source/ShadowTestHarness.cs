@@ -147,7 +147,7 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
-        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs=&holdOffer=&resumeHoldMs=&reconcileDelayMs=&blindAnnounce= (SE-2852, SE-2854, SE-2880, SE-2942, SE-2965, SE-3029): drops to make on this node, a held
+        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs=&holdOffer=&resumeHoldMs=&creditHoldMs=&reconcileDelayMs=&blindAnnounce= (SE-2852, SE-2854, SE-2880, SE-2942, SE-2965, SE-3029): drops to make on this node, a held
         // ack and a cut link to the other nodes; each one given replaces what it was.
         TestRoutes.Add(
             "POST",
@@ -171,6 +171,7 @@ public void Main(string argument, UpdateType updateSource) {
                 Set(context, "parkDelayMs", ref UnitFaults.ParkDelayMs);
                 Set(context, "holdOffer", ref UnitFaults.HoldOffer);
                 Set(context, "resumeHoldMs", ref UnitFaults.ResumeHoldMs);
+                Set(context, "creditHoldMs", ref UnitFaults.CreditHoldMs);
                 Set(context, "reconcileDelayMs", ref UnitFaults.ReconcileDelayMs);
                 Set(context, "blindAnnounce", ref UnitFaults.BlindAnnounce);
                 TestRoutes.Json(
@@ -189,6 +190,7 @@ public void Main(string argument, UpdateType updateSource) {
                         parkDelayMs = UnitFaults.ParkDelayMs,
                         holdOffer = UnitFaults.HoldOffer,
                         resumeHoldMs = UnitFaults.ResumeHoldMs,
+                        creditHoldMs = UnitFaults.CreditHoldMs,
                         reconcileDelayMs = UnitFaults.ReconcileDelayMs,
                         blindAnnounce = UnitFaults.BlindAnnounce,
                     }

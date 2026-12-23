@@ -1597,7 +1597,15 @@ internal static partial class GhostGrids
                         );
                         if (uncredited == null)
                             wake = OfflineCompensation.BeginWake([saved.Profiles]);
-                        while (wake != null && !OfflineCompensation.WakeReady(wake))
+                        long held =
+                            Environment.TickCount64 + Volatile.Read(ref UnitFaults.CreditHoldMs);
+                        while (
+                            wake != null
+                            && (
+                                !OfflineCompensation.WakeReady(wake)
+                                || Environment.TickCount64 < held
+                            )
+                        )
                             await Task.Delay(50);
                     }
                     finally
@@ -2633,6 +2641,9 @@ internal static class UnitFaults
     /// <summary>SE-2942: a resume waits this long before it builds the unit's grids: the test kills or flips the node
     /// during the load.</summary>
     internal static int ResumeHoldMs;
+
+    /// <summary>SE-2849: the calculation of an offline credit takes at least this long, like that of a big base.</summary>
+    internal static int CreditHoldMs;
 
     /// <summary>SE-2965: a reconcile reaches the game thread this much later: the test merges the unit meanwhile.</summary>
     internal static int ReconcileDelayMs;
