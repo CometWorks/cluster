@@ -603,10 +603,11 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>
-    /// The players for unit placement: every online, living character reported in the last 10 s. SE-2943: a place
-    /// aboard a unit that has flipped to another node since is left out until the new owner reports the body. The old
-    /// node's place pulled the unit straight back: placement undid every region move of a ship with its pilot aboard
-    /// within 3 s ("its player is -1 m and 0 s away, node-5's none").
+    /// The players for unit placement: every online, living character reported in the last 10 s. A rider goes with its
+    /// unit: once the unit has flipped to another node, the rider counts there, at the unit's place, until the new
+    /// owner reports the body. SE-2943: counted on the old node, the rider pulled the unit straight back, and
+    /// placement undid every region move of a ship with its pilot aboard within 3 s. SE-3026: counted nowhere, the
+    /// ship had no player in those seconds, and any player of another node within <c>unit.wakeMeters</c> won it.
     /// </summary>
     internal CharacterPlace[] CharacterPlaces()
     {
@@ -614,14 +615,41 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
             return _characterPlaces
                 .Values.Where(x => now - x.At < TimeSpan.FromSeconds(10))
-                .Select(x => x.Place)
-                .Where(place =>
-                    place.Carrier == 0
-                    || !_state.Units.TryGetValue(place.Carrier, out UnitRow? carrier)
-                    || carrier.Offline
-                    || carrier.Owner.Node == place.Node
-                )
+                .Select(x => WithItsUnit(x.Place))
+                .OfType<CharacterPlace>()
                 .ToArray();
+    }
+
+    /// <summary>SE-3026: a unit that was moved with its player aboard stays moved (<c>unit.keepMoved</c>, on unless
+    /// false): the rider counts on the new owner until that node reports it, and the region tier leaves a pinned or
+    /// summoned unit alone. Under _lock.</summary>
+    private bool KeepMovedOn =>
+        !_state.HandoverConfig.TryGetValue("unit.keepMoved", out string? value)
+        || !bool.TryParse(value, out bool on)
+        || on;
+
+    /// <summary>SE-3026, under _lock: <paramref name="place"/>, on the owner of the unit it is aboard; null with
+    /// <c>unit.keepMoved</c> false. See <see cref="CharacterPlaces"/>.</summary>
+    private CharacterPlace? WithItsUnit(CharacterPlace place)
+    {
+        if (
+            place.Carrier == 0
+            || !_state.Units.TryGetValue(place.Carrier, out UnitRow? carrier)
+            || carrier.Offline
+            || carrier.Owner.Node == place.Node
+        )
+            return place;
+        if (!KeepMovedOn)
+            return null;
+        CharacterPlace moved = place with { Node = carrier.Owner.Node };
+        return UnitPlaceOf(place.Carrier) is { } at
+            ? moved with
+            {
+                X = at.X,
+                Y = at.Y,
+                Z = at.Z,
+            }
+            : moved;
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<

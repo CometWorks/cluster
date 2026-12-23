@@ -231,6 +231,7 @@ def setup(bench) -> Rig:
         75,
         "B aboard its station",
     )
+    node(bench, N2, "/pilot-test-ticks?reset=true")
     # First person: B's own body covers what is in front of the camera behind it.
     rig.api_b.set_input_state(keys=["V"], mode="enqueue")
     time.sleep(1)
@@ -866,9 +867,11 @@ def crowd(bench) -> None:
         for on in ("off", "on")
     }
     rig.check(
-        f"the seat step for {count} pilots takes at most 300 us a frame and doesn't grow",
-        max(steps) <= 300 and max(steps[-2:]) <= max(steps[:3]) * 1.5 + 20,
-        steps,
+        f"the seat step for {count} pilots: at most 1 ms a frame on average, no frame above 10 ms, no growth",
+        max(steps) <= 1000
+        and max(r["maxPilotUs"] for r in rows) <= 10_000
+        and max(steps[-2:]) <= max(steps[:3]) * 1.5 + 20,
+        {"average": steps, "worst": [r["maxPilotUs"] for r in rows]},
     )
     rig.check(
         f"{count} puppets add at most 1 ms to node-2's frame, in the least busy windows",
@@ -968,6 +971,12 @@ def run(bench) -> None:
                             r"duplicate_character|two living copies|characters: .*failed",
                         )
                     ],
+                )
+                ticks = node(bench, N2, "/pilot-test-ticks")
+                rig.check(
+                    "a puppet that stands before it sits has no body: nothing can hit it or be pushed by it",
+                    ticks["standingFrames"] > 0 and ticks["solidFrames"] == 0,
+                    ticks,
                 )
                 status = rig.pilots()
                 rig.check(

@@ -19,7 +19,12 @@ namespace ClusterRegistry;
 /// - SE-3010: a group waits while one of its players is still loading the world (<see cref="LoadingHolds"/>). Its
 ///   confirmation runs on, so it moves on the first pass after the last one is world-ready;
 /// - SE-3026: a carrier waits while a unit that stays behind is in contact range of it on its node
-///   (<see cref="RegionMoveWaitsFor"/>): placement's contact course would bring it straight back.
+///   (<see cref="RegionMoveWaitsFor"/>): placement's contact course would bring it straight back;
+/// - SE-3026: a carrier that is pinned or summoned to a node waits for the end of that hold;
+/// - SE-3026: players on foot beside a carrier (<c>unit.regionOnFoot</c>) count for its region like those aboard, and a
+///   body alone goes nowhere while it is beside a unit of its node. A visitor docked at a station took the station to
+///   another region from under its owner, who stood beside it; the owner's body was then sent back alone and hopped
+///   after the station, again at every dwell.
 ///
 /// Inside a region, units spread by placement's own rules, which never cross a region.
 /// </summary>
@@ -30,7 +35,8 @@ internal sealed partial class DirectGateway
     /// <summary>SE-3010: the clients a region move is waiting for, each logged once.</summary>
     private readonly HashSet<ulong> _regionLoadingNoted = [];
 
-    /// <summary>SE-3026: the carriers a region move leaves beside a unit, with that unit, each logged once.</summary>
+    /// <summary>SE-3026: the carriers a region move leaves beside a unit, with that unit (0: the carrier is pinned or
+    /// summoned), and the clients whose body stays beside a unit, each logged once.</summary>
     private HashSet<(long Carrier, long Partner)> _regionContactNoted = [];
 
     /// <summary>A unit, or a body alone, and the players with it changed region: their dwell starts
@@ -178,6 +184,8 @@ internal sealed partial class DirectGateway
         RegionInputs inputs = RegionInputsOf([.. reports.Select(x => x.Node.Node)]);
         if (!inputs.Active)
             return;
+        HashSet<string> served = [.. reports.Select(x => x.Node.Node)];
+        bool keepMoved = UnitKeepMovedOn;
         HashSet<string> retiring = [.. registry.RetiringNodes()];
         IReadOnlySet<string> held = registry.LapsedHeldNodes();
         var units = registry.Units();
@@ -218,6 +226,17 @@ internal sealed partial class DirectGateway
         HashSet<(long Carrier, long Partner)> waiting = [];
         Dictionary<long, int> aboard = PlayersAboard(registry);
         CharacterPlace[] players = registry.CharacterPlaces();
+        // Beside is where the hop rule brings a body back from (CharacterUnits.NearUnit): by the unit's sphere.
+        double reach = UnitRegionOnFootOn ? HandoverSetting("character.hopMeters", 50) : 0;
+        bool Beside(long unit, CharacterPlace body) =>
+            reach > 0
+            && registry.UnitPlaceOf(unit) is { } at
+            && Math.Sqrt(
+                (at.X - body.X) * (at.X - body.X)
+                    + (at.Y - body.Y) * (at.Y - body.Y)
+                    + (at.Z - body.Z) * (at.Z - body.Z)
+            ) - at.Radius
+                <= reach;
         UnitRegionMove[] moves = ChooseUnitRegionMoves(
             groups,
             inputs,
@@ -244,9 +263,42 @@ internal sealed partial class DirectGateway
             },
             (group, preferred) =>
             {
+                if (group.Carrier == 0)
+                {
+                    if (
+                        players.FirstOrDefault(x => x.Client == group.Clients[0]) is not { } body
+                        || units.FirstOrDefault(row =>
+                            !row.Offline && row.Owner.Node == group.Node && Beside(row.Unit, body)
+                        )
+                            is not { } unit
+                    )
+                        return false;
+                    if (
+                        waiting.Add(((long)body.Client, unit.Unit))
+                        && !_regionContactNoted.Contains(((long)body.Client, unit.Unit))
+                    )
+                        Console.WriteLine(
+                            $"Region move: client {body.Client}'s body alone stays on {group.Node}, not to {preferred}: "
+                                + $"it is beside unit {unit.Unit}"
+                        );
+                    return true;
+                }
+                // SE-3026: placement would take a pinned or summoned unit back 3 s after the move, and the tier would
+                // move it again once the dwell is over. A respawn holds the unit of its room for 90 s this way.
+                if (keepMoved && PinOf(group.Carrier, now, served, retiring) is { } pin)
+                {
+                    if (
+                        waiting.Add((group.Carrier, 0))
+                        && !_regionContactNoted.Contains((group.Carrier, 0))
+                    )
+                        Console.WriteLine(
+                            $"Region move: unit {group.Carrier} stays on {group.Node}, not to {preferred}: it is pinned "
+                                + $"or summoned to {pin}"
+                        );
+                    return true;
+                }
                 if (
-                    group.Carrier == 0
-                    || RegionMoveWaitsFor(
+                    RegionMoveWaitsFor(
                         group.Carrier,
                         preferred,
                         units,
@@ -254,7 +306,7 @@ internal sealed partial class DirectGateway
                         aboard,
                         players
                     )
-                        is not (not 0 and var partner)
+                    is not (not 0 and var partner)
                 )
                     return false;
                 if (
@@ -267,7 +319,17 @@ internal sealed partial class DirectGateway
                             + "player there or goes first"
                     );
                 return true;
-            }
+            },
+            group =>
+                players
+                    .Where(body =>
+                        body.Carrier == 0
+                        && body.Node == group.Node
+                        && _clients.TryGetValue(body.Client, out ClientSession? session)
+                        && session.Client != null
+                        && Beside(group.Carrier, body)
+                    )
+                    .Select(body => body.Client)
         );
         _regionContactNoted = waiting;
         _regionLoadingNoted.RemoveWhere(client => !ClientLoading(client));
@@ -366,7 +428,8 @@ internal sealed partial class DirectGateway
     /// preferences (updated here) and moves (the caller records the moves it makes). <paramref name="owners"/> gives a
     /// carrier's builders as (client, PCU); <paramref name="nodesOf"/> a region's candidate nodes, best first;
     /// <paramref name="loading"/> whether a client holds its group because it is still loading the world (SE-3010);
-    /// <paramref name="stays"/> whether a group due for the given region stays for a unit beside it (SE-3026).
+    /// <paramref name="stays"/> whether a group due for the given region stays for a unit beside it (SE-3026);
+    /// <paramref name="beside"/> the players on foot beside a carrier, who count for its region like those aboard.
     /// </summary>
     internal static UnitRegionMove[] ChooseUnitRegionMoves(
         UnitRegionGroup[] groups,
@@ -378,7 +441,8 @@ internal sealed partial class DirectGateway
         RegionAffinityState state,
         DateTime now,
         Func<ulong, bool>? loading = null,
-        Func<UnitRegionGroup, string, bool>? stays = null
+        Func<UnitRegionGroup, string, bool>? stays = null,
+        Func<UnitRegionGroup, IEnumerable<ulong>>? beside = null
     )
     {
         List<UnitRegionMove> moves = [];
@@ -399,7 +463,8 @@ internal sealed partial class DirectGateway
                 if (index >= 0)
                     want[index] += amount;
             }
-            foreach (ulong client in group.Clients)
+            IEnumerable<ulong> onFoot = group.Carrier != 0 && beside != null ? beside(group) : [];
+            foreach (ulong client in group.Clients.Concat(onFoot))
                 if (!IgnoredForRegion(client, model))
                     Add(inputs.ClientRegion(client) ?? inputs.HomeRegion, 1);
             if (group.Carrier != 0 && model.RegionOwnerWeight > 0)

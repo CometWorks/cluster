@@ -21,7 +21,6 @@ internal sealed partial class GatewayRegistry
             {
                 if (
                     row.Dead
-                    || row.Transit
                     || row.Character == 0
                     || row.Carrier == 0
                     || held.ContainsKey(row.Carrier)
@@ -30,6 +29,9 @@ internal sealed partial class GatewayRegistry
                     || !sessions.Contains(client)
                         && (row.LeftAt == 0 || nowMs - row.LeftAt >= hold.TotalMilliseconds)
                     || !_state.Units.TryGetValue(row.Carrier, out UnitRow? unit)
+                    // SE-3026: a rider whose session takes longer than its fresh place to follow a flip still holds
+                    // the unit on the new owner.
+                    || row.Transit && (unit.Offline || !KeepMovedOn)
                 )
                     continue;
                 if (!unit.Offline)

@@ -50,7 +50,8 @@ internal static class PilotTestRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Ship(at, owner)));
             }
         );
-        // GET /pilot-test-ticks[?reset=true] -> {frames, pilotUs, maxPilotUs}: the time of the seat step alone.
+        // GET /pilot-test-ticks[?reset=true] -> {frames, pilotUs, maxPilotUs, standingFrames, solidFrames}: the time of
+        // the seat step alone, and the frames of standing puppets, those with a body in the physics world apart.
         TestRoutes.Add(
             "GET",
             "/pilot-test-ticks",
@@ -310,7 +311,9 @@ internal static class PilotTickTimer
     private static bool m_installed;
     private static long m_frames,
         m_ticks,
-        m_max;
+        m_max,
+        m_standing,
+        m_solid;
 
     private static void Prefix(out long __state) => __state = Stopwatch.GetTimestamp();
 
@@ -320,6 +323,15 @@ internal static class PilotTickTimer
         m_frames++;
         m_ticks += ticks;
         m_max = Math.Max(m_max, ticks);
+        // After the measurement: a puppet that stands until the clients have it must be in no physics world.
+        if (GhostCharacters.AnyPilot)
+            foreach (MyEntity entity in MyEntities.GetEntities())
+                if (entity is MyCharacter puppet && GhostCharacters.IsPilot(puppet))
+                {
+                    m_standing++;
+                    if (puppet.Physics is { } physics && (physics.Enabled || physics.IsInWorld))
+                        m_solid++;
+                }
     }
 
     /// <summary>Game thread. The first call installs the timer.</summary>
@@ -339,9 +351,11 @@ internal static class PilotTickTimer
             frames = m_frames,
             pilotUs = m_ticks * 1e6 / Stopwatch.Frequency,
             maxPilotUs = m_max * 1e6 / Stopwatch.Frequency,
+            standingFrames = m_standing,
+            solidFrames = m_solid,
         };
         if (reset)
-            m_frames = m_ticks = m_max = 0;
+            m_frames = m_ticks = m_max = m_standing = m_solid = 0;
         return result;
     }
 }

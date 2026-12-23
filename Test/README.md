@@ -109,9 +109,11 @@ or 3 cm beside it, and check that the takeover is held or refused in the first p
 with no block lost; the first two now also seat a body in the unit and check that it stays seated, and that held
 announcements are not counted. `inside-rest` puts the second station's armor into the unit's functional blocks (the
 shapes decide at rest), `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
-`wall-stop` lets the unit drift at a ghost at 3 m/s, and `wall-eject` flies it in at 16 m/s and stops it inside. The
-four new cases and the changed checks of the first two are compiled only, not run yet. `--red` runs the cases with
-their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`, `ghost.softWallMps`), where they have to fail. Each case checks that the nodes' role histories never overlap in
+`inside-fly-out` flies the unit with its pilot into the ghost and stops it there with the soft wall off, as by default
+(held, refused, then flown out and taken over), and with `ghost.softWallMps` at 15 `wall-stop` lets the unit drift at a
+ghost at 3 m/s, and `wall-eject` flies it in at 16 m/s and stops it inside. The
+new cases and the changed checks of the first two are compiled only, not run yet. `--red` runs the cases with
+their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`, `flip.overlapGuard`, `ghost.softWallMps`), where they have to fail. Each case checks that the nodes' role histories never overlap in
 `sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
 With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
 and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.
@@ -133,14 +135,18 @@ contact course and one node simulates both while the gap between their spheres i
 station 600 m to the side, beyond a pilot's reach at that speed, stays on its node. `rest` and `dock` have two
 clients: one seated in its ship, the other on foot beside a station of the other node, 12 m from the ship. With
 `unit.contactAtRest=false` the two units stay on two nodes; with the default one of them is granted as parked before
-anything moves, and the ship pushed at the station at 3 m/s is stopped by it.
+anything moves, and the ship pushed at the station at 3 m/s is stopped by it. `--cases rider` runs alone: the ship is
+moved between the two nodes with its pilot aboard while client 2 is 400 m from it. With `unit.keepMoved=false`
+placement gives it back to client 2's node in at least one of up to 10 rounds, with the default in none of 10.
 `P2-UNIT-CONTACT-REGION` (`unit_contact_region_scenario.py`, SE-3026) runs the same flights between two regions on the
 multi-region rig: `CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py --bed netns --delay on
 P2-UNIT-CONTACT-REGION`. With `unit.contactRegionSeconds=0` the ship of the far node keeps its node; with the default
 it is granted to the home node's station as a region move, and the scenario prints the seconds from the grant to the
 takeover across the link (up to 1 s long: the Gateway's log has whole seconds). Its last case has two clients: a pilot who comes in through the far relay flies at a
 station of the home region, stays seated through the takeover, stays on that node while parked beside the station, and
-is taken home by the region tier once the ship is 400 m away. `SE3026_CASES` picks the cases.
+is taken home by the region tier once the ship is 400 m away, and stays there. The same two arms follow: with
+`unit.keepMoved=false` the ship goes back to node-1 in at least one of up to 10 moves home, with the default in none
+of 5. `SE3026_CASES` picks the cases.
 `python Test/unit_services_scenario.py [--cases ...]` (P2-UNIT-SERVICES, SE-2941) checks that the cluster services
 see units: an offline unit's PCU, antenna, safe zone and jump obstacle box stay at the World Authority, a ghost or
 shadow adds nothing to its owner's PCU, contract offers live only on the simulating node and move with a flip, a ghost

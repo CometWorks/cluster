@@ -13,7 +13,8 @@ using VRageMath;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-3029: a ghost is solid for a slow unit simulated here. A ghost has no body in Havok, so a ship flown slowly at a
+/// SE-3029, off by default (<c>ghost.softWallMps</c> = 0, nothing of this runs then): a ghost is solid for a slow unit
+/// simulated here. A ghost has no body in Havok, so a ship flown slowly at a
 /// station of another node went into it, and no takeover could start it there: it was refused for as long as it stayed
 /// inside, on two nodes. With the wall the owner of the moving unit keeps it out:
 ///

@@ -195,11 +195,16 @@ clear of the grids it meets. `GET /cluster/unit-flips` counts them (`overlapHold
 `overlapShapeTests`, and on the owner `heldAnnouncements`, `resumesInPlace`, `refusedResumesRebuilt`).
 `flip.overlapGuard` = false turns both checks off.
 
-**Ghosts are solid for slow units.** The guard alone left a ship that had stopped inside a station of another node
-on two nodes: every takeover was refused for as long as it stayed there. So the node that simulates a moving unit
-keeps it out of the ghosts it shows (`Shared/Cluster/GhostGrids.Wall.cs`).
+A ship that stops inside a station of another node stays with its owner: every takeover is held or refused while it
+is inside, the pilot keeps the seat and can fly out, and once the ship is clear the next announcement is acked.
 
-- A grid moving slower than `ghost.softWallMps` (15 m/s) against a ghost is stopped in the frame before its blocks
+**Soft wall, off by default.** `ghost.softWallMps` above 0 makes ghosts solid for slow units: the node that simulates
+a moving unit keeps it out of the ghosts it shows (`Shared/Cluster/GhostGrids.Wall.cs`), so the unit does not end up
+inside. It is off (`0`) because it also acts on ships it should leave alone: a parked ship that a ghost flies into gets
+the ghost's velocity, and putting a ship back moves everything docked to it, a station too. With 15, the speed it was
+written for:
+
+- A grid moving slower than `ghost.softWallMps` against a ghost is stopped in the frame before its blocks
   would enter the ghost's cells: it gets the ghost's velocity and no spin. The test is the cell test with 5 cm of
   tolerance on the pose two frames ahead. The unit stands at the ghost's surface until the Registry brings the two
   onto one node (rest join, the contact rule at rest), where the guard finds it clear and Havok lets it touch.
@@ -217,8 +222,8 @@ open hangar door's block. The stop there lasts until the two are on one node. Co
 ask the game's entity tree for the grids near them (one box query each); a pair found costs a few reads while its
 boxes are apart, and one cell test (two for a slow grid) while they meet. A cell test visits the smaller grid's
 blocks or the bigger grid's cells around the smaller one, whichever is fewer. `softWall` in
-`GET /cluster/unit-flips` has the pairs watched, the stops, the put-backs, the tests and the time. `ghost.softWallMps`
-= 0 turns the wall off.
+`GET /cluster/unit-flips` has the pairs watched, the stops, the put-backs, the tests and the time; all of them stay
+0 while the wall is off.
 
 Not covered: a unit loaded or resumed from a save inside another grid, two units that arrive inside each other in the
 same frame (neither is simulated yet when the first one starts; the second one's end marker is refused), and voxels.
@@ -412,10 +417,11 @@ nothing changes on the shooter's side of the shot: ammunition, reload and recoil
    remove event. A missile that missed is dropped the same way at the end of its range; were the notice lost, the
    client drops its copy at the end of the range by itself. The turns of a seeker and a ricochet go to those nodes
    too, each time the nose has turned by a degree, placed relative to the grid the missile homes on.
-6. **Refusal.** A missile the other node refused, or whose batch could not be delivered (1 s timeout, one retry; the
-   receiver answers a repeated batch with its first answer and builds nothing twice), is put back on the sending node
-   two frames later from the captured state, and flies on there as it did before SE-2860. It is tested again after
-   half a second, so a missile turned away by the rate cap crosses then if it still has a course.
+6. **Refusal.** A missile the other node refused, or whose batch certainly never reached it (nobody listens there, or
+   it turned the request away unread), is put back on the sending node two frames later from the captured state, and
+   flies on there as it did before SE-2860. It is tested again after half a second, so a missile turned away by the
+   rate cap crosses then if it still has a course. A missile whose batch has no answer is not put back, because the
+   other node may have it: see "The batch".
 7. **More than two nodes.** The same rule runs on every node, so a missile that misses and heads for a third node's
    ghost crosses again, at most 6 times. It goes back to the node it came from only when it would hit a block of a
    ghost there. In empty space it stays where it is until its range or lifetime ends it.
@@ -578,8 +584,9 @@ With one node showing the grid and no lost batch, sent equals received.
 
 The feed waits for explosions: a node that just added a relayed explosion shows the damage it is told of only after
 that explosion did its own damage (six frames at the game's 40 ms delay). The feed's message can arrive within the
-same frames, and the blast's rays have to find the ghost's blocks as the sender's rays found the real ones. Batches
-that arrive out of order are not covered.
+same frames, and the blast's rays have to find the ghost's blocks as the sender's rays found the real ones. A message
+waits for the explosions that came before it, about a second at most; the ones that follow don't hold it back. Batches
+that arrive in different frames in the wrong order are not covered.
 
 Not carried: the bending of armor, and blocks that are added or welded. A ghost gets those when it is built again.
 
@@ -598,9 +605,30 @@ range. The target's clients see that, since their copy ends when the real slug d
 
 What weapons send between nodes travels in one request per node and frame, `POST /cluster/ghost-weapons`: the
 missiles handed over, the ends and turns of missiles, the explosions, and the damage for the ghosts. A fleet fight makes hundreds of these a
-second, and a request each would tie up a thread each for the link delay. The answer lists the refused missiles. A
-batch has a sequence number, and the receiver keeps its last 1024 answers: a repeated batch gets the first answer and
-applies nothing twice.
+second, and a request each would tie up a thread each for the link delay. The answer lists the refused missiles.
+
+On the receiver a batch waits for the next frame, and no thread waits with it: the control listener serves the node's
+other requests meanwhile. The game thread takes all waiting batches in one frame, those of one node in the order that
+node numbered them. A node with 256 batches waiting is turned away with 503. Bullet hits (`ghost-hit`) take the same
+way, up to 2048 waiting. A sender has at most 64 batches on their way to a node; while that one stands still, what
+comes after collects and leaves as one batch.
+
+A batch is applied once. It has a sequence number, and the receiver keeps its answers for two minutes: a repeated
+batch gets the first answer. What becomes of a missile:
+
+| The sender gets | The receiver | The missile |
+| --- | --- | --- |
+| an answer, at once or after a stall | applied the batch | flies on the receiver |
+| an answer that refuses it | will never build it | is put back on the sender |
+| no connection, a 503 or a 4xx, twice, and nothing else before | never had the batch | is put back on the sender |
+| a timeout (10 s), a broken connection or another 5xx | may have it, or may still take it | the sender posts the batch again until an answer or 20 s |
+| none of these within 20 s | may have it | is not put back: it hits once if the receiver took it or still does, else it is lost |
+
+So a missile never hits twice. It is lost only when a node stood still or was cut off for 20 s and did not take the
+batch afterwards; the sender logs that and counts it as `unanswered`. The clocks of the two nodes play no part.
+
+A part of a batch that holds a NaN or an infinity can't be written as JSON. It is left out and logged, and the rest of
+the batch goes.
 
 Not covered yet: a rocket from a hand launcher has no launcher on the other node, so the target's clients don't see
 it come in (they see its explosion); a missile whose course passes no ghost stays invisible to the other nodes'
@@ -800,8 +828,14 @@ The cluster services see units (SE-2941):
   owner node.
 - Remote pull and remote use. A pull of a unit grid summons the unit to the puller's node
   (`POST /registry/units/summon`). While a client uses a unit from afar (a remote control, a pinned terminal or
-  camera, its body elsewhere), the node summons the unit to itself again, so placement doesn't unload or move it. No unit is summoned to a retiring
-  node or one that isn't Active (SE-2943): the Registry refuses such a summons (`until` is null), and a summons made
+  camera, its body elsewhere), the node summons the unit to itself again, so placement doesn't unload or move it. The
+  unit the body sits in or stands on is no remote use (SE-3034): the respawn screen's preview pins the station the
+  player spawns at, and that station counted as one. A summons for a unit the node owns or is being granted changes
+  nothing. Once the pulled grid is simulated here, the node sends it to the client pinned in its first update layer
+  (`MyReplicationServerSeams.ReplayRequest`). Sent without a layer (SE-3034), a grid far from the client was removed by
+  the next state sync and created again, and a remote control taken on the first copy had no controller on the second:
+  the player held the block and could not steer it. `control.pullInLayer` = false turns that off. Rig: `P2-WA-04`.
+  No unit is summoned to a retiring node or one that isn't Active (SE-2943): the Registry refuses such a summons (`until` is null), and a summons made
   before its node began retiring counts as none. A rotation once stalled for the drain's whole patience because a
   remote use renewed the summons of a station to the retiring node every 30 s; placement kept the station there
   instead of granting it to the drain's receiver with the player standing on it, and the node closed with the body.
@@ -847,6 +881,12 @@ The medical rooms and survival kits of units are listed through the Registry (SE
   it is under way, when it is pinned, or when it is summoned to another node. A remote use or pull summons its one
   unit only. After `unit.summonSeconds` the neighbor stays on its new node: its players are there, and placement
   keeps a unit with the nearest player's node.
+- A respawn request of a player who already controls its living body, or the seat it sits in, is ignored (SE-3034,
+  `respawn request ignored client=... character=...` in the node's log; `control.ignoreLateRespawn` = false turns it
+  off). The screen stays open while the unit is summoned, loaded and streamed, so a second click on Respawn can arrive after the body exists. Vanilla then assigns
+  the same body again: the client drops it from its own control map, doesn't take it back because its controller holds
+  it already, and reports from then on that it controls nothing. The node drops its inputs, and on a live world
+  `control.clientSilentSeconds` reconnects the player. Rig: `P2-RESPAWN-LATE`.
 - A pending respawn ends with the respawn screen shown again and a chat line, so the player can pick another point,
   when the unit hasn't come for `respawns.unitWaitSeconds`, or when the World Authority has refused it ("Respawn point
   is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual
@@ -1431,8 +1471,11 @@ A unit loads without waking resting physics (SE-2898, `unit.keepAsleep`). Havok 
 body wakes every sleeping body it touches, so each load near a field of resting grids woke the whole field. Now the
 node puts the unit's grids that were saved at rest to sleep right after the add, and once more two frames later if they
 are still at rest. It does the same for neighbors within 100 m that slept before the add and are awake but at rest two
-frames after it. A body that moves by then was woken by something real and stays awake. Each load logs
-`unit_keep_asleep` ten frames later, with the knob off too. `GET /cluster/ghosts` counts the neighbors still awake then
+frames after it. A body that moves by then was woken by something real and stays awake. So does every resting body in touch with a
+moving one (SE-3029, `Shared/Cluster/RestIslands.cs`): Havok puts a body's whole island to sleep, and a ship that was
+taken over at speed 0.2 m from a resting station stood still. Bodies count as in touch when their boxes are within
+0.5 m, from one to the next. Each load logs
+`unit_keep_asleep` ten frames later (`leftAwake2`: resting bodies left awake for that), with the knob off too. `GET /cluster/ghosts` counts the neighbors still awake then
 as `unitNeighborsWoken`. Rig: `Test/keep_asleep_scenario.py`.
 
 A test can pin a unit to a node (SE-2913): `POST /registry/units/pin?unit=&node=`, or `?x=&y=&z=&node=` for the unit
@@ -1714,6 +1757,33 @@ station it docks at 600 s later, and the contact course would bring it back.
   contact course would keep (see "Placement") goes first, and the others follow it to its new node. Ships that came
   together go home together or not at all.
 
+A carrier that is pinned or summoned to a node waits for the end of that hold (SE-3026): placement would take it back 3
+s after the move. A respawn holds the unit of its room for `unit.summonSeconds`. An admin pin holds it until somebody
+removes the pin, so a pinned ship stays out of its pilot's region for that long. Logged once: `Region move: unit 9803
+stays on one, not to eu: it is pinned or summoned to one`.
+
+Players on foot count too (SE-3026). A ship docked at a station is one unit with it, so a visitor aboard could take the
+station to the visitor's region while its owner stood beside it. The owner hopped after it, the tier sent the owner's
+body home alone, and it hopped back, again at every dwell. Beside a unit means on its node and within
+`character.hopMeters` of its sphere, which is where the hop rule brings a body back from.
+
+- A player on foot beside a carrier counts for the carrier's region like one aboard. The group goes where more of its
+  weight is, and stays within the hysteresis of 0.5.
+- A body alone beside a unit of its node goes nowhere by itself. Logged once: `Region move: client 852's body alone
+  stays on one, not to eu: it is beside unit 9851`. It goes home with the unit it steps on or boards, or once it is away
+  from every unit.
+
+`unit.regionOnFoot` = false turns both rules off. Self-test: `region-on-foot`.
+
+A player aboard goes with the unit (SE-3026, `GatewayRegistry.CharacterPlaces`). After a flip the unit runs
+on its new node for a second or more while its rider's session is still on the way. The rider counts for placement on the new node from
+the flip on, at the unit's place, and holds the unit there (`HeldCarriers`) if the session takes longer than 10 s.
+Before, the ship had no player in those seconds, and placement gave it to any player of another node within
+`unit.wakeMeters`. A pilot near another region's station saw a takeover at every dwell for as long as they stayed
+there; inside a region a ship that was moved could be moved once more. `unit.keepMoved` = false turns
+both rules off. Self-test: `rider-in-transit`; rigs: `unit_contact_scenario.py --cases rider` and the `home` case of
+`P2-UNIT-CONTACT-REGION`.
+
 The Gateway logs a waiting carrier once per unit it waits for: `Region move: unit 9803 stays on one, not to eu:
 unit 9801, in contact range of it or of a unit that goes with it, stays with a player there or goes first`. The
 wait is off with `unit.contactRegionSeconds` or `unit.contactSeconds` at 0.
@@ -1785,6 +1855,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `control.ignoreLateRespawn` | true | a respawn request of a player who already controls its living body is ignored, and the unit that body stands on is no remote use (SE-3034); false: vanilla assigns the body again |
+| `control.pullInLayer` | true | a pulled grid goes to the client in its first update layer (SE-3034); false: without a layer, as before |
 | `ghost.feedErrorCm` | 20 | a record goes out once the viewer's prediction is this far off |
 | `ghost.feedErrorMilliradians` | 5 | the same for the rotation |
 | `ghost.feedAccelDeltaCm` | 50 | a record goes out when the acceleration changes by this much (cm/s²) |
@@ -1826,7 +1898,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.overlapShapes` | true | a pair at rest is decided by the shapes of the blocks that share cells, in the game's placement query (SE-3029); `false` = at rest only a full armor cube inside a full armor cube counts |
 | `flip.overlapWaitSeconds` | 30 | for this long after the target's first `overlap` answer such answers are not counted among `flip.attempts`, and the owner announces again at once; `0` = each one counts |
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
-| `ghost.softWallMps` | 15 | a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts |
+| `ghost.softWallMps` | 0 | above 0 (15 is the speed it was written for), a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts and the overlap guard alone holds a takeover |
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
@@ -1862,6 +1934,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactRegionSeconds` | 10 | the contact course's horizon for two units on nodes of two regions, in place of `unit.contactSeconds`: longer, since the takeover crosses the region link; 0: such pairs are left alone and the region tier waits for no unit beside a carrier, while pairs of one region go on (Registry, see "Placement") |
 | `unit.contactRegionTakeoverSeconds` | 3.5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
 | `unit.contactAtRest` | true | units at rest within `unit.contactMeters` of a ship that a player is aboard or beside come onto one node before anything moves; false: only a unit that moves is brought over (Registry) |
+| `unit.regionOnFoot` | true | players on foot beside a unit count for its region, and a body alone beside a unit isn't sent to another region (SE-3026); false: only players aboard count (Registry) |
+| `unit.keepMoved` | true | a player aboard a unit that has moved counts on its new node before that node reports the player, and the region tier leaves a pinned or summoned unit alone (SE-3026); false: a nearby player of another node can win the unit in those seconds (Registry) |
 | `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
 | `unit.contactTakeoverSeconds` | 2.5 | what a takeover may take: a pair on a contact course whose boxes touch sooner than this plus the age of its places, and that closes in at `unit.contactWaitMps` or faster, is not brought onto one node, by any rule, until the units have passed or slowed down (Registry, SE-3029) |
 | `unit.contactWaitMps` | 15 | the closing speed from which a takeover that ends inside the other unit breaks ships: a slower pair is brought onto one node at once (Registry, SE-3029) |

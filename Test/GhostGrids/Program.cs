@@ -1,6 +1,8 @@
 // SE-2849: checks of the ghost movement record and the shell filter; SE-2850: the node side of unit ownership;
 // SE-2939: the unit pass (UnitRegroupPlanner).
 // Prints a line per check and PASS or FAIL.
+using System.Net;
+using System.Text.Json;
 using ClusterPlugin;
 using VRageMath;
 
@@ -1407,6 +1409,210 @@ foreach (
         },
         GhostSeatPlan.Step.Wait
     );
+}
+
+// SE-2860: weapon batches. A node that stands still (SIGSTOP, a long frame) answers late or not at all.
+{
+    HttpRequestException refused = new(HttpRequestError.ConnectionError, "connection refused");
+    TaskCanceledException timedOut = new("timed out");
+    int posts = 0;
+    (string Answer, bool Undelivered, string Failure) Deliver(params object[] outcomes)
+    {
+        posts = 0;
+        return WeaponRelay
+            .Send(
+                () =>
+                    outcomes[Math.Min(posts++, outcomes.Length - 1)] switch
+                    {
+                        Exception failure => Task.FromException<string>(failure),
+                        object answer => Task.FromResult((string)answer),
+                    },
+                giveUpMs: 200,
+                pauseMs: 5
+            )
+            .GetAwaiter()
+            .GetResult();
+    }
+    Check("delivery: answered", Deliver("a") == ("a", false, null) && posts == 1);
+    Check(
+        "delivery: nobody there, the missiles fly on here",
+        Deliver(refused).Undelivered && posts == 2
+    );
+    Check(
+        "delivery: a late answer after timeouts counts",
+        Deliver(timedOut, timedOut, "a").Answer == "a"
+    );
+    (string answer, bool undelivered, _) = Deliver(timedOut);
+    Check(
+        "delivery: no answer, the fate is unknown and nothing is put back",
+        answer == null && !undelivered && posts > 2,
+        $"{posts} posts"
+    );
+    Check(
+        "delivery: a refusal after a timeout does not prove that the first post was not taken",
+        Deliver(timedOut, refused) is { Answer: null, Undelivered: false }
+    );
+    Check(
+        "delivery: 503 and 403 took nothing, 500 and 504 may have",
+        WeaponRelay.NotTaken(
+            new HttpRequestException("busy", null, HttpStatusCode.ServiceUnavailable)
+        )
+            && WeaponRelay.NotTaken(new HttpRequestException("no", null, HttpStatusCode.Forbidden))
+            && !WeaponRelay.NotTaken(
+                new HttpRequestException("failed", null, HttpStatusCode.InternalServerError)
+            )
+            && !WeaponRelay.NotTaken(
+                new HttpRequestException("proxy", null, HttpStatusCode.GatewayTimeout)
+            )
+            && !WeaponRelay.NotTaken(
+                new HttpRequestException(HttpRequestError.ResponseEnded, "connection broke")
+            )
+    );
+}
+{
+    WeaponInbox<string, string> inbox = new(limit: 3, keepMs: 1000);
+    List<string> applied = [];
+    string Apply(string batch)
+    {
+        applied.Add(batch);
+        return batch == "bad" ? throw new InvalidOperationException("bad batch") : "took " + batch;
+    }
+    Task<string> second = inbox.Put("a", 2, "a2", out bool added2);
+    Task<string> first = inbox.Put("a", 1, "a1", out bool added1);
+    Task<string> repeat = inbox.Put("a", 2, "a2 again", out bool addedAgain);
+    Check("inbox: a waiting batch repeated gets the same answer", repeat == second && !addedAgain);
+    Check("inbox: nothing is applied before the game thread comes", applied.Count == 0);
+    inbox.Put("a", 3, "a3", out _);
+    Check(
+        "inbox: a source over its limit is turned away",
+        inbox.Put("a", 4, "a4", out bool added4) == null && !added4
+    );
+    Check("inbox: a repeat is answered even then", inbox.Put("a", 1, "a1", out _) == first);
+    Task<string> other = inbox.Put("b", 1, "b1", out bool addedB);
+    Check("inbox: another source is not", other != null && addedB && added1 && added2);
+    foreach (string source in new[] { "a", "a", "b", "a", "a" })
+        inbox.ApplyNext(source, Apply, 0);
+    Check(
+        "inbox: each source in its own order, once",
+        applied.SequenceEqual(["a1", "a2", "b1", "a3"]),
+        string.Join(" ", applied)
+    );
+    Check("inbox: answers", first.Result == "took a1" && second.Result == "took a2");
+    Check(
+        "inbox: a repeat after the answer applies nothing",
+        inbox.Put("a", 2, "a2", out bool addedLate).Result == "took a2" && !addedLate
+    );
+    Check(
+        "inbox: a batch turned away can come again",
+        inbox.Put("a", 4, "a4", out added4) != null && added4
+    );
+    inbox.ApplyNext("a", Apply, 500);
+    Task<string> bad = inbox.Put("a", 5, "bad", out _);
+    inbox.ApplyNext("a", Apply, 1400);
+    Check("inbox: a failure is an answer", bad.IsFaulted && bad.Exception != null);
+    Check(
+        "inbox: answers are forgotten by age, not by number",
+        inbox.Put("a", 4, "a4", out bool added5) != null
+            && !added5
+            && inbox.Put("a", 1, "a1", out bool addedOld) != null
+            && addedOld
+    );
+}
+{
+    // Damage waits for the explosions before it, not for the ones that follow.
+    HeldUntil<string> held = new();
+    List<(long Frame, string Item)> shown = [];
+    for (long frame = 0; frame < 300; frame++)
+    {
+        // An explosion every frame, done 5 frames on, and its damage.
+        held.Add(frame + 5, "blast " + frame);
+        while (held.TryTake(frame, out string item))
+            shown.Add((frame, item));
+    }
+    Check(
+        "held damage: shown 6 frames after its blast in an endless battle",
+        shown.Count == 294
+            && shown.Select((due, index) => due == (index + 6, "blast " + index)).All(ok => ok),
+        $"{shown.Count} shown"
+    );
+}
+{
+    // Ghosts on a line, a blast of 20 m at 100: every ray meets what a scan of all ghosts finds.
+    double[] ghosts = Enumerable.Range(0, 500).Select(index => (double)index).ToArray();
+    int scans = 0;
+    NearBlast<double> near = new();
+    List<double> Near(double center, double reach, long frame) =>
+        near.Of(
+            new Vector3D(center, 0, 0),
+            reach,
+            frame,
+            () =>
+            {
+                scans++;
+                return ghosts;
+            },
+            ghost => Math.Abs(ghost - center)
+        );
+    bool all = true;
+    for (int ray = 0; ray < 1000; ray++)
+        all &= Near(100, 20, 7).Count == 41;
+    Check("near blast: one scan for all rays", all && scans == 1, $"{scans} scans");
+    Check(
+        "near blast: a ray from farther out widens it",
+        Near(100, 25, 7).Count == 51 && scans == 2
+    );
+    Check(
+        "near blast: the wider list serves the shorter ray",
+        Near(100, 20, 7).Count == 51 && scans == 2
+    );
+    Check("near blast: another center", Near(300, 20, 7).Count == 41 && scans == 3);
+    Check("near blast: the ghosts of another frame", Near(300, 20, 8).Count == 41 && scans == 4);
+}
+{
+    double[][] parts =
+    [
+        [1, 2],
+        [double.NaN],
+        [3, double.PositiveInfinity],
+        [4],
+    ];
+    bool throws = false;
+    try
+    {
+        JsonSerializer.Serialize(parts);
+    }
+    catch (ArgumentException)
+    {
+        throws = true;
+    }
+    double[][] sendable = WeaponRelay.Sendable(parts);
+    Check(
+        "a NaN or an infinity costs its own part only",
+        throws && sendable.SequenceEqual([parts[0], parts[3]])
+    );
+}
+
+// SE-3029: which resting bodies stay awake because a moving one may be in their island (RestIslands).
+{
+    // Boxes of 10 m in a row along X, by the gaps between them.
+    bool[] WithMoving(int mover, params double[] gaps)
+    {
+        List<BoundingBoxD> boxes = new() { new(Vector3D.Zero, new Vector3D(10)) };
+        foreach (double gap in gaps)
+        {
+            double x = boxes[^1].Max.X + gap;
+            boxes.Add(new(new Vector3D(x, 0, 0), new Vector3D(x + 10, 10, 10)));
+        }
+        return RestIslands.WithMoving(boxes, boxes.Select((_, i) => i == mover).ToArray());
+    }
+    string Text(bool[] reached) => string.Concat(reached.Select(x => x ? '1' : '0'));
+
+    Check("rest islands: nothing moves, all may sleep", Text(WithMoving(-1, 0, 0)) == "000");
+    Check("rest islands: a ship 0.2 m off a resting station", Text(WithMoving(0, 0.2)) == "11");
+    Check("rest islands: a ship 1.3 m off", Text(WithMoving(0, 1.3)) == "10");
+    Check("rest islands: over a pile to its far end", Text(WithMoving(0, 0, 0, 0, 0)) == "11111");
+    Check("rest islands: a pile apart from it sleeps", Text(WithMoving(0, 0, 5, 0)) == "1100");
+    Check("rest islands: the mover in the middle", Text(WithMoving(2, 5, 0.1, 0.1)) == "0111");
 }
 
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
