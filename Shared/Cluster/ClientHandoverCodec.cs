@@ -183,6 +183,9 @@ public static class ClientHandoverCodec
                 continue;
             writer.Write((byte)((item.Key == item.RootKey ? 1 : 0) | (item.IsBody ? 2 : 0)));
             writer.Write(item.Groups);
+            writer.Write(item.Stamp);
+            if (item.IsBody)
+                writer.Write(item.Identity);
         }
         WriteCount(writer, state.Grids.Count, MaxReplicables);
         int left = MaxGridBlocks;
@@ -234,6 +237,9 @@ public static class ClientHandoverCodec
                 throw new InvalidDataException("Kept replicable without a root " + item.NetworkId);
             item.RootKey = root;
             item.Groups = reader.ReadByte();
+            item.Stamp = reader.ReadDouble();
+            if (item.IsBody)
+                item.Identity = reader.ReadInt64();
         }
         for (int i = ReadCount(reader, MaxReplicables); i > 0; i--)
         {

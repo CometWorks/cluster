@@ -94,7 +94,11 @@ class Probe:
             "destroyed": 0,
             "bodies": 0,
             "bytesPeak": 0,
+            # The other player's body on this client: how often it became another entity, how long it was away.
+            "otherReplaced": 0,
+            "otherGoneMs": 0,
         }
+        away = None
         playing: dict[int, float | None] = {}
         for row in self.events():
             at, kind, grid = row["t"], row["e"], row.get("id")
@@ -126,6 +130,14 @@ class Probe:
                     was[0] + row["added"],
                     was[1] + row["removed"],
                 ]
+            elif kind == "other-" and inside:
+                away = at
+            elif kind == "other+":
+                if away is not None:
+                    result["otherGoneMs"] = max(result["otherGoneMs"], round(at - away))
+                    away = None
+                if inside:
+                    result["otherReplaced"] += 1
             elif inside and kind == "sync":
                 result["syncGapMs"] = max(result["syncGapMs"], row["gap"])
             elif inside and kind == "replicables":
@@ -135,6 +147,8 @@ class Probe:
                 result["bodies"] += 1
             elif inside and kind == "bytes":
                 result["bytesPeak"] = max(result["bytesPeak"], row["n"])
+        if away is not None:
+            result["otherGoneMs"] = -1
         for grid in gone:
             result["gone"][watched[grid]] = -1  # never came back
         for grid, at in playing.items():

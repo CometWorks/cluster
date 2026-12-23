@@ -8,6 +8,7 @@ using System.Text;
 using HarmonyLib;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
@@ -38,6 +39,7 @@ public class Plugin : IPlugin
     private readonly Dictionary<long, MyCubeGrid> grids = new();
     private readonly Dictionary<long, string> states = new();
     private readonly Dictionary<long, bool> sounds = new();
+    private readonly Dictionary<long, MyCharacter> others = new();
     private readonly Dictionary<long, (int Added, int Removed, string What)> blocks = new();
     private object body;
     private string path;
@@ -133,6 +135,33 @@ public class Plugin : IPlugin
             Write(
                 "body",
                 $",\"obj\":{(character == null ? 0 : RuntimeHelpers.GetHashCode(character))}"
+            );
+        }
+        // The other players' bodies, by identity: a puppet and the body it stands for are two entities.
+        Dictionary<long, MyCharacter> there = MyEntities
+            .GetEntities()
+            .OfType<MyCharacter>()
+            .Concat(
+                grids
+                    .Values.SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
+                    .Select(seat => seat.Pilot)
+            )
+            .Where(each => each is { MarkedForClose: false, InScene: true } && each != character)
+            .GroupBy(each => each.GetPlayerIdentityId())
+            .ToDictionary(each => each.Key, each => each.First());
+        foreach (long who in others.Keys.Where(id => !there.ContainsKey(id)).ToArray())
+        {
+            Write("other-", $",\"id\":{who}");
+            others.Remove(who);
+        }
+        foreach (KeyValuePair<long, MyCharacter> each in there)
+        {
+            if (others.TryGetValue(each.Key, out MyCharacter was) && was == each.Value)
+                continue;
+            others[each.Key] = each.Value;
+            Write(
+                "other+",
+                $",\"id\":{each.Key},\"obj\":{RuntimeHelpers.GetHashCode(each.Value)},\"entity\":{each.Value.EntityId},\"seated\":{(each.Value.Parent != null ? "true" : "false")}"
             );
         }
         foreach (MyCubeGrid grid in grids.Values)

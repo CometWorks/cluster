@@ -68,7 +68,13 @@ public sealed class ClientReplicableState
     public ulong Key;
     public ulong RootKey;
     public byte Groups;
+
+    /// <summary>The newest time (ms) of its synced properties. The client ignores a value with an older one.</summary>
+    public double Stamp;
     public bool IsBody;
+
+    /// <summary>The identity of a body: another node may have the same player as another entity.</summary>
+    public long Identity;
 }
 
 /// <summary>SE-1554: what a client holds of one inventory, by the index of its MyEntityInventoryStateGroup among

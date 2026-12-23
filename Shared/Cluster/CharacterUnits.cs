@@ -1378,7 +1378,12 @@ internal static class CharacterUnits
         if (!Sent.TryRemove(client, out SentBody sent))
             return false;
         if (MyEntities.GetEntityById(sent.Character) is MyCharacter left && !left.MarkedForClose)
+        {
+            KeptView.HoldBody(left);
+            // Its puppet is built at once: the Registry's next list names it.
+            GhostCharacters.Expect(sent.Target, sent.Character);
             left.Close();
+        }
         Interlocked.Increment(ref m_dropped);
         return true;
     }

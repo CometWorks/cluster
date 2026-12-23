@@ -992,6 +992,8 @@ internal static partial class ClusterSelfTest
                 RootKey = grid,
                 Groups = 2,
                 IsBody = true,
+                Identity = 77,
+                Stamp = 12.5,
             }
         );
         state.Grids.Add(had);
@@ -1002,7 +1004,15 @@ internal static partial class ClusterSelfTest
                     is { Key: var root, RootKey: var own, Groups: 4, IsBody: false }
                 && root == grid
                 && own == grid
-                && read.Replicables[2] is { Key: 99, RootKey: var above, Groups: 2, IsBody: true }
+                && read.Replicables[2]
+                    is {
+                        Key: 99,
+                        RootKey: var above,
+                        Groups: 2,
+                        IsBody: true,
+                        Identity: 77,
+                        Stamp: 12.5
+                    }
                 && above == grid,
             "what the client keeps survives the codec"
         );
