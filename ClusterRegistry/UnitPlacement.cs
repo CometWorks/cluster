@@ -576,7 +576,18 @@ internal sealed partial class DirectGateway
         }
         // SE-3026: units on a contact course come together too. A node over its load budget takes them all the same:
         // two ships that pass through each other are worse than a slow node.
-        pairs = [.. pairs, .. ContactPairs(registry, rows, served, now, Pinned)];
+        pairs =
+        [
+            .. pairs,
+            .. ContactPairs(
+                registry,
+                rows,
+                served,
+                now,
+                unit => PinOf(unit, now, served, retiring),
+                spread != null
+            ),
+        ];
         foreach (
             UnitRestPlacement.Pair pair in UnitRestPlacement.Moves(
                 pairs
@@ -645,6 +656,8 @@ internal sealed partial class DirectGateway
                 }
                 if (pair.Course != null)
                 {
+                    if (Pinned(pair.Keeper.Unit))
+                        _unitHeldMoves[pair.Mover.Unit] = (pair.Keeper.Node, now, false);
                     // The mover left the partners this rule brought it to before.
                     foreach (
                         (long, long) left in _unitContacts
@@ -677,6 +690,10 @@ internal sealed partial class DirectGateway
         return bound;
     }
 
+    /// <summary>SE-3026: the last move of each unit to a held unit's node, for <c>unit.contactHeldSeconds</c>, and
+    /// whether the unit got there.</summary>
+    private readonly Dictionary<long, (string Node, DateTime At, bool Arrived)> _unitHeldMoves = [];
+
     /// <summary>SE-3026: each loaded unit's place at the last pass and the heading known then.</summary>
     private Dictionary<long, (double[] At, double[]? Heading)> _unitHeadings = [];
 
@@ -706,6 +723,14 @@ internal sealed partial class DirectGateway
     /// fast unit (SE-2899) is left out. A pinned or summoned unit never moves for a course. A mover still comes to a
     /// summoned unit and to the lobby unit, but not to one an administrator pinned (<see cref="PinUnit"/>): a test
     /// keeps a target on another node than the ship flying at it that way.
+    ///
+    /// A ship that a player steers by remote control, or that another player uses from afar while its pilot docks, is
+    /// summoned for as long as that lasts, so it could not dock at a unit of another node. When it approaches one
+    /// within the contact range, slower than <c>unit.contactWaitMps</c>, that unit comes to it instead
+    /// (<c>unit.contactHeld</c>, false turns that off): within a region, not when that unit is held as well or is
+    /// beside another held unit on its own node, and not when it would take the node over <c>unit.nodeLoadUs</c>. It
+    /// stays until the quiet time after the two parted or the hold ended, and comes to a held ship again no sooner than
+    /// <c>unit.contactHeldSeconds</c> (120 s) after the last time.
     ///
     /// The horizon covers the time from the units crossing its distance to the mover running on the keeper's node.
     /// The owner measures a place once a second, its heartbeat carries it once a second and this pass runs once a
@@ -740,9 +765,11 @@ internal sealed partial class DirectGateway
         UnitRow[] rows,
         HashSet<string> served,
         DateTime now,
-        Func<long, bool> pinned
+        Func<long, string?> pinOf,
+        bool loadCounts
     )
     {
+        bool pinned(long unit) => pinOf(unit) != null;
         double seconds = HandoverSetting("unit.contactSeconds", 7);
         if (seconds <= 0)
         {
@@ -871,6 +898,58 @@ internal sealed partial class DirectGateway
             if (_unitContacts.TryGetValue(key, out var together))
                 _unitContacts[key] = (together.Mover, now);
         }
+        bool heldDocks = UnitContactHeldOn;
+        double budget = HandoverSetting("unit.nodeLoadUs", 600000);
+        double dockMps = HandoverSetting("unit.contactWaitMps", 15);
+        // A unit held on its node by a summons, not by an administrator's or the lobby's pin.
+        bool Summoned(UnitRestPlacement.Body body) =>
+            pinOf(body.Unit) == body.Node
+            && !_unitPins.ContainsKey(body.Unit)
+            && LobbyPinOf(body.Unit) == null;
+        // The mover may not leave its node: the keeper comes to it, when the mover approaches it as slowly as a ship
+        // that docks. A keeper that is held, or beside another held unit on its own node, stays.
+        bool KeeperComes(UnitRestPlacement.Pair pair) =>
+            heldDocks
+            && pair.Course is { AtRest: false, Closing: > 0 } course
+            && course.Closing < dockMps
+            && pair.Gap <= meters
+            && Summoned(pair.Mover)
+            && !_unitHeldMoves.GetValueOrDefault(pair.Keeper.Unit).Arrived
+            && !pinned(pair.Keeper.Unit)
+            && RegionOfNode(pair.Mover.Node) == RegionOfNode(pair.Keeper.Node)
+            && !(
+                loadCounts
+                && _spreadLoad.GetValueOrDefault(pair.Mover.Node)
+                    + (registry.UnitPlaceOf(pair.Keeper.Unit)?.LoadUs ?? 0)
+                    > budget
+            )
+            && !courses.Any(other =>
+                !other.Split
+                && (
+                    other.Mover.Unit == pair.Keeper.Unit && pinned(other.Keeper.Unit)
+                    || other.Keeper.Unit == pair.Keeper.Unit && pinned(other.Mover.Unit)
+                )
+            );
+        // One such move per unit in unit.contactHeldSeconds: two held ships taking turns, or one that comes and goes
+        // while a player elsewhere takes the unit back, would move a base every few seconds. A grant that never got
+        // the unit there does not count.
+        TimeSpan apart = TimeSpan.FromSeconds(HandoverSetting("unit.contactHeldSeconds", 120));
+        foreach ((long unit, (string node, DateTime at, bool arrived)) in _unitHeldMoves.ToArray())
+            if (now - at >= apart)
+                _unitHeldMoves.Remove(unit);
+            else if (!arrived && registry.UnitOwner(unit)?.Owner.Node == node)
+                _unitHeldMoves[unit] = (node, at, true);
+        // A unit that came to a held one stays while the two are in contact range, also when the held one stops: the
+        // other rules would take it back to its nearest player and the next movement would fetch it again.
+        if (heldDocks)
+            foreach (((long a, long b) key, (long mover, _)) in _unitContacts.ToArray())
+                if (
+                    pinned(mover == key.a ? key.b : key.a)
+                    && placed.TryGetValue(key.a, out UnitPlace? one)
+                    && placed.TryGetValue(key.b, out UnitPlace? two)
+                    && BodyGap(one, two.X, two.Y, two.Z) - two.Radius <= meters
+                )
+                    _unitContacts[key] = (mover, now);
         TimeSpan quiet = TimeSpan.FromSeconds(HandoverSetting("unit.contactQuietSeconds", 40));
         foreach (
             (long, long) over in _unitContacts
@@ -885,15 +964,25 @@ internal sealed partial class DirectGateway
                 staysWith[mover] = mover == a ? b : a;
         return
         [
-            .. courses.Where(pair =>
-                pair.Split
-                && !pinned(pair.Mover.Unit)
-                && !_unitPins.ContainsKey(pair.Keeper.Unit)
-                && !(
-                    staysWith.TryGetValue(pair.Mover.Unit, out long partner)
-                    && partner != pair.Keeper.Unit
+            .. courses
+                .Where(pair => pair.Split)
+                .Select(pair =>
+                    KeeperComes(pair)
+                        ? pair with
+                        {
+                            Mover = pair.Keeper,
+                            Keeper = pair.Mover,
+                        }
+                        : pair
                 )
-            ),
+                .Where(pair =>
+                    !pinned(pair.Mover.Unit)
+                    && !_unitPins.ContainsKey(pair.Keeper.Unit)
+                    && !(
+                        staysWith.TryGetValue(pair.Mover.Unit, out long partner)
+                        && partner != pair.Keeper.Unit
+                    )
+                ),
         ];
     }
 
@@ -903,6 +992,16 @@ internal sealed partial class DirectGateway
         _registry != null
         && (
             !_registry.HandoverConfig().Values.TryGetValue("unit.contactAtRest", out string? value)
+            || !bool.TryParse(value, out bool on)
+            || on
+        );
+
+    /// <summary>SE-3026: whether a unit comes to a ship that a summons holds on its node and that approaches it to
+    /// dock. On unless <c>unit.contactHeld</c> is false.</summary>
+    private bool UnitContactHeldOn =>
+        _registry != null
+        && (
+            !_registry.HandoverConfig().Values.TryGetValue("unit.contactHeld", out string? value)
             || !bool.TryParse(value, out bool on)
             || on
         );

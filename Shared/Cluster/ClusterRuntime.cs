@@ -1877,6 +1877,7 @@ public static class ClusterRuntime
         VoxelRegionService.Update(); // SE-2534, edited planet regions for clients with OctahedronMod
         ClientLayerRefresh.Update(); // T-0300, early update-layer refresh on motion (CLUSTER_LAYER_REFRESH_METERS, default 500)
         AntennaGraphService.Update();
+        RemoteTakes.Update(); // SE-3034
         LaserCallUpService.Update();
         OfflineRateCache.Update();
         OfflineCompensation.UpdateObservations();

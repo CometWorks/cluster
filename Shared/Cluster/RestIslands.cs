@@ -4,9 +4,9 @@ using VRageMath;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-3029: which bodies a moving one may share a Havok island with. Putting a body to sleep puts its whole island to
-/// sleep, and a ship in it that just arrived at speed stood still. Havok does not say who is in an island, so the boxes
-/// decide: bodies whose boxes come near each other count as touching, and so on from one to the next. That takes too
+/// SE-3029: which bodies a moving one may be connected with. Putting a body to sleep puts all that is connected to it to
+/// sleep, and a ship among it that just arrived at speed stood still. A Havok island also holds bodies that have nothing
+/// to do with each other, so the boxes decide: bodies whose boxes come near each other count as touching, and so on from one to the next. That takes too
 /// many rather than too few; a resting body taken by mistake goes to sleep by itself later.
 ///
 /// No game types, so Test/GhostGrids checks it without the game.

@@ -866,6 +866,11 @@ The cluster services see units (SE-2941):
   (`MyReplicationServerSeams.ReplayRequest`). Sent without a layer (SE-3034), a grid far from the client was removed by
   the next state sync and created again, and a remote control taken on the first copy had no controller on the second:
   the player held the block and could not steer it. `control.pullInLayer` = false turns that off. Rig: `P2-WA-04`.
+  The client sends its take once, when the grid arrives, and that can be some frames before the grid's antenna link to
+  the player is up. The game refuses such a take without a word to the player, who had to click again. The node now
+  keeps it for `control.takeWaitSeconds` and makes the game's full check again every frame (`RemoteTakes`); the log line
+  is `remote control take ... granted|refused|dropped afterMs=...`. Rig: `P2-WA-04`, red with
+  `CLUSTER_TEST_TAKE_WAIT=0`.
   No unit is summoned to a retiring node or one that isn't Active (SE-2943): the Registry refuses such a summons (`until` is null), and a summons made
   before its node began retiring counts as none. A rotation once stalled for the drain's whole patience because a
   remote use renewed the summons of a station to the retiring node every 30 s; placement kept the station there
@@ -1427,7 +1432,8 @@ How it orders with the other rules:
   ships passing through each other are worse than a slow node.
 - Grants are paced as for every rule (`unit.maxPendingMoves` in flight per node). The 10 s between two decisions on
   a unit are 2 s for this rule: 10 s is longer than the horizon.
-- A pinned or summoned unit never moves for a contact course, and a station does not come to a pinned ship. A free
+- A pinned or summoned unit never moves for a contact course. A station does not come to a pinned ship, but it comes to
+  a summoned one that docks (see "A held ship docks"). A free
   unit still comes to a summoned unit and to the lobby unit. A unit an administrator pinned
   (`POST /registry/units/pin`) takes no partner at all, so a test can keep a target on another node than the ship
   flying at it. A ship summoned for a respawn stays where it is until its summons ends (`unit.summonSeconds`).
@@ -1467,8 +1473,37 @@ anything moves (`UnitContactCourse.Parked`):
   not 2 s: a takeover the node refuses (see below) would be ordered every 2 s otherwise.
 - The grant's log line: `unit 9902 granted to one at 2: parked 12 m from unit 9901 on one: a ship in their contact
   range has a player aboard or beside it`.
+- A summoned ship at rest waits for the end of its hold (`unit.summonSeconds`, 90 s after the last summons) before it
+  comes to a unit of another node; when it moves at the unit, the unit comes to it (see "A held ship docks"). The hold
+  keeps a respawn's room, or a unit used from afar, on the node that needs it, and
+  that can be for another player than the one aboard. Few players meet it: a respawn takes the units within
+  `unit.respawnNeighborMeters` along, a station too, so the pair is on one node from the start. Left are a station that
+  is pinned, a ship flown to another node's station within the hold, and a ship used from afar, whose hold is renewed
+  every 30 s. Until the hold ends the two are ghosts to each other: they pass through each other and can't dock,
+  grind or weld.
 - `unit.contactAtRest` = false turns this part off alone; the contact course goes on. `unit.contactSeconds` = 0
   turns it off with the whole rule.
+
+**A held ship docks.** A player who steers a ship by remote control has it on their own node: the pull summons it there,
+and the node renews the hold every 30 s until the control ends. The same happens to a ship whose terminal or camera
+somebody else has open while its pilot docks. Such a ship can't come to a station of another node, and the player on
+the station keeps that one where it is, so the two stayed ghosts to each other. Now the station, or whatever unit it is,
+comes to the held ship (`unit.contactHeld`; false turns it off):
+
+- The held ship has to approach it: spheres within `unit.contactMeters`, closing in, slower than
+  `unit.contactWaitMps`. A ship that flies past fast, leaves or rests brings nothing over. A held ship at rest within
+  `unit.restJoinMeters` does, by the rest join.
+- The other unit stays when it is pinned or summoned itself, when another held unit on its own node is on a contact
+  course with it, when the two nodes are in two regions, and when its load would take the held ship's node over
+  `unit.nodeLoadUs`. The ship then passes through a ghost until its hold ends.
+- It stays with the held ship while the two are within `unit.contactMeters` of each other, moving or not, and for
+  `unit.contactQuietSeconds` after that.
+- It comes to a held ship at most once in `unit.contactHeldSeconds` (120 s), whoever holds the ship. A drone that hovers
+  at a base moves it once. Without the limit two drones from two nodes, taking turns, could move it every few seconds.
+- Players aboard and beside the unit go with it, as in any other move. The ship can't go to the station's node instead:
+  the control ends when the ship leaves the node of the player who steers it, and the next take pulls it back.
+
+Self-test `contact-course-held`. Rig: `Test/unit_contact_scenario.py --cases remote`.
 
 What it does to load. Units come to the keeper's node that would come there anyway at their first movement inside
 the contact range (the contact course ignores the load budget), only sooner: a busy station gets its crewed
@@ -1552,11 +1587,17 @@ body wakes every sleeping body it touches, so each load near a field of resting 
 node puts the unit's grids that were saved at rest to sleep right after the add, and once more two frames later if they
 are still at rest. It does the same for neighbors within 100 m that slept before the add and are awake but at rest two
 frames after it. A body that moves by then was woken by something real and stays awake. So does every resting body in touch with a
-moving one (SE-3029, `Shared/Cluster/RestIslands.cs`): Havok puts a body's whole island to sleep, and a ship that was
+moving one (SE-3029, `Shared/Cluster/RestIslands.cs`): Havok puts to sleep all that is connected to a body, and a ship that was
 taken over at speed 0.2 m from a resting station stood still. Bodies count as in touch when their boxes are within
 0.5 m, from one to the next. Each load logs
 `unit_keep_asleep` ten frames later (`leftAwake2`: resting bodies left awake for that), with the knob off too. `GET /cluster/ghosts` counts the neighbors still awake then
 as `unitNeighborsWoken`. Rig: `Test/keep_asleep_scenario.py`.
+
+A Havok island can hold two bodies that have nothing to do with each other (the game's `MinDesiredIslandSize` is 2), and
+`HkWorld.DeactivateSimulationIslandRigidBodies` stops the first of them, whichever body it was called for. So a takeover of a
+parked ship stopped a ship flying 500 m away. `ClusterControlServer.SleepIsland` calls Havok's sleep of a single body,
+which splits the island first. A body that moved and fell asleep all the same gets its speed back in the same frame.
+Rig: `Test/far_sleep_scenario.py`.
 
 A test can pin a unit to a node (SE-2913): `POST /registry/units/pin?unit=&node=`, or `?x=&y=&z=&node=` for the unit
 nearest to a point (a GPS of the target). Placement then loads or grants the unit to that node and never moves or
@@ -1937,6 +1978,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | --- | --- | --- |
 | `control.ignoreLateRespawn` | true | a respawn request of a player who already controls its living body is ignored, and the unit that body stands on is no remote use (SE-3034); false: vanilla assigns the body again |
 | `control.pullInLayer` | true | a pulled grid goes to the client in its first update layer (SE-3034); false: without a layer, as before |
+| `control.takeWaitSeconds` | 3 | a client's remote control take that the block can't grant yet waits this long for it (SE-3034); 0: refused at once, as the game does |
 | `ghost.feedErrorCm` | 20 | a record goes out once the viewer's prediction is this far off |
 | `ghost.feedErrorMilliradians` | 5 | the same for the rotation |
 | `ghost.feedAccelDeltaCm` | 50 | a record goes out when the acceleration changes by this much (cm/s²) |
@@ -2022,6 +2064,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactWaitMps` | 15 | the closing speed from which a takeover that ends inside the other unit breaks ships: a slower pair is brought onto one node at once (Registry, SE-3029) |
 | `unit.contactSteerMps2` | 10 | the steering margin of a contact course: a ship that could reach the other unit with this sideways acceleration (m/s2) before its closest approach is on one; 0: straight courses only (Registry) |
 | `lookahead.maxSpeed` | unset | the world's top speed in m/s (360 with Relative Top Speed at 360 m/s): the closing speed of a contact course counts up to twice this; unset: no bound but the nodes' fast limit (Registry; the nodes skip the key) |
+| `unit.contactHeld` | true | a unit comes to a ship that a summons holds on its node (remote control, a terminal or camera used from afar, a respawn) when that ship approaches it to dock; false: such a ship passes through a unit of another node until the hold ends (Registry, SE-3026) |
+| `unit.contactHeldSeconds` | 120 | a unit comes to a held ship at most once in this time (Registry, SE-3026) |
 | `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |

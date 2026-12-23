@@ -1662,7 +1662,7 @@ internal static partial class GhostGrids
     /// are put to sleep now and, still at rest two frames later, once more (the first step after an add wakes them).
     /// Neighbors that slept before the add and are awake but still at rest two frames later are put back to sleep too.
     /// Gravity alone can exceed the rest threshold on a flip. Other motion is left alone, and so is every resting body in
-    /// touch with it (<see cref="WithMoving"/>): sleep takes a body's whole island. Logs unit_keep_asleep ten frames
+    /// touch with it (<see cref="WithMoving"/>): sleep takes all that is connected. Logs unit_keep_asleep ten frames
     /// later, with the knob off too.
     /// </summary>
     private static void KeepAsleep(
@@ -1744,8 +1744,10 @@ internal static partial class GhostGrids
                                 continue;
                             physics.LinearVelocity = VRageMath.Vector3.Zero;
                         }
-                        ClusterControlServer.SleepIsland(grid);
-                        slept++;
+                        if (ClusterControlServer.SleepIsland(grid))
+                            slept++;
+                        else
+                            leftAwake++;
                     }
                 }
                 ClusterControlServer.AfterFrames(
@@ -1826,7 +1828,7 @@ internal static partial class GhostGrids
     }
 
     /// <summary>The body is at rest but for what gravity gives it in up to two steps.</summary>
-    private static bool OnlyFalls(VRage.Game.Components.MyPhysicsComponentBase physics)
+    internal static bool OnlyFalls(VRage.Game.Components.MyPhysicsComponentBase physics)
     {
         if (physics.AngularVelocity.LengthSquared() >= 0.0001f)
             return false;
