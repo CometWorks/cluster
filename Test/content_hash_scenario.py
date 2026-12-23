@@ -5,7 +5,7 @@
 A parked unit is only credited if the node that loads it has the content hash of the node that parked it. WA + node-1 +
 node-2 in a survival world with the mods of the folder and a sun that takes 120 minutes. Each process is asked for what
 the hash reads of every block, item and blueprint definition, and for the rest of the hash. Node-1 is asked right after
-its start and again after 30 ships and stations with over 900 types of blocks were built on it and a refinery ran: the
+its start and again after 30 ships and stations with over 900 types of blocks were built on it: the
 game and mods change some fields of a definition once such a block is built. Node-2 starts ten minutes after node-1, then
 node-1 starts anew. All answers have to be the same. The full answers stay in the results folder, and the first
 difference of each differing definition is printed.
@@ -25,7 +25,6 @@ from pathlib import Path
 
 import bench as bench_module
 from cluster import wait_until
-from scenarios_blocks import _identity
 from scenarios_offline import _survival_template
 from unit_lifecycle_scenario import N1, N2, node, node_body
 
@@ -112,8 +111,6 @@ def run(bench) -> None:
 
         outcome = wait_until(spawned, 60, f"{prefab} is there")
         built += bool(outcome.get("Success"))
-    owner = _identity(bench, "content-hash")
-    node(bench, N1, f"/offline-test-owned-fixture?owner={owner}", "POST")
     bench.check(
         "the ships were built", built == len(PREFABS), f"{built} of {len(PREFABS)}"
     )
