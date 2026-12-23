@@ -438,6 +438,43 @@ starts with that. It is exact for a single warhead and close for warheads next t
 around their middle. Other exploding blocks (a gas tank, ammunition in a destroyed block) are out of their grid when
 their explosion does its damage, so nothing is told for them. `explosion.ghostShield=false` switches this off too.
 
+**The order of the grids.** The same blast can do different damage to a grid in the stock game, on one node as
+well. The game computes a block's damage along a chain: it walks from the block towards the center, stacks every
+block on the way that has no value yet, stops at the first one that has, and gives the stacked blocks their damage
+from the inside out. A block keeps the value of the first chain that reached it, so the result depends on the order
+in which the blocks are taken. The game takes the grids in the order its pruning tree returns them
+(`MyEntities.GetEntitiesInSphere`) and each grid's blocks in the order of the grid's block dictionary. A chain that
+starts far out steps through a grid cell by cell, sideways as well, and passes more armor than a block's own short
+walk; every block on it takes 2,500 off. A grid behind a wall that is taken before the wall starts such chains
+through it from behind, and the wall loses fewer blocks than when its own blocks are taken first.
+
+Measured with a large warhead 8 m in front of a wall of four layers (wall blocks lost, reference on one node /
+across two), next to a replay of the game's algorithm on that setup over 200 orders of each grid's blocks:
+
+| Setup | Replay | Rig |
+|-------|--------|-----|
+| 15 m, nothing behind the wall | 39.5 on average (34 to 45) | 39 / 39 |
+| 7.5 m, nothing behind the wall | 71 (54 to 81) | 74 / 74 |
+| 8 m, nothing behind the wall | 74 (55 to 82) | 73 / 73 |
+| 8 m, a plate 3 m behind the wall, wall taken first | 74 (57 to 82) | 73 across |
+| 8 m, the same plate, plate taken first | 60 (44 to 76) | 44 on one node (by layer 25, 13, 5, 1 against 25, 24, 17, 6) |
+
+So a row of 44 against 73 is the game's own order luck and not a fault of the relay: both numbers are answers the
+stock game gives for that blast, and which one a server gives depends on how its tree grew. A ghost takes part as
+the real grid would (it is in the explosion's grid pass and in the same tree, the static or the dynamic one, as the
+grid it pictures); for the same order a ghost plate and a real one give the same number in the replay. What can
+differ between two nodes is the order. The tree returns moving grids before static ones, and of two neighbors in a
+tree it tends to return the one that was put in last, so a ghost that a node built after its own grids tends to be
+taken before them.
+
+`explosion.nearestGridFirst=true` takes that luck out: `ExplosionGridOrderPatch` then sorts the grids the explosion
+found before the game uses them, the nearest box first, of two boxes around the center the one whose middle is
+nearer, then by entity id. Every node computes a grid before what stands behind it, whether it simulates that grid
+or shows it as a ghost, and a grid behind a wall no longer changes the wall: in the replay the wall then loses the
+same blocks with and without the plate. The order inside a grid stays the game's. It is off by default, because it
+changes what every blast at more than one grid does compared with the stock game: the nearest grid takes more than
+it does on average today.
+
 **A ghost's blocks are inert.** The game damages every warhead in an explosion's sphere as an entity of its own,
 whatever its grid. An armed one answers with its own explosion up to half a second later. On a destructible grid the
 blast removes that warhead in the same frame, so it never goes off; a ghost is indestructible, so its warhead stayed
@@ -479,6 +516,13 @@ removed, and the part comes as a ghost of its own.
 
 A batch that could not be delivered puts its cells back, and they are sent again as they are then. At most 5,000
 cells go per grid and flush; the rest follows 0.1 s later. `ghost.damageFeed=false` switches it off.
+
+The counters of the two sides count different things. `damageCellsSent` on the simulating node counts a cell once
+per flush, whatever the number of nodes that get the message, and again for every later flush in which the block was
+hit. On a node that shows the ghost, `damageCellsReceived` counts the cells of the messages for its ghost,
+`damageCellsApplied` the ones that changed it and `damageCellsSame` the ones it already showed that way. The rest
+of the received cells have no block in the ghost: a ghost of less than full detail has no blocks inside the hull.
+With one node showing the grid and no lost batch, sent equals received.
 
 The feed waits for explosions: a node that just added a relayed explosion shows the damage it is told of only after
 that explosion did its own damage (six frames at the game's 40 ms delay). The feed's message can arrive within the
@@ -1110,7 +1154,10 @@ What is inside a box nobody tells placement: a hangar, a pad and an empty corner
 - A slower pair is ordered at once, however near. A ship that is first seen inside a station's sphere after a
   respawn, a relog, a drain or a rotation and creeps toward a pad or a connector gets onto the station's node
   before it sets down, and the rest join, the players' meeting, a summons and the unit a player is aboard work as
-  they did.
+  they did. When that takeover comes after the ship has reached the other unit's blocks, the node holds it
+  (SE-3029) and the ship goes through as a ghost: nothing stops a ship at a ghost. A client flight from rest, 12 m
+  from a connector at 3 m/s, ended that way twice, which is why units at rest come together before anything moves
+  (see "Units at rest" below).
 - A pair whose boxes overlap already is ordered too, at any speed: placement cannot tell a ship in a hangar from one
   inside a wall. The node holds or refuses a takeover while blocks touch (SE-3029).
 - While a pair waits, no rule grants either unit to the other one's node: the nearest-player rule, the players'
@@ -1123,7 +1170,8 @@ What is inside a box nobody tells placement: a hangar, a pad and an empty corner
   closing 30 m/s), contact in 1.3 s is sooner than a takeover within 3.5 s; they stay on two nodes until they have
   passed or stopped`. A grant's line has the same numbers: `(gap 440 m, closing 90 m/s, horizon 7 s, contact in
   4.9 s, takeover within 3.5 s)`, with `slow enough to bump` for a slow pair that touches sooner and `may touch
-  already` for boxes that overlap.
+  already` for boxes that overlap. A pair whose grant is in flight comes inside the takeover's time on every
+  flight and is not logged: it is on its way, and nothing withdraws that grant.
 
 The wait misses what the boxes and the present closing speed do not show, and the node's own check of a takeover
 (SE-3029) is the net for it:
@@ -1162,15 +1210,76 @@ How it orders with the other rules:
   node that a fleet flew to therefore keeps the fleet's manned ships after they leave, over its load budget too,
   until a drain, a rotation or the region tier moves them.
 
+**Units at rest.** A ship that is parked next to a unit of another node needs no contact course to get into it.
+From 12 m away a small ship is at a connector 2 to 4 s after its pilot touches the controls, and the order needs the
+ship's first report, a heartbeat, a pass and the takeover: up to 5.3 s. So units at rest come together before
+anything moves (`UnitContactCourse.Parked`):
+
+- A crewed ship is a unit without a static grid that a player of its node is aboard (seated or standing on it), or
+  beside: on foot within `unit.contactMeters` of its grid boxes. It may fly off at any moment. A station goes
+  nowhere, so a player standing on a station makes nothing crewed. Players are the online bodies the nodes report,
+  bots included: a trader bot docks like a pilot.
+- A crewed ship at rest and every loaded unit at rest within `unit.contactMeters` of it belong on one node. The gap
+  counts between the nearest grid boxes of the two, as for the rest join, and between the spheres only where an
+  owner reports no boxes: the sphere around a long station holds far more than the station (SE-2944).
+- In a region such links chain. All units linked to each other are a group, and each of them comes to the node of
+  the group's keeper, the first by the rest rule's rank (static, then volume, then the lower id). A ship parked
+  between two stations of two nodes brings the smaller station to the bigger one's node and can dock at either. The
+  rank orders units one by one, so a group has one keeper whoever joins it and no unit goes back and forth. A player
+  on foot at a unit that moved follows it by the bodies' hop rule (`character.hopMeters`).
+- A pair at rest never waits for a takeover's time, and is ordered again 10 s after the last decision on its mover,
+  not 2 s: a takeover the node refuses (see below) would be ordered every 2 s otherwise.
+- The grant's log line: `unit 9902 granted to one at 2: parked 12 m from unit 9901 on one: a ship in their contact
+  range has a player aboard or beside it`.
+- `unit.contactAtRest` = false turns this part off alone; the contact course goes on. `unit.contactSeconds` = 0
+  turns it off with the whole rule.
+
+What it does to load. Units come to the keeper's node that would come there anyway at their first movement inside
+the contact range (the contact course ignores the load budget), only sooner: a busy station gets its crewed
+visitors when they appear (a login, a respawn, a wake) and not when they lift off. A parked ship nobody is at pulls
+nothing and is pulled only by a crewed neighbor within 50 m of its boxes. There is no cap on a group. Grants are
+paced by `unit.maxPendingMoves`, and an overloaded keeper node takes the movers with the same log note as for a
+contact course. A crewed ship that never moves is the one case that adds load: it would have stayed on its own node.
+The players' meeting keeps manned units off a node over its budget; that bound has held only for ships that never
+move in the contact range since the contact course came, and it no longer holds for a crewed ship parked there.
+
+What it does not cover. A ship nobody is aboard or beside that starts by itself (an autopilot, a programmable
+block, a remote control from far away) is seen at its first movement, as before: the nodes do not report which
+units can do that. So is a pilot who boards from more than `unit.contactMeters` away and lifts off within the 2 to
+4 s the join takes.
+
+When the takeover still comes late, the node decides (SE-3029), and placement only asks again:
+
+- The target holds the takeover while the unit would start inside one of its grids, and the owner gives the grant
+  back after `flip.attempts` announcements. Placement orders the pair again at the first pass that sees it without
+  a grant. Between the give-back and the next announcement lie a heartbeat, a pass, the grant's delivery and the
+  shadow's first state: 2 to 4 s in which the units may part unseen. The test flight was taken over 93 m behind the
+  station for that reason. A standing order belongs to the flip: the owner would have to keep announcing while the
+  target answers "overlap".
+- A ship that stops inside a ghost is at rest, and its boxes overlap the other unit's, so the rest join orders it
+  every 10 s. At rest the node refuses only a full armor cube inside a full armor cube. Any other overlap (a
+  connector in a connector, armor in a sloped block) is taken over where it is, and the game's physics separates
+  the blocks. A ship that sits cube in cube stays on two nodes, ordered and refused every 10 s, until its pilot
+  backs out; moving out, it is taken over as soon as its blocks are clear.
+
 Two units on nodes of two regions are a pair by the same conditions (0.3.86 simulated two ships at one place on one
 node whatever their players' regions). Three things differ:
 
-- The takeover crosses the region link. Placement allows `unit.contactRegionTakeoverSeconds` (5 s) for it and looks
-  `unit.contactRegionSeconds` (10 s) ahead, so such a pair forms at a gap of 100 m at 10 m/s, 1,000 m at 100 m/s,
-  3,600 m at 360 m/s and 7,200 m at 720 m/s. The 5 s rest on one test flight over a link of 150 ms round trip: 4.7
-  and 4.9 s from the order to ship and pilot on the new node. No takeover across regions has been timed from its
-  grant yet. The takeover wait counts with the 5 s too, so a pair first seen less than about 7 s from contact that
-  closes in at `unit.contactWaitMps` or faster passes through as ghosts, where a pair of one region has about 4.5 s.
+- The takeover crosses the region link. Placement allows `unit.contactRegionTakeoverSeconds` (3.5 s) for it and
+  looks `unit.contactRegionSeconds` (10 s) ahead, so such a pair forms at a gap of 100 m at 10 m/s, 1,000 m at
+  100 m/s, 3,600 m at 360 m/s and 7,200 m at 720 m/s. Over a link of 220 ms round trip three takeovers of a
+  21-block ship took 1.7 to 2.1 s from the grant: 1.1 to 1.5 s until the target held the shadow and 0.6 to 0.7 s
+  from there to the simulated unit. The 3.5 s are the worst takeover measured in a region (2.3 s) plus four trips
+  over such a link (the grant, the stream's start, the announcement and its ack, the end marker), rounded up. With
+  the block count grow the first state, which is a snapshot of every block that crosses the link and is applied on
+  the game thread in one piece, and the start, which puts every block back into the physics world and compiles the
+  unit's scripts again; the announcement's lead and the round trips do not. No large ship and no loaded node has
+  been timed across a link.
+- The takeover wait counts with the 3.5 s, plus the age of the places (1.2 to 2.2 s). A pair first seen less than
+  about 5.5 s from contact that closes in at `unit.contactWaitMps` or faster passes through as ghosts; a pair of one
+  region has about 4.5 s. That leaves about 4.5 s of the 10 s in which a pair can be ordered, four or five passes.
+  The first default of 5 s left 3 s. A takeover that outlasts the 3.5 s is held by the node (SE-3029), so the price
+  of a default that is too short is a pass through, the same as for one that is too long.
 - The mover's players play across the region link from then on, like every player whose body is in another region:
   one more round trip of the link on everything they do, and the cross-region notice in chat. So the players choose
   the keeper. A station stays. Else the unit with more connected players aboard keeps (bots count for nothing),
@@ -1181,10 +1290,17 @@ node whatever their players' regions). Three things differ:
   player of the other region is at. A unit without a player aboard has no home: it follows its nearest player, as
   every unit does.
 
-`unit.contactRegionSeconds` = 0 turns this part off alone: units of two regions stay ghosts to each other and the
-region tier waits for no unit beside a carrier. The players' meeting still joins units of one region only: two manned
-units of two regions that are parked within its range and never approached each other, after a join loaded one of
-them, come together when one of them moves.
+Units at rest of two regions come together pair by pair, without groups: the crewed ship and a unit within
+`unit.contactMeters` of it, with the keeper of a pair of two regions, and only where a player who stays is at that
+keeper (aboard it or within `unit.contactMeters` of it, and no bot). That is the region tier's own test for leaving
+a carrier where it is. From any other unit the tier would take the ship home after its 600 s and the pair would
+bring it back, for as long as the ship is parked there. A unit with no player of its own node near follows its
+nearest player across regions as before. One that a player of its node keeps from 50 to 500 m away stays a ghost to
+the parked ship until the ship moves, and is then a pair on a contact course.
+
+`unit.contactRegionSeconds` = 0 turns this part off alone: units of two regions stay ghosts to each other, at rest
+too, and the region tier waits for no unit beside a carrier. The players' meeting still joins units of one region
+only.
 
 An offline unit keeps its boxes and rest flags from its parked save (`Box`, `GridBoxes`, `AtRest`, `Static` on the
 unit row; the grid boxes travel after the save's profiles, so a unit of many grids fits). When placement loads an
@@ -1621,7 +1737,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.playersMeetMeters` | 50 | two units of different nodes of one region, each with a living player aboard and neither fast, come onto one node when their spheres are this near; 0: off (see "Placement") |
 | `unit.contactSeconds` | 7 | the contact course's horizon: two units of different nodes of one region come onto one node when they close in and the gap between their spheres is at most their closing speed times this; 0: the rule is off (Registry, see "Placement") |
 | `unit.contactRegionSeconds` | 10 | the contact course's horizon for two units on nodes of two regions, in place of `unit.contactSeconds`: longer, since the takeover crosses the region link; 0: such pairs are left alone and the region tier waits for no unit beside a carrier, while pairs of one region go on (Registry, see "Placement") |
-| `unit.contactRegionTakeoverSeconds` | 5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
+| `unit.contactRegionTakeoverSeconds` | 3.5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
+| `unit.contactAtRest` | true | units at rest within `unit.contactMeters` of a ship that a player is aboard or beside come onto one node before anything moves; false: only a unit that moves is brought over (Registry) |
 | `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
 | `unit.contactTakeoverSeconds` | 2.5 | what a takeover may take: a pair on a contact course whose boxes touch sooner than this plus the age of its places, and that closes in at `unit.contactWaitMps` or faster, is not brought onto one node, by any rule, until the units have passed or slowed down (Registry, SE-3029) |
 | `unit.contactWaitMps` | 15 | the closing speed from which a takeover that ends inside the other unit breaks ships: a slower pair is brought onto one node at once (Registry, SE-3029) |
@@ -1638,6 +1755,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `explosion.relay` | true | an explosion is copied to the nodes that simulate something near it (see "Explosions"); `false`: an explosion damages and shows only on its own node |
 | `explosion.relayMeters` | 3000 | a node gets the copy when one of its grids, shown here as a ghost, is within this distance of the explosion |
 | `explosion.ghostShield` | true | a ghost's blocks shield what is behind them from a blast (see "Explosions"); `false`: a blast passes through ghosts |
+| `explosion.nearestGridFirst` | false | `true`: an explosion takes the grids in its sphere nearest first, on every node alike, which changes the stock game's results for a blast at more than one grid (see "Explosions", the order of the grids); `false`: the order of the node's pruning tree, as in the stock game, with which a grid taken before the one in front of it lowers that one's damage |
 | `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage or are gone (see "Damage on a ghost"); `false`: a ghost stays as it was built |
 | `ghost.inertBlocks` | true | a ghost's blocks never explode, take no damage as entities and are not removed as destroyed on the node that only shows them (see "Explosions"); `false`: an armed ghost warhead inside any blast on that node explodes there as well |
 
@@ -1667,7 +1785,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
 | `POST /cluster/ghost-weapons` | peer | one frame's batch from another node (JSON: source, sequence number, `Missiles` handed over, `Explosions` to apply, `Courses` of missiles that turned, `Ends` of missiles this node's clients fly, `Damage` of grids for this node's ghosts): `{Refused: [{Id, Reason}], Explosions}` |
-| `GET /cluster/ghost-missiles[?reset=true]` | both, operator | `enabled`, `explosions`, `damage` (the three switches), the missiles in the scene here (`flying`) and the crossed ones among them (`crossed`), `counters` (`sent`, `accepted`, `refused`, `failed`, `putBack`, `endsApplied`, `turnsApplied` on the sending side, `arrived`, `turnedAway`, `endsSent` on the receiving side, `explosionsSent`, `explosionsLost`, `explosionsApplied`, `explosionsRefused`, `damageCellsSent`, `damageCellsApplied`, `damageRefused`) and the last 50 handovers with the placement (`as seen` or `true pose`, `errorMeters`, `shiftMeters`, `shown`) and ends of crossed missiles (`ended`, `flownMeters` from where it was fired, `exploded`, `healthPool`); the node logs the counters every 10 s while missiles cross |
+| `GET /cluster/ghost-missiles[?reset=true]` | both, operator | `enabled`, `explosions`, `damage` (the three switches), the missiles in the scene here (`flying`) and the crossed ones among them (`crossed`), `counters` (`sent`, `accepted`, `refused`, `failed`, `putBack`, `endsApplied`, `turnsApplied` on the sending side, `arrived`, `turnedAway`, `endsSent` on the receiving side, `explosionsSent`, `explosionsLost`, `explosionsApplied`, `explosionsRefused`, `damageCellsSent`, `damageCellsReceived`, `damageCellsApplied`, `damageCellsSame`, `damageRefused`) and the last 50 handovers with the placement (`as seen` or `true pose`, `errorMeters`, `shiftMeters`, `shown`) and ends of crossed missiles (`ended`, `flownMeters` from where it was fired, `exploded`, `healthPool`); the node logs the counters every 10 s while missiles cross |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=`, `/restore?unit=` (SE-2994: an ended unit back from the save kept at its end) | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |

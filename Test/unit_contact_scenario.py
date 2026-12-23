@@ -1,10 +1,10 @@
 """SE-3026: two units of different nodes on a contact course come onto one node before they touch.
 
-    python Test/unit_contact_scenario.py [--cases base,headon,flyby]   (Test/'s virtualenv, host.env done)
+    python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]   (Test/'s virtualenv, host.env done)
 
-WA + node-1 + node-2, no client. A ship is the test station spawned as a dynamic grid (ShadowTestHarness, static=0),
-a unit of its node, pushed with /ghost-hit-test-velocity; nothing steers it. Placement is on and no player is near, so
-only the contact course rule moves a unit:
+WA + node-1 + node-2. A ship is the test station spawned as a dynamic grid (ShadowTestHarness, static=0), a unit of
+its node, pushed with /ghost-hit-test-velocity; nothing steers it. Placement is on. The first three cases have no
+client and no player is near, so only the contact course rule moves a unit:
 
   base     a station on node-1 and a ship on node-2 flying at it at 90 m/s from 1.5 km: the Gateway grants the ship to
            node-1 on a contact course, and node-1 simulates it while the gap between the two spheres is still open
@@ -12,7 +12,19 @@ only the contact course rule moves a unit:
            and both run on one node while the gap is still open
   flyby    a ship on node-2 passes the station of node-1 at 90 m/s, 600 m to the side: no grant, node-2 keeps it
 
-A ship is stopped as soon as its case has its answer. Prints a line per check and PASS or FAIL.
+The last two have two clients and no unit moves until the case says so. Client 1 sits in the ship it spawned at.
+A station is spawned on the other node, about 12 m from that ship, with client 2 on foot beside it: a player of the
+station's node, so the nearest-player rule leaves the station where it is. An admin pin holds the station until
+client 2 is there (a pinned unit takes no partner, so the pin comes off before the case starts):
+
+  rest     with unit.contactAtRest=false ship and station stay on two nodes for 15 s (what every build before this
+           one did); with the default the Gateway grants one of them as parked, and one node simulates both
+  dock     with the default the two are on one node before anything moves; the ship is then pushed at the station at
+           3 m/s for 25 s and is stopped by it. Through a ghost it would come out on the far side. After rest it
+           uses the same ship and station
+
+A ship is stopped as soon as its case has its answer. Prints a line per check and PASS or FAIL. rest and dock have
+not been run yet: they assume a cockpit within 10 m of the spawn and a body that floats where it is put.
 """
 
 from __future__ import annotations
@@ -25,10 +37,11 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import wait_until
-from scenarios_core import _lines
+from scenarios_core import _enter_nearest_cockpit, _lines
 
 N1, N2 = "node-1", "node-2"
-CASES = ["base", "headon", "flyby"]
+CASES = ["base", "headon", "flyby", "rest", "dock"]
+PILOT, DWELLER = 1, 2
 CONFIG = {
     "offline.enabled": "false",
     "shadow.intervalMs": "500",
@@ -176,6 +189,181 @@ def case_flyby(bench, x: float) -> None:
     lines = course_lines(bench, ship, station) + course_lines(bench, station, ship)
     bench.check(
         "flyby: no grant on a contact course", not lines, "; ".join(lines)[:300]
+    )
+
+
+def rows(bench) -> dict:
+    return (bench.cluster.get("/registry/character-units") or {}).get("rows") or {}
+
+
+def unit_owner(bench, unit: int) -> str | None:
+    row = next(
+        (
+            r
+            for r in bench.cluster.get("/registry/units") or []
+            if r.get("Unit") == unit
+        ),
+        None,
+    )
+    return (
+        None if not row or row.get("Offline") else (row.get("Owner") or {}).get("Node")
+    )
+
+
+def parked_lines(bench, a: int, b: int) -> list[str]:
+    return [
+        line
+        for mover, keeper in ((a, b), (b, a))
+        for line in _lines(
+            bench,
+            "gateway",
+            rf"unit {mover} granted to \S+ at \d+: parked \d+ m from unit {keeper} ",
+        )
+    ]
+
+
+PARKED: dict = {}
+
+
+def park(bench, x_gap: float = 12.0) -> tuple[int, Craft]:
+    """Client 1 seated in its ship on one node, a station of the other node about `x_gap` m from the ship with
+    client 2 on foot beside it. Returns the ship's unit and the station. Set up once per run, with
+    unit.contactAtRest false when it is new.
+    """
+    if PARKED:
+        return PARKED["ship"], PARKED["station"]
+    bench.cluster.handover_config({"unit.contactAtRest": "false"})
+    api = bench.start_client(PILOT, remote_port=24157 + PILOT)
+    bench.wait_spawned(PILOT, timeout=420)
+    bench.ensure_gameplay_focus(PILOT)
+    _enter_nearest_cockpit(bench, api)
+    ship = wait_until(
+        lambda: (rows(bench).get(str(PILOT)) or {}).get("Carrier"),
+        120,
+        "the pilot's row names its ship",
+    )
+    here = wait_until(lambda: unit_owner(bench, ship), 60, "the ship has an owner")
+    there = N2 if here == N1 else N1
+    at = node(bench, here, f"/fast-test-velocity?entity={ship}")["position"]
+    # The same blueprint spawned 5 km off tells the station's sphere. The ship's own reach is not known here: 10 m
+    # is a small ship. The Gateway's line has the gap it counted between the boxes.
+    radius = Craft(bench, there, (at[0], at[1] + 5000, at[2]), static=True).radius
+    station = Craft(
+        bench, there, (at[0] + radius + x_gap + 10, at[1], at[2]), static=True
+    )
+    bench.cluster.post(f"/registry/units/pin?unit={station.grid}&node={there}")
+    try:
+        bench.start_client(DWELLER, remote_port=24157 + DWELLER)
+        bench.wait_spawned(DWELLER, timeout=420)
+        row = wait_until(
+            lambda: (r := rows(bench).get(str(DWELLER)) or {}).get("Node")
+            and not r.get("Transit")
+            and not r.get("Dead")
+            and r,
+            120,
+            "client 2's row names its node",
+        )
+        body = node(bench, row["Node"], f"/respawn-test-player?userId={DWELLER}")[
+            "character"
+        ]
+        # On the far side from the ship, 3 m outside the station's sphere.
+        node(
+            bench,
+            row["Node"],
+            f"/test-position?entity={body}&relativeTo={station.grid}"
+            f"&x={station.offset[0] + station.radius + 3}&y={station.offset[1]}&z={station.offset[2]}",
+            "POST",
+        )
+        wait_until(
+            lambda: (rows(bench).get(str(DWELLER)) or {}).get("Node") == there
+            and unit_owner(bench, station.grid) == there,
+            180,
+            f"client 2 beside the station on {there}",
+        )
+    finally:
+        bench.cluster.post(f"/registry/units/pin?unit={station.grid}&node=")
+    bench.record(
+        "parked",
+        {
+            "ship": ship,
+            "on": here,
+            "station": station.grid,
+            "there": there,
+            "rows": rows(bench),
+        },
+    )
+    PARKED.update(ship=ship, station=station)
+    return ship, station
+
+
+def together(bench, ship: int, station: Craft) -> str | None:
+    owner = unit_owner(bench, ship)
+    return owner if owner is not None and owner == station.owner() else None
+
+
+def case_rest(bench, x: float) -> None:
+    ship, station = park(bench)
+    started = unit_owner(bench, ship), station.owner()
+    time.sleep(15)
+    bench.check(
+        "rest: with unit.contactAtRest=false the parked pair stays on two nodes",
+        (unit_owner(bench, ship), station.owner()) == started
+        and started[0] != started[1]
+        and not parked_lines(bench, ship, station.grid),
+        json.dumps({"before": started, "rows": rows(bench)})[:400],
+    )
+    bench.cluster.handover_config({"unit.contactAtRest": None})
+    try:
+        owner = wait_until(
+            lambda: together(bench, ship, station), 60, "one node simulates both"
+        )
+    except Exception as exception:  # noqa: BLE001
+        owner = None
+        bench.check("rest: one node simulates both units", False, str(exception))
+    lines = parked_lines(bench, ship, station.grid)
+    bench.check(
+        "rest: with the default the Gateway grants one of the two as parked, and one node simulates both",
+        owner is not None and len(lines) == 1,
+        "; ".join(line.strip() for line in lines)[:300],
+    )
+
+
+def case_dock(bench, x: float) -> None:
+    ship, station = park(bench)
+    bench.cluster.handover_config({"unit.contactAtRest": None})
+    try:
+        owner = wait_until(
+            lambda: together(bench, ship, station),
+            60,
+            "one node simulates both before the start",
+        )
+    except Exception as exception:  # noqa: BLE001
+        bench.check(
+            "dock: one node simulates both before the start", False, str(exception)
+        )
+        return
+    bench.check("dock: one node simulates both before the start", True, owner)
+
+    def ship_x() -> float:
+        return node(bench, owner, f"/fast-test-velocity?entity={ship}")["position"][0]
+
+    start, goal = ship_x(), station.center(owner)[0]
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        # The pilot's dampers brake a pushed ship: push again twice a second.
+        node(
+            bench,
+            owner,
+            f"/ghost-hit-test-velocity?grid={ship}&vx=3&vy=0&vz=0",
+            "POST",
+        )
+        time.sleep(0.5)
+    node(bench, owner, f"/ghost-hit-test-velocity?grid={ship}&vx=0&vy=0&vz=0", "POST")
+    end = ship_x()
+    bench.check(
+        "dock: the ship pushed at the station from rest is stopped by it",
+        start < end < goal and together(bench, ship, station) == owner,
+        json.dumps({"start": start, "end": end, "station": goal, "owner": owner}),
     )
 
 

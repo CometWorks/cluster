@@ -21,9 +21,9 @@ four cases have no client, so only the contact course moves a unit:
            it stays on node-1 past the region tier's dwell (the Gateway logs why). 400 m away the tier takes it
            back to node-2. The tier's confirm and dwell are cut to 10 s and 30 s (POST /balance/cost-model).
 
-base and headon print the seconds from the Gateway's grant to the unit running on its new node and check them
-against unit.contactRegionTakeoverSeconds (5): that default rests on one hand-triggered flight, so a failure of
-this check alone means the default is wrong, not the takeover.
+base, headon and creep print the seconds from the Gateway's grant line to the unit running on its new node and check
+them against unit.contactRegionTakeoverSeconds (3.5). The Gateway stamps whole seconds, so the figure reads up to 1 s
+long. A failure of this check alone means the default is too short for the link, not that the takeover is broken.
 
 Knob: ``SE3026_CASES`` (default ``control,base,headon,creep,home``). The ``home`` case has not been run yet.
 """
@@ -56,13 +56,13 @@ CONFIG = {
     "unit.idleSeconds": "3600",
 }
 COST_MODEL = "RegionConfirmSeconds=10&RegionMinDwellSeconds=30"
-TAKEOVER_BUDGET = 5.0
+TAKEOVER_BUDGET = 3.5
 PILOT, DWELLER = 1, 2
-STAMP = re.compile(r"^\s*(\d\d):(\d\d):(\d\d)(?:[.,](\d+))?")
+STAMP = re.compile(r"^\s*(?:\d{4}-\d\d-\d\d )?(\d\d):(\d\d):(\d\d)(?:[.,](\d+))?")
 
 
 def stamp(line: str) -> float | None:
-    """Seconds of the day of a log line that starts with HH:MM:SS[.fff]."""
+    """Seconds of the day of a log line that starts with HH:MM:SS[.fff], with or without the date before it."""
     found = STAMP.match(line)
     if not found:
         return None
@@ -107,12 +107,13 @@ def takeover(bench, name: str, a: Craft, b: Craft) -> None:
         return
     seconds = (running_at - granted_at) % 86400
     print(
-        f"INFO {name}: {seconds:.2f} s from the grant to unit {unit} running on {target}",
+        f"INFO {name}: {seconds:.2f} s from the grant to unit {unit} running on {target}"
+        " (up to 1 s long: the Gateway stamps whole seconds)",
         flush=True,
     )
     bench.record(f"{name}-takeover", {"seconds": seconds, "unit": unit, "to": target})
     bench.check(
-        f"{name}: the takeover across regions took at most {TAKEOVER_BUDGET:.0f} s",
+        f"{name}: the takeover across regions took at most {TAKEOVER_BUDGET:.1f} s",
         seconds <= TAKEOVER_BUDGET,
         f"{seconds:.2f} s",
     )

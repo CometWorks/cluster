@@ -294,7 +294,7 @@ internal static partial class SelfTest
             Granted(
                 ship,
                 $"to one at {grant}: on a contact course with unit {station} on one (gap 570 m, closing 90 m/s, "
-                    + "horizon 10 s, contact in 6.6 s, takeover within 6."
+                    + "horizon 10 s, contact in 6.6 s, takeover within 4.5 s)"
             ) && Granted(ship, $"; a region move, {home}<-eu"),
             "the ship of eu flying at the home region's station is granted to the station's node:\n"
                 + log
@@ -306,10 +306,10 @@ internal static partial class SelfTest
         );
         Check(!Granted(station) && !Granted(wingman), "the station stays:\n" + log);
 
-        // 30 m/s, first seen 4.5 s from the station's box: a takeover inside a region is over by then, one across
-        // the region link is not.
+        // 30 m/s, first seen 4 s from the station's box: a takeover inside a region is over by then (3.5 s with
+        // places 1 s old), one across the region link is not (4.5 s).
         places[lateStation] = ("one", Station(60000));
-        places[lateShip] = ("two", Ship(60171, 30));
+        places[lateShip] = ("two", Ship(60156, 30));
         registry.CreateUnit(lateStation, "one");
         registry.CreateUnit(lateShip, "two");
         Pass();
@@ -317,9 +317,18 @@ internal static partial class SelfTest
             !Granted(lateShip)
                 && Line(
                     $"unit {lateShip} not granted to one: on a contact course with unit {lateStation} ",
-                    "contact in 4.5 s is sooner than a takeover within 6."
+                    "contact in 4.0 s is sooner than a takeover within 4.5 s"
                 ),
             "a pair of two regions waits for the longer takeover:\n" + log
+        );
+
+        // Seconds later the ship is 4 s from the station's box and its grant is in flight: nothing says that it
+        // was refused, and the grant stands.
+        Fly(400);
+        Pass();
+        Check(
+            !Line($"unit {ship} not granted") && registry.UnitOwner(ship)!.Grant?.Epoch == grant,
+            "a pair whose grant is in flight is not logged as waiting:\n" + log
         );
 
         // The flip. The ship flies on, 300 m past the station. Its pilot comes in through eu, so the region tier
