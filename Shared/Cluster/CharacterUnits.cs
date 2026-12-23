@@ -247,8 +247,14 @@ internal static class CharacterUnits
     private static readonly ConcurrentDictionary<ulong, long> Leaving = new();
     private static readonly ConcurrentDictionary<ulong, long> Arriving = new();
 
-    /// <summary>The client's body left with a unit, or alone, and the Gateway hasn't said yet that its session followed.</summary>
-    internal static bool IsSent(ulong client) => Sent.ContainsKey(client);
+    /// <summary>The client's body left with a unit, or alone, and the Gateway hasn't said yet that its session followed.
+    /// Not for good: a Gateway that restarted, or whose answer got lost, may never say it.</summary>
+    internal static bool IsSent(ulong client) =>
+        Sent.TryGetValue(client, out SentBody sent) && WallMs - sent.SentMs < SwitchLimitMs;
+
+    /// <summary>Longer than the Gateway follows a unit before it reconnects the client: 30 s for the unit's start, 20 s for
+    /// a target that isn't ready, 10 s for each node call between.</summary>
+    private const long SwitchLimitMs = 90_000;
 
     /// <summary>The client's session leaves this node with its body (a flip's follow, a hop or a send).</summary>
     internal static bool IsLeaving(ulong client) =>
