@@ -1303,5 +1303,74 @@ foreach (
     );
 }
 
+// SE-3032: the pilot in a ghost's seat, step by step
+{
+    // A seat of a full ghost whose client has the grid, before anything was fetched.
+    GhostSeatPlan.Facts seat = new(
+        Enabled: true,
+        BodyHere: false,
+        SeatShown: true,
+        SeatFree: true,
+        HasBuilder: false,
+        Fetching: false,
+        HasPuppet: false,
+        Attached: false,
+        Standing: false,
+        ClientsHaveGrid: true,
+        ClientsHavePuppet: false,
+        StoodMs: 0,
+        MaxStandMs: 1500
+    );
+    void Step(string name, GhostSeatPlan.Facts facts, GhostSeatPlan.Step expected)
+    {
+        GhostSeatPlan.Step step = GhostSeatPlan.Next(facts);
+        Check("seat: " + name, step == expected, $"{step}");
+    }
+    Step("no builder: fetched", seat, GhostSeatPlan.Step.Fetch);
+    Step("being fetched: waits", seat with { Fetching = true }, GhostSeatPlan.Step.Wait);
+    GhostSeatPlan.Facts built = seat with { HasBuilder = true };
+    Step("builder here: built", built, GhostSeatPlan.Step.Build);
+    built = built with { HasPuppet = true };
+    Step("a client has the grid only: stands first", built, GhostSeatPlan.Step.Stand);
+    Step(
+        "no client has the grid: sits at once",
+        built with
+        {
+            ClientsHaveGrid = false,
+        },
+        GhostSeatPlan.Step.Attach
+    );
+    GhostSeatPlan.Facts standing = built with { Standing = true, StoodMs = 100 };
+    Step("standing, not at every client yet: waits", standing, GhostSeatPlan.Step.Wait);
+    Step(
+        "standing, at every client: sits",
+        standing with
+        {
+            ClientsHavePuppet = true,
+        },
+        GhostSeatPlan.Step.Attach
+    );
+    Step("stood too long: sits", standing with { StoodMs = 1500 }, GhostSeatPlan.Step.Attach);
+    GhostSeatPlan.Facts sits = built with { Attached = true };
+    Step("sits: kept", sits, GhostSeatPlan.Step.Keep);
+    // One character, never two, and no puppet without its ghost seat.
+    foreach (GhostSeatPlan.Facts has in new[] { built, standing, sits })
+    {
+        Step("the body is here: closed", has with { BodyHere = true }, GhostSeatPlan.Step.Close);
+        Step("no ghost seat: closed", has with { SeatShown = false }, GhostSeatPlan.Step.Close);
+        Step("the seat is taken: closed", has with { SeatFree = false }, GhostSeatPlan.Step.Close);
+        Step("switched off: closed", has with { Enabled = false }, GhostSeatPlan.Step.Close);
+    }
+    Step(
+        "the body is here, no puppet: none is built",
+        seat with
+        {
+            HasBuilder = true,
+            BodyHere = true,
+        },
+        GhostSeatPlan.Step.Wait
+    );
+}
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;

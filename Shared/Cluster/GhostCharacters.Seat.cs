@@ -9,9 +9,11 @@ using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Replication;
+using Sandbox.Game.Replication.ClientStates;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.ModAPI;
 using VRage.Network;
 using VRage.ObjectBuilders.Private;
 using VRageMath;
@@ -27,7 +29,8 @@ namespace ClusterPlugin;
 ///
 /// The puppet closes before anything that would eject it or meet the body: when its grid's entity closes (a rebuild,
 /// a takeover built again, the ghost leaving view), when the grid starts in place (<see cref="ClearSeats"/>), when
-/// the character leaves the seat, and while the character's own entity is on this node.
+/// its seat's block is removed from the ghost (<see cref="ClearSeat"/>), when the character leaves the seat, and
+/// while the character's own entity is on this node.
 /// <c>ghostCharacter.pilots=false</c> leaves the seats empty.
 /// </summary>
 internal static partial class GhostCharacters
@@ -230,6 +233,8 @@ internal static partial class GhostCharacters
         builder.HandWeapon = null;
         builder.Inventory = null;
         builder.IsPersistenceCharacter = false;
+        // As its node sent it, it sits. A client that gets it before it is attached must see it standing.
+        builder.MovementState = MyCharacterMovementEnum.Standing;
         builder.PositionAndOrientation = new MyPositionAndOrientation(cockpit.WorldMatrix);
         builder.LinearVelocity = default;
         if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is not MyCharacter entity)
@@ -239,6 +244,8 @@ internal static partial class GhostCharacters
             return false;
         }
         entity.Save = false;
+        // What the clients animate it from while it stands; one that sits takes no state.
+        entity.GetNetState(out MyCharacterClientState state);
         Ghost ghost = new Ghost
         {
             Source = pilot.Seat.Character,
@@ -253,7 +260,7 @@ internal static partial class GhostCharacters
                 cockpit.WorldMatrix.Translation,
                 Quaternion.CreateFromRotationMatrix(cockpit.WorldMatrix),
                 Vector3.Zero,
-                default,
+                state,
                 "",
                 pilot.Seat.Identity,
                 pilot.Seat.Grid,
@@ -300,8 +307,9 @@ internal static partial class GhostCharacters
             return;
         }
         pilot.Cockpit = cockpit;
-        cockpit.CubeGrid.OnMarkForClose -= OnSeatGridClosing;
-        cockpit.CubeGrid.OnMarkForClose += OnSeatGridClosing;
+        IMyEntity grid = cockpit.CubeGrid;
+        grid.OnMarkForClose -= OnSeatGridClosing;
+        grid.OnMarkForClose += OnSeatGridClosing;
         Log(
             "pilot "
                 + puppet.EntityId
@@ -316,17 +324,32 @@ internal static partial class GhostCharacters
 
     /// <summary>Game thread: a grid entity is about to close, before its blocks do. A cockpit that closes with a
     /// pilot puts the pilot into the world (<c>MyCockpit.Closing</c>): the puppets of the grid go first.</summary>
-    private static void OnSeatGridClosing(MyEntity grid) => ClearSeats(new[] { grid });
+    private static void OnSeatGridClosing(IMyEntity grid) => ClearSeats(new[] { (MyEntity)grid });
 
-    /// <summary>Game thread: the puppets seated in these grids close now. Called before a ghost becomes the
-    /// simulated grid in place; a seat still reported occupied gets a new puppet when a ghost shows it again.</summary>
+    /// <summary>
+    /// Game thread: the puppets of these ghost grids close now, seated or about to be. When it returns the seats are
+    /// empty, so the caller can seat the real pilots in the same entities in the same frame. Called before a ghost
+    /// becomes the simulated grid in place. No new puppet comes until a ghost shows the seat again.
+    /// </summary>
     internal static void ClearSeats(IEnumerable<MyEntity> grids)
     {
         if (!AnyPilot)
             return;
-        HashSet<MyEntity> closing = new HashSet<MyEntity>(grids);
+        HashSet<long> closing = grids.Select(grid => grid.EntityId).ToHashSet();
         foreach (SeatPilot pilot in Pilots.Values)
-            if (pilot.Cockpit != null && closing.Contains(pilot.Cockpit.CubeGrid))
+            if (closing.Contains(pilot.Seat.Grid))
+                ClosePuppet(pilot);
+    }
+
+    /// <summary>Game thread (<c>MyCockpit.OnUnregisteredFromGridSystems</c> prefix): a seat's block is being removed
+    /// from its grid. The game would eject the puppet and kill it with 1000 Destruction, which the damage relay would
+    /// pass on to the body. The body's own node does that when its own block goes.</summary>
+    internal static void ClearSeat(MyCockpit cockpit)
+    {
+        if (!AnyPilot || cockpit.Pilot is not { } sitting || !IsPilot(sitting))
+            return;
+        foreach (SeatPilot pilot in Pilots.Values)
+            if (pilot.Puppet?.Entity == sitting)
                 ClosePuppet(pilot);
     }
 
@@ -337,16 +360,24 @@ internal static partial class GhostCharacters
         if (pilot.Puppet is not { } ghost)
             return;
         MyCockpit cockpit = pilot.Cockpit;
+        MyCharacter puppet = ghost.Entity;
         pilot.Puppet = null;
         pilot.Cockpit = null;
         pilot.Standing = false;
-        if (!ghost.Entity.MarkedForClose)
-            ClusterCloseScope.Run(() => ghost.Entity.Close());
-        if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
+        if (cockpit is { Closed: false })
+        {
+            // What MyCockpit.RemovePilot takes back and the close handler does not. The grid may live on as the
+            // simulated one. The handler left on the identity is GroupPoolScrubber's to remove.
+            MyCubeGrid grid = cockpit.CubeGrid;
+            grid.UnregisterOccupiedBlock(cockpit);
+            grid.GridSystems?.RadioSystem?.Unregister(puppet.RadioBroadcaster);
+            grid.GridSystems?.RadioSystem?.Unregister(puppet.RadioReceiver);
+        }
+        if (!puppet.MarkedForClose)
+            ClusterCloseScope.Run(() => puppet.Close());
+        if (ByEntity.TryRemove(puppet.EntityId, out _))
             Interlocked.Decrement(ref m_count);
         Interlocked.Decrement(ref m_pilotCount);
-        if (cockpit is { MarkedForClose: false, CubeGrid.MarkedForClose: false })
-            cockpit.CubeGrid.UnregisterOccupiedBlock(cockpit);
         Interlocked.Increment(ref m_pilotsClosed);
     }
 

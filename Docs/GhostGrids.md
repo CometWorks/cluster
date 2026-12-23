@@ -989,6 +989,33 @@ like any other character.
 watch is refused. `Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS) shows a ghost to a second stock client at
 10, 50, 200 and 500 m, shoots and rams it, and stops its feed.
 
+#### The pilot in a ghost's seat
+
+A ghost grid is built with empty seats (SE-2955). When the simulating node reports a watched character seated, the
+viewer puts a puppet into that seat of its ghost (`Shared/Cluster/GhostCharacters.Seat.cs`): a character with an
+entity id of its own, built from the character's builder like a ghost on foot, attached by the game's own
+`MyCockpit.AttachPilot`. A stock client then shows it seated by its own code. This covers cockpits, passenger seats,
+beds and cryo chambers.
+
+- The puppet has no controller, so it takes no control of the ship, and a ghost's cockpit never updates, so it draws
+  no power and uses no oxygen. The seat reads occupied, and a node drops client requests on a ghost grid anyway.
+- A client gets a seated character only inside the builder of the grid, or by its id if it already has the entity.
+  So when no client has the ghost yet, the puppet sits in the frame it is built. Otherwise it first stands at the seat
+  until every client that has the grid has the puppet too, at most `ghostCharacter.pilotAttachMs`. The step for each
+  seat is decided in `GhostSeatPlan.cs`, which `Test/GhostGrids` checks without the game.
+- The puppet closes when the character leaves the seat, when the ghost's grid closes (a rebuild, a start built again
+  from the shadow, the ghost leaving view), when the seat's block is removed from the ghost, and while the
+  character's own entity is on this node. A cockpit that closed with its pilot would eject it into the world.
+- `GhostCharacters.ClearSeats(grids)` closes the puppets of a unit's ghost grids at once. A start in place calls it
+  before the ghosts become the simulated grids, so the real pilots can take their seats in the same frame.
+- A puppet is a ghost character: `IsGhost` and `TryGhostOf` know it, and damage to it is not applied on the viewer.
+  A seated character has no body in the physics world on any node, so a bullet never reaches it. A blast does, with
+  what is left of the damage to the seat's block.
+- Not shown: a change of helmet, suit color or skin while seated, the variant of the sitting animation, and NPC pilots.
+
+`ghostCharacter.pilots=false` leaves the seats empty. `Test/ghost_pilot_scenario.py` (P2-GHOST-PILOT) looks at a
+seated pilot from another node's client, next to the same steps on one node.
+
 ## Placement
 
 The Gateway places units once a second, in its unit control loop (SE-2881, `ClusterRegistry/UnitPlacement.cs`,
@@ -1738,6 +1765,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `ghostCharacter.feedFrames` | 4 | the source samples a character for the nodes that show it every N frames |
 | `ghostCharacter.lostMs` | 2000 | a ghost character without a sample for this long is closed |
 | `ghostCharacter.maxExtrapolationMs` | 500 | between samples a ghost character moves on by its velocity for at most this long |
+| `ghostCharacter.pilots` | true | a ghost shows the pilots in its seats (see "The pilot in a ghost's seat"); `false`: a ghost's seats stay empty |
+| `ghostCharacter.pilotAttachMs` | 1500 | a pilot who sits down in a ghost that clients already have stands at the seat until they all have the character, at most this long |
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
 | `ghost.testViewerAt` | (empty) | tests: `x,y,z` counts as a player at that point on every node, for the detail switches |
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
@@ -1830,7 +1859,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `POST /cluster/ghost-character-watch?source=node&character=id` | viewer, operator | show a character of another node as a ghost: `{character, source}`; refused while `ghostCharacter.enabled` is off |
 | `DELETE /cluster/ghost-character-watch[?character=id]` | viewer, operator | drop one ghost character, or all of them |
-| `GET /cluster/ghost-characters[?reset=true]` | both, operator | the ghost characters (`fed` and actual `position`, state, weapon, `dead`, `ageMs` of the last sample), the watches, the subscribers, and counters: `samplesIn`, `samplesOut`, `feedErrors`, `built`, `closed`, `damage` with the last calls in `recentDamage` |
+| `GET /cluster/ghost-characters[?reset=true]` | both, operator | the ghost characters (`fed` and actual `position`, state, weapon, `dead`, `ageMs` of the last sample), the watches, the subscribers, and counters: `samplesIn`, `samplesOut`, `feedErrors`, `built`, `closed`, `damage` with the last calls in `recentDamage`; `pilots`: the occupied seats of ghosts (`seated`, `standing`, `seatShown`, `bodyHere`, the puppet's `entity`) with the counters `built`, `closed`, `stood`, `attachTimeouts`, `attachFailures`, `fetchErrors` |
 | `GET /cluster/ghost-character-snapshot?character=` | source, peer | the character's builder (XML) |
 | `POST /cluster/ghost-character-subscribe?node=` | source, peer | body: comma-separated character ids this node shows; empty ends the subscription |
 | `POST /cluster/ghost-character-feed?source=` | viewer, peer | a batch of character samples (binary) |

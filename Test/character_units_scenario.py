@@ -258,6 +258,8 @@ class Run:
                     b.get("entity") == character
                     or b.get("ghost")
                     and b.get("identity") == identity
+                    # SE-3032: the picture of the pilot in the ghost's seat is no copy of the body.
+                    and not b.get("puppet")
                 )
             ]
             return not stale

@@ -2,6 +2,7 @@ using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using VRage.Game;
+using VRage.Network;
 
 namespace ClusterPlugin;
 
@@ -18,10 +19,20 @@ internal static class GhostPilotBuilderPatch
     {
         if (
             GhostCharacters.AnyPilot
+            // Only for a client: a builder this node takes for itself (a checksum, a state it keeps) has empty seats.
+            && MyReplicationLayer.CurrentSerializingReplicable != null
             && __result is MyObjectBuilder_Cockpit { Pilot: null } builder
             && __instance.m_pilot is { MarkedForClose: false } pilot
             && GhostCharacters.IsPilot(pilot)
         )
             builder.Pilot = (MyObjectBuilder_Character)pilot.GetObjectBuilder(copy);
     }
+}
+
+/// <summary>SE-3032: the puppet leaves a ghost's seat before the seat's block is removed from the ghost, so the game
+/// neither ejects nor kills it.</summary>
+[HarmonyPatch(typeof(MyCockpit), nameof(MyCockpit.OnUnregisteredFromGridSystems))]
+internal static class GhostPilotSeatRemovedPatch
+{
+    private static void Prefix(MyCockpit __instance) => GhostCharacters.ClearSeat(__instance);
 }

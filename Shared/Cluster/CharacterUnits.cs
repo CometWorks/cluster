@@ -1337,6 +1337,8 @@ internal static class CharacterUnits
             identity = body.GetPlayerIdentityId(),
             seated = body.Parent is MyCockpit { Pilot: not null } seat && seat.Pilot == body,
             ghost,
+            // SE-3032: a picture of another node's body, on foot or in a ghost's seat.
+            puppet = GhostCharacters.IsGhost(body),
             dead = body.IsDead,
             closing = body.MarkedForClose,
         };
