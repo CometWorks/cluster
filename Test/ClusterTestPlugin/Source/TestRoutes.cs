@@ -75,6 +75,7 @@ internal static class TestRoutes
         CharacterDamageRoutes.Register(); // SE-3032 what hurt the characters simulated here
         GhostCharacterTestRoutes.Register();
         SeatRequestTestRoutes.Register(); // SE-3032 a client's request for a ghost's seat
+        GhostMoneyTestRoutes.Register(); // SE-2849 money and items at a ghost
         BodyBlastTestRoutes.Register(); // SE-3032 blasts at a client's body on foot
         GpsTestRoutes.Register(); // #1405 GPS requests and table digests per node
         DuplicateTestHarness.Register();
