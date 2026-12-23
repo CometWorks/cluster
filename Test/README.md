@@ -208,6 +208,11 @@ at 10 m. It checks that node-1 has one explosion each time and that the health l
 also checks the friendly fire rules, that `explosion.relay` off costs no health, who gets a kill, and that a shell
 flies on through a ghost.
 
+`python Test/ghost_end_scenario.py [--cases ...]` (P2-GHOST-END, SE-2849) needs no client. A unit is deleted, closed or
+merged after node-2 refused it or gave its grant back, one grid of a living unit is deleted (after a flip, and as a
+docked ship): the ghost on the other node goes within 25 s. All 20 ghosts stay while node-1 or the Gateway hangs for
+30 s, through a Gateway kill and a planned Gateway swap, and for 2 min after their units were unloaded.
+
 `python Test/ghost_character_peers_scenario.py` (P2-GHOST-CHARACTER-PEERS, SE-3032) needs no client and a third node.
 It checks that a plugin's `LocateEntity` answers Local for a body and Unowned for its ghost, that node-1's control
 listener answers while 60 bodies come into view at once, and that node-1's ghosts stay on node-2 while node-3 hangs

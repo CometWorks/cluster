@@ -160,6 +160,17 @@ internal sealed class UnitNodeState
         return true;
     }
 
+    /// <summary>OnGrantOver (SE-2849): the Registry says that the grant of this shadow is no longer pending, or that the
+    /// unit has ended. The shadow of a newer grant stays, and a late state of this one is refused.</summary>
+    public void OnGrantOver(long grant)
+    {
+        if (Role != Shadow || Epoch != grant)
+            return;
+        Role = Ghost;
+        Refused = Math.Max(Refused, grant);
+        Query = false;
+    }
+
     /// <summary>OnProbe: the answer binds this node. Not started is a promise never to start at that grant. An owner
     /// that started at the grant and has parked since still answers started (SE-2969): a refused offer thaws it at that
     /// epoch.</summary>
@@ -338,6 +349,9 @@ internal sealed class UnitNodeState
                     break;
                 case "decision":
                     OnDecision(epoch, node, self, mayDrop);
+                    break;
+                case "over":
+                    OnGrantOver(epoch);
                     break;
                 case "grant":
                     if (OnGrant(epoch, node))

@@ -21,6 +21,8 @@ ValidatedOverlap.cfg          GhostFlip.tla pass                    ci
 ValidatedOverlapLive.cfg      GhostFlip.tla pass                    ci
 ValidatedOverlapHolds.cfg     GhostFlip.tla pass                    ci
 ValidatedOverlapHoldsLive.cfg GhostFlip.tla pass                    ci
+ShadowOver.cfg                GhostFlip.tla pass                    ci
+ShadowKept.cfg                GhostFlip.tla violates:ShadowEnds     ci
 UnitsValidated.cfg            UnitLifecycle.tla pass                ci
 UnitsSaveLater.cfg            UnitLifecycle.tla violates:NoLostGrid ci
 UnitsSaveLaterHome.cfg        UnitLifecycle.tla violates:OneHome    ci

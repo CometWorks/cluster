@@ -60,6 +60,10 @@ internal static partial class GhostGrids
         public bool Auto;
         public bool Discovered;
         public long LastNear;
+
+        /// <summary>SE-2849: this node's clock (ms) at the last feed record, or when the ghost was made.</summary>
+        public long FedMs = Environment.TickCount64;
+        public long AskedMs;
         public Detail Built;
         public MyCubeGrid Entity;
         public int Blocks;
@@ -370,6 +374,7 @@ internal static partial class GhostGrids
                     && Vector3D.DistanceSquared(target.Pose.Com, item.Pose.Com) < 1e-4;
                 target.Pose = item.Pose;
                 target.HasPose = true;
+                target.FedMs = Environment.TickCount64;
                 SetMotion(target, !item.Pose.AtRest);
             }
         }
@@ -1207,6 +1212,7 @@ internal static partial class GhostGrids
                         {
                             grid = ghost.SourceGrid,
                             source = ghost.Source,
+                            unit = ghost.Unit,
                             ghost = ghost.Entity?.EntityId ?? 0,
                             detail = ghost.Built.ToString().ToLowerInvariant(),
                             auto = ghost.Auto,
@@ -1232,6 +1238,8 @@ internal static partial class GhostGrids
             node = NodeId,
             shadow,
             seconds = Math.Round(seconds, 3),
+            // SE-2849: ghosts without a feed the Registry was asked about, since the node started.
+            silentAsked = Interlocked.Read(ref m_silentAsked),
             ghosts,
             subscribers = Subscribers
                 .Values.Select(sub => new { node = sub.Node, grids = sub.Grids.Length })

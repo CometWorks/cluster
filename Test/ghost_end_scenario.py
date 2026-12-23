@@ -1,0 +1,598 @@
+"""SE-2849: a ghost goes when its grid is gone, whatever became of a handover of its unit, and stays when a node is
+only silent.
+
+    python Test/ghost_end_scenario.py [--cases refused-delete,...]   (Test/'s virtualenv, host.env done)
+
+WA + node-1 + node-2, no client, with flip_scenario.py's timeouts and a 60 s Registry lease, so a node that hangs for
+30 s is not declared lost. node-1 simulates every unit at first; the ghosts looked at are the other node's.
+
+  refused-delete   node-2 has a station in the way and refuses the unit twice (SE-3029). 30 s after the second time the
+                   unit is deleted on node-1. The second answer to node-2's query names an owner epoch it has seen
+  returned-delete  the grant is given back once, and the unit is deleted at once, before the shadow's query
+  returned-close   the same with a grid the game closes, as when it is ground down or destroyed
+  returned-merge   the same with a ship that docks: its unit ends, its grid lives on in the station's. The shadow ends,
+                   and both ghosts go once the grids are gone
+  late-over        the same, with the Registry's messages to node-2 9 s late: when it hears that the ship's grant is over,
+                   it already holds a shadow of the station's unit with the ship in it. That shadow stays whole, and the
+                   flip hands over both grids
+  member-delete    after a flip to node-2, one of the unit's two grids is deleted there: node-1 drops that ghost and
+                   keeps the other
+  docked-delete    a ship docked to a station, one unit with the station's id, whose grant was given back once: the
+                   ship is closed on node-1, as a player's delete and a destroyed ship do. node-2 drops the ship's ghost
+                   and keeps the station's
+  docked-root      the same, but the station is closed: the unit ends and the ship gets a new one
+  docked-both      the same with ship and station closed one right after the other
+  hung-node        node-1 hangs for 30 s: node-2 keeps every ghost of its grids
+  hung-gateway     the Gateway hangs for 30 s, and node-1 with it: nobody answers node-2, which keeps every ghost
+  gateway-restart  the Gateway is killed and started again: no ghost of the 20 closes or is built again on node-2
+  gateway-swap     the same for a planned swap (POST /admin/v1/gateway/swap) onto the same build
+  unloaded         the 20 units are unloaded for 2 min, so nobody feeds their ghosts: how often node-2 asks about one,
+                   and none closes
+
+Prints a line per check and PASS or FAIL.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import sys
+import time
+import urllib.parse
+from datetime import datetime, timezone
+from pathlib import Path
+
+import bench as bench_module
+import mixed_bench
+from cluster import wait_until
+from flip_scenario import (
+    CONFIG,
+    N1,
+    N2,
+    OVERLAP_CONFIG,
+    Case,
+    admin,
+    clear_faults,
+    fault,
+    flips,
+    node,
+    obstacle,
+    station,
+    units,
+)
+
+CASES = [
+    "refused-delete",
+    "returned-delete",
+    "returned-close",
+    "returned-merge",
+    "late-over",
+    "member-delete",
+    "docked-delete",
+    "docked-root",
+    "docked-both",
+    "hung-node",
+    "hung-gateway",
+    "gateway-restart",
+    "gateway-swap",
+    "unloaded",
+]
+LEASE_SECONDS = "60"
+# The Registry names an ended unit's grids for 15 s; a silent ghost is asked about after ghost.leaseSeconds (10 s).
+GONE_SECONDS = 25
+HUNG_SECONDS = 30
+CROWD = 20
+
+
+def ghost(bench, name: str, grid: int) -> bool:
+    state = station(bench, name, grid)
+    return bool(state["present"] and state.get("ghost"))
+
+
+def rows(bench) -> dict[int, dict]:
+    return {row["Unit"]: row for row in bench.cluster.get("/registry/units")}
+
+
+def give_back(bench, unit: int, overlap: bool = False) -> None:
+    """Grants the unit to node-2, which doesn't take it: node-1 gives the grant back. Returns once the Registry has
+    cleared it. Without ``overlap`` node-2's ack comes too late."""
+    grant = bench.cluster.post(f"/registry/units/grant?unit={unit}&target={N2}")[
+        "grant"
+    ]
+    wait_until(
+        lambda: (u := units(bench, N2, unit))["role"] == "shadow"
+        and u["epoch"] == grant
+        and ghost(bench, N2, unit),
+        30,
+        f"node-2 holds the shadow of grant {grant}",
+    )
+    time.sleep(1)
+    abandons = flips(bench, N1)["abandons"]
+    if not overlap:
+        fault(bench, N2, ackDelayMs=1500)
+    node(bench, N1, f"/unit-flip?unit={unit}", "POST")
+    wait_until(
+        lambda: flips(bench, N1)["abandons"] > abandons, 40, "node-1 gives it back"
+    )
+    wait_until(
+        lambda: rows(bench)[unit]["Grant"] is None, 10, "the Registry clears the grant"
+    )
+
+
+def delete(bench, grid: int) -> None:
+    name = node(bench, N1, f"/lifecycle-test-state?ids={grid}")["entities"][0]["name"]
+    query = urllib.parse.urlencode({"entityId": grid, "name": name})
+    answer = node(bench, N1, f"/grid-delete?{query}", "POST")
+    if not answer["deleted"]:
+        raise RuntimeError(f"node-1 did not delete grid {grid}: {answer}")
+
+
+def close(bench, name: str, grid: int) -> None:
+    node(bench, name, f"/lifecycle-test-close?grid={grid}", "POST")
+
+
+def check_gone(bench, label: str, name: str, grids: list[int]) -> None:
+    """The ghosts of the deleted grids go within GONE_SECONDS."""
+    started = time.monotonic()
+    left, seconds = grids, None
+    while time.monotonic() - started < GONE_SECONDS:
+        left = [grid for grid in grids if station(bench, name, grid)["present"]]
+        if not left:
+            seconds = round(time.monotonic() - started, 1)
+            break
+        time.sleep(0.5)
+    bench.check(
+        f"{label}: {name} drops the ghost within {GONE_SECONDS} s",
+        not left,
+        json.dumps(
+            {
+                "seconds": seconds,
+                "left": left,
+                "units": {grid: units(bench, name, grid)["role"] for grid in grids},
+            }
+        ),
+    )
+
+
+def check_ended(bench, label: str, unit: int) -> None:
+    wait_until(lambda: unit not in rows(bench), 20, f"{label}: the unit's row ends")
+
+
+def case_refused_delete(bench, index: int) -> None:
+    case = Case(bench, "refused-delete", index, static=False)
+    obstacle(bench, case, 1.0, 0.6, 0.4)
+    for _ in range(2):
+        give_back(bench, case.grid, overlap=True)
+        time.sleep(8)  # the shadow's query (flip.queryMs) and its answer
+    role = units(bench, N2, case.grid)["role"]
+    bench.check(
+        "refused-delete: node-2's shadow ends with the second grant",
+        role == "ghost",
+        role,
+    )
+    time.sleep(22)
+    delete(bench, case.grid)
+    check_ended(bench, "refused-delete", case.grid)
+    check_gone(bench, "refused-delete", N2, [case.grid])
+
+
+def case_returned_delete(bench, index: int) -> None:
+    case = Case(bench, "returned-delete", index)
+    give_back(bench, case.grid)
+    delete(bench, case.grid)
+    check_ended(bench, "returned-delete", case.grid)
+    check_gone(bench, "returned-delete", N2, [case.grid])
+
+
+def case_returned_close(bench, index: int) -> None:
+    case = Case(bench, "returned-close", index)
+    give_back(bench, case.grid)
+    close(bench, N1, case.grid)
+    check_ended(bench, "returned-close", case.grid)
+    check_gone(bench, "returned-close", N2, [case.grid])
+
+
+def spawn_pair(bench, label: str, index: int) -> tuple[dict, int, int]:
+    """A station and a ship 10 m above its connector, two units of node-1; and the unit that stays when they dock and
+    the one that ends."""
+    pair = node(
+        bench,
+        N1,
+        f"/lifecycle-test-pair?x={index * 20000.0}&y=0&z=0&lift=10",
+        "POST",
+    )
+    both = [pair["station"], pair["ship"]]
+    keeper, ended = min(both), max(both)
+    wait_until(
+        lambda: all(units(bench, N1, unit)["role"] == "sim" for unit in both),
+        30,
+        f"{label}: node-1 owns both units",
+    )
+    return pair, keeper, ended
+
+
+def dock(bench, label: str, pair: dict, ended: int) -> None:
+    node(
+        bench, N1, f"/lifecycle-test-move?grid={pair['ship']}&dx=0&dy=-10&dz=0", "POST"
+    )
+
+    def docked():
+        connector = pair["shipConnector"]
+        node(bench, N1, f"/lifecycle-test-connect?connector={connector}", "POST")
+        return ended not in rows(bench)
+
+    wait_until(docked, 60, f"{label}: the two units are one")
+
+
+def docked(bench, label: str, index: int, *gone: str) -> None:
+    pair, keeper, ended = spawn_pair(bench, label, index)
+    dock(bench, label, pair, ended)
+    give_back(bench, keeper)
+    time.sleep(
+        8
+    )  # the shadow's query and its answer: plain ghosts, with or without the fix
+    both = [pair["station"], pair["ship"]]
+    shown = [grid for grid in both if ghost(bench, N2, grid)]
+    bench.check(
+        f"{label}: node-2 shows ship and station as ghosts",
+        shown == both and keeper == pair["station"],
+        json.dumps({"pair": pair, "shown": shown}),
+    )
+    removed = [pair[name] for name in gone]
+    for grid in removed:
+        close(bench, N1, grid)
+    check_gone(bench, label, N2, removed)
+    kept = [grid for grid in both if grid not in removed]
+    if kept:
+        time.sleep(15)
+        bench.check(
+            f"{label}: node-2 keeps the other grid's ghost",
+            all(ghost(bench, N2, grid) for grid in kept),
+        )
+
+
+def case_docked_delete(bench, index: int) -> None:
+    docked(bench, "docked-delete", index, "ship")
+
+
+def case_docked_root(bench, index: int) -> None:
+    docked(bench, "docked-root", index, "station")
+
+
+def case_docked_both(bench, index: int) -> None:
+    docked(bench, "docked-both", index, "ship", "station")
+
+
+def case_returned_merge(bench, index: int) -> None:
+    pair, keeper, ended = spawn_pair(bench, "returned-merge", index)
+    both = [keeper, ended]
+    give_back(bench, ended)
+    dock(bench, "returned-merge", pair, ended)
+    time.sleep(5)
+    role = units(bench, N2, ended)["role"]
+    bench.check("returned-merge: node-2's shadow ends", role == "ghost", role)
+    for grid in both:
+        close(bench, N1, grid)
+    check_ended(bench, "returned-merge", keeper)
+    check_gone(bench, "returned-merge", N2, [ended])
+
+
+def case_late_over(bench, index: int) -> None:
+    pair, keeper, ended = spawn_pair(bench, "late-over", index)
+    both = [keeper, ended]
+    blocks = {grid: station(bench, N1, grid)["blocks"] for grid in both}
+
+    def shadowed() -> dict[int, int]:
+        return {
+            row["grid"]: row["unit"]
+            for row in node(bench, N2, "/ghosts")["ghosts"]
+            if row["grid"] in both
+        }
+
+    fault(bench, N2, messageDelayMs=9000)
+    give_back(bench, ended)
+    fault(bench, N2, ackDelayMs=0)
+    dock(bench, "late-over", pair, ended)
+    bench.cluster.post(f"/registry/units/grant?unit={keeper}&target={N2}")
+    want = {grid: keeper for grid in both}
+    wait_until(
+        lambda: shadowed() == want, 20, "late-over: node-2 shadows the merged unit"
+    )
+    early = units(bench, N2, ended)["role"]
+    wait_until(
+        lambda: units(bench, N2, ended)["role"] == "ghost",
+        20,
+        "late-over: node-2 hears about the ship's grant",
+    )
+    time.sleep(1)
+    now = shadowed()
+    bench.check(
+        "late-over: the merged unit's shadow keeps both grids",
+        early == "shadow" and now == want,
+        json.dumps({"before": early, "units": now, "merged": keeper}),
+    )
+    fault(bench, N2, messageDelayMs=0)
+    time.sleep(10)
+    node(bench, N1, f"/unit-flip?unit={keeper}", "POST")
+    wait_until(
+        lambda: units(bench, N2, keeper)["role"] == "sim", 60, "late-over: the flip"
+    )
+    time.sleep(3)
+    states = {grid: station(bench, N2, grid) for grid in both}
+    bench.check(
+        "late-over: node-2 simulates both grids with every block",
+        all(
+            state["present"] and not state["ghost"] and state["blocks"] == blocks[grid]
+            for grid, state in states.items()
+        ),
+        json.dumps({"blocks": blocks, "node-2": states}),
+    )
+
+
+def case_member_delete(bench, index: int) -> None:
+    case = Case(bench, "member-delete", index, rotor=True)
+    held = node(bench, N1, f"/lifecycle-test-state?ids={case.grid}")["entities"][0]
+    (top,) = [grid for grid in held["unitGrids"] if grid != case.grid]
+    case.grant()
+    case.flip()
+    case.owner_is(N2)
+    both = [case.grid, top]
+    wait_until(
+        lambda: all(ghost(bench, N1, grid) for grid in both),
+        30,
+        "member-delete: node-1 shows both grids",
+    )
+    close(bench, N2, top)
+    check_gone(bench, "member-delete", N1, [top])
+    time.sleep(15)
+    bench.check(
+        "member-delete: the unit and node-1's ghost of its other grid are there",
+        case.grid in rows(bench) and ghost(bench, N1, case.grid),
+        json.dumps(station(bench, N1, case.grid)),
+    )
+
+
+def crowd(bench, label: str, index: int) -> list[int]:
+    """CROWD units of node-1, each shown as a ghost on node-2; the first one is a returned grant's."""
+    grids = [
+        node(
+            bench,
+            N1,
+            f"/shadow-test-spawn?x={index * 20000.0 + 200 * at}&y=0&z=0&owner=0&pb=0",
+            "POST",
+        )["grid"]
+        for at in range(CROWD)
+    ]
+    wait_until(
+        lambda: all(units(bench, N1, grid)["role"] == "sim" for grid in grids),
+        60,
+        f"{label}: node-1 owns the units",
+    )
+    give_back(bench, grids[0])
+    for grid in grids[1:]:
+        node(bench, N2, f"/ghost-watch?source={N1}&grid={grid}&keepIds=true", "POST")
+    time.sleep(5)
+    return grids
+
+
+def hung(bench, label: str, index: int, gateway: bool) -> None:
+    grids = crowd(bench, label, index)
+    pids = [bench.cluster._node_pid(N1)]
+    if gateway:
+        root = re.escape(str(bench.cluster.config.root))
+        pids += bench.cluster._pgrep(f"ClusterRegistry.*{root}")
+    fewest = CROWD
+    for pid in pids:
+        os.kill(pid, signal.SIGSTOP)
+    try:
+        started = time.monotonic()
+        while time.monotonic() - started < HUNG_SECONDS:
+            fewest = min(fewest, sum(ghost(bench, N2, grid) for grid in grids))
+            time.sleep(1)
+    finally:
+        for pid in reversed(pids):
+            os.kill(pid, signal.SIGCONT)
+    time.sleep(10)
+    after = sum(ghost(bench, N2, grid) for grid in grids)
+    bench.check(
+        f"{label}: node-2 keeps all {CROWD} ghosts, during the {HUNG_SECONDS} s and after",
+        fewest == CROWD and after == CROWD,
+        json.dumps({"fewest": fewest, "after": after}),
+    )
+
+
+def case_hung_node(bench, index: int) -> None:
+    hung(bench, "hung-node", index, gateway=False)
+
+
+def case_hung_gateway(bench, index: int) -> None:
+    hung(bench, "hung-gateway", index, gateway=True)
+
+
+def churned(bench, index: int, reset: bool = False) -> dict:
+    """The grids node-2 added and removed near the crowd since the last reset: a removal is a blink for a player."""
+    x = index * 20000.0 + 100 * CROWD
+    query = f"x={x}&y=0&z=0&radius=5000&reset={int(reset)}"
+    counts = node(bench, N2, f"/entity-churn?{query}")
+    return {key: value for key, value in counts.items() if isinstance(value, int)}
+
+
+def asked(bench) -> int:
+    return node(bench, N2, "/ghosts")["silentAsked"]
+
+
+def without_blink(bench, label: str, index: int, disturb, seconds: float) -> None:
+    grids = crowd(bench, label, index)
+    churned(bench, index, reset=True)
+    before = asked(bench)
+    disturb(bench, grids)
+    started, fewest = time.monotonic(), CROWD
+    while time.monotonic() - started < seconds:
+        fewest = min(fewest, sum(ghost(bench, N2, grid) for grid in grids))
+        time.sleep(0.5)
+    counts = churned(bench, index)
+    questions = asked(bench) - before
+    bench.check(
+        f"{label}: node-2 keeps all {CROWD} ghosts for {seconds:.0f} s and builds none again",
+        fewest == CROWD and not any(counts.values()),
+        json.dumps(
+            {
+                "fewest": fewest,
+                "churn": counts,
+                "asked": questions,
+                "askedPerGhostAndMinute": round(questions / CROWD / seconds * 60, 1),
+            }
+        ),
+    )
+
+
+def restart_gateway(bench, _grids: list[int]) -> None:
+    root = re.escape(str(bench.cluster.config.root))
+    pattern = f"ClusterRegistry.*{root}/gateway-registry"
+    for pid in bench.cluster._pgrep(pattern):
+        os.kill(pid, signal.SIGKILL)
+    wait_until(lambda: not bench.cluster._pgrep(pattern), 30, "the Gateway exits")
+    bench.cluster.restart_gateway()
+    wait_until(lambda: answers(bench), 120, "the Gateway answers again")
+
+
+def answers(bench) -> bool:
+    try:
+        return bool(bench.cluster.get("/registry/nodes"))
+    except Exception:  # noqa: BLE001 - not listening yet
+        return False
+
+
+def swap_gateway(bench, _grids: list[int]) -> None:
+    """As mixed_bench.py does it: the old process exits, a new one starts on the same arguments without --paused."""
+    cluster = bench.cluster
+    package = Path(os.environ["CLUSTER_PACKAGE"])
+    admin(
+        bench,
+        "/gateway/swap",
+        "POST",
+        {"compatibility": mixed_bench._contract_text(package)},
+    )
+    code = cluster.processes["gateway"].wait(timeout=130)
+    launch = bench.gateway_launch
+    argv = [arg for arg in launch["argv"] if arg != "--paused"]
+    cluster._spawn("gateway", argv, launch["env"])
+
+    def thawed():
+        try:
+            row = admin(bench, "/gateway/swap")
+        except Exception:  # noqa: BLE001 - not listening yet
+            return None
+        return not row["frozen"] and not row["running"] and row
+
+    row = wait_until(thawed, 130, "the new Gateway thaws")
+    bench.check(
+        "gateway-swap: the old Gateway exited with 0 and the new one runs",
+        code == 0,
+        json.dumps({"exit": code, "lastSwap": row.get("lastSwap")})[:400],
+    )
+
+
+def unload_all(bench, grids: list[int]) -> None:
+    for grid in grids:
+        bench.cluster.post(f"/registry/units/unload?unit={grid}")
+    wait_until(
+        lambda: all(rows(bench)[grid]["Offline"] for grid in grids),
+        120,
+        "the units are offline",
+    )
+
+
+def case_gateway_restart(bench, index: int) -> None:
+    without_blink(bench, "gateway-restart", index, restart_gateway, 60)
+
+
+def case_gateway_swap(bench, index: int) -> None:
+    without_blink(bench, "gateway-swap", index, swap_gateway, 60)
+
+
+def case_unloaded(bench, index: int) -> None:
+    without_blink(bench, "unloaded", index, unload_all, 120)
+
+
+def run(bench, selected: list[str]) -> None:
+    spawn = bench.cluster._spawn
+
+    def capture(name, argv, env, *rest, **named):
+        if name == "gateway":
+            bench.gateway_launch = {"argv": list(argv), "env": dict(env)}
+        return spawn(name, argv, env, *rest, **named)
+
+    bench.cluster._spawn = capture
+    bench.start_cluster()
+    bench.record(
+        "config",
+        bench.cluster.handover_config(
+            {
+                **CONFIG,
+                **OVERLAP_CONFIG,
+                "flip.overlapWaitSeconds": "1",
+                # The node's delete route waits this long after a unit's load otherwise.
+                "gridDelete.linkSettleSeconds": "0",
+            }
+        ),
+    )
+    for index, name in enumerate(selected, start=1):
+        print(f"--- case {name}", flush=True)
+        try:
+            globals()["case_" + name.replace("-", "_")](bench, index)
+        except (
+            Exception
+        ) as exception:  # noqa: BLE001 - one case failing must not hide the others
+            bench.check(
+                f"{name}: ran to the end",
+                False,
+                f"{type(exception).__name__}: {exception}",
+            )
+        finally:
+            clear_faults(bench)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cases", default=",".join(CASES))
+    selected = [name for name in parser.parse_args().cases.split(",") if name]
+    unknown = [name for name in selected if name not in CASES]
+    if unknown:
+        parser.error(f"unknown cases {unknown}")
+    os.environ.setdefault("CLUSTER_LEASE_TTL_SECONDS", LEASE_SECONDS)
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-ghost-end")
+    results = bench_module.HOST.results / label
+    results.mkdir(parents=True, exist_ok=True)
+
+    def scenario(bench):
+        run(bench, selected)
+
+    scenario.regular_nodes = 2
+    outcome = bench_module.run_scenario(
+        scenario,
+        "P2-GHOST-END",
+        "SE-2849: ghosts of deleted grids, and of a silent node",
+        "2",
+        results,
+    )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
+    for item in outcome.checks:
+        print(
+            ("ok     " if item.passed else "FAILED ")
+            + item.label
+            + (f" - {item.detail}" if item.detail else "")
+        )
+    if outcome.error:
+        print(f"  !! {outcome.error}")
+    print("PASS" if outcome.passed else "FAIL")
+    return 0 if outcome.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
