@@ -12,21 +12,22 @@ namespace ClusterPlugin;
 /// </summary>
 internal static class SecondBody
 {
-    /// <summary>Game thread, right after the body's first frame.</summary>
-    internal static void NameNoPlayer(MyCharacter body)
+    /// <summary>Game thread, right after the body's first frame. The game's own naming is done again here: Harmony
+    /// compiles its copy of that method with the unpatched <c>TryGetPlayerId</c> built in when the patch of the latter
+    /// comes later, and that one doesn't know a player this node never had. Their game would get no character.</summary>
+    internal static void NamePlayer(MyCharacter body)
     {
         if (
             !Sync.IsServer
             || !ClusterRuntime.IsClustered
             || body.ControllerInfo.Controller != null
-            || body.ControlInfo.SteamId == 0
+            || !body.GetPlayerId(out MyPlayer.PlayerId player)
         )
             return;
-        if (
-            Sync.Players.GetPlayerById(body.ControlInfo)?.Character
+        bool second =
+            Sync.Players.GetPlayerById(player)?.Character
                 is { IsDead: false, MarkedForClose: false } own
-            && own != body
-        )
-            body.m_controlInfo.Value = default;
+            && own != body;
+        body.m_controlInfo.Value = second ? default : player;
     }
 }

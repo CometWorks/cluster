@@ -45,7 +45,7 @@ public static class MyCharacterPatch
     [HarmonyPostfix]
     [HarmonyPatch(nameof(MyCharacter.UpdateOnceBeforeFrame), new Type[0])]
     private static void UpdateOnceBeforeFramePostfix(MyCharacter __instance) =>
-        SecondBody.NameNoPlayer(__instance);
+        SecondBody.NamePlayer(__instance);
 
     // SE-2966: a body on its way to another node dies where it ends. DoDamage goes on to credit the killer after Kill,
     // so a second lethal hit must not reach it.
