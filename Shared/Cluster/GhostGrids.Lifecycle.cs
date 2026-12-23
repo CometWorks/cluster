@@ -970,18 +970,24 @@ internal static partial class GhostGrids
     /// <paramref name="wanted"/> (the unit is still this node's to build). It holds no thread, and other units resume
     /// meanwhile.
     /// </summary>
+    /// <param name="own">The unit ran here until its copy was taken.</param>
+    /// <param name="make">Make the asteroids around it first. Not for a unit that was only stopped: it goes on at once, as
+    /// if it had never stopped.</param>
     private static async Task AwaitVoxelFence(
         long unit,
         Func<(BoundingSphereD At, bool Static)[]> grids,
         bool own,
+        bool make,
         Func<bool> wanted
     )
     {
         if (!LifecycleOn || VoxelJournalService.Instance is not { } voxels)
             return;
         (BoundingSphereD At, bool Static)[] at = await OnGameThread(grids);
-        // The game never makes asteroids for a static grid, so none appears around it at its start either.
-        BoundingSphereD[] moving = at.Where(grid => !grid.Static).Select(grid => grid.At).ToArray();
+        // The game makes no asteroid for a static grid, so none appears around it at its start either.
+        BoundingSphereD[] moving = make
+            ? at.Where(grid => !grid.Static).Select(grid => grid.At).ToArray()
+            : [];
         while (
             voxels.Checking && !await OnGameThread(() => VoxelJournalService.MakeAsteroids(moving))
         )
@@ -992,9 +998,23 @@ internal static partial class GhostGrids
         if (fence == null)
             return;
         long started = Environment.TickCount64;
-        // Setting voxel.fenceSeconds to 0 also ends the waits that are running. Edits are applied every 250 ms.
-        while (!await OnGameThread(() => !wanted() || !voxels.Checking || fence.Ready()))
-            await Task.Delay(250);
+        // Setting voxel.fenceSeconds to 0 also ends the waits that are running. Edits are applied every 250 ms. An
+        // asteroid made for this unit stays only while a tracker covers it or it has edits, so each round makes it anew.
+        try
+        {
+            while (
+                !await OnGameThread(() =>
+                    !wanted()
+                    || !voxels.Checking
+                    || VoxelJournalService.MakeAsteroids(moving) && fence.Ready()
+                )
+            )
+                await Task.Delay(250);
+        }
+        finally
+        {
+            Post(() => voxels.EndRecoveryFence(unit));
+        }
         Log(
             "unit "
                 + unit
@@ -1023,7 +1043,23 @@ internal static partial class GhostGrids
     }
 
     private static (BoundingSphereD At, bool Static) BoundsOf(MyObjectBuilder_CubeGrid builder) =>
-        (SphereOf(builder), builder.IsStatic);
+        (SphereOf(builder), builder.IsStatic && !HasPilot(builder));
+
+    private static bool HasPilot(MyObjectBuilder_CubeGrid builder) =>
+        builder.CubeBlocks?.Any(block =>
+            block is Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit { Pilot: not null }
+        ) == true;
+
+    /// <summary>The grids of a copy with its loose entities. A static grid with a body or items aboard counts as moving:
+    /// the game makes asteroids around those, and what is in a tunnel of the base would be inside the rock.</summary>
+    private static (BoundingSphereD At, bool Static)[] BoundsOf(
+        MyObjectBuilder_CubeGrid[] builders,
+        MyObjectBuilder_EntityBase[] loose
+    ) =>
+        (builders ?? [])
+            .Select(BoundsOf)
+            .Select(grid => (grid.At, grid.Static && loose is not { Length: > 0 }))
+            .ToArray();
 
     /// <summary>A grid builder's bounds: its position and the farthest block from it.</summary>
     private static BoundingSphereD SphereOf(MyObjectBuilder_CubeGrid builder)

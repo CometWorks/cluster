@@ -157,6 +157,15 @@ internal static partial class GhostGrids
     /// <summary>Units this node is resuming: fetching the Registry's auto-save, or read and waiting for their build
     /// (<see cref="Builds"/>, SE-3016). Game thread.</summary>
     private static readonly HashSet<long> Resuming = new();
+
+    /// <summary>The resuming units that wait for the voxel edits around them, which can take as long as an asteroid's
+    /// base is missing, each with its epoch and its state as the final save of a node that closes. Game thread.</summary>
+    private static readonly Dictionary<long, (long Epoch, Func<FinalSave> Final)> FenceWaits =
+        new();
+
+    private static bool HeldAt(long unit, long epoch) =>
+        Held.TryGetValue(unit, out long held) && held == epoch;
+
     private static long m_nextResumeCheckMs;
 
     /// <summary>Unit -> the epoch this node last held its grids live at. A unit whose grids went away after that (a
@@ -1444,11 +1453,7 @@ internal static partial class GhostGrids
             // SE-2939 (UnitLifecycle's HeldGuard): a unit this node already held at this epoch lost its grids here
             // (deleted, ground down, or its root grid closed): the unit pass ends or re-roots it. A resume would bring
             // the closed grids back from the auto-save.
-            if (
-                Resuming.Contains(unit)
-                || !ClusterRuntime.IsServing
-                || Held.TryGetValue(unit, out long held) && held == epoch
-            )
+            if (Resuming.Contains(unit) || !ClusterRuntime.IsServing || HeldAt(unit, epoch))
                 return;
             Resume(unit, epoch);
             return;
@@ -1515,26 +1520,34 @@ internal static partial class GhostGrids
             {
                 bool fromSave =
                     saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp);
+                Post(() => FenceWaits[unit] = (epoch, Newest));
                 await AwaitVoxelFence(
                     unit,
                     () =>
-                        fromSave ? (saved.Builders ?? []).Select(BoundsOf).ToArray()
+                        fromSave ? BoundsOf(saved.Builders, saved.Loose)
                         : parkedStamp >= Math.Max(ownStamp, shadowStamp)
                         && ParkedUnits.TryGetValue(unit, out ParkedUnit parked)
-                            ? parked.Builders.Select(BoundsOf).ToArray()
+                            ? BoundsOf(parked.Builders, parked.Loose)
                         : ownStamp >= shadowStamp
                         && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
                             ? own.Builders.Select(BoundsOf).ToArray()
                         : Shadows.TryGetValue(unit, out ShadowUnit held) ? ShadowGrids(held)
                         : [],
                     own: !fromSave && Math.Max(ownStamp, parkedStamp) >= shadowStamp,
+                    make: fromSave || parkedStamp >= ownStamp || shadowStamp > ownStamp,
                     wanted: () =>
-                        UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch) && !Live(unit)
+                        UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch)
+                        && !Live(unit)
+                        && !HeldAt(unit, epoch)
                 );
             }
             catch (Exception exception)
             {
                 Log("voxel fence of unit " + unit + " failed: " + exception);
+            }
+            finally
+            {
+                Post(() => FenceWaits.Remove(unit));
             }
             // SE-2942 test fault: the load is held here, between the credit and the build.
             if (Volatile.Read(ref UnitFaults.ResumeHoldMs) is > 0 and int hold)
@@ -1572,10 +1585,43 @@ internal static partial class GhostGrids
                     }
                 );
             });
+            // Game thread: the copy the unit will be built from, as its final state.
+            FinalSave Newest()
+            {
+                var final = new FinalSave { Epoch = epoch, Wall = DateTime.UtcNow.Ticks };
+                if (saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp))
+                    (final.Builders, final.Loose, final.PluginStates, final.Profiles) = (
+                        saved.Builders,
+                        saved.Loose,
+                        saved.PluginStates,
+                        saved.Profiles
+                    );
+                else if (
+                    parkedStamp >= Math.Max(ownStamp, shadowStamp)
+                    && ParkedUnits.TryGetValue(unit, out ParkedUnit parked)
+                )
+                    (final.Builders, final.Loose) = (parked.Builders, parked.Loose);
+                else if (
+                    ownStamp >= shadowStamp
+                    && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
+                )
+                    final.Builders = own.Builders;
+                else if (Shadows.TryGetValue(unit, out ShadowUnit held))
+                    (final.Builders, final.PluginStates) = (
+                        held.Grids.Values.Select(Assemble).ToArray(),
+                        held.PluginStates
+                    );
+                return final.Builders is { Length: > 0 } ? final : null;
+            }
             void BuildResumed()
             {
                 Resuming.Remove(unit);
-                if (UnitService.StateOf(unit) != (UnitNodeState.Sim, epoch) || Live(unit))
+                if (
+                    UnitService.StateOf(unit) != (UnitNodeState.Sim, epoch)
+                    || Live(unit)
+                    // Its final state was saved while it waited: the node is closing.
+                    || HeldAt(unit, epoch)
+                )
                     return;
                 string from;
                 MyObjectBuilder_CubeGrid[] builders;

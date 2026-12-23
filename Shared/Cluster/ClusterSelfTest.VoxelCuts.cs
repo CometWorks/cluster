@@ -82,14 +82,6 @@ internal static partial class ClusterSelfTest
         Check(!Holds(9, unsettled: true), "an asteroid being replayed");
         Check(Holds(0, map: false), "no voxel map, no rock");
         Check(
-            !Holds(9, unsettled: true, unreplayable: true),
-            "a base that never fits holds a flip: the unit stays where the rock is right"
-        );
-        Check(
-            Holds(9, unsettled: true, unreplayable: true, resume: true),
-            "but no resume, whose unit no other node has"
-        );
-        Check(
             VoxelJournalService.AsteroidModule?.FieldType.IsSubclassOf(
                 typeof(Sandbox.Game.World.Generator.MyProceduralWorldModule)
             ) == true
@@ -98,30 +90,12 @@ internal static partial class ClusterSelfTest
             "the game's asteroid generator is where it is looked for"
         );
 
-        static bool Holds(
-            long applied,
-            bool map = true,
-            bool unsettled = false,
-            bool unreplayable = false,
-            bool resume = false
-        ) => VoxelReplayPolicy.Holds(map, unreplayable, unsettled, applied, 9, resume);
+        static bool Holds(long applied, bool map = true, bool unsettled = false) =>
+            VoxelReplayPolicy.Holds(map, unsettled, applied, 9);
 
-        System.IO.InvalidDataException broken = new("Asteroid base unavailable");
-        Check(!VoxelReplayPolicy.NeverInstalls(broken, 1), "one failed install is tried again");
         Check(
-            VoxelReplayPolicy.NeverInstalls(broken, VoxelReplayPolicy.UnusableTries),
-            "a base that stays unusable keeps no unit away for good"
-        );
-        Check(
-            VoxelReplayPolicy.NeverInstalls(new VoxelReplayPolicy.BaseSizeException(), 1),
-            "a base of another size never fits"
-        );
-        Check(
-            !VoxelReplayPolicy.NeverInstalls(
-                new System.Net.Http.HttpRequestException("refused"),
-                100
-            ),
-            "a Registry that does not answer says nothing about the base"
+            VoxelReplayPolicy.RetryMs(1) == 10_000 && VoxelReplayPolicy.RetryMs(1000) == 60_000,
+            "a base that can't be installed is tried for good, soon at first and then once a minute"
         );
     }
 }

@@ -29,6 +29,9 @@ internal static partial class GhostGrids
         public long Wall;
         public string PluginStates;
 
+        /// <summary>The offline interval not credited yet (SE-2880), of a unit that was never built here.</summary>
+        public byte[] Profiles;
+
         /// <summary>0 not kept yet, 1 kept, 2 given up (the node no longer owns the unit at that epoch).</summary>
         public int Done;
         public int Writing;
@@ -208,7 +211,25 @@ internal static partial class GhostGrids
             // Empty meanwhile left the resumed unit simulated here while the sweep gave it to another node.
             if (Resuming.Contains(unit))
             {
-                resuming = true;
+                // One that waits for the rock around it may wait for hours, and nothing has changed it since its copy
+                // was taken: that copy is its final state. The wait ends, and nothing is built.
+                if (
+                    FenceWaits.TryGetValue(unit, out var wait)
+                    && wait.Epoch == epoch
+                    && wait.Final() is { } copy
+                )
+                {
+                    copy.Stamp = NextStamp();
+                    FinalSaves[unit] = copy;
+                    Held[unit] = epoch;
+                    Log(
+                        "final state of unit "
+                            + unit
+                            + " is the copy it was to be built from: it still waited for the voxel edits around it"
+                    );
+                }
+                else
+                    resuming = true;
                 continue;
             }
             if (!Saving.TryAdd(unit, true))
@@ -331,6 +352,7 @@ internal static partial class GhostGrids
                     Volatile.Write(ref final.Done, 2);
                 Volatile.Write(ref final.Writing, 0);
             },
+            profiles: final.Profiles,
             loose: final.Loose,
             pluginStates: final.PluginStates ?? "{}"
         );

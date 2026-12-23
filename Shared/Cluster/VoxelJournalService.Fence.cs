@@ -88,14 +88,18 @@ internal sealed partial class VoxelJournalService
         HashSet<string> touched = TouchedStorages(boxes);
         if (own ? touched.All(Installed) : touched.Count == 0)
             return null;
-        var wait = new RecoveryFence(this, unit, boxes);
+        var wait = m_waitingUnits[unit] = new RecoveryFence(this, unit, boxes);
         m_syncWake.Set();
         return wait;
     }
 
+    /// <summary>Game thread: the unit's resume waits no more.</summary>
+    internal void EndRecoveryFence(long unit) => m_waitingUnits.Remove(unit);
+
     /// <summary>
     /// The wait of one resume. Nothing but the edits ends it: a unit built before them sits inside rock that is gone
-    /// elsewhere. While it waits, the node logs an error with the unit's id every 10 s.
+    /// elsewhere. While it waits, the node logs an error with the unit's id: every 10 s in the first minute, then every
+    /// 5 minutes.
     /// </summary>
     internal sealed class RecoveryFence(
         VoxelJournalService service,
@@ -103,16 +107,16 @@ internal sealed partial class VoxelJournalService
         BoundingBoxD[] boxes
     )
     {
-        private const int ReportMs = 10_000;
-
         private readonly long requestedAfter = Interlocked.Read(ref service.m_syncPass);
         private readonly Stopwatch waited = Stopwatch.StartNew();
-        private long reportMs = ReportMs;
+        private long reportMs = 10_000;
 
         // The tail each storage has to reach: the one of the first snapshot without a pending append. Edits made after
         // it are no reason to wait, or a planet somebody always digs on would hold the unit for good.
         private readonly Dictionary<string, long> tails = new(StringComparer.Ordinal);
         private long generation = -1;
+
+        internal bool Touches(string storage) => TouchedStorages(boxes).Contains(storage);
 
         /// <summary>Game thread: this node holds the edits of every storage around the unit. The storages are looked for
         /// each time, because a voxel map can appear or leave during the wait.</summary>
@@ -141,7 +145,7 @@ internal sealed partial class VoxelJournalService
                 .Where(storage =>
                     !fresh
                     || !tails.TryGetValue(storage, out long tail)
-                    || !service.Holds(storage, tail, resume: true)
+                    || !service.Holds(storage, tail)
                 )
                 .ToArray();
             if (missing.Length == 0)
@@ -154,7 +158,7 @@ internal sealed partial class VoxelJournalService
             }
             if (report)
             {
-                reportMs += ReportMs;
+                reportMs += reportMs < 60_000 ? 10_000 : UnusableReportMs;
                 Interlocked.Increment(ref service.m_fenceTimeouts);
                 Console.WriteLine(
                     $"[ClusterPlugin] ERROR: voxel_recovery_fence unit={unit} waited_ms={waited.ElapsedMilliseconds} met=False missing={string.Join(',', missing)} authority={(fresh ? "answers" : "silent")}: the unit is not built before this node has the voxel edits near it (voxel.fenceSeconds 0 builds it anyway)"
@@ -170,11 +174,6 @@ internal sealed partial class VoxelJournalService
 
     /// <summary>The last sync pass failed: waking the loop would only repeat the failure.</summary>
     private volatile bool m_syncFailing;
-
-    /// <summary>Storages whose saved base can't be installed here: no replay can finish (<see cref="NoteFailedInstall"/>).</summary>
-    private readonly ConcurrentDictionary<string, byte> m_unreplayable = new(
-        StringComparer.Ordinal
-    );
 
     private int m_uncheckedLogged;
 
@@ -244,11 +243,11 @@ internal sealed partial class VoxelJournalService
         Dictionary<string, long> wanted = VoxelCuts.Read(position);
         if (!wanted.Keys.All(HasMap) && !MakeAsteroids(grids()))
             return false;
-        if (wanted.All(pair => Holds(pair.Key, pair.Value, resume: false)))
+        if (wanted.All(pair => Holds(pair.Key, pair.Value)))
             return true;
         if (!m_applyQueued)
             ApplySlice();
-        if (wanted.All(pair => Holds(pair.Key, pair.Value, resume: false)))
+        if (wanted.All(pair => Holds(pair.Key, pair.Value)))
             return true;
         WakeSync();
         return false;
@@ -259,22 +258,19 @@ internal sealed partial class VoxelJournalService
     /// no rock here that a unit could start in: it holds. One that has just appeared does not until its journal is
     /// replayed.
     /// </summary>
-    private bool Holds(string storage, long sequence, bool resume)
+    private bool Holds(string storage, long sequence)
     {
         long applied = m_applied.GetValueOrDefault(storage);
         return VoxelReplayPolicy.Holds(
             HasMap(storage),
-            m_unreplayable.ContainsKey(storage),
             Appearing(storage) || Coalescing(storage, applied),
             applied,
-            sequence,
-            resume
+            sequence
         );
     }
 
     /// <summary>The storage is as it was when a unit last ran in it here: nothing is being replayed into it.</summary>
-    private bool Installed(string storage) =>
-        !HasMap(storage) || m_unreplayable.ContainsKey(storage) || !Appearing(storage);
+    private bool Installed(string storage) => !HasMap(storage) || !Appearing(storage);
 
     private static bool HasMap(string storage) =>
         MySession.Static?.VoxelMaps.TryGetVoxelMapByName(storage)?.Storage != null;
@@ -288,27 +284,46 @@ internal sealed partial class VoxelJournalService
         || MySession.Static.VoxelMaps.TryGetVoxelMapByName(storage) is MyVoxelMap asteroid
             && NeedsReplay(asteroid);
 
-    /// <summary>Failed installs of a storage's base since the last success, in which the Registry named the base. Game thread.</summary>
-    private readonly Dictionary<string, int> m_unusableBases = new(StringComparer.Ordinal);
+    /// <summary>The base of an asteroid that can't be installed here: missing, broken or of another size than the
+    /// asteroid.</summary>
+    private sealed class UnusableBase
+    {
+        public int Failures;
+        public readonly long SinceMs = Environment.TickCount64;
+        public long ReportedMs;
+    }
 
-    /// <summary>Game thread: installing the base of an asteroid failed. One that can never be installed keeps no unit
-    /// away: it is logged, and units near it start without its edits. The install is tried on, and once it succeeds
-    /// units wait for the storage again.</summary>
+    private const int UnusableReportMs = 300_000;
+
+    /// <summary>Game thread: until the next install that succeeds.</summary>
+    private readonly Dictionary<string, UnusableBase> m_unusableBases = new(StringComparer.Ordinal);
+
+    /// <summary>Game thread: the units whose resume waits for the edits around them.</summary>
+    private readonly Dictionary<long, RecoveryFence> m_waitingUnits = new();
+
+    /// <summary>Game thread: installing the base of an asteroid failed. It is tried until it works, however long that
+    /// takes. The units near it wait, and the log names them for an admin: at the first failure and then every five
+    /// minutes. A Registry that didn't answer says nothing about the base.</summary>
     private void NoteFailedInstall(string storage, Exception exception)
     {
+        if (exception is System.Net.Http.HttpRequestException or OperationCanceledException)
+            return;
+        if (!m_unusableBases.TryGetValue(storage, out UnusableBase unusable))
+            m_unusableBases[storage] = unusable = new UnusableBase();
+        unusable.Failures++;
+        long[] units = m_waitingUnits
+            .Where(wait => wait.Value.Touches(storage))
+            .Select(wait => wait.Key)
+            .ToArray();
+        long now = Environment.TickCount64;
         if (
-            exception is not (InvalidDataException or VoxelReplayPolicy.BaseSizeException)
-            || m_unreplayable.ContainsKey(storage)
+            units.Length == 0
+            || unusable.ReportedMs != 0 && now - unusable.ReportedMs < UnusableReportMs
         )
             return;
-        int failures = m_unusableBases[storage] = m_unusableBases.GetValueOrDefault(storage) + 1;
-        if (
-            !VoxelReplayPolicy.NeverInstalls(exception, failures)
-            || !m_unreplayable.TryAdd(storage, 0)
-        )
-            return;
+        unusable.ReportedMs = now;
         Console.WriteLine(
-            $"[ClusterPlugin] ERROR: voxel_journal base_unusable=true storage={storage} failures={failures} error={SecretRedactor.Redact(exception.Message)}: units near it start without its saved edits"
+            $"[ClusterPlugin] ERROR: voxel_base_unusable storage={storage} units={string.Join(',', units)} failures={unusable.Failures} since_s={(now - unusable.SinceMs) / 1000} error={SecretRedactor.Redact(exception.Message)}: these units wait until the asteroid's saved base can be installed (voxel.fenceSeconds 0 starts them in uncut rock)"
         );
     }
 
