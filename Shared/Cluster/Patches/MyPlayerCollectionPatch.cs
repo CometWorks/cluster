@@ -1013,6 +1013,7 @@ public static class MyPlayerCollectionPatch
                             < PendingIdentityStaleMilliseconds
                 )
                     continue;
+                MyCharacterPatch.IdentityRemoving(identity);
                 MyBankingSystemPatch.ApplyLocally(() =>
                     players.RemoveIdentity(identity.IdentityId)
                 );
@@ -1031,6 +1032,7 @@ public static class MyPlayerCollectionPatch
                     && !players.TryGetPlayerId(identity.IdentityId, out _)
                 )
                 {
+                    MyCharacterPatch.IdentityRemoving(identity);
                     MyBankingSystemPatch.ApplyLocally(() =>
                         players.RemoveIdentity(identity.IdentityId)
                     );
@@ -1067,6 +1069,28 @@ public static class MyPlayerCollectionPatch
         }
     }
 
+    /// <summary>Self-test: applies this node's own identity list plus one entry, the way a snapshot arrives.</summary>
+    internal static void ApplyWithEntry(IdentityAuthorityEntry entry)
+    {
+        MyPlayerCollection players = MySession.Static.Players;
+        const long fixture = 0x7FFF_0000_0000_062F;
+        IEnumerable<IdentityAuthorityEntry> own = players
+            .GetAllIdentities()
+            .Where(x => x.IdentityId != fixture)
+            .Select(x => From(x, players.IdentityIsNpc(x.IdentityId)));
+        PlayerBindingEntry[] bindings;
+        lock (SnapshotSync)
+            bindings = Bindings
+                .Select(x => new PlayerBindingEntry(x.Key.SteamId, x.Key.SerialId, x.Value))
+                .ToArray();
+        ApplySnapshot(
+            IdentityAuthorityCodec.WriteSnapshot(
+                (entry == null ? own : own.Append(entry)).ToArray(),
+                bindings
+            )
+        );
+    }
+
     private static MyIdentity ApplyEntry(
         MyPlayerCollection players,
         IdentityAuthorityEntry entry,
@@ -1084,12 +1108,14 @@ public static class MyPlayerCollectionPatch
         m_applySendToClients = sendToClients;
         try
         {
-            return players.CreateNewIdentity(
+            MyIdentity created = players.CreateNewIdentity(
                 entry.Name,
                 entry.IdentityId,
                 entry.Model,
                 entry.HasColor ? new Vector3(entry.ColorX, entry.ColorY, entry.ColorZ) : null
             );
+            MyCharacterPatch.IdentityCreated(created);
+            return created;
         }
         finally
         {

@@ -88,11 +88,38 @@ internal static partial class ClusterSelfTest
                 MyCharacterWeaponPositionComponentPatch.Skips == skips + 1,
                 "the update of a character without an identity was not skipped"
             );
+
+            // SE-2947: the owner arrives after the body, then its entry changes. The body is found both times.
+            var entry = new IdentityAuthorityEntry(
+                unknownOwner,
+                "self-test",
+                null,
+                false,
+                0,
+                0,
+                0,
+                false
+            );
+            foreach (string name in new[] { "self-test", "self-test renamed" })
+            {
+                MyPlayerCollectionPatch.ApplyWithEntry(entry with { Name = name });
+                MyIdentity owner = MySession.Static.Players.TryGetIdentity(unknownOwner);
+                Assert(
+                    owner?.DisplayName == name
+                        && owner.SavedCharacters.Contains(character.EntityId),
+                    "the loaded body is not linked to its owner: " + name
+                );
+            }
         }
         finally
         {
             character.Close();
+            MyPlayerCollectionPatch.ApplyWithEntry(null);
         }
+        Assert(
+            MySession.Static.Players.TryGetIdentity(unknownOwner) == null,
+            "the fixture owner was left behind"
+        );
 
         long faults = MyEntitySimCostPatch.ParallelUpdateFaults;
         var thrower = new ThrowingParallelEntity();
