@@ -171,6 +171,20 @@ internal static class UnitLifecycleTestRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Connect(connector)));
             }
         );
+        // SE-3026: a player's body as this node has it, for a before and after comparison.
+        TestRoutes.Add(
+            "GET",
+            "/player-belongings-test",
+            context =>
+            {
+                long client = TestRoutes.Long(context, "userId");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Belongings((ulong)client))
+                );
+            }
+        );
         TestRoutes.Add(
             "POST",
             "/lifecycle-test-close",
@@ -576,6 +590,27 @@ internal static class UnitLifecycleTestRoutes
             connector = connectorId,
             connected = connector.Connected,
             other = connector.Other?.EntityId ?? 0,
+        };
+    }
+
+    private static object Belongings(ulong client)
+    {
+        MyCharacter body =
+            Sandbox
+                .Game.World.MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(client))
+                ?.Character
+            ?? throw new InvalidOperationException("Player " + client + " has no body here");
+        Vector3D at = body.PositionComp.GetPosition();
+        return new
+        {
+            character = body.EntityId,
+            position = new[] { at.X, at.Y, at.Z },
+            items = Sandbox
+                .Game.Entities.MyEntityExtensions.GetInventory(body)
+                .GetItems()
+                .Select(item => item.Content.GetId() + " x" + item.Amount)
+                .OrderBy(item => item, StringComparer.Ordinal)
+                .ToArray(),
         };
     }
 

@@ -1,6 +1,6 @@
 """SE-3026: two units of different nodes on a contact course come onto one node before they touch.
 
-    python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock|rider]   (Test/'s virtualenv, host.env done)
+    python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock|rider|remote]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2. A ship is the test station spawned as a dynamic grid (ShadowTestHarness, static=0), a unit of
 its node, pushed with /ghost-hit-test-velocity; nothing steers it. Placement is on. The first three cases have no
@@ -29,6 +29,12 @@ the seconds in which the ship runs on its new node and the pilot is still on the
 2's node wins the ship in them (rounds until the first time, at most UNIT_RIDER_OFF_ROUNDS, 10); with the default it
 never does (10 rounds).
 
+``--cases remote`` runs alone too. Client 1 steers a ship far away by remote control, so a summons holds the ship on
+client 1's node. A station of the other node, with client 2 on foot beside it, is below that ship, which comes down to it
+at 3 m/s, connector to connector. With unit.contactHeld=false the two stay on two nodes. With the default the station
+comes to the ship's node with client 2 and the connectors lock. Client 1 keeps the control, both players keep their
+place and inventory, both grids their blocks, and no unit moves again for two minutes.
+
 A ship is stopped as soon as its case has its answer. Prints a line per check and PASS or FAIL.
 """
 
@@ -44,10 +50,11 @@ from datetime import datetime, timezone
 import bench as bench_module
 from cluster import wait_until
 from scenarios_core import _enter_nearest_cockpit, _lines
+from scenarios_wa_ops import _client_identity
 
 N1, N2 = "node-1", "node-2"
 CASES = ["base", "headon", "flyby", "rest", "dock"]
-ALONE = ["rider"]  # places the two clients differently
+ALONE = ["rider", "remote"]  # places the two clients differently
 RIDER_ROUNDS = 10
 RIDER_OFF_ROUNDS = int(os.environ.get("UNIT_RIDER_OFF_ROUNDS", "10"))
 PILOT, DWELLER = 1, 2
@@ -468,6 +475,260 @@ def case_rider(bench, x: float) -> None:
     bench.check(
         "rider: the pilot is still seated",
         (bench.living_character(PILOT) or {}).get("state") == "sitting",
+    )
+
+
+def case_remote(bench, x: float) -> None:
+    # The hold is the production one: a node renews it every 30 s, more than the 10 s of the other cases.
+    bench.cluster.handover_config(
+        {"unit.contactHeld": "false", "unit.summonSeconds": None}
+    )
+    api = bench.start_client(PILOT, remote_port=24157 + PILOT)
+    bench.wait_spawned(PILOT, timeout=420)
+    bench.ensure_gameplay_focus(PILOT)
+    identity = _client_identity(bench, PILOT)
+    here = wait_until(
+        lambda: (rows(bench).get(str(PILOT)) or {}).get("Node"),
+        120,
+        "client 1's row names its node",
+    )
+    there = N2 if here == N1 else N1
+    # The suit reaches 200 m: this makes the relay antenna beside client 1 (and a station that is not used).
+    node(bench, here, f"/rc-test-ensure?owner={identity}", "POST")
+    pair = node(
+        bench,
+        here,
+        f"/lifecycle-test-pair?x={x}&y=0&z=0&lift=90&owner={identity}",
+        "POST",
+    )
+    bench.record("remote-pair", pair)
+    station, ship, block = pair["station"], pair["ship"], pair["remote"]
+    for grid in (station, ship):
+        wait_until(
+            lambda: unit_owner(bench, grid) == here, 60, f"{grid} is a unit of {here}"
+        )
+
+    def radio_on() -> bool:
+        return any(
+            row.get("radioOn")
+            for row in node(bench, here, "/characters").get("characters") or []
+            if identity in (row.get("controllingIdentity"), row.get("identityOwner"))
+        )
+
+    def controlled() -> bool:
+        status = node(bench, here, f"/rc-test-status?block={block}")
+        return (
+            status.get("controlled") is True
+            and status.get("controllingIdentity") == identity
+            and api.get_remote_control(block).get("controlledByMe") is True
+        )
+
+    # A remote control needs the suit's antenna, which is off after a spawn (key O).
+    for _ in range(8):
+        if radio_on():
+            break
+        api.key("O")
+        time.sleep(2)
+    for _ in range(8):
+        try:
+            if api.take_remote_control(ship, block, timeout=10).get("controlledByMe"):
+                break
+        except Exception as exception:  # noqa: BLE001 - tried again
+            print(f"INFO remote: the take failed: {exception}", flush=True)
+        time.sleep(2)
+    bench.check("remote: client 1 steers the ship from afar", controlled())
+
+    bench.cluster.post(f"/registry/units/pin?unit={station}&node={there}")
+    try:
+        wait_until(
+            lambda: unit_owner(bench, station) == there,
+            60,
+            f"the station is on {there}",
+        )
+        bench.start_client(DWELLER, remote_port=24157 + DWELLER)
+        bench.wait_spawned(DWELLER, timeout=420)
+        where = wait_until(
+            lambda: (r := rows(bench).get(str(DWELLER)) or {}).get("Node")
+            and not r.get("Transit")
+            and not r.get("Dead")
+            and r["Node"],
+            120,
+            "client 2's row names its node",
+        )
+        body = node(bench, where, f"/respawn-test-player?userId={DWELLER}")["character"]
+        at = bench.apis[DWELLER].get_character()["position"]
+        # 15 m beside the station's middle, relative to the body itself: this node may not know the station.
+        spot = [x + 15 - at[0], -at[1], -at[2]]
+        node(
+            bench,
+            where,
+            f"/test-position?entity={body}&relativeTo={body}"
+            f"&x={spot[0]}&y={spot[1]}&z={spot[2]}",
+            "POST",
+        )
+        wait_until(
+            lambda: (rows(bench).get(str(DWELLER)) or {}).get("Node") == there
+            and unit_owner(bench, station) == there,
+            180,
+            f"client 2 beside the station on {there}",
+        )
+        time.sleep(15)  # as in park(): the station's node has to report client 2 first
+    finally:
+        bench.cluster.post(f"/registry/units/pin?unit={station}&node=")
+
+    def height() -> float:
+        """The ship's height above its docking spot, 5.3 m above the station's middle."""
+        motion = node(bench, here, f"/fast-test-velocity?entity={ship}")
+        return motion["position"][1] - 5.3
+
+    def push(speed: float) -> None:
+        node(
+            bench,
+            here,
+            f"/ghost-hit-test-velocity?grid={ship}&vx=0&vy={-speed}&vz=0",
+            "POST",
+        )
+
+    def descend(seconds: float, until, speed: float = 3) -> bool:
+        """Sends the ship down until `until` answers true, then stops it; whether it did."""
+        deadline = time.monotonic() + seconds
+        try:
+            while time.monotonic() < deadline:
+                push(speed)
+                time.sleep(0.25)
+                if until():
+                    return True
+            return False
+        finally:
+            push(0)
+
+    def grants(unit: int, target: str) -> list[str]:
+        return _lines(bench, "gateway", rf"unit {unit} granted to {target} at \d+: ")
+
+    def belongings() -> dict:
+        """What has to stay as it is: the players' places, health and items, and the grids' blocks."""
+        players = {}
+        for client in (PILOT, DWELLER):
+            on = rows(bench)[str(client)]["Node"]
+            state = node(bench, on, f"/player-belongings-test?userId={client}")
+            players[client] = {
+                "position": [round(v, 1) for v in state["position"]],
+                "items": state["items"],
+            }
+        return {
+            "players": players,
+            "blocks": {
+                grid: node(bench, on, f"/fast-test-grid-state?grid={grid}")["blocks"]
+                for grid, on in (
+                    (station, unit_owner(bench, station)),
+                    (ship, unit_owner(bench, ship)),
+                )
+            },
+        }
+
+    # With the switch off: from 90 m to 30 m, far longer in the contact range than a grant and a takeover need.
+    descend(40, lambda: height() < 30)
+    owners = unit_owner(bench, ship), unit_owner(bench, station)
+    bench.check(
+        "remote: with unit.contactHeld=false the station stays on its node while the held ship comes to 30 m",
+        owners == (here, there)
+        and height() < 31
+        and not grants(station, here)
+        and not grants(ship, there),
+        json.dumps({"owners": owners, "height": round(height(), 1)}),
+    )
+    before = belongings()
+    bench.record("remote-before", before)
+    moved = len(grants(station, there))
+
+    bench.cluster.handover_config({"unit.contactHeld": None})
+    came = descend(9, lambda: unit_owner(bench, station) == here)
+    lines = grants(station, here)
+    bench.check(
+        "remote: with the default the station comes to the held ship before they touch",
+        came
+        and height() > 0
+        and len(lines) == 1
+        and f"on a contact course with unit {ship} " in lines[0],
+        f"height {height():.1f} m; {'; '.join(line.strip() for line in lines)}"[:400],
+    )
+    descend(40, lambda: height() < 3)
+    descend(40, lambda: height() < 0.2, speed=0.5)
+    locked: dict = {}
+
+    def dock() -> bool:
+        locked.update(
+            node(
+                bench,
+                here,
+                f"/lifecycle-test-connect?connector={pair['shipConnector']}",
+                "POST",
+            )
+        )
+        return locked.get("connected") is True
+
+    try:
+        wait_until(dock, 30, "the connectors lock")
+    except Exception as exception:  # noqa: BLE001
+        locked["error"] = str(exception)
+    bench.check(
+        "remote: the ship's connector locks to the station's",
+        locked.get("connected") is True
+        and locked.get("other") == pair["stationConnector"],
+        json.dumps({**locked, "height": round(height(), 2)}),
+    )
+    bench.check("remote: client 1 still steers the ship", controlled())
+    docked = time.monotonic()
+    time.sleep(120)
+    after = belongings()
+    bench.record("remote-after", after)
+    shifts = {
+        client: round(
+            math.dist(
+                before["players"][client]["position"],
+                after["players"][client]["position"],
+            ),
+            1,
+        )
+        for client in (PILOT, DWELLER)
+    }
+    bench.check(
+        "remote: the players are where they were, with their items, and the grids have all their blocks",
+        max(shifts.values()) < 1
+        and all(
+            before["players"][c]["items"] == after["players"][c]["items"]
+            for c in (PILOT, DWELLER)
+        )
+        and before["blocks"] == after["blocks"],
+        json.dumps(
+            {
+                "shifts": shifts,
+                "blocks": [before["blocks"], after["blocks"]],
+                "items": [len(before["players"][c]["items"]) for c in (PILOT, DWELLER)],
+            }
+        ),
+    )
+    owners = [
+        name
+        for name in (N1, N2)
+        for row in node(bench, name, "/units")
+        if row["role"] == "sim" and row["unit"] in (ship, station)
+    ]
+    bench.check(
+        "remote: no unit moved again in two minutes",
+        set(owners) == {here}
+        and len(grants(station, here)) == 1
+        and len(grants(station, there)) == moved
+        and not grants(ship, there),
+        json.dumps({"simulated by": owners, "s": round(time.monotonic() - docked)}),
+    )
+    reconnects = _lines(bench, "gateway", r"Force reconnect client \d+:")
+    bench.check(
+        "remote: client 2 came along, client 1 still steers, nobody reconnected",
+        (rows(bench).get(str(DWELLER)) or {}).get("Node") == here
+        and controlled()
+        and not reconnects,
+        "; ".join(reconnects)[:300],
     )
 
 
