@@ -51,6 +51,21 @@ internal static class GhostCharacterHitRules
         type is "Grind" or "Weld" or "Drill" ? ToolDamage : 0;
 
     /// <summary>
+    /// How old the picture a ghost gives of its last sample is, in seconds, and the moment it shows, in the clock the
+    /// sample was measured with. <paramref name="sinceMeasured"/> compares the clocks of the two hosts: a ghost is off by
+    /// its speed times their offset.
+    /// </summary>
+    internal static (double Age, long WallTicks) Shown(
+        long measuredTicks,
+        double sinceMeasured,
+        double maxAge
+    )
+    {
+        double age = Math.Clamp(sinceMeasured, 0, maxAge);
+        return (age, measuredTicks + (long)(age * TimeSpan.TicksPerSecond));
+    }
+
+    /// <summary>
     /// How far the attacker may be from the victim, in meters. A projectile flies <paramref name="trajectory"/>
     /// meters at <paramref name="speed"/>; both ends may move at <paramref name="maxSpeed"/> while it flies. Tools,
     /// contacts and bites reach a few meters; the attacker's place is the nearest point of its box.
