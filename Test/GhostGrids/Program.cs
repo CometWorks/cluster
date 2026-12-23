@@ -293,6 +293,21 @@ foreach (
     started.Role = UnitNodeState.Sim;
     Check("answer started", started.OnProbe(6) == (6, true, false) && started.Refused == 0);
 
+    // SE-2849: the grant was given back and the unit's epoch is one this node has seen, so no decision ends the shadow.
+    var over = new UnitNodeState(7);
+    over.OnDecision(3, "one", "two", true);
+    Check("over: shadows grant 5", over.OnDelta(5, 100, 0));
+    over.Apply([("over", 4, null, 0)], "two", true);
+    Check("over: an answer about an older grant is ignored", over.Role == UnitNodeState.Shadow);
+    over.Apply([("over", 5, null, 0)], "two", true);
+    Check(
+        "over: a plain ghost, and no late state of that grant makes a shadow again",
+        over.Role == UnitNodeState.Ghost
+            && !over.MayShadow(5)
+            && over.MayShadow(6)
+            && over.Report()?.Role == UnitNodeState.Ghost
+    );
+
     // SE-2943: a flip target queues a reconcile as the shadow; the end marker starts the unit before the game thread
     // runs it. The reconcile reads the role when it runs: the node is the owner and keeps the grids it just started.
     var racing = new UnitNodeState(7);

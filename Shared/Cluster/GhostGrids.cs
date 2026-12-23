@@ -60,6 +60,7 @@ internal static partial class GhostGrids
         public bool Auto;
         public bool Discovered;
         public long LastNear;
+        public long Asked;
         public Detail Built;
         public MyCubeGrid Entity;
         public int Blocks;

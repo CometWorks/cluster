@@ -221,6 +221,8 @@ internal sealed partial class GatewayRegistry
                         && last.Place.ViewGrids is { Length: > 0 } grids
                     )
                         _gridsGone.Add((DateTime.UtcNow, grids));
+                    else
+                        MoveViewGrids(end.Unit, regroup);
                     EndUnit(row, $"ended by {node} ({regroup.Why ?? "regroup"})");
                     ended.Add(end.Unit);
                 });
@@ -398,18 +400,75 @@ internal sealed partial class GatewayRegistry
     /// SE-2997: the grids of the units that ended in the last <see cref="GridsGoneFor"/> with no grid left (deleted,
     /// ground down, stored, destroyed), for every node's heartbeat answer. A node that shows a ghost of one drops it:
     /// the node that owned the unit before a flip, and any node whose players were near. Nothing else tells them:
-    /// the owner's ghost feed just stops answering for the grid.
+    /// the owner's ghost feed just stops answering for the grid. <paramref name="silent"/>: the grids whose ghosts get
+    /// no feed on the asking node; those in no unit are named too (<see cref="MissingGrids"/>).
     /// </summary>
-    internal long[] GridsGone()
+    internal long[] GridsGone(IReadOnlyList<long>? silent = null)
     {
         lock (_lock)
         {
-            if (_gridsGone.Count == 0)
-                return [];
             DateTime oldest = DateTime.UtcNow - GridsGoneFor;
             _gridsGone.RemoveAll(x => x.At < oldest);
-            return [.. _gridsGone.SelectMany(x => x.Grids).Distinct()];
+            return [.. _gridsGone.SelectMany(x => x.Grids).Union(MissingGrids(silent ?? []))];
         }
+    }
+
+    private readonly Dictionary<long, DateTimeOffset> _gridsMissing = [];
+
+    /// <summary>
+    /// SE-2849: the grids of <paramref name="asked"/> that no unit has, under the lock: deleted from a unit that lives on,
+    /// or ended with it unseen. None until every loaded unit has told its grids, so not right after a Gateway restart or
+    /// a split. A grid counts once it is still missing 2 s after the first ask: a node's report may be taken in the
+    /// middle of a regroup. A grid of an offline unit whose list a Gateway restart lost counts as missing; no node
+    /// simulates it, and its ghost comes back when the unit loads.
+    /// </summary>
+    private List<long> MissingGrids(IReadOnlyList<long> asked)
+    {
+        List<long> missing = [];
+        if (asked.Count == 0)
+            return missing;
+        HashSet<long> known = [.. _state.Units.Keys];
+        foreach (UnitRow row in _state.Units.Values)
+            if (
+                _unitPlaces.TryGetValue(row.Unit, out var last)
+                && last.Place.ViewGrids is { Length: > 0 } grids
+            )
+                known.UnionWith(grids);
+            else if (!row.Offline)
+                return missing;
+        DateTimeOffset now = _clock();
+        foreach ((long grid, DateTimeOffset since) in _gridsMissing)
+            if (now - since > TimeSpan.FromMinutes(1))
+                _gridsMissing.Remove(grid);
+        foreach (long grid in asked)
+            if (known.Contains(grid))
+                _gridsMissing.Remove(grid);
+            else if (
+                !_gridsMissing.TryAdd(grid, now)
+                && now - _gridsMissing[grid] >= TimeSpan.FromSeconds(2)
+            )
+                missing.Add(grid);
+        return missing;
+    }
+
+    /// <summary>SE-2849: the grids of a unit that ends in a merge are in the units made from it. Their owner tells so in
+    /// its next heartbeat; until then, however long it takes, the grids are not missing.</summary>
+    private void MoveViewGrids(long ended, UnitRegroup regroup)
+    {
+        if (!_unitPlaces.TryGetValue(ended, out var from) || from.Place.ViewGrids is not { } grids)
+            return;
+        foreach (UnitRegroupPart part in regroup.Units ?? [])
+            if (
+                part.From?.Contains(ended) == true
+                && _unitPlaces.TryGetValue(part.Unit, out var to)
+            )
+                _unitPlaces[part.Unit] = (
+                    to.Place with
+                    {
+                        ViewGrids = [.. (to.Place.ViewGrids ?? []).Union(grids)],
+                    },
+                    to.At
+                );
     }
 
     private void EndUnit(UnitRow row, string why)
@@ -723,14 +782,24 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
-            if (_state.Units.Count == 0)
+            if (_state.Units.Count == 0 && reports is not { Count: > 0 })
                 return [];
             var from = new UnitNode(node, epoch);
             bool changed = false;
             var replies = new List<UnitMessage>();
             foreach (UnitReport report in reports ?? [])
+            {
                 if (_state.Units.TryGetValue(report.Unit, out UnitRow? row))
                     changed |= OnUnitReport(row, from, report, replies);
+                // RegGrantOver (SE-2849): the grant was given back or decided, or the unit ended. A target that has seen
+                // the row's epoch ignores a decision at it, and an ended unit has nobody to name.
+                if (
+                    report.Role == UnitReport.Shadow
+                    && row?.Grant?.Epoch != report.Epoch
+                    && row?.Owner != from
+                )
+                    replies.Add(new UnitMessage(report.Unit, UnitMessage.Over, report.Epoch));
+            }
             if (changed)
                 PersistOwnership();
             return [.. UnitMessagesFor(from), .. replies];
@@ -1574,6 +1643,9 @@ internal sealed record UnitMessage(
 
     /// <summary>SE-2880: to a parked owner: the offer of unload <see cref="Number"/> is refused, simulate on.</summary>
     public const string Refuse = "refuse";
+
+    /// <summary>SE-2849: to a node with a shadow: the grant at <see cref="Epoch"/> is over, or its unit is.</summary>
+    public const string Over = "over";
 
     /// <summary>SE-2880: the owner a decision names for an offline unit.</summary>
     public const string NoOwner = "";

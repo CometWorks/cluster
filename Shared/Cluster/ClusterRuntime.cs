@@ -1120,6 +1120,7 @@ public static class ClusterRuntime
                             CharactersAsOf = IsWorldAuthority
                                 ? (long?)null
                                 : CharacterUnits.PostedAsOf,
+                            SilentGrids = GhostGrids.TakeSilent(),
                         }
                     ),
                     System.Text.Encoding.UTF8,

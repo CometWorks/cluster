@@ -42,9 +42,11 @@ CONSTANTS
                     \* soon as it hears that the target started.
     OfflineUnits,   \* TRUE: placement may unload the group (SE-2880): park, save, offer, offline
     MaxUnloads,     \* unloads placement may ask for
-    Overlap         \* TRUE: the target may find the group inside a grid it simulates (SE-3029): it
+    Overlap,        \* TRUE: the target may find the group inside a grid it simulates (SE-3029): it
                     \* then answers an announcement without the ack, or the end marker without
                     \* starting
+    TellOver        \* TRUE: the Registry tells a node that reports a shadow that its grant is over
+                    \* (SE-2849). FALSE: only a decision newer than what it has seen ends a shadow
 
 ASSUME /\ First \in Nodes
        /\ Withdraw \in BOOLEAN
@@ -53,6 +55,7 @@ ASSUME /\ First \in Nodes
        /\ ResumeNewest \in BOOLEAN /\ SaveAtStop \in BOOLEAN /\ PreferPrevious \in BOOLEAN
        /\ OfflineUnits \in BOOLEAN /\ MaxUnloads \in Nat
        /\ Overlap \in BOOLEAN
+       /\ TellOver \in BOOLEAN
 
 VARIABLES
     reg,        \* the Registry, durable: owner row (Offline when unloaded) and its epoch, pending
@@ -474,6 +477,32 @@ OnDecision(m) ==
                /\ UNCHANGED uep
     /\ UNCHANGED <<reg, alive, refused, msgs, save, hi, ticks, grantsUsed, losses, crashes, unlSeen>>
 
+\* SE-2849: a node reports a shadow of a grant that is no longer pending (given back, or decided),
+\* and the row doesn't name it as the owner. The Registry says so, with that grant's epoch. An
+\* answer to its query names the owner at the row's epoch, which a grant given back leaves as it
+\* was, so a node that has seen that epoch ignores it. The code gives the same answer when the unit
+\* has no row any more; the model has no end of a unit.
+RegGrantOver(n) ==
+    LET m == Msg("over", Reg, n, uep[n], 0, 0, NoNode, FALSE) IN
+    /\ TellOver
+    /\ alive[n] /\ role[n] = "shadow" /\ reg.grant.ep # uep[n] /\ reg.owner # n
+    /\ m \notin msgs
+    /\ Send(m)
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes, unlSeen>>
+
+\* The shadow of that grant ends; one of a newer grant stays. A late delta or end marker of the
+\* grant finds it refused.
+OnGrantOver(m) ==
+    LET n == m.to IN
+    /\ m.type = "over"
+    /\ alive[n] /\ role[n] = "shadow" /\ uep[n] = m.g
+    /\ role' = [role EXCEPT ![n] = "ghost"]
+    /\ ver' = [ver EXCEPT ![n] = 0]
+    /\ refused' = [refused EXCEPT ![n] = Max(@, m.g)]
+    /\ UNCHANGED <<reg, alive, uep, seen, flip, msgs, save, hi, ticks, grantsUsed, losses,
+                   crashes, unlSeen>>
+
 \* The owner's heartbeat, abstracted: the Registry tells the owner again when its decision was lost.
 RegResend ==
     /\ reg.owner # Offline /\ reg.owner \notin reg.lost
@@ -681,7 +710,7 @@ Init ==
 Deliver(m) ==
     \/ OnGrant(m) \/ OnDelta(m) \/ OnAnnounce(m) \/ OnAck(m) \/ OnEnd(m) \/ OnStarted(m)
     \/ HoldAnnounce(m) \/ OnHeld(m) \/ RefuseEnd(m)
-    \/ OnProbe(m) \/ OnDecision(m)
+    \/ OnProbe(m) \/ OnDecision(m) \/ OnGrantOver(m)
     \/ RegOnStarted(m) \/ RegOnQuery(m) \/ RegOnAnswer(m) \/ RegOnAbandon(m)
     \/ OnUnload(m) \/ OnRefuse(m) \/ RegOnOffer(m)
 
@@ -689,7 +718,7 @@ Next ==
     \/ \E m \in msgs : Deliver(m) \/ Lose(m)
     \/ \E n \in Nodes : \/ Tick(n) \/ AutoSave(n) \/ RegGrant(n)
                         \/ Announce(n) \/ AtT(n) \/ Abandon(n) \/ Query(n)
-                        \/ StopSave(n) \/ Report(n)
+                        \/ StopSave(n) \/ Report(n) \/ RegGrantOver(n)
                         \/ Crash(n) \/ RegLost(n)
                         \/ ParkSave(n) \/ Offer(n) \/ RegLoad(n) \/ Unpark(n)
     \/ RegResend \/ RegResendGrant \/ RegReprobe \/ RegReassign \/ RegWithdraw \/ RegUnload
@@ -706,6 +735,7 @@ FairSpec ==
     /\ \A n \in Nodes : /\ WF_vars(Announce(n)) /\ WF_vars(AtT(n)) /\ WF_vars(Abandon(n))
                         /\ WF_vars(Query(n)) /\ WF_vars(RegLost(n))
                         /\ WF_vars(StopSave(n)) /\ WF_vars(Report(n))
+                        /\ WF_vars(RegGrantOver(n))
                         /\ WF_vars(ParkSave(n)) /\ WF_vars(Offer(n))
     /\ WF_vars(RegResend) /\ WF_vars(RegResendGrant) /\ WF_vars(RegReprobe)
     /\ WF_vars(RegReassign)
@@ -763,5 +793,9 @@ GrantSettles == reg.grant # NoGrant ~> reg.grant = NoGrant
 
 \* L4. An owner does not hold a parked group for good: it goes offline or thaws (SE-2880).
 ParkResolves == \A n \in Nodes : role[n] = "parked" ~> role[n] # "parked"
+
+\* L5. A shadow does not outlive its grant for good (SE-2849): it starts, or goes back to a ghost.
+ShadowEnds == \A n \in Nodes :
+    role[n] = "shadow" /\ reg.grant.ep # uep[n] ~> role[n] # "shadow" \/ reg.grant.ep = uep[n]
 
 =============================================================================
