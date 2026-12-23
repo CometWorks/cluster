@@ -859,6 +859,7 @@ internal static partial class GhostCharacters
             damage = Interlocked.Read(ref m_damage),
             recentDamage = damage,
             seats = ClusterControlServer.Invoke(() => Seats.Values.ToArray()),
+            pilots = ClusterControlServer.Invoke(PilotStatus),
             recentClosed = Copy(RecentClosed),
         };
         if (reset)

@@ -1772,6 +1772,7 @@ public static class ClusterRuntime
         {
             GhostGrids.Tick();
             GhostCharacters.Tick();
+            GhostCharacters.TickPilots();
             CharacterUnits.HoldSent();
             CharacterUnits.ApplyDeaths();
         }

@@ -84,6 +84,11 @@ public static class ClusterConfig
         ["ghostCharacter.feedFrames"] = "4",
         ["ghostCharacter.lostMs"] = "2000",
         ["ghostCharacter.maxExtrapolationMs"] = "500",
+        // The pilot in a ghost's seat (GhostCharacters.Seat.cs); false: a ghost's seats stay empty. A client that has
+        // the ghost when someone sits down must get the pilot as an entity first: it stands at the seat until every
+        // such client has it, at most pilotAttachMs.
+        ["ghostCharacter.pilots"] = "true",
+        ["ghostCharacter.pilotAttachMs"] = "1500",
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",

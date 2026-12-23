@@ -1,0 +1,388 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Sandbox.Engine.Multiplayer;
+using Sandbox.Game;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Replication;
+using VRage;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.Network;
+using VRage.ObjectBuilders.Private;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-3032: the pilot in a ghost's seat. A ghost grid is built with empty seats (SE-2955). For every watched
+/// character its node reports seated (<see cref="Seats"/>), this node builds a puppet: a character with an entity id
+/// of its own, known as a ghost character, attached to the ghost's cockpit by the game's own
+/// <c>MyCockpit.AttachPilot</c>. Stock clients then show it seated by their own code. The puppet has no controller,
+/// so it takes no control of the ship, and a ghost cockpit never updates, so it uses no power or oxygen.
+///
+/// The puppet closes before anything that would eject it or meet the body: when its grid's entity closes (a rebuild,
+/// a takeover built again, the ghost leaving view), when the grid starts in place (<see cref="ClearSeats"/>), when
+/// the character leaves the seat, and while the character's own entity is on this node.
+/// <c>ghostCharacter.pilots=false</c> leaves the seats empty.
+/// </summary>
+internal static partial class GhostCharacters
+{
+    private sealed class SeatPilot
+    {
+        public Seat Seat;
+        public byte[] Builder;
+        public bool Fetching;
+        public long NextFetchMs;
+        public Ghost Puppet;
+        public MyCockpit Cockpit;
+        public bool Standing;
+        public long StoodSinceMs;
+    }
+
+    /// <summary>Game thread: source character id -> its seat here.</summary>
+    private static readonly Dictionary<long, SeatPilot> Pilots = new();
+    private static int m_pilotCount;
+    private static long m_pilotsBuilt,
+        m_pilotsClosed,
+        m_pilotsStood,
+        m_pilotAttachTimeouts,
+        m_pilotAttachFailures,
+        m_pilotFetchErrors;
+
+    private static bool PilotsEnabled => Enabled && ClusterConfig.GetBool("ghostCharacter.pilots");
+
+    /// <summary>Any thread: some seat of a ghost has a puppet.</summary>
+    internal static bool AnyPilot => Volatile.Read(ref m_pilotCount) != 0;
+
+    /// <summary>Every game frame on a regular node, after <see cref="Tick"/>.</summary>
+    internal static void TickPilots()
+    {
+        if (Seats.Count == 0 && Pilots.Count == 0)
+            return;
+        bool enabled = PilotsEnabled;
+        foreach (SeatPilot pilot in Pilots.Values.ToArray())
+            if (!Seats.TryGetValue(pilot.Seat.Character, out Seat now) || now != pilot.Seat)
+            {
+                ClosePuppet(pilot);
+                Pilots.Remove(pilot.Seat.Character);
+            }
+        if (enabled)
+            foreach (Seat seat in Seats.Values)
+                if (!Pilots.ContainsKey(seat.Character))
+                    Pilots[seat.Character] = new SeatPilot { Seat = seat };
+        long nowMs = Environment.TickCount64;
+        long maxStandMs = ClusterConfig.GetInt("ghostCharacter.pilotAttachMs");
+        foreach (SeatPilot pilot in Pilots.Values)
+            // Twice: a puppet built this frame sits this frame when no client has the grid yet.
+            for (int pass = 0; pass < 2 && Advance(pilot, enabled, nowMs, maxStandMs); pass++) { }
+    }
+
+    /// <summary>One step for a seat. True when another step may follow in the same frame.</summary>
+    private static bool Advance(SeatPilot pilot, bool enabled, long nowMs, long maxStandMs)
+    {
+        MyCockpit cockpit = SeatOf(pilot.Seat);
+        MyCharacter puppet = pilot.Puppet?.Entity;
+        bool clientsHaveGrid = false,
+            clientsHavePuppet = false;
+        if (cockpit != null && puppet != null && pilot.Cockpit == null)
+            Clients(cockpit.CubeGrid, puppet, out clientsHaveGrid, out clientsHavePuppet);
+        GhostSeatPlan.Step step = GhostSeatPlan.Next(
+            new GhostSeatPlan.Facts(
+                Enabled: enabled,
+                BodyHere: MyEntities.EntityExists(pilot.Seat.Character),
+                SeatShown: cockpit != null,
+                SeatFree: cockpit?.Pilot == null || cockpit.Pilot == puppet,
+                HasBuilder: pilot.Builder != null,
+                Fetching: pilot.Fetching || nowMs < pilot.NextFetchMs,
+                HasPuppet: puppet != null,
+                Attached: pilot.Cockpit != null && pilot.Cockpit == cockpit,
+                Standing: pilot.Standing,
+                ClientsHaveGrid: clientsHaveGrid,
+                ClientsHavePuppet: clientsHavePuppet,
+                StoodMs: pilot.Standing ? nowMs - pilot.StoodSinceMs : 0,
+                MaxStandMs: maxStandMs
+            )
+        );
+        switch (step)
+        {
+            case GhostSeatPlan.Step.Close:
+                ClosePuppet(pilot);
+                return false;
+            case GhostSeatPlan.Step.Fetch:
+                Fetch(pilot, nowMs);
+                return false;
+            case GhostSeatPlan.Step.Build:
+                return BuildPuppet(pilot, cockpit);
+            case GhostSeatPlan.Step.Stand:
+                // Out of the way of everything on this node: it is only there for the clients to get it.
+                if (puppet.Physics != null)
+                    puppet.Physics.Enabled = false;
+                MyEntities.Add(puppet);
+                pilot.Standing = true;
+                pilot.StoodSinceMs = nowMs;
+                Interlocked.Increment(ref m_pilotsStood);
+                return false;
+            case GhostSeatPlan.Step.Attach:
+                if (pilot.Standing && clientsHaveGrid && !clientsHavePuppet)
+                    Interlocked.Increment(ref m_pilotAttachTimeouts);
+                Attach(pilot, cockpit);
+                return false;
+            default:
+                if (pilot.Standing && cockpit != null)
+                {
+                    // Until it sits it stands at the seat, wherever the ghost is this frame.
+                    MatrixD at = cockpit.WorldMatrix;
+                    puppet.PositionComp.SetWorldMatrix(ref at);
+                }
+                return false;
+        }
+    }
+
+    /// <summary>The seat's block on this node while it is part of a ghost grid. A unit's ghost keeps the source's
+    /// entity ids, so the block is found by its id.</summary>
+    private static MyCockpit SeatOf(Seat seat) =>
+        MyEntities.GetEntityById(seat.Block)
+            is MyCockpit { MarkedForClose: false, CubeGrid.MarkedForClose: false } cockpit
+        && GhostGrids.IsGhost(cockpit.CubeGrid)
+            ? cockpit
+            : null;
+
+    /// <summary>Whether a client has the grid, and whether every client that has it has the puppet as well.</summary>
+    private static void Clients(
+        MyCubeGrid grid,
+        MyCharacter puppet,
+        out bool haveGrid,
+        out bool havePuppet
+    )
+    {
+        haveGrid = false;
+        havePuppet = true;
+        if (
+            MyMultiplayer.GetReplicationServer() is not MyReplicationServer server
+            || MyExternalReplicable.FindByObject(grid) is not IMyReplicable gridReplicable
+        )
+            return;
+        IMyReplicable puppetReplicable = MyExternalReplicable.FindByObject(puppet);
+        foreach (var client in server.m_clientStates.Values)
+        {
+            if (!client.Replicables.ContainsKey(gridReplicable))
+                continue;
+            haveGrid = true;
+            if (
+                puppetReplicable == null
+                || !client.Replicables.TryGetValue(puppetReplicable, out var data)
+                || data.IsPending
+            )
+                havePuppet = false;
+        }
+    }
+
+    private static void Fetch(SeatPilot pilot, long nowMs)
+    {
+        pilot.Fetching = true;
+        // A character that just left its node answers with an error: asked again a second later.
+        pilot.NextFetchMs = nowMs + 1000;
+        Seat seat = pilot.Seat;
+        Task.Run(() =>
+        {
+            byte[] builder = null;
+            try
+            {
+                builder = FetchBuilder(seat.Node, seat.Character);
+            }
+            catch (Exception exception)
+            {
+                if (Interlocked.Increment(ref m_pilotFetchErrors) % 20 == 1)
+                    Log("no builder of pilot " + seat.Character + ": " + exception.Message);
+            }
+            ClusterControlServer.Invoke(() =>
+            {
+                pilot.Builder = builder;
+                pilot.Fetching = false;
+                return true;
+            });
+        });
+    }
+
+    /// <summary>Game thread: the puppet entity, out of the scene. Like an on-foot ghost it has an id of its own,
+    /// carries nothing, belongs to no player's session and is never saved.</summary>
+    private static bool BuildPuppet(SeatPilot pilot, MyCockpit cockpit)
+    {
+        using MemoryStream stream = new MemoryStream(pilot.Builder, writable: false);
+        if (
+            !MyObjectBuilderSerializerKeen.DeserializeXML(
+                stream,
+                out MyObjectBuilder_Character builder
+            )
+        )
+        {
+            pilot.Builder = null;
+            Interlocked.Increment(ref m_pilotFetchErrors);
+            return false;
+        }
+        builder.EntityId = MyEntityIdentifier.AllocateId();
+        builder.Name = null;
+        builder.HandWeapon = null;
+        builder.Inventory = null;
+        builder.IsPersistenceCharacter = false;
+        builder.PositionAndOrientation = new MyPositionAndOrientation(cockpit.WorldMatrix);
+        builder.LinearVelocity = default;
+        if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is not MyCharacter entity)
+        {
+            pilot.Builder = null;
+            Interlocked.Increment(ref m_pilotAttachFailures);
+            return false;
+        }
+        entity.Save = false;
+        Ghost ghost = new Ghost
+        {
+            Source = pilot.Seat.Character,
+            Node = pilot.Seat.Node,
+            Entity = entity,
+            Identity = pilot.Seat.Identity,
+            SeenMs = Environment.TickCount64,
+            Last = new Sample(
+                pilot.Seat.Character,
+                0,
+                SampleFlags.InSeat,
+                cockpit.WorldMatrix.Translation,
+                Quaternion.CreateFromRotationMatrix(cockpit.WorldMatrix),
+                Vector3.Zero,
+                default,
+                "",
+                pilot.Seat.Identity,
+                pilot.Seat.Grid,
+                pilot.Seat.Block
+            ),
+        };
+        // Known as a ghost character before it is in the scene: no update list takes it, and damage to it is the
+        // simulating node's to apply.
+        ByEntity[entity.EntityId] = ghost;
+        Interlocked.Increment(ref m_count);
+        Interlocked.Increment(ref m_pilotCount);
+        pilot.Puppet = ghost;
+        Interlocked.Increment(ref m_pilotsBuilt);
+        return true;
+    }
+
+    private static void Attach(SeatPilot pilot, MyCockpit cockpit)
+    {
+        MyCharacter puppet = pilot.Puppet.Entity;
+        // The player entered this cockpit on its own node, where the scripts were told.
+        DoubleKeyPlayerEvent entered = MyVisualScriptLogicProvider.PlayerEnteredCockpit;
+        MyVisualScriptLogicProvider.PlayerEnteredCockpit = null;
+        try
+        {
+            // calledFromInit: no control is handed over, no sound, and the seat is not put into the update lists.
+            cockpit.AttachPilot(
+                puppet,
+                cockpit.m_sitAnimation,
+                storeOriginalPilotWorld: false,
+                calledFromInit: true
+            );
+        }
+        finally
+        {
+            MyVisualScriptLogicProvider.PlayerEnteredCockpit = entered;
+        }
+        pilot.Standing = false;
+        if (cockpit.Pilot != puppet)
+        {
+            Interlocked.Increment(ref m_pilotAttachFailures);
+            ClosePuppet(pilot);
+            pilot.NextFetchMs = Environment.TickCount64 + 1000;
+            pilot.Builder = null;
+            return;
+        }
+        pilot.Cockpit = cockpit;
+        cockpit.CubeGrid.OnMarkForClose -= OnSeatGridClosing;
+        cockpit.CubeGrid.OnMarkForClose += OnSeatGridClosing;
+        Log(
+            "pilot "
+                + puppet.EntityId
+                + " of character "
+                + pilot.Seat.Character
+                + " of "
+                + pilot.Seat.Node
+                + " sits in "
+                + pilot.Seat.Block
+        );
+    }
+
+    /// <summary>Game thread: a grid entity is about to close, before its blocks do. A cockpit that closes with a
+    /// pilot puts the pilot into the world (<c>MyCockpit.Closing</c>): the puppets of the grid go first.</summary>
+    private static void OnSeatGridClosing(MyEntity grid) => ClearSeats(new[] { grid });
+
+    /// <summary>Game thread: the puppets seated in these grids close now. Called before a ghost becomes the
+    /// simulated grid in place; a seat still reported occupied gets a new puppet when a ghost shows it again.</summary>
+    internal static void ClearSeats(IEnumerable<MyEntity> grids)
+    {
+        if (!AnyPilot)
+            return;
+        HashSet<MyEntity> closing = new HashSet<MyEntity>(grids);
+        foreach (SeatPilot pilot in Pilots.Values)
+            if (pilot.Cockpit != null && closing.Contains(pilot.Cockpit.CubeGrid))
+                ClosePuppet(pilot);
+    }
+
+    /// <summary>Game thread: the puppet closes, which empties its seat by the cockpit's own handler
+    /// (<c>m_pilot_OnMarkForClose</c>) and takes it from the clients with its replicable.</summary>
+    private static void ClosePuppet(SeatPilot pilot)
+    {
+        if (pilot.Puppet is not { } ghost)
+            return;
+        MyCockpit cockpit = pilot.Cockpit;
+        pilot.Puppet = null;
+        pilot.Cockpit = null;
+        pilot.Standing = false;
+        if (!ghost.Entity.MarkedForClose)
+            ClusterCloseScope.Run(() => ghost.Entity.Close());
+        if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
+            Interlocked.Decrement(ref m_count);
+        Interlocked.Decrement(ref m_pilotCount);
+        if (cockpit is { MarkedForClose: false, CubeGrid.MarkedForClose: false })
+            cockpit.CubeGrid.UnregisterOccupiedBlock(cockpit);
+        Interlocked.Increment(ref m_pilotsClosed);
+    }
+
+    /// <summary>Any thread: the entity is a puppet in a ghost's seat.</summary>
+    internal static bool IsPilot(MyEntity entity) =>
+        AnyPilot
+        && entity != null
+        && ByEntity.TryGetValue(entity.EntityId, out Ghost ghost)
+        && ghost.Last.Is(SampleFlags.InSeat);
+
+    /// <summary>Game thread: the seats and their counters, for GET /cluster/ghost-characters.</summary>
+    private static object PilotStatus() =>
+        new
+        {
+            enabled = PilotsEnabled,
+            seats = Pilots
+                .Values.Select(pilot => new
+                {
+                    character = pilot.Seat.Character,
+                    source = pilot.Seat.Node,
+                    identity = pilot.Seat.Identity,
+                    grid = pilot.Seat.Grid,
+                    block = pilot.Seat.Block,
+                    entity = pilot.Puppet?.Entity.EntityId ?? 0,
+                    seated = pilot.Cockpit != null,
+                    standing = pilot.Standing,
+                    builder = pilot.Builder != null,
+                    seatShown = SeatOf(pilot.Seat) != null,
+                    bodyHere = MyEntities.EntityExists(pilot.Seat.Character),
+                })
+                .ToArray(),
+            built = Interlocked.Read(ref m_pilotsBuilt),
+            closed = Interlocked.Read(ref m_pilotsClosed),
+            stood = Interlocked.Read(ref m_pilotsStood),
+            attachTimeouts = Interlocked.Read(ref m_pilotAttachTimeouts),
+            attachFailures = Interlocked.Read(ref m_pilotAttachFailures),
+            fetchErrors = Interlocked.Read(ref m_pilotFetchErrors),
+        };
+}
