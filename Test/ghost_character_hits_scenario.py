@@ -214,7 +214,8 @@ class Range:
             self.close(name, grid)
 
     def weave(self, act) -> None:
-        """A flies left and right on its own keys while `act` runs; the ghost's path is kept in `path`."""
+        """A flies left and right, 12 m each way, while `act` runs; the ghost's path is kept in `path`."""
+        here = self.api.get_character()["position"]
         stop = threading.Event()
         self.path = []
 
@@ -227,11 +228,12 @@ class Range:
                 time.sleep(0.1)
 
         def fly():
+            side = 6.0
             while not stop.is_set():
-                for key in ("A", "D"):
-                    self.api.set_input_state(keys=[key], mode="override")
-                    time.sleep(0.8)
-            self.api.clear_input_state()
+                self.api.character_move_to(
+                    *add(here, [side, 0.0, 0.0]), speed="fly", timeout=2
+                )
+                side = -side
 
         pilot = threading.Thread(target=fly, daemon=True)
         pilot.start()
@@ -509,7 +511,9 @@ def run(bench) -> None:
     def forgeries() -> None:
         """Records no honest node sends."""
         arm(bench)
-        here = add(lane.hover(), [0.0, -1.0, 0.0])
+        lane.hover()
+        # The body's own place: the client's may be a step off after the teleport.
+        here = source_row(bench)["position"]
         victim = api_a.get_character()["entityId"]
 
         def hit(**changes) -> dict:
