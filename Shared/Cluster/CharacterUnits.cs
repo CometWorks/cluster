@@ -876,6 +876,10 @@ internal static class CharacterUnits
                     PostFollow(sent, again: true);
                 continue;
             }
+            // The unit is ours again some frames, or a wait for voxel edits, before its grids are. Let go in between, a
+            // standing body falls off its ship.
+            if (GhostGrids.AwaitsGrids(sent.Unit))
+                continue;
             if (!Sent.TryRemove(sent.Client, out _))
                 continue;
             if (sent.Builder != null)
