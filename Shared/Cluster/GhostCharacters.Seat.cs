@@ -273,6 +273,10 @@ internal static partial class GhostCharacters
         Interlocked.Increment(ref m_count);
         Interlocked.Increment(ref m_pilotCount);
         pilot.Puppet = ghost;
+        // From now on, seated or still standing: every way a ghost's grid closes takes the puppet with it.
+        IMyEntity grid = cockpit.CubeGrid;
+        grid.OnMarkForClose -= OnSeatGridClosing;
+        grid.OnMarkForClose += OnSeatGridClosing;
         Interlocked.Increment(ref m_pilotsBuilt);
         return true;
     }
@@ -307,9 +311,6 @@ internal static partial class GhostCharacters
             return;
         }
         pilot.Cockpit = cockpit;
-        IMyEntity grid = cockpit.CubeGrid;
-        grid.OnMarkForClose -= OnSeatGridClosing;
-        grid.OnMarkForClose += OnSeatGridClosing;
         Log(
             "pilot "
                 + puppet.EntityId
