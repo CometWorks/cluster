@@ -1187,8 +1187,7 @@ entity id of its own, built from the character's builder like a ghost on foot, a
 beds and cryo chambers.
 
 - The puppet has no controller, so it takes no control of the ship, and a ghost's cockpit never updates, so it draws
-  no power and uses no oxygen. The seat reads occupied, so nobody else can take it on the viewer. An
-  empty seat of a ghost can be taken there: a node drops client requests only while a unit is stopped for a flip.
+  no power and uses no oxygen. The seat reads occupied, so nobody else can take it on the viewer.
 - A client gets a seated character only inside the builder of the grid, or by its id if it already has the entity.
   So when no client has the ghost yet, the puppet sits in the frame it is built. Otherwise it first stands at the seat
   until every client that has the grid has the puppet too, at most `ghostCharacter.pilotAttachMs`. The step for each
