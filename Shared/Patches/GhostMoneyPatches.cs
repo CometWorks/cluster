@@ -12,6 +12,7 @@ using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.SessionComponents;
 using Sandbox.Game.World;
 using Sandbox.Game.World.Generator;
+using SpaceEngineers.Game.EntityComponents.Blocks;
 using VRage.Game.Entity;
 using VRage.Network;
 
@@ -38,22 +39,41 @@ internal static class GhostMoney
         MyEntities.GetEntityById(entity) is { } target
         && (IsCopy(target) || CharacterUnits.InventoryFrozen(target));
 
-    /// <summary>A player's store. An NPC station's stock belongs to the station, not to the block: it trades at a ghost
-    /// as well.</summary>
-    internal static bool IsStoreCopy(MyStoreBlock store) =>
-        IsCopy(store)
-        && MySession.Static.Factions.GetStationByGridId(store.CubeGrid.EntityId) == null;
+    /// <summary>A copy of a player's store or contract block. What an NPC station's block trades belongs to the station,
+    /// not to the block: nothing is lost with the copy, so it works at a ghost as well.</summary>
+    internal static bool IsPlayersCopy(MyCubeBlock block) =>
+        IsCopy(block)
+        && MySession.Static.Factions.GetStationByGridId(block.CubeGrid.EntityId) == null;
 
-    internal static bool Refused(MyEntity block, string request)
+    private const double TellMs = 3000;
+
+    private static readonly Dictionary<ulong, double> Told = new Dictionary<ulong, double>();
+
+    /// <summary>Game thread: logs the refusal and tells the player, at most every 3 s. Returns false, the prefix's
+    /// answer. A mod's or plugin's call has no sender and only its log line.</summary>
+    internal static bool Refused(MyEntity entity, string request)
     {
+        ulong client = MyEventContext.Current.Sender.Value;
         Console.WriteLine(
             "[ClusterPlugin] refused at a ghost: "
                 + request
-                + " block="
-                + block.EntityId
-                + " sender="
-                + MyEventContext.Current.Sender.Value
+                + " entity="
+                + entity.EntityId
+                + " client="
+                + client
         );
+        double now = ClusterRuntime.LocalMilliseconds;
+        if (client == 0 || Told.TryGetValue(client, out double told) && now - told < TellMs)
+            return false;
+        Told[client] = now;
+        long identity = MySession.Static?.Players?.TryGetIdentityId(client) ?? 0;
+        if (identity != 0)
+            Sandbox.Game.MyVisualScriptLogicProvider.ShowNotification(
+                "That grid is on another server right now, so nothing was done. Try again in a moment.",
+                2500,
+                "White",
+                identity
+            );
         return false;
     }
 
@@ -114,13 +134,51 @@ internal static class GhostContractCreatePatch
     }
 }
 
+/// <summary>An offer ends with the copy, but the new owner still offers it: a deletion here would refund its reward and
+/// leave it there, and an acceptance would take the collateral for it.</summary>
+[HarmonyPatch]
+internal static class GhostContractOfferPatch
+{
+    // Before the ledger's own prefix (MyContractBlockPatch), which starts the acceptance at the World Authority.
+    [HarmonyPatch(typeof(MyContractBlock), "AcceptContract", typeof(long), typeof(long))]
+    [HarmonyPrefix]
+    [HarmonyPriority(Priority.First)]
+    private static bool Accept(MyContractBlock __instance)
+    {
+        if (!GhostMoney.IsPlayersCopy(__instance))
+            return true;
+        MyMultiplayer.RaiseEvent(
+            __instance,
+            x => x.ReceiveAcceptContract,
+            MyContractResults.Fail_CannotAccess,
+            MyEventContext.Current.Sender
+        );
+        return GhostMoney.Refused(__instance, "AcceptContract");
+    }
+
+    [HarmonyPatch(typeof(MyContractBlock), "DeleteCustomContract", typeof(long))]
+    [HarmonyPrefix]
+    private static bool Delete(MyContractBlock __instance)
+    {
+        if (!GhostMoney.IsCopy(__instance))
+            return true;
+        MyMultiplayer.RaiseEvent(
+            __instance,
+            x => x.ReceiveDeleteCustomContractResult,
+            false,
+            MyEventContext.Current.Sender
+        );
+        return GhostMoney.Refused(__instance, "DeleteCustomContract");
+    }
+}
+
 /// <summary>The goods of an acquisition contract go into the end block's grid, or are taken from the named grid.</summary>
 [HarmonyPatch(typeof(MyContractBlock), "FinishContract", typeof(long), typeof(long), typeof(long))]
 internal static class GhostContractFinishPatch
 {
     private static bool Prefix(MyContractBlock __instance, long targetEntityId)
     {
-        if (!GhostMoney.IsCopy(__instance) && !GhostMoney.IsCopy(targetEntityId))
+        if (!GhostMoney.IsPlayersCopy(__instance) && !GhostMoney.IsCopy(targetEntityId))
             return true;
         MyMultiplayer.RaiseEvent(
             __instance,
@@ -182,7 +240,7 @@ internal static class GhostStoreTradePatch
     [HarmonyPrefix]
     private static bool Buy(MyStoreBlock __instance, long id, int amount, long targetEntityId)
     {
-        if (!GhostMoney.IsStoreCopy(__instance) && !GhostMoney.IsCopy(targetEntityId))
+        if (!GhostMoney.IsPlayersCopy(__instance) && !GhostMoney.IsCopy(targetEntityId))
             return true;
         __instance.SendBuyItemResult(id, amount, MyStoreBuyItemResults.WrongInventory);
         return GhostMoney.Refused(__instance, "BuyItem");
@@ -199,7 +257,7 @@ internal static class GhostStoreTradePatch
     [HarmonyPrefix]
     private static bool Sell(MyStoreBlock __instance, long id, int amount, long sourceEntityId)
     {
-        if (!GhostMoney.IsStoreCopy(__instance) && !GhostMoney.IsCopy(sourceEntityId))
+        if (!GhostMoney.IsPlayersCopy(__instance) && !GhostMoney.IsCopy(sourceEntityId))
             return true;
         __instance.SendSellItemResult(id, amount, MyStoreSellItemResults.ItemNotFound);
         return GhostMoney.Refused(__instance, "SellItem");
@@ -221,9 +279,22 @@ internal static class GhostStoreTradePatch
     }
 }
 
+/// <summary>A zone switched on at a copy would take the copy's chips and exist on this node only.</summary>
+[HarmonyPatch(
+    typeof(MySafeZoneComponent),
+    nameof(MySafeZoneComponent.OnSafezoneCreateRemove),
+    typeof(bool)
+)]
+internal static class GhostSafeZonePatch
+{
+    private static bool Prefix(MySafeZoneComponent __instance) =>
+        !GhostMoney.IsCopy(__instance.m_parentBlock)
+        || GhostMoney.Refused(__instance.m_parentBlock, "OnSafezoneCreateRemove");
+}
+
 /// <summary>
-/// Building on a ghost takes the player's components for a block the owner never gets: placed, welded from a projection,
-/// or welded on (hand tool, ship welder, the client's stockpile request). No answer, as for a block that doesn't fit.
+/// The game refuses to place blocks on a grid that isn't <c>Editable</c>, as no ghost is, but says nothing: this tells
+/// the player. A copy that is still editable (a parked unit) is refused here.
 /// </summary>
 [HarmonyPatch]
 internal static class GhostBuildPatch
@@ -232,14 +303,56 @@ internal static class GhostBuildPatch
     {
         yield return GhostMoney.Method(typeof(MyCubeGrid), "BuildBlocksRequest", 5);
         yield return GhostMoney.Method(typeof(MyCubeGrid), "BuildBlocksAreaRequest", 6);
-        yield return GhostMoney.Method(typeof(MyCubeGrid), "BuildBlockRequestInternal", 8);
     }
 
-    private static bool Prefix(MyCubeGrid __instance) => !GhostMoney.IsCopy(__instance);
+    private static bool Prefix(MyCubeGrid __instance, MethodBase __originalMethod) =>
+        !GhostMoney.IsCopy(__instance) || GhostMoney.Refused(__instance, __originalMethod.Name);
 }
 
-[HarmonyPatch(typeof(MySlimBlock), nameof(MySlimBlock.MoveItemsToConstructionStockpile))]
-internal static class GhostWeldPatch
+/// <summary>
+/// Hand tools and ship tools. Welding takes components for a block the owner never gets, the block's stockpile and a
+/// ground block's components would be handed out while the owner's block keeps them. The game's grinders already pass a
+/// grid that isn't <c>Editable</c>; its welders and the projector don't look. Called many times a second: no line.
+/// </summary>
+[HarmonyPatch]
+internal static class GhostToolPatch
 {
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return GhostMoney.Method(
+            typeof(MySlimBlock),
+            nameof(MySlimBlock.MoveItemsToConstructionStockpile),
+            1
+        );
+        yield return GhostMoney.Method(
+            typeof(MySlimBlock),
+            nameof(MySlimBlock.MoveItemsFromConstructionStockpile),
+            2
+        );
+        yield return GhostMoney.Method(
+            typeof(MySlimBlock),
+            nameof(MySlimBlock.MoveUnneededItemsFromConstructionStockpile),
+            1
+        );
+        yield return GhostMoney.Method(
+            typeof(MySlimBlock),
+            nameof(MySlimBlock.IncreaseMountLevel),
+            8
+        );
+        yield return GhostMoney.Method(
+            typeof(MySlimBlock),
+            nameof(MySlimBlock.DecreaseMountLevel),
+            5
+        );
+    }
+
+    [HarmonyPriority(Priority.First)]
     private static bool Prefix(MySlimBlock __instance) => !GhostMoney.IsCopy(__instance.CubeGrid);
+}
+
+/// <summary>A block welded from a projection: the projector's only way to build.</summary>
+[HarmonyPatch(typeof(MyCubeGrid), nameof(MyCubeGrid.BuildBlockRequestInternal))]
+internal static class GhostProjectionPatch
+{
+    private static bool Prefix(MyCubeGrid __instance) => !GhostMoney.IsCopy(__instance);
 }
