@@ -240,7 +240,14 @@ internal static class KeepViewRoutes
                 false,
                 MyOwnershipShareModeEnum.None
             );
-            armor.DoDamage(armor.MaxIntegrity * (0.1f + 0.05f * (step % 5)), MyDamageType.Bullet);
+            // sync: as every hit in the game, or the clients don't hear of it.
+            armor.DoDamage(
+                armor.MaxIntegrity * (0.1f + 0.05f * (step % 5)),
+                MyDamageType.Bullet,
+                true,
+                null,
+                0
+            );
             integrity = armor.Integrity;
         }
         grid.SkinBlocks(

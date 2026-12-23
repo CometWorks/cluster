@@ -131,6 +131,12 @@ internal sealed class GridBlocks
             Build = new(),
             Change = new();
         internal int Count => Remove.Count + Build.Count + Change.Count;
+
+        internal void Only(HashSet<Vector3I> cells)
+        {
+            foreach (List<Vector3I> list in new[] { Remove, Build, Change })
+                list.RemoveAll(cell => !cells.Contains(cell));
+        }
     }
 
     /// <summary>Null when the grid has to be streamed again.</summary>

@@ -51,8 +51,8 @@ internal static class KeptView
         /// <summary>Every network id the client uses for what is held, state groups included.</summary>
         public readonly Dictionary<uint, ulong> Ids = new();
 
-        /// <summary>The blocks of the client's copy of a grid, while they are not known to be this node's: the grid is
-        /// held, or this node shows a shell of it.</summary>
+        /// <summary>The blocks of the client's copy of a grid, while they are not known to be the owner's: the grid is
+        /// held, or this node shows a shell of it, or a ghost that differs.</summary>
         public readonly Dictionary<long, GridBlocks> Blocks = new();
 
         /// <summary>The grids whose copy the client kept: this node never sent it their pilots.</summary>
@@ -397,10 +397,18 @@ internal static class KeptView
                 else if (view.Blocks.TryGetValue(grid.EntityId, out GridBlocks blocks))
                 {
                     changes = GridBlocks.Differences(blocks, grid);
-                    if (changes == null)
+                    HashSet<Vector3I> damaged = GhostGrids.DamagedLately(grid);
+                    // A ghost shows what its grid was when it was built, plus damage. The client may come from the
+                    // grid's owner and know better: it gets the damage of the last seconds, the rest is compared once
+                    // the owner's state is here.
+                    if (damaged != null)
+                        changes?.Only(damaged);
+                    else if (changes == null)
                         refused = "blocks";
-                    else
+                    if (damaged == null || GridBlocks.Of(grid).Sum == blocks.Sum)
                         view.Blocks.Remove(grid.EntityId);
+                    else
+                        Count("claimedOldGhost");
                 }
             }
             if (refused == null)
@@ -659,6 +667,36 @@ internal static class KeptView
                     held.Deadline = Deadline;
                 else
                     DestroyHeld(server, clientId, view, held.State.Key, "expired");
+            Match(server, clientId, view);
+        }
+    }
+
+    /// <summary>A grid the client kept over an old ghost or a shell, and the same entity now has its owner's state.</summary>
+    private static void Match(MyReplicationServer server, ulong clientId, View view)
+    {
+        foreach (long id in view.Blocks.Keys.ToArray())
+        {
+            if (
+                !MyEntities.TryGetEntityById(id, out MyEntity entity)
+                || entity is not MyCubeGrid { MarkedForClose: false } grid
+                || GhostGrids.IsShell(grid)
+                || GhostGrids.DamagedLately(grid) != null
+                || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root
+                || !TryClient(server, clientId, out MyClient client)
+                || !client.Replicables.ContainsKey(root)
+            )
+                continue;
+            GridBlocks.Changes changes = GridBlocks.Differences(view.Blocks[id], grid);
+            view.Blocks.Remove(id);
+            if (changes != null)
+                PatchBlocks(clientId, changes);
+            else
+            {
+                // Too much to patch: the game streams the grid again.
+                Count("droppedRoot:blocks");
+                Log($"kept_view_drop client={clientId} grid={id} reason=blocks");
+                server.RemoveForClient(root, client, true);
+            }
         }
     }
 

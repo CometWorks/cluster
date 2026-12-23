@@ -323,7 +323,7 @@ class Rig:
             row["steers"] = client not in travelers or bool(
                 _poll(lambda: self.steers(client), 15)
             )
-            row["differs"] = self.differs(probe)
+            row["differs"] = self.differs(client)
             there = probe.grids()
             row["missing"] = [n for g, n in self.watched.items() if g not in there]
             leg["clients"]["A" if client == A else "B"] = row
@@ -346,8 +346,11 @@ class Rig:
         print("LEG " + json.dumps(leg), flush=True)
         return leg
 
-    def differs(self, probe: Probe) -> dict:
-        """Per grid the blocks the client shows otherwise than the grid's node has them."""
+    def differs(self, client: int) -> dict:
+        """Per grid the blocks the client shows neither as the grid's node has them nor as its own node does: a ghost
+        shows new blocks and paint only once it is built again, with the key off as well.
+        """
+        probe = self.probes[client]
         result: dict = {}
         for made, name in (
             (self.ship, "ship"),
@@ -362,10 +365,16 @@ class Rig:
                 # A grid that is gone shows nothing, whatever its last state was.
                 theirs = probe.state(grid) if grid in probe.grids() else {}
                 ours = here.get("blocks") or {}
+                near = (
+                    self.node(
+                        self.session(client), f"/keep-view-state?grid={grid}"
+                    ).get("blocks")
+                    or {}
+                )
                 result[name] = {
                     at: [ours.get(at), theirs.get(at)]
                     for at in set(ours) | set(theirs)
-                    if ours.get(at) != theirs.get(at)
+                    if theirs.get(at) not in (ours.get(at), near.get(at))
                 }
                 return not result[name]
 
@@ -524,8 +533,12 @@ class Rig:
             if isinstance(status, dict) and status.get("keeps"):
                 bench.check(
                     f"{name} holds nothing back",
-                    not any(status["waiting"].values()),
-                    json.dumps(status["waiting"]),
+                    # What an old ghost lacks waits for the owner's state.
+                    not any(
+                        n and not status["shells"].get(c)
+                        for c, n in status["waiting"].items()
+                    ),
+                    json.dumps(status)[:300],
                 )
                 result = self.node(name, "/self-test?section=keep-view")
                 bench.check(
