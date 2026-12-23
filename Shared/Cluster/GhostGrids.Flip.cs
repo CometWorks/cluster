@@ -428,11 +428,14 @@ internal static partial class GhostGrids
                 VoxelCuts.Near cuts = acked ? CutsNear(flip.Unit, BoxesOf(flip.Unit)) : null;
                 // The World Authority is slow or silent: the unit would stand still, only to come back. It isn't stopped,
                 // and is announced again once these cuts are answered.
-                if (cuts?.UnansweredSince is { } since && nowMs - since > SlowAuthorityMs)
+                if (
+                    cuts == VoxelCuts.Near.Unknown
+                    || cuts?.UnansweredSince is { } since && nowMs - since > SlowAuthorityMs
+                )
                 {
                     Raise(ref flip.HeldForCuts, flip.Attempt);
-                    HeldAnnouncement(flip, nowMs);
                     flip.Cuts = cuts;
+                    HeldAnnouncement(flip, nowMs);
                     continue;
                 }
                 // An older target acks without a look at the cuts, and would start in uncut rock.
@@ -504,8 +507,10 @@ internal static partial class GhostGrids
             if (
                 Volatile.Read(ref stopped.Started) == 0
                 && (Volatile.Read(ref stopped.Refused) == 1 || nowMs - stopped.StoppedMs > queryMs)
+                && UnitService.SetQuery(stopped.Unit)
+                && stopped.Refused == 1
             )
-                UnitService.SetQuery(stopped.Unit);
+                ClusterRuntime.HastenHeartbeats();
         }
         foreach (ShadowUnit shadow in Shadows.Values)
         {
@@ -770,7 +775,7 @@ internal static partial class GhostGrids
         flip.NotBeforeMs = nowMs + HoldRetryMs;
         bool forCuts = Volatile.Read(ref flip.HeldForCuts) == flip.Attempt;
         // Held for an overlap the next T can be long after: the cuts are looked for again.
-        if (!forCuts)
+        if (!forCuts || flip.Cuts == VoxelCuts.Near.Unknown)
             flip.Cuts = null;
         if (flip.HoldSinceMs == 0)
             flip.HoldSinceMs = nowMs;
@@ -1512,8 +1517,7 @@ internal static partial class GhostGrids
                         : ownStamp >= shadowStamp
                         && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
                             ? own.Builders.Select(SphereOf).ToArray()
-                        : Shadows.TryGetValue(unit, out ShadowUnit held)
-                            ? held.Grids.Values.Select(grid => SphereOf(Assemble(grid))).ToArray()
+                        : Shadows.TryGetValue(unit, out ShadowUnit held) ? ShadowSpheres(held)
                         : [],
                     own: !fromSave && Math.Max(ownStamp, parkedStamp) >= shadowStamp,
                     wanted: () =>
@@ -1668,6 +1672,18 @@ internal static partial class GhostGrids
             }
         });
     }
+
+    /// <summary>Game thread: where a shadow's grids are. A ghost has its bounds at hand; only a grid without one is
+    /// assembled for them.</summary>
+    private static BoundingSphereD[] ShadowSpheres(ShadowUnit shadow) =>
+        shadow
+            .Grids.Select(grid =>
+                Ghosts.TryGetValue(grid.Key, out Ghost ghost)
+                && ghost.Entity is { MarkedForClose: false } entity
+                    ? entity.PositionComp.WorldVolume
+                    : SphereOf(Assemble(grid.Value))
+            )
+            .ToArray();
 
     /// <summary>SE-3016: the resumed units read and not built yet.</summary>
     private static readonly UnitBuildQueue Builds = new();

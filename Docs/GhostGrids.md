@@ -153,7 +153,8 @@ nodes that the owner applied count too (`VoxelCuts`).
    `overlap` does (see "No start inside another grid").
 2. At T the owner publishes the cuts made since, and once more 50 ms later for a drill's late cut. It asks the target
    every 30 ms (`POST /cluster/voxel-applied`) and sends the end marker when the target has them. A unit with no cut
-   since the ack doesn't wait. If the World Authority owes an answer for over 1 s at T, the owner doesn't stop at all
+   since the ack doesn't wait. (A drill that starts in the last frames before T, after a pause, can still land its first
+   cut after the stop; the target then gets it some 100 ms after the start.) If the World Authority owes an answer for over 1 s at T, the owner doesn't stop at all
    and announces again.
 3. The end marker names the position too, and the target checks it again before it starts the unit. After
    `voxel.fenceSeconds`, and always 1.5 s before `flip.queryMs`, the owner sends the end marker all the same. A target
@@ -161,7 +162,8 @@ nodes that the owner applied count too (`VoxelCuts`).
    after an `overlap` at the end marker. The owner logs `voxel_flip_fence ... met=False`.
 
 A storage the target has no voxel map of holds no rock there and is not waited for. An asteroid that has just appeared
-there is, until its journal is replayed. An older target that acks without a look at the cuts is not used while there
+there is, until its journal is replayed. If its saved base can't be installed (another size, or missing or broken in 6
+tries 10 s apart), the node logs `ERROR: voxel_journal base_unusable=true` and units no longer wait for it. An older target that acks without a look at the cuts is not used while there
 are cuts near the unit.
 
 While the World Authority is silent, a unit with unanswered cuts near it stays on its node. A retiring node waits for
@@ -1969,8 +1971,10 @@ older Registries) carries `unitsLoadUs`, and each unit grid gets its per-grid co
 Every resume waits until the node has applied the voxel edits near the copy it builds from: the auto-save, or the
 shadow when the source is gone. There is no time limit, because a unit built too early sits inside rock that is gone
 elsewhere. The wait blocks no other unit, and the node logs `ERROR: voxel_recovery_fence unit=...` every 10 s with the
-storages it lacks. So while the World Authority is silent, a unit near any voxel map does not resume from its auto-save
-or its shadow. A unit that ran on this node until its copy was taken (stopped for a flip, or parked) has the edits it
+storages it lacks. Setting `voxel.fenceSeconds` to 0 also releases units that already wait. So while the World Authority is silent, a unit near any voxel map does not resume from its auto-save
+or its shadow: the units of a node that dies meanwhile stay away until it answers. If the node that waits with a unit's
+shadow is closed too, its final pass gives up after its patience, and the unit then comes from its last auto-save, up
+to `unit.saveMaxSeconds` older. A unit that ran on this node until its copy was taken (stopped for a flip, or parked) has the edits it
 ran with here and goes on at once, unless an asteroid around it has appeared since and is being replayed.
 
 ## Units only

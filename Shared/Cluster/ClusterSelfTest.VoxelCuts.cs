@@ -77,5 +77,23 @@ internal static partial class ClusterSelfTest
         Check(!VoxelReplayPolicy.Holds(true, false, true, 9, 9), "an asteroid being replayed");
         Check(VoxelReplayPolicy.Holds(false, false, true, 0, 9), "no voxel map, no rock");
         Check(VoxelReplayPolicy.Holds(true, true, true, 0, 9), "a base that never fits");
+
+        System.IO.InvalidDataException broken = new("Asteroid base unavailable");
+        Check(!VoxelReplayPolicy.NeverInstalls(broken, 1), "one failed install is tried again");
+        Check(
+            VoxelReplayPolicy.NeverInstalls(broken, VoxelReplayPolicy.UnusableTries),
+            "a base that stays unusable keeps no unit away for good"
+        );
+        Check(
+            VoxelReplayPolicy.NeverInstalls(new VoxelReplayPolicy.BaseSizeException(), 1),
+            "a base of another size never fits"
+        );
+        Check(
+            !VoxelReplayPolicy.NeverInstalls(
+                new System.Net.Http.HttpRequestException("refused"),
+                100
+            ),
+            "a Registry that does not answer says nothing about the base"
+        );
     }
 }

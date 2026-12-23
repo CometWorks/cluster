@@ -985,8 +985,9 @@ internal static partial class GhostGrids
         if (fence == null)
             return;
         long started = Environment.TickCount64;
-        while (!await OnGameThread(() => !wanted() || fence.Ready()))
-            await Task.Delay(50);
+        // Setting voxel.fenceSeconds to 0 also ends the waits that are running. Edits are applied every 250 ms.
+        while (!await OnGameThread(() => !wanted() || !voxels.Checking || fence.Ready()))
+            await Task.Delay(250);
         Log(
             "unit "
                 + unit

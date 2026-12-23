@@ -26,6 +26,21 @@ internal static class VoxelReplayPolicy
         long wanted
     ) => !hasMap || unreplayable || !unsettled && applied >= wanted;
 
+    /// <summary>Installs are tried every 10 s: a base that is unusable this often in a row is not one that is just being
+    /// written or fetched.</summary>
+    internal const int UnusableTries = 6;
+
+    /// <summary>The base of an asteroid can't be installed on this node: it has another size than the map generated
+    /// here, or the Registry answered <see cref="UnusableTries"/> times in a row and the base was missing or broken. A
+    /// Registry that does not answer says nothing about the base.</summary>
+    internal static bool NeverInstalls(System.Exception failure, int failures) =>
+        failure is BaseSizeException
+        || failure is InvalidDataException && failures >= UnusableTries;
+
+    /// <summary>The saved base and the asteroid generated here have different sizes.</summary>
+    internal sealed class BaseSizeException()
+        : System.Exception("Regenerated asteroid and base have different sizes");
+
     /// <summary>A catalogued base already contains every entry up to its tail; without one the replay starts at the first entry.</summary>
     public static long ReplayFrom(long? baseTail) => baseTail ?? 0;
 

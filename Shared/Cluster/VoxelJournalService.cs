@@ -1095,12 +1095,7 @@ internal sealed partial class VoxelJournalService
                 {
                     IMyStorage previous = voxel.Storage;
                     if (previous.Size != loaded.Size)
-                    {
-                        m_unreplayable[storage] = 0;
-                        throw new InvalidDataException(
-                            "Regenerated asteroid and base have different sizes"
-                        );
-                    }
+                        throw new VoxelReplayPolicy.BaseSizeException();
                     m_applying = true;
                     try
                     {
@@ -1119,6 +1114,8 @@ internal sealed partial class VoxelJournalService
                 }
                 if (ClusterRuntime.IsWorldAuthority)
                     m_replaying[storage] = QueueAuthorityReplay(storage, from, was);
+                m_unusableBases.Remove(storage);
+                m_unreplayable.TryRemove(storage, out _);
                 bool skipped = m_skippedStorages.TryRemove(storage, out _);
                 m_appliedInstance[storage] = new WeakReference<MyVoxelBase>(voxel);
                 m_applied[storage] = from;
@@ -1139,6 +1136,7 @@ internal sealed partial class VoxelJournalService
             {
                 m_installing[storage] = null;
                 m_baseFetchFailed[storage] = Environment.TickCount64;
+                NoteFailedInstall(storage, exception);
                 Console.WriteLine(
                     $"[ClusterPlugin] voxel_journal replay_failed=true storage={storage} error={SecretRedactor.Redact(exception.Message)}"
                 );
@@ -1268,7 +1266,7 @@ internal sealed partial class VoxelJournalService
             throw new InvalidOperationException(
                 "The voxel append delay is a World Authority chaos knob"
             );
-        if (milliseconds is < 0 or > 10000)
+        if (milliseconds is < 0 or > 60000)
             throw new ArgumentOutOfRangeException(nameof(milliseconds));
         Interlocked.Exchange(ref m_testDelayMilliseconds, milliseconds);
         return TestDelayStatus();

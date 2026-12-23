@@ -169,17 +169,22 @@ internal static class UnitService
             }
         );
 
-    /// <summary>A stopped source or a shadow without an end marker asks the Registry who owns the unit.</summary>
-    internal static void SetQuery(long unit)
+    /// <summary>A stopped source or a shadow without an end marker asks the Registry who owns the unit. False when it
+    /// asks already.</summary>
+    internal static bool SetQuery(long unit)
     {
         lock (Lock)
-            if (States.TryGetValue(unit, out UnitNodeState state) && !state.Query)
+        {
+            if (!States.TryGetValue(unit, out UnitNodeState state) || state.Query)
+                return false;
             {
                 state.Query = true;
                 GhostGrids.Log(
                     "unit " + unit + " asks the Registry who owns it (" + state.Role + ")"
                 );
             }
+            return true;
+        }
     }
 
     /// <summary>The grant this node took as the unit's owner and its target; (0, null) without one.</summary>

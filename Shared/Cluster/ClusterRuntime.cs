@@ -1064,6 +1064,20 @@ public static class ClusterRuntime
         }
     }
 
+    private static readonly AutoResetEvent HeartbeatWake = new(false);
+    private static long m_hastenUntilMs;
+
+    /// <summary>
+    /// Any thread: a unit stands still until the Registry has asked its target who runs it. That takes a heartbeat of the
+    /// source, two of the target and another of the source, up to 4 s at the usual pace. Both nodes send theirs every
+    /// 150 ms for the next 3 s.
+    /// </summary>
+    internal static void HastenHeartbeats()
+    {
+        Volatile.Write(ref m_hastenUntilMs, Environment.TickCount64 + 3000);
+        HeartbeatWake.Set();
+    }
+
     private static void RegistrationHeartbeat(string gateway, string node, long epoch)
     {
         while (true)
@@ -1326,7 +1340,9 @@ public static class ClusterRuntime
                         + " postMs="
                         + posted
                 );
-            Thread.Sleep(1000);
+            HeartbeatWake.WaitOne(
+                Environment.TickCount64 < Volatile.Read(ref m_hastenUntilMs) ? 150 : 1000
+            );
         }
     }
 

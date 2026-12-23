@@ -1539,6 +1539,7 @@ internal static partial class GhostGrids
                     + source
                     + " resumes it"
             );
+            ClusterRuntime.HastenHeartbeats();
             return (
                 409,
                 new
@@ -1569,6 +1570,7 @@ internal static partial class GhostGrids
                     + source
                     + " resumes it"
             );
+            ClusterRuntime.HastenHeartbeats();
             return (
                 409,
                 new

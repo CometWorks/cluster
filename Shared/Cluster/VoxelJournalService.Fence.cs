@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using Sandbox.Game.Entities;
@@ -85,7 +86,7 @@ internal sealed partial class VoxelJournalService
             .Select(s => BoundingBoxD.CreateFromSphere(s).GetInflated(FenceMarginMeters))
             .ToArray();
         HashSet<string> touched = TouchedStorages(boxes);
-        if (own ? touched.All(storage => Holds(storage, 0)) : touched.Count == 0)
+        if (own ? touched.All(Installed) : touched.Count == 0)
             return null;
         var wait = new RecoveryFence(this, unit, boxes);
         m_syncWake.Set();
@@ -156,7 +157,7 @@ internal sealed partial class VoxelJournalService
                 reportMs += ReportMs;
                 Interlocked.Increment(ref service.m_fenceTimeouts);
                 Console.WriteLine(
-                    $"[ClusterPlugin] ERROR: voxel_recovery_fence unit={unit} waited_ms={waited.ElapsedMilliseconds} met=False missing={string.Join(',', missing)} authority={(fresh ? "answers" : "silent")}: the unit is not built before this node has the voxel edits near it"
+                    $"[ClusterPlugin] ERROR: voxel_recovery_fence unit={unit} waited_ms={waited.ElapsedMilliseconds} met=False missing={string.Join(',', missing)} authority={(fresh ? "answers" : "silent")}: the unit is not built before this node has the voxel edits near it (voxel.fenceSeconds 0 builds it anyway)"
                 );
             }
             return false;
@@ -170,7 +171,7 @@ internal sealed partial class VoxelJournalService
     /// <summary>The last sync pass failed: waking the loop would only repeat the failure.</summary>
     private volatile bool m_syncFailing;
 
-    /// <summary>Storages whose saved base does not fit the map this node generated: no replay can ever finish.</summary>
+    /// <summary>Storages whose saved base can't be installed here: no replay can finish (<see cref="NoteFailedInstall"/>).</summary>
     private readonly ConcurrentDictionary<string, byte> m_unreplayable = new(
         StringComparer.Ordinal
     );
@@ -257,22 +258,53 @@ internal sealed partial class VoxelJournalService
     /// </summary>
     private bool Holds(string storage, long sequence)
     {
-        MyVoxelBase voxel = MySession.Static?.VoxelMaps.TryGetVoxelMapByName(storage);
-        bool known = voxel?.Storage != null;
+        long applied = m_applied.GetValueOrDefault(storage);
         return VoxelReplayPolicy.Holds(
-            known,
+            HasMap(storage),
             m_unreplayable.ContainsKey(storage),
-            known
-                && (
-                    !m_storages.ContainsKey(storage)
-                    || m_skippedStorages.ContainsKey(storage)
-                    || m_installing.ContainsKey(storage)
-                    || m_replaying.ContainsKey(storage)
-                    || voxel is MyVoxelMap && NeedsReplay(voxel)
-                    || Coalescing(storage, m_applied.GetValueOrDefault(storage))
-                ),
-            m_applied.GetValueOrDefault(storage),
+            Appearing(storage) || Coalescing(storage, applied),
+            applied,
             sequence
+        );
+    }
+
+    /// <summary>The storage is as it was when a unit last ran in it here: nothing is being replayed into it.</summary>
+    private bool Installed(string storage) =>
+        !HasMap(storage) || m_unreplayable.ContainsKey(storage) || !Appearing(storage);
+
+    private static bool HasMap(string storage) =>
+        MySession.Static?.VoxelMaps.TryGetVoxelMapByName(storage)?.Storage != null;
+
+    /// <summary>The voxel map has just appeared, and its journal is not replayed yet.</summary>
+    private bool Appearing(string storage) =>
+        !m_storages.ContainsKey(storage)
+        || m_skippedStorages.ContainsKey(storage)
+        || m_installing.ContainsKey(storage)
+        || m_replaying.ContainsKey(storage)
+        || MySession.Static.VoxelMaps.TryGetVoxelMapByName(storage) is MyVoxelMap asteroid
+            && NeedsReplay(asteroid);
+
+    /// <summary>Failed installs of a storage's base in a row, in which the Registry answered. Game thread.</summary>
+    private readonly Dictionary<string, int> m_unusableBases = new(StringComparer.Ordinal);
+
+    /// <summary>Game thread: installing the base of an asteroid failed. One that can never be installed keeps no unit
+    /// away: it is logged, and units near it start without its edits. The install is tried on, and once it succeeds
+    /// units wait for the storage again.</summary>
+    private void NoteFailedInstall(string storage, Exception exception)
+    {
+        if (
+            exception is not (InvalidDataException or VoxelReplayPolicy.BaseSizeException)
+            || m_unreplayable.ContainsKey(storage)
+        )
+            return;
+        int failures = m_unusableBases[storage] = m_unusableBases.GetValueOrDefault(storage) + 1;
+        if (
+            !VoxelReplayPolicy.NeverInstalls(exception, failures)
+            || !m_unreplayable.TryAdd(storage, 0)
+        )
+            return;
+        Console.WriteLine(
+            $"[ClusterPlugin] ERROR: voxel_journal base_unusable=true storage={storage} failures={failures} error={SecretRedactor.Redact(exception.Message)}: units near it start without its saved edits"
         );
     }
 
