@@ -242,6 +242,8 @@ internal static partial class GhostGrids
     )
     {
         List<MyEntity> entities = ghosts.Select(ghost => (MyEntity)ghost.Entity).ToList();
+        // SE-3032: a puppet in a seat is no pilot of the simulated grid.
+        GhostCharacters.ClearSeats(entities);
         foreach (Ghost ghost in ghosts)
         {
             Watched.TryRemove(ghost.SourceGrid, out _);

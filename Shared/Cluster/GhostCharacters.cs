@@ -59,6 +59,10 @@ internal static partial class GhostCharacters
         public GhostInfo Info => new(Entity.EntityId, Node, Source, Identity);
         public Sample Last;
         public long SeenMs;
+
+        /// <summary>The moment the ghost shows since it was last placed, in wall time of the character's node; 0
+        /// before the first sample.</summary>
+        public long ShownTicks;
         public string Held = "";
         public bool Dead;
     }
@@ -82,8 +86,12 @@ internal static partial class GhostCharacters
 
     /// <summary>Game thread: the watched characters that sit in a seat now (<see cref="Seated"/>).</summary>
     private static readonly Dictionary<long, Seat> Seats = new();
+
+    /// <summary>Game thread: the nodes this one subscribed to last.</summary>
     private static string[] m_sources = Array.Empty<string>();
-    private static int m_subscribing;
+
+    /// <summary>The nodes a subscription is on its way to; true when another one is due after it.</summary>
+    private static readonly ConcurrentDictionary<string, bool> Renewing = new();
     private static long m_nextSubscribeMs;
 
     // ------------------------------------------------------------------ source state
@@ -208,7 +216,7 @@ internal static partial class GhostCharacters
             if (Stale(ghost, nowMs, lostMs, enabled) is CloseReason reason)
                 Drop(ghost, reason);
             else
-                Place(ghost, wall, maxAge);
+                Place(ghost, maxAge);
         if (Seats.Count > 0)
             foreach (Seat seat in Seats.Values.ToArray())
                 if (
@@ -312,52 +320,57 @@ internal static partial class GhostCharacters
         return new { unwatched = ids.Length };
     }
 
-    /// <summary>Renews the subscriptions every 3 s, off the game thread: each source gets the ids watched on it.</summary>
+    /// <summary>Renews the subscriptions every 3 s, off the game thread: each source gets the ids watched on it. Each
+    /// on its own, so a source that hangs or is gone costs the ghosts of the others nothing.</summary>
     private static void Subscribe(long nowMs)
     {
-        if (
-            nowMs < Interlocked.Read(ref m_nextSubscribeMs)
-            || Interlocked.Exchange(ref m_subscribing, 1) == 1
-        )
+        if (nowMs < Interlocked.Read(ref m_nextSubscribeMs))
             return;
         Interlocked.Exchange(ref m_nextSubscribeMs, nowMs + 3000);
-        Task.Run(() =>
+        Dictionary<string, long[]> bySource = Watched
+            .GroupBy(pair => pair.Value.Source)
+            .ToDictionary(group => group.Key, group => group.Select(p => p.Key).ToArray());
+        // A source left without a watch is told so once: an empty set ends the subscription. When that is lost, the
+        // lease ends it.
+        string[] ended = m_sources.Where(source => !bySource.ContainsKey(source)).ToArray();
+        m_sources = bySource.Keys.ToArray();
+        foreach (string source in ended)
+            bySource[source] = Array.Empty<long>();
+        foreach ((string source, long[] ids) in bySource)
+            if (Renewing.TryAdd(source, false))
+                Task.Run(() => Renew(source, ids));
+            else
+                Renewing.TryUpdate(source, true, false);
+    }
+
+    private static void Renew(string source, long[] ids)
+    {
+        try
         {
-            try
-            {
-                Dictionary<string, long[]> bySource = Watched
-                    .GroupBy(pair => pair.Value.Source)
-                    .ToDictionary(group => group.Key, group => group.Select(p => p.Key).ToArray());
-                // A source left without a watch is told so once: an empty set ends the subscription.
-                foreach (string source in m_sources)
-                    bySource.TryAdd(source, Array.Empty<long>());
-                foreach ((string source, long[] ids) in bySource)
-                {
-                    string control = SpawnDirectorService.ResolveNodeControl(source).Control;
-                    using HttpResponseMessage response = Http.PostAsync(
-                            control.TrimEnd('/')
-                                + "/cluster/ghost-character-subscribe?node="
-                                + Uri.EscapeDataString(NodeId)
-                                + "&feed="
-                                + FeedVersion.ToString(CultureInfo.InvariantCulture),
-                            new StringContent(string.Join(",", ids))
-                        )
-                        .GetAwaiter()
-                        .GetResult();
-                    if (!response.IsSuccessStatusCode)
-                        Log("subscribe to " + source + " answered " + (int)response.StatusCode);
-                }
-                m_sources = bySource.Where(p => p.Value.Length > 0).Select(p => p.Key).ToArray();
-            }
-            catch (Exception exception)
-            {
-                Log("subscribe failed: " + exception.Message);
-            }
-            finally
-            {
-                Interlocked.Exchange(ref m_subscribing, 0);
-            }
-        });
+            string control = SpawnDirectorService.ResolveNodeControl(source).Control;
+            using HttpResponseMessage response = Http.PostAsync(
+                    control.TrimEnd('/')
+                        + "/cluster/ghost-character-subscribe?node="
+                        + Uri.EscapeDataString(NodeId)
+                        + "&feed="
+                        + FeedVersion.ToString(CultureInfo.InvariantCulture),
+                    new StringContent(string.Join(",", ids))
+                )
+                .GetAwaiter()
+                .GetResult();
+            if (!response.IsSuccessStatusCode)
+                Log("subscribe to " + source + " answered " + (int)response.StatusCode);
+        }
+        catch (Exception exception)
+        {
+            Log("subscribe to " + source + " failed: " + exception.Message);
+        }
+        finally
+        {
+            // The set may have changed meanwhile.
+            if (Renewing.TryRemove(source, out bool again) && again)
+                Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        }
     }
 
     /// <summary>Handler thread: POST /cluster/ghost-character-feed, a batch of samples from a source. Held back by
@@ -392,7 +405,6 @@ internal static partial class GhostCharacters
         // Only from the node the character is watched on: after a hop its old node still says "gone" for a while.
         if (!Watched.TryGetValue(sample.Character, out Watching watch) || watch.Source != source)
             return;
-        sample = sample with { WallTicks = ToLocalTicks(source, sample.WallTicks) };
         Ghosts.TryGetValue(sample.Character, out Ghost ghost);
         if (PlaysHere(sample.Identity))
         {
@@ -505,15 +517,17 @@ internal static partial class GhostCharacters
         MyMultiplayer.RaiseEvent(entity, x => x.OnSwitchToWeaponSuccess, id, (uint?)null, gun);
     }
 
-    /// <summary>Game thread: the ghost where its character is now, by its last sample and the time since.</summary>
-    private static void Place(Ghost ghost, long wall, double maxAge)
+    /// <summary>Game thread: the ghost where its character is now, by its last sample and the time since that was measured.
+    /// This compares the clocks of two hosts: 10 ms apart are 1 m at 100 m/s.</summary>
+    private static void Place(Ghost ghost, double maxAge)
     {
         Sample last = ghost.Last;
-        double age = Math.Clamp(
-            (wall - last.WallTicks) / (double)TimeSpan.TicksPerSecond,
-            0,
+        (double age, long shownTicks) = GhostCharacterHitRules.Shown(
+            last.WallTicks,
+            (DateTime.UtcNow.Ticks - last.WallTicks) / (double)TimeSpan.TicksPerSecond,
             maxAge
         );
+        ghost.ShownTicks = last.WallTicks == 0 ? 0 : shownTicks;
         MatrixD matrix = MatrixD.CreateFromQuaternion(last.Rotation);
         matrix.Translation = last.Position + (Vector3D)last.Velocity * age;
         ghost.Entity.PositionComp.SetWorldMatrix(ref matrix);
@@ -869,11 +883,8 @@ internal static partial class GhostCharacters
                 };
                 break;
             case ("ghost-character-snapshot", "GET"):
-                Write(
-                    context,
-                    "application/xml",
-                    Snapshot(character ?? throw new ArgumentException("character"))
-                );
+                long shown = character ?? throw new ArgumentException("character");
+                Task.Run(() => AnswerSnapshot(context, shown));
                 return true;
             default:
                 return false;
@@ -882,9 +893,41 @@ internal static partial class GhostCharacters
         return true;
     }
 
-    private static void Write(HttpListenerContext context, string type, byte[] body)
+    /// <summary>How many snapshots may wait for the game thread at a time: it serializes all that wait in one frame.</summary>
+    private static readonly SemaphoreSlim SnapshotGate = new(4);
+
+    /// <summary>Off the listener thread, which serves the node's other control requests meanwhile: a crowd that comes
+    /// into range asks for a snapshot of each body at once.</summary>
+    private static async Task AnswerSnapshot(HttpListenerContext context, long character)
     {
-        context.Response.StatusCode = 200;
+        await SnapshotGate.WaitAsync();
+        try
+        {
+            Write(context, "application/xml", Snapshot(character));
+        }
+        catch (Exception exception)
+        {
+            Log("snapshot of character " + character + " failed: " + exception.Message);
+            try
+            {
+                Write(context, "text/plain", Encoding.UTF8.GetBytes(exception.Message), 500);
+            }
+            catch (Exception) { } // The node that asked is gone.
+        }
+        finally
+        {
+            SnapshotGate.Release();
+        }
+    }
+
+    private static void Write(
+        HttpListenerContext context,
+        string type,
+        byte[] body,
+        int status = 200
+    )
+    {
+        context.Response.StatusCode = status;
         context.Response.ContentType = type;
         context.Response.ContentLength64 = body.Length;
         context.Response.OutputStream.Write(body, 0, body.Length);
@@ -948,6 +991,7 @@ internal static partial class GhostCharacters
             usWorstFrame = Microseconds(Interlocked.Read(ref m_ticksWorst)),
             feedVersions = FeedVersions.ToDictionary(p => p.Key, p => p.Value),
             seats = ClusterControlServer.Invoke(() => Seats.Values.ToArray()),
+            pilots = ClusterControlServer.Invoke(PilotStatus),
             recentClosed = Copy(RecentClosed),
         };
         if (reset)

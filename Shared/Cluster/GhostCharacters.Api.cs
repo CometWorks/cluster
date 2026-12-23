@@ -59,7 +59,7 @@ internal static partial class GhostCharacters
     internal static GhostInfo[] All() =>
         Any ? ByEntity.Values.Select(ghost => ghost.Info).ToArray() : Array.Empty<GhostInfo>();
 
-    /// <summary>Any thread. The record a ghost was last fed (times in this node's wall time).</summary>
+    /// <summary>Any thread. The record a ghost was last fed (its time is the wall time of the character's node).</summary>
     internal static bool TryLast(long ghostEntity, out Sample sample)
     {
         sample = default;
@@ -67,6 +67,15 @@ internal static partial class GhostCharacters
             return false;
         sample = ghost.Last;
         return true;
+    }
+
+    /// <summary>Any thread. The moment a ghost shows since it was last placed, in wall time of the character's node:
+    /// what that node's <see cref="TryPoseAt"/> takes.</summary>
+    internal static bool TryShown(long ghostEntity, out long wallTicks)
+    {
+        wallTicks =
+            Any && ByEntity.TryGetValue(ghostEntity, out Ghost ghost) ? ghost.ShownTicks : 0;
+        return wallTicks != 0;
     }
 
     /// <summary>Game thread. The seat a watched character of another node sits in now, as its node last said.</summary>
@@ -113,8 +122,8 @@ internal static partial class GhostCharacters
     );
 
     /// <summary>
-    /// Game thread. Where a character of this node was at a wall time of this node, for a rewind (a time another
-    /// node sent goes through <see cref="ToLocalTicks"/> first). The history holds the records fed to the showing
+    /// Game thread. Where a character of this node was at a wall time of this node, for a rewind (a showing node names
+    /// the moment its ghost shows in this node's time, <see cref="TryShown"/>). The history holds the records fed to the showing
     /// nodes for the last <see cref="PoseSeconds"/> s, so it has what those nodes showed; between two records the
     /// pose is interpolated. False when nobody is fed the character, when it was dead or seated then, or when the
     /// time is outside the history: the caller then takes the pose of now or refuses.
@@ -143,16 +152,6 @@ internal static partial class GhostCharacters
     }
 
     internal const double PoseSeconds = 2;
-
-    // ================================================================== clocks
-
-    /// <summary>
-    /// A wall time of <paramref name="node"/> (<c>DateTime.UtcNow.Ticks</c> there) as this node's wall time. Every
-    /// time that comes from another node passes through here once, at receipt: the feed's records do, and a hit's
-    /// time must before it is given to <see cref="TryPoseAt"/>. The hosts' clocks are taken as equal today; a
-    /// per-link offset estimate (SE-3033's proposal for the ghost grids' feed) is added here and nowhere else.
-    /// </summary>
-    internal static long ToLocalTicks(string node, long ticks) => ticks;
 
     // ================================================================== (c) lifecycle, on a showing node
 
@@ -262,8 +261,8 @@ internal static partial class GhostCharacters
     /// version when it subscribes and at the head of every batch.
     /// </summary>
     /// <param name="Character">The character's entity id on its node.</param>
-    /// <param name="WallTicks">When it was measured: the sender's UtcNow.Ticks on the wire, this node's wall time
-    /// once received (<see cref="ToLocalTicks"/>).</param>
+    /// <param name="WallTicks">When it was measured: UtcNow.Ticks of the character's node. Only GhostCharacters.Place
+    /// compares it with this node's clock.</param>
     /// <param name="Position">World position of the character's entity (its feet).</param>
     /// <param name="Rotation">World orientation of the entity.</param>
     /// <param name="Velocity">Linear velocity, m/s.</param>

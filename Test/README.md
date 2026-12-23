@@ -185,14 +185,30 @@ node and by the relay. It fires a torpedo with a lock from the side, and checks 
 (P2-NEAR-FIELD, SE-2854) is a benchmark, run alone: one area of ships on one node against the same area split over two
 nodes with mutual ghosts, flips of a drifting ship at three link delays, a ship closing on the other node's station at
 several speeds and trigger distances, and a turret shooting at a moving ghost. It prints a table per part and the
-proposed option defaults. `python Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS, SE-3032) runs on the
+proposed option defaults.
+`python Test/ghost_seat_request_scenario.py` (P2-GHOST-SEAT-REQUEST, SE-3032) has one client press use at the seats of
+a ship that another node simulates. With the hop off, each seat is refused and the player stays free to move. With the
+hop on, the player ends up in the seat on the ship's node and flies the ship. A player beside their own parked ship
+gets the seat once the ship and the station are on one node. The times until then are printed.
+`python Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS, SE-3032) runs on the
 Earth fixture with two rendering clients: node-2 shows the second client a ghost of the first client's character,
 which node-1 simulates. It checks that the stock client lists the ghost where the character is and follows it while it
 runs, sprints, crouches and flies at 10, 50, 200 and 500 m, that a fixed gun, a turret and a ramming ship reach the
 ghost's damage call while the body takes none of it, that the ghost keeps its height on a block node-2 only shows, and
+`python Test/ghost_pilot_scenario.py` (P2-GHOST-PILOT, SE-3032) seats the first client in a ship of node-1 and reads
+from the second client who sits there, first with both on node-1 as the control, then from node-2: each kind of seat, an
+attempt to take the occupied seat, leaving it, a rebuild of the ghost, `ghostCharacter.pilots=false`, node-2 taking the
+ship over with its pilot and giving it back, the pilot moving to node-2 and back, a logout in the seat, an NPC pilot,
+a death in the seat and a gun fired at the pilot. `--off` runs it with the key off from the start,
+`--crowd` measures 30 seated NPCs on the viewer.
 `python Test/ghost_character_blasts_scenario.py [--kinds dose,near]`
 (P2-GHOST-CHARACTER-BLASTS, SE-3032) uses the same world and clients and sets off explosions at that character from
 node-2 and, as the control, from node-1: a blast of a set size, a rocket 3 m beside it, a rocket at it and a warhead
 at 10 m. It checks that node-1 has one explosion each time and that the health lost is what the game takes for it. It
 also checks the friendly fire rules, that `explosion.relay` off costs no health, who gets a kill, and that a shell
 flies on through a ghost.
+
+`python Test/ghost_character_peers_scenario.py` (P2-GHOST-CHARACTER-PEERS, SE-3032) needs no client and a third node.
+It checks that a plugin's `LocateEntity` answers Local for a body and Unowned for its ghost, that node-1's control
+listener answers while 60 bodies come into view at once, and that node-1's ghosts stay on node-2 while node-3 hangs
+(SIGSTOP) for 30 s.

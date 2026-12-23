@@ -1342,6 +1342,75 @@ foreach (
     );
 }
 
+// SE-3032: the pilot in a ghost's seat, step by step
+{
+    // A seat of a full ghost whose client has the grid, before anything was fetched.
+    GhostSeatPlan.Facts seat = new(
+        Enabled: true,
+        BodyHere: false,
+        SeatShown: true,
+        SeatFree: true,
+        HasBuilder: false,
+        Fetching: false,
+        HasPuppet: false,
+        Attached: false,
+        Standing: false,
+        ClientsHaveGrid: true,
+        ClientsHavePuppet: false,
+        StoodMs: 0,
+        MaxStandMs: 1500
+    );
+    void Step(string name, GhostSeatPlan.Facts facts, GhostSeatPlan.Step expected)
+    {
+        GhostSeatPlan.Step step = GhostSeatPlan.Next(facts);
+        Check("seat: " + name, step == expected, $"{step}");
+    }
+    Step("no builder: fetched", seat, GhostSeatPlan.Step.Fetch);
+    Step("being fetched: waits", seat with { Fetching = true }, GhostSeatPlan.Step.Wait);
+    GhostSeatPlan.Facts built = seat with { HasBuilder = true };
+    Step("builder here: built", built, GhostSeatPlan.Step.Build);
+    built = built with { HasPuppet = true };
+    Step("a client has the grid only: stands first", built, GhostSeatPlan.Step.Stand);
+    Step(
+        "no client has the grid: sits at once",
+        built with
+        {
+            ClientsHaveGrid = false,
+        },
+        GhostSeatPlan.Step.Attach
+    );
+    GhostSeatPlan.Facts standing = built with { Standing = true, StoodMs = 100 };
+    Step("standing, not at every client yet: waits", standing, GhostSeatPlan.Step.Wait);
+    Step(
+        "standing, at every client: sits",
+        standing with
+        {
+            ClientsHavePuppet = true,
+        },
+        GhostSeatPlan.Step.Attach
+    );
+    Step("stood too long: sits", standing with { StoodMs = 1500 }, GhostSeatPlan.Step.Attach);
+    GhostSeatPlan.Facts sits = built with { Attached = true };
+    Step("sits: kept", sits, GhostSeatPlan.Step.Keep);
+    // One character, never two, and no puppet without its ghost seat.
+    foreach (GhostSeatPlan.Facts has in new[] { built, standing, sits })
+    {
+        Step("the body is here: closed", has with { BodyHere = true }, GhostSeatPlan.Step.Close);
+        Step("no ghost seat: closed", has with { SeatShown = false }, GhostSeatPlan.Step.Close);
+        Step("the seat is taken: closed", has with { SeatFree = false }, GhostSeatPlan.Step.Close);
+        Step("switched off: closed", has with { Enabled = false }, GhostSeatPlan.Step.Close);
+    }
+    Step(
+        "the body is here, no puppet: none is built",
+        seat with
+        {
+            HasBuilder = true,
+            BodyHere = true,
+        },
+        GhostSeatPlan.Step.Wait
+    );
+}
+
 // SE-3032: the damage relay of ghost characters (GhostCharacterHitRules)
 {
     Check(
@@ -1432,6 +1501,43 @@ foreach (
         Refusal(shown: victim + new Vector3D(0, 0.9, 0)) == null
             && Refusal(shown: victim + new Vector3D(0, 1.1, 0)) == "beyond the tolerance"
             && Refusal(shown: victim + new Vector3D(0, 50, 0), tolerance: 0) == null
+    );
+    // A body at 100 m/s, fed every 67 ms with 5 ms on the way, shown and hit at any moment between two samples. The
+    // clock of the showing node is a millisecond behind, equal or a millisecond ahead.
+    foreach (double offset in new[] { -0.001, 0, 0.001 })
+    {
+        const double measured = 1000,
+            transit = 0.005,
+            speed = 100;
+        double worst = 0,
+            off = 0;
+        for (double since = 0; since <= 0.075; since += 0.005)
+        {
+            double now = measured + transit + since;
+            (double age, long stamp) = GhostCharacterHitRules.Shown(
+                (long)(measured * TimeSpan.TicksPerSecond),
+                now + offset - measured,
+                0.5
+            );
+            double shownAt = speed * (measured + age);
+            worst = Math.Max(
+                worst,
+                Math.Abs(shownAt - speed * (stamp / (double)TimeSpan.TicksPerSecond))
+            );
+            off = Math.Max(off, Math.Abs(shownAt - speed * (now + offset)));
+        }
+        Check(
+            $"hits: clocks {offset} s apart, the moment a ghost shows is where its body was then",
+            worst < 0.001
+        );
+        Check(
+            $"hits: clocks {offset} s apart, a ghost is off its body by the clocks only, not by the sample's way",
+            off < 0.001
+        );
+    }
+    Check(
+        "hits: a ghost whose feed stops shows its last extrapolated moment",
+        GhostCharacterHitRules.Shown(1000, 3, 0.5) == (0.5, 1000 + TimeSpan.TicksPerSecond / 2)
     );
     // A rifle round: 800 m at 400 m/s is 2 s of flight, in which both ends move up to 100 m/s.
     Check(

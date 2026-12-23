@@ -929,7 +929,8 @@ internal static class CharacterUnits
             context.Request.HttpMethod != "POST"
             || route
                 is not (
-                    "character-hop"
+                    "character-wake"
+                    or "character-hop"
                     or "character-bodyless"
                     or "character-release"
                     or "character-arrive"
@@ -951,6 +952,15 @@ internal static class CharacterUnits
         int status = 200;
         switch (route)
         {
+            case "character-wake":
+            {
+                // SE-3032: an online body is about to come. A dormant node ran at dormant.hz until the session arrived,
+                // and the player waited for the body that long. The answer comes from the first frame at the full rate.
+                ClusterRuntime.Wake(10);
+                ClusterControlServer.Invoke(() => true);
+                answer = "{}";
+                break;
+            }
             case "character-hop":
             {
                 // The Gateway moves an online body alone to another node (its client's session goes with it): from
@@ -1331,7 +1341,7 @@ internal static class CharacterUnits
         {
             if (entity is MyCharacter standing)
             {
-                all.Add(BodyInfo(standing, false));
+                all.Add(BodyInfo(standing, GhostCharacters.IsGhost(standing)));
                 continue;
             }
             // A seated body is a child of its seat; so is one a seat's hierarchy built without seating it (T-0226).
@@ -1351,6 +1361,8 @@ internal static class CharacterUnits
             identity = body.GetPlayerIdentityId(),
             seated = body.Parent is MyCockpit { Pilot: not null } seat && seat.Pilot == body,
             ghost,
+            // SE-3032: a picture of another node's body, on foot or in a ghost's seat.
+            puppet = GhostCharacters.IsGhost(body),
             dead = body.IsDead,
             closing = body.MarkedForClose,
         };

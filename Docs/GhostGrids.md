@@ -827,6 +827,7 @@ The cluster services see units (SE-2941):
   | a character outside a seat (standing, floating or dead; online, logged off or an NPC) | Local; Frozen once it went with a unit at T or the Gateway released it, until the node drops it, and while the unit it stands on is stopped | the unit that carries it while simulated or stopped here, else 0 |
   | a floating object, inventory bag, meteor or missile | Local; Frozen while the unit that adopted it is stopped or parked | the unit that adopted it, else 0 |
   | a body or loose entity whose adopting unit is a ghost or shadow here now (the unit was decided to another node, which built its own copy from the save) | Unowned, until the next unit pass drops the adoption | the unit |
+  | a ghost character (SE-3032), the picture of a player on foot whom another node simulates | Unowned | 0 |
   | a voxel, a safe zone, a grid no unit has yet, anything else | Unowned | 0 |
   | not on the node | Absent | 0 |
 
@@ -848,6 +849,17 @@ The cluster services see units (SE-2941):
   grid and a copy in the clipboard). The delete is not sent on to the owner; the player repeats it once the unit is on
   the player's node. The flip scenario's `clean` case reads the mark and `LocateEntity` on both nodes before the
   grant, under it and after the flip.
+
+  A client's request to sit down in a ghost is refused (`MyCockpitSeatRequestPatch`, `seatsRefused` in
+  `GET /cluster/unit-flips`, SE-3032): cockpits, passenger seats, beds and cryo chambers. The player would sit in a
+  picture of the ship and control nothing, and a seated body is not sent to another node. The player is told to try
+  again in a moment. On foot the body hops to the ship's node by itself (`character.hopAtMeters`), where the seat
+  works. A body within 3 m of a grid of its own node doesn't hop: a player beside their own ship, parked at another
+  node's station, can use the station's seats once the two are on one node ("Units at rest"), 3 s later in the test.
+  Two cases take longer: a station an administrator pinned to its node never gets the ship, so the seat stays
+  refused, and a ship held for a respawn or a remote use comes only when the hold ends (up to 90 s after a respawn).
+  A unit that is granted but still simulated here takes players as before: they go with it.
+  `Test/ghost_seat_request_scenario.py` (P2-GHOST-SEAT-REQUEST) presses use in all these cases.
 
   A character outside a seat and a loose entity exist on one node only. A ghost or shadow is built from grids with
   empty seats (`GhostGrids.EmptySeats`), no node builds a body or a floating object for a unit it doesn't start, and
@@ -1022,7 +1034,9 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   hops to the unit's node: the Registry measures the body's reported place against the units' places (the bounding
   spheres their owners report for placement), the Gateway asks the source to keep the session as sent
   (`/cluster/character-hop`), then moves the body and the session exactly as for a flip (release,
-  arrive, bind, switch, drop). A unit simulated on the body's own node within the same distance keeps the body there,
+  arrive, bind, switch, drop). Before it asks the source, it wakes the target (`/cluster/character-wake`, SE-3032): an
+  empty node ticks at `dormant.hz` until the session is there, and the player waited up to a second for the body. The
+  send of an online body alone does the same; a flip's target runs at the full rate already. A unit simulated on the body's own node within the same distance keeps the body there,
   so it doesn't hop back and forth between two near units. A respawn's summons takes the neighbors of its unit along
   for this reason (see "Respawning in a unit"). One case overrides that (SE-3020): a body alone within
   `character.hopAtMeters` (10 m) of a grid box of another node's unit, and at least 1 m nearer to it than to every
@@ -1059,8 +1073,8 @@ like any other character.
   player who left the game is listed too, as one node shows it, but nothing is shown on its account. A character no
   longer listed stays watched for `ghost.leaseSeconds`, and a dead one for as long as its body lies there. `POST /cluster/ghost-character-watch` adds a watch by hand,
   for tests.
-- The viewer subscribes to the node of each watched character for `ghost.leaseSeconds` and renews that every 3 s.
-  The source samples each subscribed character every `ghostCharacter.feedFrames` frames and sends the samples of a
+- The viewer subscribes to the node of each watched character for `ghost.leaseSeconds` and renews that every 3 s,
+  each node on its own: one that hangs or is gone costs the ghosts of the others nothing. The source samples each subscribed character every `ghostCharacter.feedFrames` frames and sends the samples of a
   frame in one batch: position, rotation, velocity, the state a client animates a character from (movement state and
   flags, jetpack, head angles, speed), the weapon or tool in hand, whether the body is dead, its player's identity,
   and for a seated character the seat's grid and block.
@@ -1093,9 +1107,11 @@ like any other character.
 - When the body itself comes to the viewer (a hop to a unit of that node, a flip of its carrier), the ghost closes
   before the body is built, and no ghost is built of a character whose body is on the node. On the node the body
   left, the Registry lists it from its new node, and that node gets a ghost in turn.
-- A viewer takes a sample only from the node it watches the character on, and turns the sample's wall time into its
-  own at receipt (`GhostCharacters.ToLocalTicks`). The clocks of the hosts are taken as equal today; an estimate of
-  the offset per link belongs into that one function, and a hit's time from another node goes through it too.
+- A viewer takes a sample only from the node it watches the character on.
+- A ghost is moved on from its last sample by the time since that was measured. This compares the clocks of the two
+  hosts, so they must be synchronized: at 100 m/s a ghost is off by 1 m for each 10 ms between them. A hit names the
+  moment the ghost shows.
+- The snapshots a crowd needs when it comes into view are answered off the node's control listener, four at a time.
 - A new ghost's movement is sent to the clients at the game's high priority for `ghost.replaceBoostFrames` frames, as
   for a rebuilt ghost grid: a client shows movement from its second snapshot on.
 - Other parts of the plugin use `Shared/Cluster/GhostCharacters.Api.cs` only: the lookups of a showing node (is this
@@ -1133,7 +1149,8 @@ Records travel in the weapons batch
 (`POST /cluster/ghost-weapons`, see "The batch"), never as a request of their own. A record carries the victim's id
 on its node, the type, the damage as `DoDamage` got it, the attacker (the character for a hand weapon or tool, else
 the block, grid or bot), the attacker's grid, the identity of the player the game would take for the attacker on one
-node, the ammunition, the nearest point of the attacker's box, where the viewer showed the victim, and the wall time.
+node, the ammunition, the nearest point of the attacker's box, where the viewer showed the victim, and the moment
+that picture was of, in wall time of the victim's node.
 The head shot is in the damage figure; `DoDamage` gets no hit point, so none is sent.
 
 The simulating node checks each record, in this order, and counts every refusal by its reason:
@@ -1183,6 +1200,34 @@ foot appears by itself then.
 `Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS) shows a ghost to a second stock client at 10, 50, 200 and
 500 m, takes the character out of range and back, into a seat and out, to the viewer's node and back, shoots and
 rams the ghost, and stops its feed.
+
+#### The pilot in a ghost's seat
+
+A ghost grid is built with empty seats (SE-2955). When the simulating node reports a character seated, a
+player's or an NPC, the viewer puts a puppet into that seat of its ghost (`Shared/Cluster/GhostCharacters.Seat.cs`): a character with an
+entity id of its own, built from the character's builder like a ghost on foot, attached by the game's own
+`MyCockpit.AttachPilot`. A stock client then shows it seated by its own code. This covers cockpits, passenger seats,
+beds and cryo chambers.
+
+- The puppet has no controller, so it takes no control of the ship, and a ghost's cockpit never updates, so it draws
+  no power and uses no oxygen. The seat reads occupied, so nobody else can take it on the viewer.
+- A client gets a seated character only inside the builder of the grid, or by its id if it already has the entity.
+  So when no client has the ghost yet, the puppet sits in the frame it is built. Otherwise it first stands at the seat
+  until every client that has the grid has the puppet too, at most `ghostCharacter.pilotAttachMs`. The step for each
+  seat is decided in `GhostSeatPlan.cs`, which `Test/GhostGrids` checks without the game.
+- The puppet closes when the character leaves the seat, when the ghost's grid closes (a rebuild, a start built again
+  from the shadow, the ghost leaving view), when the seat's block is removed from the ghost or no longer works, and while the
+  character's own entity is on this node. A cockpit that closed with its pilot would eject it into the world.
+- `GhostCharacters.ClearSeats(grids)` closes the puppets of a unit's ghost grids at once. A start in place calls it
+  before the ghosts become the simulated grids, so the real pilots can take their seats in the same frame.
+- A puppet is a ghost character: `IsGhost` and `TryGhostOf` know it, and damage to it is not applied on the viewer.
+  A seated character has no body in the physics world on any node, so a bullet never reaches it. A blast does, with
+  what is left of the damage to the seat's block.
+- Not shown: a change of helmet, suit color or skin while seated, and the variant of the sitting animation.
+- What goes wrong with one seat stays with it: the seat is empty and tried again 30 s later (`errors`).
+
+`ghostCharacter.pilots=false` leaves the seats empty. `Test/ghost_pilot_scenario.py` (P2-GHOST-PILOT) looks at a
+seated pilot from another node's client, next to the same steps on one node.
 
 ## Placement
 
@@ -2003,6 +2048,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `ghostCharacter.feedFrames` | 4 | the source samples a character for the nodes that show it every N frames |
 | `ghostCharacter.lostMs` | 2000 | a ghost character without a sample for this long is closed |
 | `ghostCharacter.maxExtrapolationMs` | 500 | between samples a ghost character moves on by its velocity for at most this long |
+| `ghostCharacter.pilots` | true | a ghost shows the pilots in its seats (see "The pilot in a ghost's seat"); `false`: a ghost's seats stay empty |
+| `ghostCharacter.pilotAttachMs` | 1500 | a pilot who sits down in a ghost that clients already have stands at the seat until they all have the character, at most this long |
 | `ghostCharacter.hitRelay` | true | damage to a ghost character goes to the node that simulates the body; `false`: the ghost takes no damage and none is sent or applied |
 | `ghostCharacter.hitToleranceCm` | 100 | a relayed hit is refused when its victim was shown further than this from where it was; 0: no check |
 | `ghostCharacter.maxHitsPerSecond` | 1000 | relayed hits a second accepted from one node, and on one character; 0: no cap |
@@ -2103,7 +2150,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `POST /cluster/ghost-character-watch?source=node&character=id` | viewer, operator | show a character of another node as a ghost: `{character, source}`; refused while `ghostCharacter.enabled` is off |
 | `DELETE /cluster/ghost-character-watch[?character=id]` | viewer, operator | drop one ghost character, or all of them |
-| `GET /cluster/ghost-characters[?reset=true]` | both, operator | the ghost characters (`fed` and actual `position`, state, weapon, `dead`, `ageMs` of the last sample), the watches (`manual`: by the watch route, else by the Registry's list), the subscribers, the `seats` of watched characters, why the last ghosts closed (`recentClosed`), and counters: `samplesIn`, `samplesOut`, `feedErrors`, `built`, `closed`, `damage` with the last calls in `recentDamage`, and the work per frame of both roles since the last reset (`usPerFrame`, `usWorstFrame`) |
+| `GET /cluster/ghost-characters[?reset=true]` | both, operator | the ghost characters (`fed` and actual `position`, state, weapon, `dead`, `ageMs` of the last sample), the watches (`manual`: by the watch route, else by the Registry's list), the subscribers, the `seats` of watched characters, why the last ghosts closed (`recentClosed`), and counters: `samplesIn`, `samplesOut`, `feedErrors`, `built`, `closed`, `damage` with the last calls in `recentDamage`, and the work per frame of both roles since the last reset (`usPerFrame`, `usWorstFrame`); `pilots`: the occupied seats of ghosts (`seated`, `standing`, `seatShown`, `bodyHere`, the puppet's `entity`) with the counters `built`, `closed`, `stood`, `attachTimeouts`, `attachFailures`, `fetchErrors`, `errors` |
 | `GET /cluster/ghost-character-hits[?reset=true]` | both, operator | the damage relay of ghost characters: calls on ghosts, hits sent, summed, refused by the peer; hits received, applied, refused by reason, kills; the last 50 records |
 | `GET /cluster/ghost-character-snapshot?character=` | source, peer | the character's builder (XML), on foot or seated |
 | `POST /cluster/ghost-character-subscribe?node=&feed=` | source, peer | body: comma-separated character ids that node shows; empty ends the subscription; `feed` is the feed version it reads |
@@ -2120,7 +2167,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
 | `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |
-| `GET /cluster/character-units`, `POST /cluster/character-release?client=&online=`, `/character-die?client=&character=&cause=&attacker=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
+| `GET /cluster/character-units`, `POST /cluster/character-wake?client=`, `/character-release?client=&online=`, `/character-die?client=&character=&cause=&attacker=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
 | `GET /registry/units/offline/grids[?owner=]`, `POST /registry/units/offline/grids`, `GET /registry/units/offline/grids/missing?after=&limit=` | Registry | SE-2945: the offline units' grids for the Entity List, the PCU tab, cycling and `!grids list` (`{unknown, grids: [{unit, offlineAt, grid}]}`, see GatewayAPI.md); a node's rows of one save (`{unit, stamp, grids}`); the offline units without rows, for the nodes' backfill |
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room, or a remote use or pull (its reason in the body, for the log): placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}`, `until` null when the node retires or isn't Active |
 | `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |

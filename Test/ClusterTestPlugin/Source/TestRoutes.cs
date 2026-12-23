@@ -74,6 +74,7 @@ internal static class TestRoutes
         GhostHitTestHarness.Register();
         CharacterDamageRoutes.Register(); // SE-3032 what hurt the characters simulated here
         GhostCharacterTestRoutes.Register();
+        SeatRequestTestRoutes.Register(); // SE-3032 a client's request for a ghost's seat
         BodyBlastTestRoutes.Register(); // SE-3032 blasts at a client's body on foot
         GpsTestRoutes.Register(); // #1405 GPS requests and table digests per node
         DuplicateTestHarness.Register();
@@ -101,6 +102,7 @@ internal static class TestRoutes
         BotShipTestRoutes.Register(); // SE-1316 bot identities and a seated pilot for the bot ship cleanup
         UnitRespawnTestRoutes.Register(); // SE-2911 a respawn at a unit's medical room
         UnitLifecycleTestRoutes.Register(); // SE-2939 grids made by the game's own paths, and their units
+        PilotTestRoutes.Register(); // SE-3032 a ship of seats and who sits in them
         OverlapTestRoutes.Register(); // SE-3029 a seated body and rows of thin blocks for the takeover guard
         BlueprintTestRoutes.Register(); // T-0401 parked ship pastes (Visitor Ion) for the Add bench
         BlockCoverageHarness.Register(); // SE1-0163 one fixture per vanilla functional block type
@@ -133,6 +135,7 @@ internal static class TestRoutes
         StoreBulkBuyRoutes.Register(); // SE-1892 a bulk store purchase's item adds, per unit or batched
         ReputationBurstRoutes.Register(); // SE-1280 a MES-style burst of reputation writes in one frame
         EntitlementRoutes.Register(); // SE-1158 DLC and skin ownership as the game checks it
+        SleepStatsRoutes.Register(); // SE-3029 what KeepAsleep costs the game thread
         AsleepTestRoutes.Register(); // SE-1272 Havok sleep state of grids across a handover
         AdminMenuRoutes.Register(); // SE-1596 the cluster-wide Alt-F10 Entity List and PCU tab
         MirrorTransitRoutes.Register(); // SE-1476 a member taken off a client between its export and its release

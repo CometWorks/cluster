@@ -3481,6 +3481,9 @@ internal sealed partial class ClusterControlServer
             body.Deactivate();
             return true;
         }
+        // Asleep with an earlier grid of its heap: walking the members once more for each grid of a large one adds up.
+        if (!island.IsActive())
+            return true;
         List<(Havok.HkRigidBody Body, Vector3 Linear, Vector3 Angular)> moving = [];
         for (int i = island.GetEntityCount() - 1; i >= 0; i--)
             if (

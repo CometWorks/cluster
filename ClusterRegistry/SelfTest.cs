@@ -91,6 +91,7 @@ internal static partial class SelfTest
         ("retiring-bodyless", TestRetiringBodyless),
         ("retiring-offline-body", TestRetiringOfflineBody),
         ("character-hop-refused", TestCharacterHopRefused),
+        ("character-hop-wakes", TestCharacterHopWakes),
         ("retiring-bodyless-again", TestRetiringBodylessAgain),
         ("character-follow-retry", TestCharacterFollowRetry),
         ("retiring-summon", TestRetiringSummon), // SE-2943

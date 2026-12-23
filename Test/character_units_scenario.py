@@ -47,6 +47,8 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             The client never loses its body, its jetpack or its look, and its inventory goes on following the node. A
             last change with the ids refused shows the old way: the body goes and comes back, and still takes its input.
             CLUSTER_TEST_KEEP_BODY=false leaves the key at its default, off, and turns it on for the last change
+  wake      run alone. SE-3032: a body alone goes to an empty node three times. The node is dormant before each, wakes
+            before the source lets the body go, and is dormant again afterwards. Records how long the client had no body
   cleanstop run alone. The cluster stops cleanly right after an online player's body changed, alone in space and then
             aboard the ship: the body is back with the change after each start
 
@@ -59,6 +61,7 @@ import argparse
 import json
 import math
 import os
+import re
 import signal
 import threading
 import time
@@ -118,6 +121,7 @@ ALONE = (
     "cleanstop",
     "hops",
     "keepbody",
+    "wake",
 )
 HOPS = 12
 CONFIG = {
@@ -264,6 +268,8 @@ class Run:
                     b.get("entity") == character
                     or b.get("ghost")
                     and b.get("identity") == identity
+                    # SE-3032: the picture of the pilot in the ghost's seat is no copy of the body.
+                    and not b.get("puppet")
                 )
             ]
             return not stale
@@ -2567,6 +2573,91 @@ def case_keepbody(run: Run) -> None:
         and leg["inventoryFollows"]
         and _character(api) is not None,
         json.dumps(leg)[:600],
+    )
+
+
+def bodyless_ms(api, stop: threading.Event, gaps: list) -> None:
+    """Adds the longest time the client showed no body of its own. Asks without the API's own call, which repeats a 503
+    (no character) after a pause and would hide the gap."""
+    longest, seen = 0.0, time.monotonic()
+    while not stop.is_set():
+        try:
+            answer = api._client.request(
+                "GET", f"{api.base_url}/v1/character", timeout=20
+            )
+            there = answer.status_code == 200
+        except Exception:  # noqa: BLE001 - no character is what is measured
+            there = False
+        now = time.monotonic()
+        longest = max(longest, now - seen)
+        if there:
+            seen = now
+    gaps.append(round(1000 * longest))
+
+
+def case_wake(run: Run) -> None:
+    bench, api = run.bench, run.api
+    here = board(run)
+    other = N2 if here == N1 else N1
+    # Off the ship, so nothing but the hop moves the body.
+    place(run, here, y=2000)
+    time.sleep(3)
+    before = connected_at(bench)
+
+    def dormant() -> bool:
+        diag = _try(bench.cluster.node, other, "/diag") or {}
+        return bool((diag.get("health") or {}).get("dormant"))
+
+    def hop(target: str) -> int:
+        source, stop, gaps = node_of(bench), threading.Event(), []
+        watch = threading.Thread(target=bodyless_ms, args=(api, stop, gaps))
+        watch.start()
+        time.sleep(1)
+        bench.cluster.post(
+            f"/registry/character-units/follow?client={CLIENT_ID}&source={source}&target={target}&unit=0&grant=-1"
+        )
+        moved = _poll(lambda: node_of(bench) == target, 30, interval=0.1)
+        time.sleep(3)
+        stop.set()
+        watch.join()
+        return gaps[0] if moved else -1
+
+    legs = []
+    for _ in range(3):
+        slept = bool(_poll(dormant, 90))
+        legs.append({"slept": slept, "goneMs": hop(other), "backMs": hop(here)})
+        print("HOP " + json.dumps(legs[-1]), flush=True)
+    bench.record("wake", legs)
+    run.check(
+        "wake: every hop happened, without a reconnect",
+        all(leg["goneMs"] >= 0 and leg["backMs"] >= 0 for leg in legs)
+        and connected_at(bench) == before,
+        json.dumps(legs),
+    )
+    run.check(
+        "wake: the empty node was dormant before each hop",
+        all(leg["slept"] for leg in legs),
+        json.dumps(legs),
+    )
+    run.check(
+        "wake: the empty node is dormant again after the last hop",
+        bool(_poll(dormant, 90)),
+    )
+    # The console log alone: the game log repeats each line under another time stamp.
+    text = (bench.run_root / f"{other}.log").read_text(errors="replace")
+    woken = re.findall(r"dormant=false \(woken by the control plane\)", text)
+    arrived = re.findall(r"client \d+ arrived: entity", text)
+    run.check(
+        "wake: the move woke it each time",
+        len(woken) >= len(arrived) == 3,
+        f"{len(woken)} wakes, {len(arrived)} arrivals",
+    )
+    # The first one also pays for code that runs for the first time.
+    run.check(
+        "wake: the client waits for its body about as long as on the way to a busy node",
+        max(leg["goneMs"] for leg in legs[1:])
+        <= max(leg["backMs"] for leg in legs[1:]) + 300,
+        json.dumps(legs),
     )
 
 

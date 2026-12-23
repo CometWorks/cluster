@@ -226,8 +226,9 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
-        // POST /shadow-test-pile?x=&y=&z=&count= -> {grids} (SE-2898): a row of one-block ships along +x, each touching the
-        // next, a resting pile once /shadow-test-sleep put it to sleep.
+        // POST /shadow-test-pile?x=&y=&z=&count=[&wide=] -> {grids} (SE-2898): a row of one-block ships along +x, each touching the
+        // next, a resting pile once /shadow-test-sleep put it to sleep. wide: a heap of rows and layers this many ships
+        // wide, down from y.
         TestRoutes.Add(
             "POST",
             "/shadow-test-pile",
@@ -239,6 +240,7 @@ public void Main(string argument, UpdateType updateSource) {
                     TestRoutes.Double(context, "z")
                 );
                 int count = int.Parse(TestRoutes.Query(context, "count", "10"));
+                int wide = int.Parse(TestRoutes.Query(context, "wide", count.ToString()));
                 TestRoutes.Json(
                     context,
                     200,
@@ -247,7 +249,17 @@ public void Main(string argument, UpdateType updateSource) {
                         {
                             grids = Enumerable
                                 .Range(0, count)
-                                .Select(i => PileBlock(at + new Vector3D(i * 2.5, 0, 0)))
+                                .Select(i =>
+                                    PileBlock(
+                                        at
+                                            + 2.5
+                                                * new Vector3D(
+                                                    i % wide,
+                                                    -(i / (wide * wide)),
+                                                    i / wide % wide
+                                                )
+                                    )
+                                )
                                 .ToArray(),
                         }
                     )
