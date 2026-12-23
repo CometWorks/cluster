@@ -100,7 +100,13 @@ def suite_tpl_01(bench) -> None:
                 len(moved.get("node-1") or []) > 50, str(len(moved.get("node-1") or [])))
 
     entity = some_entity(bench)
-    state, detail = route_state(bench, "node-1", "POST", f"/test-position?entity={entity}&relativeTo={entity}")
+    # The unit's role is "sim" before its grids have loaded.
+    deadline = time.monotonic() + 30
+    while True:
+        state, detail = route_state(bench, "node-1", "POST", f"/test-position?entity={entity}&relativeTo={entity}")
+        if "Unknown entity" not in detail and "ArgumentExcept" not in detail or time.monotonic() >= deadline:
+            break
+        time.sleep(1)
     bench.check("a moved route runs: /test-position with a zero offset answers 'positioned'",
                 state == "ok" and "positioned" in detail, detail)
     state, detail = route_state(bench, "node-1", "POST", "/test-position?entity=1&relativeTo=2")

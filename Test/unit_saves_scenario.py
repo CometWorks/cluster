@@ -23,7 +23,7 @@ import time
 from datetime import datetime, timezone
 
 import bench as bench_module
-from cluster import wait_until
+from cluster import ClusterHttpError, wait_until
 from scenarios_core import _lines
 
 NODE = "node-1"
@@ -63,7 +63,12 @@ def run(bench, units: int, changing: int, toggled: int, seconds: float) -> None:
         )
         grids.append(spawned["grid"])
     for grid in grids:
-        bench.cluster.post(f"/registry/units/create?unit={grid}&node={NODE}")
+        try:
+            bench.cluster.post(f"/registry/units/create?unit={grid}&node={NODE}")
+        except ClusterHttpError as error:
+            # node-1's own unit pass was faster.
+            if "already has an owner row" not in str(error):
+                raise
     wait_until(
         lambda: counters(bench)["unitSaves"] >= units,
         120,
