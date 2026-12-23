@@ -13,6 +13,7 @@ depend on them. A station of node-1 refines iron ore. Its use of ore is measured
            flips to node-2 at once.
   queue    eight more stations load before it, and each calculation takes 20 s. Only four are started at a time, but a long
            one doesn't keep its place in the queue, so the station waits for about one of them and not for three.
+  long     one calculation takes 90 s, longer than any other wait here: the station is still credited.
   clock    the World Authority gives no clock sample for 15 s: the load waits for it and is credited. When it gives none
            for longer, all nine give up together after about 30 s, and the log says why.
   closing  the load waits again, and the cluster stops cleanly. The stop doesn't wait for the hash, and after the start
@@ -209,6 +210,18 @@ def queue_and_clock(bench, unit: int, grid: int, rate: float) -> None:
         set(said.values()) == {"(offline interval credited)"},
         str(set(said.values())),
     )
+
+    # long
+    before = park(bench, unit, grid, N2)
+    fault(bench, N2, creditHoldMs=90000)
+    began = time.time()
+    bench.cluster.post(f"/registry/units/load?unit={unit}&node={N2}")
+    after = back(bench, grid, timeout=150)
+    took = time.time() - began
+    bench.check(
+        "long: the load waits for its calculation", 90 <= took < 120, f"{took:.1f} s"
+    )
+    credited(bench, "long", unit, before, after, rate)
     fault(bench, N2, creditHoldMs=0)
 
     # clock
