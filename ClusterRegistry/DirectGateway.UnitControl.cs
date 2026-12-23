@@ -489,7 +489,7 @@ internal sealed partial class DirectGateway
                 );
                 await PostNode(
                     ControlNode(registry, follow.Target),
-                    $"character-arrive?client={follow.Client}",
+                    $"character-arrive?client={follow.Client}&saved={save.At}",
                     save.Body
                 );
                 arrived.Value = true;
