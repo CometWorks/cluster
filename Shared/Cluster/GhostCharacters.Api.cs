@@ -70,7 +70,7 @@ internal static partial class GhostCharacters
     }
 
     /// <summary>Any thread. The moment a ghost shows since it was last placed, in wall time of the character's node:
-    /// what that node's <see cref="TryPoseAt"/> takes, whatever the clocks of the two hosts say.</summary>
+    /// what that node's <see cref="TryPoseAt"/> takes.</summary>
     internal static bool TryShown(long ghostEntity, out long wallTicks)
     {
         wallTicks =
@@ -261,8 +261,8 @@ internal static partial class GhostCharacters
     /// version when it subscribes and at the head of every batch.
     /// </summary>
     /// <param name="Character">The character's entity id on its node.</param>
-    /// <param name="WallTicks">When it was measured: UtcNow.Ticks of the character's node. Never compare it with this node's
-    /// clock: the clocks of two hosts may differ.</param>
+    /// <param name="WallTicks">When it was measured: UtcNow.Ticks of the character's node. Only GhostCharacters.Place
+    /// compares it with this node's clock.</param>
     /// <param name="Position">World position of the character's entity (its feet).</param>
     /// <param name="Rotation">World orientation of the entity.</param>
     /// <param name="Velocity">Linear velocity, m/s.</param>

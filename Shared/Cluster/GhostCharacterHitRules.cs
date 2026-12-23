@@ -52,17 +52,16 @@ internal static class GhostCharacterHitRules
 
     /// <summary>
     /// How old the picture a ghost gives of its last sample is, in seconds, and the moment it shows, in the clock the
-    /// sample was measured with. <paramref name="sinceReceipt"/> is measured here, so only one clock is in each figure and
-    /// the clocks of the two hosts may differ. The sample's way here is missing: a ghost shows its body that much later,
-    /// and says so in the moment it names.
+    /// sample was measured with. <paramref name="sinceMeasured"/> compares the clocks of the two hosts: a ghost is off by
+    /// its speed times their offset.
     /// </summary>
     internal static (double Age, long WallTicks) Shown(
         long measuredTicks,
-        double sinceReceipt,
+        double sinceMeasured,
         double maxAge
     )
     {
-        double age = Math.Clamp(sinceReceipt, 0, maxAge);
+        double age = Math.Clamp(sinceMeasured, 0, maxAge);
         return (age, measuredTicks + (long)(age * TimeSpan.TicksPerSecond));
     }
 
