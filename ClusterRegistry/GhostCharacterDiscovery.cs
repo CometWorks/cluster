@@ -72,7 +72,12 @@ internal sealed partial class DirectGateway
     /// <summary>The lists of the next heartbeat answers, from the places the nodes reported last.</summary>
     private void DiscoverCharacters(GatewayRegistry registry, UnitRow[] rows, ISet<string> served)
     {
-        double range = HandoverSetting("ghostCharacter.rangeMeters", 3000);
+        // Off: the nodes get no list, as before there were ghost characters.
+        bool off =
+            registry.HandoverConfig().Values.TryGetValue("ghostCharacter.enabled", out string? on)
+            && bool.TryParse(on, out bool enabled)
+            && !enabled;
+        double range = off ? 0 : HandoverSetting("ghostCharacter.rangeMeters", 3000);
         CharacterBody[] bodies = registry
             .CharacterBodies()
             .Where(body => served.Contains(body.Node))

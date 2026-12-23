@@ -112,6 +112,12 @@ public static class ClusterConfig
         // SE-2860: a ghost's blocks shield what is behind them from a blast, as the grid would on its own node; false
         // leaves a blast's rays to Havok, where a ghost has no body.
         ["explosion.ghostShield"] = "true",
+        // SE-2860: true makes an explosion take the grids in its sphere nearest first (GhostGrids.BlastOrder), so a
+        // grid's damage does not depend on the order the node's pruning tree returns them in. Off by default: it
+        // changes what every blast at more than one grid does compared with the stock game, where a grid that happens
+        // to be taken before the one in front of it lowers that one's damage (Docs/GhostGrids.md, "The order of the
+        // grids").
+        ["explosion.nearestGridFirst"] = "false",
         // SE-2860: a node tells the nodes that ghost one of its grids which blocks took damage or are gone, and
         // their ghosts show it (GhostGrids.Damage.cs); false leaves a ghost as it was built.
         ["ghost.damageFeed"] = "true",
@@ -154,6 +160,22 @@ public static class ClusterConfig
         // T, and refuses an end marker whose final state is inside one. false: every takeover starts where it lands.
         ["flip.overlapGuard"] = "true",
         ["flip.overlapToleranceCm"] = "25",
+        // SE-3029: a pair at rest is decided by the shapes of the blocks that share cells, in the game's own placement
+        // query (GhostGrids.ShapeOverlap), so a ship stopped inside a station is not taken over and a landed or docked
+        // one is. false: at rest only a full armor cube inside a full armor cube counts.
+        ["flip.overlapShapes"] = "true",
+        // SE-3029: for this long after the target first answered an announcement with "overlap", such answers are not
+        // counted among flip.attempts: the owner announces again at once, and the takeover comes with the first T at
+        // which the unit is clear. 0: every such answer counts, and the grant goes back after flip.attempts.
+        ["flip.overlapWaitSeconds"] = "30",
+        // SE-3029: a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated
+        // (GhostGrids.ResumeInPlace; one grid, ghost.keepEntity on). false: it is built again from its final state.
+        ["flip.resumeInPlace"] = "true",
+        // SE-3029: a ghost is solid for a unit simulated here that moves slower than this against it, m/s
+        // (GhostGrids.Wall.cs): the unit is stopped before its blocks enter the ghost's cells, and one found inside is
+        // put back where it last was free. The same speed as the Registry's unit.contactWaitMps: faster pairs are the
+        // contact rule's. 0: off, every unit passes through every ghost.
+        ["ghost.softWallMps"] = "15",
         // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
         // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants. SE-2946: on by default, since
         // with the partitions gone nothing else places a unit; "false" stops the placement (tests, emergencies).

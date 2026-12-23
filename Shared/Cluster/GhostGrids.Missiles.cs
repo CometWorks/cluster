@@ -737,7 +737,9 @@ internal static partial class GhostGrids
             explosionsApplied = Interlocked.Read(ref m_explosionsApplied),
             explosionsRefused = Interlocked.Read(ref m_explosionsRefused),
             damageCellsSent = Interlocked.Read(ref m_damageCellsSent),
+            damageCellsReceived = Interlocked.Read(ref m_damageCellsReceived),
             damageCellsApplied = Interlocked.Read(ref m_damageCellsApplied),
+            damageCellsSame = Interlocked.Read(ref m_damageCellsSame),
             damageRefused = Interlocked.Read(ref m_damageRefused),
         };
 
@@ -775,7 +777,9 @@ internal static partial class GhostGrids
         Interlocked.Exchange(ref m_explosionsApplied, 0);
         Interlocked.Exchange(ref m_explosionsRefused, 0);
         Interlocked.Exchange(ref m_damageCellsSent, 0);
+        Interlocked.Exchange(ref m_damageCellsReceived, 0);
         Interlocked.Exchange(ref m_damageCellsApplied, 0);
+        Interlocked.Exchange(ref m_damageCellsSame, 0);
         Interlocked.Exchange(ref m_damageRefused, 0);
         lock (RecentMissiles)
             RecentMissiles.Clear();

@@ -101,7 +101,13 @@ internal static partial class GhostGrids
     }
 
     /// <summary>The last movement record of a ghost, for the replication patches.</summary>
-    internal sealed record Motion(GhostPose Pose, float MaxSpeed, double MaxAge, bool Moving)
+    internal sealed record Motion(
+        GhostPose Pose,
+        float MaxSpeed,
+        double MaxAge,
+        bool Moving,
+        bool SpeedsUp = false
+    )
     {
         internal static readonly Motion Rest = new(default, 0, 0, false);
 
@@ -420,7 +426,13 @@ internal static partial class GhostGrids
     private static void SetMotion(Ghost ghost, bool moving)
     {
         bool was = ghost.Motion.Moving;
-        ghost.Motion = new Motion(ghost.Pose, ghost.MaxSpeed, m_maxAge, moving);
+        ghost.Motion = new Motion(
+            ghost.Pose,
+            ghost.MaxSpeed,
+            m_maxAge,
+            moving,
+            ghost.Pose.SpeedsUp(ghost.MaxSpeed, ghost.Motion.Pose)
+        );
         if (was == moving || ghost.Entity == null)
             return;
         // A start from rest is as urgent as a new copy: the client shows the grid at rest until the snapshots come.
@@ -483,9 +495,8 @@ internal static partial class GhostGrids
         if (Boosts.TryGetValue(entity.EntityId, out long until) && Environment.TickCount64 < until)
             return true;
         return Any
-            && MotionOf(entity.EntityId) is { Moving: true } motion
-            && entity.PositionComp.LocalAABB.Size.LengthSquared() > 100f
-            && motion.Pose.SpeedsUp(motion.MaxSpeed);
+            && MotionOf(entity.EntityId) is { Moving: true, SpeedsUp: true }
+            && entity.PositionComp.LocalAABB.Size.LengthSquared() > 100f;
     }
 
     private static void Sample(List<(long, Vector3D)> samples, long wall, Vector3D origin)
@@ -511,7 +522,11 @@ internal static partial class GhostGrids
     private static void Reconsider(Ghost ghost)
     {
         Detail wanted =
-            NearestPlayer(ghost.Entity.PositionComp.WorldAABB) is double meters
+            NearestPlayer(
+                ghost.Entity.PositionComp.WorldAABB,
+                ghost.Entity.PositionComp.GetPosition()
+            )
+                is double meters
             && meters < m_fullRange * (ghost.Built == Detail.Full ? 1.1 : 0.9)
                 ? Detail.Full
                 : Detail.Shell;
@@ -559,13 +574,17 @@ internal static partial class GhostGrids
 
     /// <summary>How far the nearest player is from the grid's box, along the axis where it is farthest: the game
     /// replicates what overlaps a cube of the sync distance around a client (MyClient.CalculateLayerOfReplicable), not
-    /// a sphere. Never more than the straight distance.</summary>
-    private static double? NearestPlayer(BoundingBoxD box)
+    /// a sphere. Never more than the straight distance. With <c>ghost.keepEntity</c> off it is the straight distance to
+    /// the grid's position, as before SE-3033.</summary>
+    private static double? NearestPlayer(BoundingBoxD box, Vector3D position)
     {
         double? best = null;
+        bool cube = KeepEntity;
         foreach (Vector3D player in m_players)
         {
-            double meters = Vector3D.Max(box.Min - player, player - box.Max).Max();
+            double meters = cube
+                ? Vector3D.Max(box.Min - player, player - box.Max).Max()
+                : Vector3D.Distance(player, position);
             if (best == null || meters < best)
                 best = meters;
         }

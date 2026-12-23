@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -15,6 +16,7 @@ using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Replication.ClientStates;
+using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -111,7 +113,10 @@ internal static partial class GhostCharacters
         m_feedErrors,
         m_built,
         m_closed,
-        m_damage;
+        m_damage,
+        m_ticksSpent,
+        m_ticksRun,
+        m_ticksWorst;
     private static readonly List<object> RecentDamage = new();
     private static readonly List<object> RecentClosed = new();
 
@@ -169,6 +174,17 @@ internal static partial class GhostCharacters
 
     /// <summary>Every game frame on a regular node (ClusterRuntime.Tick).</summary>
     internal static void Tick()
+    {
+        long started = Stopwatch.GetTimestamp();
+        TickAll();
+        long spent = Stopwatch.GetTimestamp() - started;
+        Interlocked.Add(ref m_ticksSpent, spent);
+        Interlocked.Increment(ref m_ticksRun);
+        if (spent > Interlocked.Read(ref m_ticksWorst))
+            Interlocked.Exchange(ref m_ticksWorst, spent);
+    }
+
+    private static void TickAll()
     {
         if (
             Ghosts.Count == 0
@@ -321,7 +337,9 @@ internal static partial class GhostCharacters
                     using HttpResponseMessage response = Http.PostAsync(
                             control.TrimEnd('/')
                                 + "/cluster/ghost-character-subscribe?node="
-                                + Uri.EscapeDataString(NodeId),
+                                + Uri.EscapeDataString(NodeId)
+                                + "&feed="
+                                + FeedVersion.ToString(CultureInfo.InvariantCulture),
                             new StringContent(string.Join(",", ids))
                         )
                         .GetAwaiter()
@@ -349,7 +367,8 @@ internal static partial class GhostCharacters
         if (!Enabled)
             return 0;
         long due = Environment.TickCount64 + ClusterConfig.GetInt("ghost.testDelayMs");
-        List<Sample> samples = Decode(body);
+        List<Sample> samples = Decode(body, out byte version);
+        FeedVersions[source] = version;
         foreach (Sample sample in samples)
             Incoming.Enqueue((due, source, sample));
         Interlocked.Add(ref m_samplesIn, samples.Count);
@@ -375,6 +394,13 @@ internal static partial class GhostCharacters
             return;
         sample = sample with { WallTicks = ToLocalTicks(source, sample.WallTicks) };
         Ghosts.TryGetValue(sample.Character, out Ghost ghost);
+        if (PlaysHere(sample.Identity))
+        {
+            if (ghost != null)
+                Drop(ghost, CloseReason.LeftRange);
+            Unseat(sample.Character);
+            return;
+        }
         if (sample.Is(SampleFlags.Gone))
         {
             if (ghost != null)
@@ -434,6 +460,13 @@ internal static partial class GhostCharacters
             );
         }
     }
+
+    /// <summary>Whether a client of this node plays that identity. Its body is on its way here, or its session on its
+    /// way to the body (a hop, a reconnect): a player never sees a ghost of itself meanwhile.</summary>
+    private static bool PlaysHere(long identity) =>
+        identity != 0
+        && MySession.Static.Players.TryGetPlayerId(identity, out MyPlayer.PlayerId id)
+        && ReplicationServerPatch.IsClientReady(id.SteamId);
 
     /// <summary>Game thread: a "gone" record of a watched character: in a seat (new, or another one) or not.</summary>
     private static void Sit(string source, Sample sample)
@@ -619,10 +652,11 @@ internal static partial class GhostCharacters
             return stream.ToArray();
         });
 
-    /// <summary>Handler thread: POST /cluster/ghost-character-subscribe?node= with the character ids, comma separated:
+    /// <summary>Handler thread: POST /cluster/ghost-character-subscribe?node=&amp;feed= with the character ids, comma separated:
     /// what this node feeds that node for <c>ghost.leaseSeconds</c>. An empty set ends the subscription.</summary>
-    internal static object OnSubscribe(string node, string body)
+    internal static object OnSubscribe(string node, string body, byte version = 0)
     {
+        FeedVersions[node] = version;
         long[] ids = body.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
             .Select(id => long.Parse(id.Trim(), CultureInfo.InvariantCulture))
             .ToArray();
@@ -818,7 +852,8 @@ internal static partial class GhostCharacters
             case ("ghost-character-subscribe", "POST"):
                 answer = OnSubscribe(
                     query["node"] ?? throw new ArgumentException("node"),
-                    Encoding.UTF8.GetString(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                    Encoding.UTF8.GetString(ClusterProtocol.HttpListenerBodyRead.ReadAll(context)),
+                    byte.TryParse(query["feed"], out byte version) ? version : (byte)0
                 );
                 break;
             case ("ghost-character-feed", "POST"):
@@ -903,6 +938,12 @@ internal static partial class GhostCharacters
             closed = Interlocked.Read(ref m_closed),
             damage = Interlocked.Read(ref m_damage),
             recentDamage = damage,
+            // This part's own work on the game thread per frame since the last reset, both roles.
+            frames = Interlocked.Read(ref m_ticksRun),
+            usPerFrame = Microseconds(Interlocked.Read(ref m_ticksSpent))
+                / Math.Max(1, Interlocked.Read(ref m_ticksRun)),
+            usWorstFrame = Microseconds(Interlocked.Read(ref m_ticksWorst)),
+            feedVersions = FeedVersions.ToDictionary(p => p.Key, p => p.Value),
             seats = ClusterControlServer.Invoke(() => Seats.Values.ToArray()),
             recentClosed = Copy(RecentClosed),
         };
@@ -911,9 +952,15 @@ internal static partial class GhostCharacters
             Interlocked.Exchange(ref m_samplesIn, 0);
             Interlocked.Exchange(ref m_samplesOut, 0);
             Interlocked.Exchange(ref m_damage, 0);
+            Interlocked.Exchange(ref m_ticksSpent, 0);
+            Interlocked.Exchange(ref m_ticksRun, 0);
+            Interlocked.Exchange(ref m_ticksWorst, 0);
         }
         return status;
     }
+
+    private static double Microseconds(long ticks) =>
+        Math.Round(ticks * 1e6 / Stopwatch.Frequency, 2);
 
     private static object[] Copy(List<object> list)
     {

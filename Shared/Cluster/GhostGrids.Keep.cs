@@ -209,6 +209,38 @@ internal static partial class GhostGrids
             return false;
         }
         long unit = shadow.Unit;
+        SimulateKept(unit, ghosts, builders, shadow.Stamp, steady);
+        Interlocked.Add(ref m_keptStarts, ghosts.Count);
+        AddCost(ref m_startTicks, ref m_startMaxTicks, started);
+        Log(
+            "unit "
+                + unit
+                + " simulated here from its shadow at the end marker, in place (stamp "
+                + shadow.Stamp
+                + ", "
+                + ghosts.Count
+                + " grids: "
+                + string.Join(
+                    ", ",
+                    ghosts.Select(ghost =>
+                        ghost.SourceGrid + " " + ghost.Entity.BlocksCount + " blocks"
+                    )
+                )
+                + ")"
+        );
+        return true;
+    }
+
+    /// <summary>Game thread: the ghosts' entities are the unit's simulated grids again, in the state of
+    /// <paramref name="builders"/> (same order): what <see cref="ToGhosts"/> did, undone.</summary>
+    private static void SimulateKept(
+        long unit,
+        List<Ghost> ghosts,
+        MyObjectBuilder_CubeGrid[] builders,
+        long stamp,
+        HashSet<long> steady
+    )
+    {
         List<MyEntity> entities = ghosts.Select(ghost => (MyEntity)ghost.Entity).ToList();
         foreach (Ghost ghost in ghosts)
         {
@@ -252,27 +284,91 @@ internal static partial class GhostGrids
         UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
         Held[unit] = UnitService.StateOf(unit).Epoch;
         ForgetCloses(unit, builders.Select(builder => builder.EntityId), builders.Length);
-        SeenStamp(shadow.Stamp);
+        SeenStamp(stamp);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
-        Interlocked.Add(ref m_keptStarts, ghosts.Count);
+    }
+
+    private static long m_keptResumes;
+    private static long m_rebuiltResumes;
+
+    /// <summary>
+    /// Game thread, SE-3029: the unit a target refused to start is simulated here again in the entity it had, which
+    /// the stop kept as a ghost. Nothing was built from it elsewhere, so the entity is the final state, and its pilot
+    /// sits in it and controls it as before T. A rebuild from the final state would close the grid under the pilot:
+    /// the game then puts the body beside the seat, and the copy in the builder has to go (CleanResume), so the pilot
+    /// lost the seat. False, with nothing changed, when the entity can't be used (<see cref="ResumeCause"/>): the
+    /// caller builds the unit again.
+    /// </summary>
+    private static bool ResumeInPlace(StoppedUnit stopped)
+    {
+        List<Ghost> ghosts = new List<Ghost>();
+        string cause = ResumeCause(stopped, ghosts);
+        if (cause != null)
+        {
+            if (Volatile.Read(ref stopped.Refused) == 1)
+            {
+                Interlocked.Increment(ref m_rebuiltResumes);
+                Log("unit " + stopped.Unit + " is built again from its final state: " + cause);
+            }
+            return false;
+        }
+        long started = Stopwatch.GetTimestamp();
+        SimulateKept(stopped.Unit, ghosts, stopped.Builders, stopped.Stamp, null);
+        Interlocked.Increment(ref m_keptResumes);
         AddCost(ref m_startTicks, ref m_startMaxTicks, started);
         Log(
             "unit "
-                + unit
-                + " simulated here from its shadow at the end marker, in place (stamp "
-                + shadow.Stamp
+                + stopped.Unit
+                + " simulated here again in place: "
+                + stopped.Target
+                + " did not start it (stamp "
+                + stopped.Stamp
                 + ", "
-                + ghosts.Count
-                + " grids: "
-                + string.Join(
-                    ", ",
-                    ghosts.Select(ghost =>
-                        ghost.SourceGrid + " " + ghost.Entity.BlocksCount + " blocks"
-                    )
-                )
-                + ")"
+                + ghosts[0].Entity.BlocksCount
+                + " blocks, "
+                + ghosts[0].Entity.GetFatBlocks<MyCockpit>().Count(seat => seat.Pilot != null)
+                + " seated)"
         );
         return true;
+    }
+
+    /// <summary>Why a stopped unit's resume builds its grids again, null when the entity the stop kept can be
+    /// simulated as it is. Fills <paramref name="ghosts"/> in the order of the builders.</summary>
+    private static string ResumeCause(StoppedUnit stopped, List<Ghost> ghosts)
+    {
+        // Only where the target said that it did not start: a target that may have started fed these ghosts since.
+        if (Volatile.Read(ref stopped.Refused) != 1)
+            return "not refused";
+        if (!KeepEntity || !ClusterConfig.GetBool("flip.resumeInPlace") || stopped.Kept == null)
+            return "no kept entity";
+        // Disabling and enabling the bodies one by one loses the constraints between a unit's grids.
+        if (stopped.Builders.Length != 1)
+            return "subgrids";
+        foreach (MyObjectBuilder_CubeGrid builder in stopped.Builders)
+        {
+            if (
+                !Ghosts.TryGetValue(builder.EntityId, out Ghost ghost)
+                || ghost.Unit != 0
+                || ghost.Rebuilding
+                || ghost.Entity is not { MarkedForClose: false } grid
+                || !stopped.Kept.Exists(kept =>
+                    ReferenceEquals(kept.Grid, grid) && kept.Revision == ghost.Revision
+                )
+            )
+                return "entity changed";
+            if (grid.BlocksCount != builder.CubeBlocks.Count)
+                return "block count";
+            foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
+                switch (block)
+                {
+                    case MyObjectBuilder_LandingGear { IsLocked: true }:
+                        return "landing gear locked";
+                    case MyObjectBuilder_ShipConnector { Connected: true }:
+                        return "connector connected";
+                }
+            ghosts.Add(ghost);
+        }
+        return null;
     }
 
     /// <summary>Why the unit's start builds its grids again, null when its shadow's entities can be simulated as they

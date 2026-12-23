@@ -96,6 +96,12 @@ internal static partial class GhostGrids
     /// <summary>explosion.ghostShield, read once a second: the blast's rays ask for it block by block.</summary>
     private static bool m_ghostShield = true;
 
+    /// <summary>explosion.nearestGridFirst, read once a second.</summary>
+    private static bool m_nearestGridFirst;
+
+    /// <summary>Game thread: scratch list of <see cref="BlastOrder"/>.</summary>
+    private static readonly List<MyCubeGrid> BlastGrids = new();
+
     // ================================================================== sender
 
     private static Outbox To(string node)
@@ -109,7 +115,10 @@ internal static partial class GhostGrids
     private static void FlushWeapons()
     {
         if (m_frame % 60 == 0)
+        {
             m_ghostShield = ClusterConfig.GetBool("explosion.ghostShield");
+            m_nearestGridFirst = ClusterConfig.GetBool("explosion.nearestGridFirst");
+        }
         if (BlastAttackers.Count > 0 && m_frame % 600 == 0)
             foreach ((Vector3D center, (long _, long ms)) in BlastAttackers)
                 if (Environment.TickCount64 - ms > 10_000)
@@ -324,6 +333,42 @@ internal static partial class GhostGrids
     /// for an explosion at this center, 0 when none.</summary>
     internal static long BlastAttacker(Vector3D center) =>
         BlastAttackers.TryGetValue(center, out (long Attacker, long Ms) told) ? told.Attacker : 0;
+
+    /// <summary>Game thread (MyExplosion.ApplyVolumetricExplosion prefix), with explosion.nearestGridFirst on (off by
+    /// default: it changes the stock game's results): the grids an explosion found in its sphere, put in a fixed order,
+    /// nearest first. The game computes a block's damage along the first chain of blocks that reaches it, and it takes
+    /// the grids in the order its pruning tree returns them. That order differs between two nodes, and between two runs
+    /// on one. A grid that comes before the wall in front of it walks that wall from behind, in long chains that pass
+    /// more armor on the way, and the wall loses fewer blocks than when its own blocks come first: 44 against 73 for a
+    /// plate behind a wall of four layers, 8 m from a large warhead. With the nearest grid first every node computes a
+    /// grid before what stands behind it, whether it simulates that or shows it as a ghost. Inside a grid the game's
+    /// order stays, and so do the places of everything else in the list.</summary>
+    internal static void BlastOrder(Vector3D center, List<MyEntity> entities)
+    {
+        if (!m_nearestGridFirst || entities == null)
+            return;
+        BlastGrids.Clear();
+        foreach (MyEntity entity in entities)
+            if (entity is MyCubeGrid grid)
+                BlastGrids.Add(grid);
+        if (BlastGrids.Count > 1)
+        {
+            BlastGrids.Sort((a, b) => BlastRank(a, center).CompareTo(BlastRank(b, center)));
+            int next = 0;
+            for (int index = 0; index < entities.Count; index++)
+                if (entities[index] is MyCubeGrid)
+                    entities[index] = BlastGrids[next++];
+        }
+        BlastGrids.Clear();
+    }
+
+    /// <summary>How near the grid's box is to the center, then how near the middle of that box (for two boxes
+    /// around the center), then its id.</summary>
+    private static (double, double, long) BlastRank(MyCubeGrid grid, Vector3D center)
+    {
+        BoundingBoxD box = grid.PositionComp.WorldAABB;
+        return (box.Distance(center), Vector3D.DistanceSquared(box.Center, center), grid.EntityId);
+    }
 
     /// <summary>Game thread (MyGridExplosion.CastPhysicsRay prefix): the ray from a block towards the blast, where it
     /// leaves the block's grid. The game asks Havok what is in between: another grid takes its share of the damage
