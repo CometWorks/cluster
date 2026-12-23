@@ -1,6 +1,6 @@
 """SE-3032: the pilot of another node's ship is seen in the seat of the ship's ghost.
 
-    python Test/ghost_pilot_scenario.py   (Test/'s virtualenv, host.env done)
+    python Test/ghost_pilot_scenario.py [--off]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2 in space, two stock clients. Client A sits in a ship node-1 simulates (a row of an open cockpit, a
 fighter cockpit, a passenger seat and a cryo chamber). Client B (rendering) looks at it from a station of its own 8 m
@@ -12,7 +12,8 @@ What B's client has is read from the client itself: the cockpit's builder on the
 Both arms: A in each seat; B tries to take the occupied seat; A leaves the seat; A dies in the seat; a gun fires at the
 pilot in the open cockpit (the damage calls on the pilot are counted).
 Across nodes also: the ghost is built again with A seated; ghostCharacter.pilots=false (red arm); node-2 takes the ship
-over with A aboard, and node-1 takes it back.
+over with A aboard, and node-1 takes it back; A gets up and moves to node-2 and back; A logs off in the seat and joins.
+--off runs with ghostCharacter.pilots=false from the start: empty seats, and the seat part never does anything.
 """
 
 from __future__ import annotations
@@ -465,7 +466,9 @@ def longest(rows: list[dict], missing) -> float:
     return round(most, 2)
 
 
-def takeover(rig: Rig, block: int, source: str, target: str) -> None:
+def takeover(
+    rig: Rig, block: int, source: str, target: str, puppet: bool = True
+) -> None:
     """The ship and A go from source to target; B is on node-2 all along."""
     bench = rig.bench
     unit = _unit_of(bench, source, rig.ship["grid"])
@@ -525,6 +528,10 @@ def takeover(rig: Rig, block: int, source: str, target: str) -> None:
             not [s for s in rig.pilots()["seats"] if s["entity"]],
             rig.pilots(),
         )
+    elif not puppet:
+        rig.check(
+            "node-1 took the ship back: the seat is empty on B's client", not view
+        )
     else:
         rig.check(
             "node-1 took the ship back: B's client has a puppet in the seat",
@@ -538,6 +545,152 @@ def takeover(rig: Rig, block: int, source: str, target: str) -> None:
         if (s.get("pilot") or s.get("entity")) == character
     ]
     rig.check(f"{source} kept no copy of A's body", not copies, copies)
+
+
+def hops(rig: Rig, block: int) -> None:
+    """A gets up and goes over to node-2 at once (its body moves alone, to B's station), then back into the seat."""
+    bench = rig.bench
+    rig.sit(block)
+    rig.seen_seated(block, time.monotonic())
+    character = rig.character()
+    bench.cluster.handover_config(
+        {"character.hopMeters": None, "character.hopAtMeters": None}
+    )
+    x, y, z = SITE
+
+    def go(source: str, target: str, dy: float, dz: float) -> bool:
+        def there():
+            row = _character_rows(bench).get(A) or {}
+            return row.get("Node") == target and not row.get("Transit")
+
+        node(
+            bench,
+            source,
+            f"/teleport?client={A}&x={x - 5}&y={y + dy}&z={z + dz}",
+            "POST",
+        )
+        return bool(_poll(there, 45, interval=0.2))
+
+    try:
+        node(bench, N1, f"/pilot-test-leave?block={block}", "POST")
+        over = go(N1, N2, 2, 11)
+        time.sleep(3)
+        here = rig.seats(N2)
+        figures = rig.on_foot()
+        rig.check(
+            "A gets up and moves to node-2: its own body is there once, no puppet, no ghost of it",
+            over
+            and not [s for s in here["seats"] if s["pilot"]]
+            and [
+                s["entity"] for s in here["standing"] if s["identity"] == rig.identity()
+            ]
+            == [character]
+            and [f["entityId"] for f in figures] == [character]
+            and not rig.viewed(block),
+            {"over": over, "node-2": here, "client": figures},
+        )
+        back = go(N2, N1, 5, 0)
+        time.sleep(1)
+    finally:
+        bench.cluster.handover_config(
+            {
+                key: CONFIG[key]
+                for key in ("character.hopMeters", "character.hopAtMeters")
+            }
+        )
+    view = rig.seen_seated(block, rig.sit(block))
+    rig.check(
+        "A moves back to node-1 and sits down: B's client has a puppet in the seat again",
+        back and view.get("state") == "Sitting" and view["entity"] != character,
+        {"back": back, "client": view},
+    )
+    rig.one_pilot("back from node-2", block)
+
+
+def logs_off(rig: Rig, block: int) -> None:
+    """A's client goes away while A sits, and joins again."""
+    bench = rig.bench
+    rig.sit(block)
+    rig.seen_seated(block, time.monotonic())
+    character = rig.character()
+    bench.kill_client(A)
+    samples, left = [], time.monotonic()
+    while time.monotonic() - left < 40:
+        here = rig.seats(N2)
+        samples.append(
+            {
+                "t": round(time.monotonic() - left, 1),
+                "puppets": len([s for s in here["seats"] if s["pilot"]]),
+                "standing": len(
+                    [s for s in here["standing"] if s["identity"] == rig.identity()]
+                ),
+                "client": bool(rig.viewed(block)),
+                "onFoot": len(rig.on_foot()),
+                "body": rig.row(N1, block).get("pilot"),
+            }
+        )
+        time.sleep(1)
+    bench.record(f"{rig.arm}-logoff", samples)
+    print(f"  logged off: {json.dumps([samples[0], samples[-1]])}", flush=True)
+    rig.check(
+        "A logs off in the seat: its body keeps the seat on node-1, node-2 never has two figures or a loose one",
+        all(
+            s["puppets"] <= 1
+            and s["standing"] == 0
+            and s["onFoot"] == 0
+            and s["body"] == character
+            for s in samples
+        ),
+        samples[-1],
+    )
+    rig.api_a = bench.start_client(A)
+    bench.wait_spawned(A)
+    bench.ensure_gameplay_focus(A)
+    seated = _poll(
+        lambda: rig.row(N1, block).get("pilot") == character
+        and rig.row(N1, block).get("controller"),
+        30,
+    )
+    view = _poll(lambda: (v := rig.viewed(block)).get("state") == "Sitting" and v, 30)
+    rig.check(
+        "A joins again: it sits in its seat with the control, and B's client has a puppet there",
+        seated and view and view["entity"] != character,
+        {"node-1": rig.row(N1, block), "client": view},
+    )
+    rig.one_pilot("joined again", block)
+
+
+def off_from_the_start(bench) -> None:
+    """ghostCharacter.pilots=false before anybody sat down: the seat part does nothing at all."""
+    CONFIG["ghostCharacter.pilots"] = "false"
+    rig = setup(bench)
+    rig.arm = "pilots off"
+    rig.move_station(N2)
+    fighter = rig.seat("LargeBlockCockpitSeat")["block"]
+    for seat in rig.ship["seats"]:
+        rig.sit(seat["block"])
+        time.sleep(4)
+        here = rig.seats(N2)
+        rig.check(
+            f"{seat['subtype']}: the ghost's seats are empty on node-2 and B's client, A sits on node-1",
+            not [s for s in here["seats"] if s["pilot"]]
+            and not here["standing"][1:]
+            and not rig.viewed(seat["block"])
+            and not rig.on_foot()
+            and rig.row(N1, seat["block"]).get("pilot") == rig.character(),
+            here,
+        )
+    rig.sit(fighter)
+    takeover(rig, fighter, N1, N2)
+    takeover(rig, fighter, N2, N1, puppet=False)
+    status = rig.pilots()
+    rig.check(
+        "no puppet was ever built or closed",
+        not any(status.values()),
+        status,
+    )
+    bench.record("timings", rig.timings)
+    bench.exercised(ship=rig.ship["grid"], arms=["pilots off"])
 
 
 def run(bench) -> None:
@@ -560,6 +713,8 @@ def run(bench) -> None:
                 switched_off(rig, fighter)
                 takeover(rig, fighter, N1, N2)
                 takeover(rig, fighter, N2, N1)
+                hops(rig, open_seat)
+                logs_off(rig, fighter)
             dies(rig, open_seat, ghost)
             shot(rig, open_seat, home)
             if ghost:
@@ -594,9 +749,10 @@ def main() -> int:
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-ghost-pilot")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
-    run.regular_nodes = 2
+    scenario = off_from_the_start if "--off" in sys.argv[1:] else run
+    scenario.regular_nodes = 2
     outcome = bench_module.run_scenario(
-        run,
+        scenario,
         "P2-GHOST-PILOT",
         "SE-3032: the pilot in a ghost's seat, seen from another node",
         "2",
