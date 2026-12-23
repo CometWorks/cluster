@@ -465,8 +465,9 @@ def run(bench) -> None:
             continue
         for label, arm in ARMS:
             result = blast(bench, at, kind, arm, owner)
-            # On one node the rocket's own contact with the body does damage as well, before it explodes.
-            contact = (kind, arm) == ("direct", SOURCE)
+            # The rocket's own contact with the body does damage as well, before it explodes; the damage relay
+            # takes it across.
+            contact = kind == "direct"
             bench.check(
                 f"{kind}, {label}: one explosion on A's node, which costs A what the game takes for it"
                 + (", and the contact's damage" if contact else ""),
