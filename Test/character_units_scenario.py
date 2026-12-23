@@ -2025,6 +2025,8 @@ def case_waiting(run: Run) -> None:
             "gold": marked(bench, there),
             "row": body_row(bench),
             "puppets": len(puppets()),
+            # The body the player's own game has: the server's view alone hid that it had none.
+            "client": (_character(run.api) or {}).get("entityId"),
         }
 
     legs = {"body": body, "gold": gold, "puppets": puppets()}
@@ -2093,6 +2095,16 @@ def case_waiting(run: Run) -> None:
             ]
         return found
 
+    def total() -> float:
+        """All the gold: in the bags and on the living bodies of both nodes."""
+        bodies = [
+            held(bench, node, entity)
+            for entity in {body, body_row(bench).get("Character")}
+            for node, copies in living(bench, entity).items()
+            if copies
+        ]
+        return sum(bodies) + sum(sum(x or []) for x in bags().values())
+
     legs["end"] = seen()
     legs["endClient"] = _character(run.api)
     legs["copies"] = {
@@ -2100,7 +2112,7 @@ def case_waiting(run: Run) -> None:
         for name, entity in (("old", body), ("end", legs["end"]["character"]))
         if entity
     }
-    legs["bags"] = bags()
+    legs["bags"], legs["total"] = bags(), total()
     legs["despawned"] = {
         name: _lines(bench, name, "duplicate_character_despawned")[-3:]
         for name in (here, there, "wa-1")
@@ -2124,9 +2136,19 @@ def case_waiting(run: Run) -> None:
             and not any(living(bench, body).values()),
         )
         run.check(
+            "waiting: the player's game has the new body before and after the ship loads",
+            legs["early"]["client"] == new and legs["end"]["client"] == new,
+            f"{legs['early']['client']}, then {legs['end']['client']}",
+        )
+        run.check(
             "waiting: one bag near the old seat holds the old body's gold",
             legs["bags"][there] == [gold] and not legs["bags"][here],
             json.dumps(legs["bags"]),
+        )
+        run.check(
+            "waiting: the gold is neither lost nor doubled",
+            legs["total"] == gold,
+            f"{legs['total']} of {gold}",
         )
     if variant == "split":
         # The ship's node is lost: its save has the bag and no old body.
@@ -2140,11 +2162,16 @@ def case_waiting(run: Run) -> None:
         wait_until(back, 60, f"{here} owns the ship")
         _poll(lambda: (bags()[here] or []) == [gold], 60)
         time.sleep(15)  # an old body from the save would be found and closed by now
-        legs["crash"] = {"bags": bags(), "old": living(bench, body)}
+        legs["crash"] = {
+            "bags": bags(),
+            "old": living(bench, body),
+            "total": total(),
+        }
         bench.record("waiting", legs)
         run.check(
             "waiting: after a crash of the ship's node there is one bag and no old body",
             legs["crash"]["bags"][here] == [gold]
+            and legs["crash"]["total"] == gold
             and not any(legs["crash"]["old"].values())
             and body_row(bench).get("Character") == new,
             json.dumps(legs["crash"]),
