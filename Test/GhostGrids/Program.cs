@@ -1503,21 +1503,20 @@ foreach (
             && Refusal(shown: victim + new Vector3D(0, 50, 0), tolerance: 0) == null
     );
     // A body at 100 m/s, fed every 67 ms with 5 ms on the way, shown and hit at any moment between two samples. The
-    // clock of the showing node is half a second ahead, equal or half a second behind: it is in no figure.
-    foreach (double offset in new[] { -0.5, 0, 0.5 })
+    // clock of the showing node is a millisecond behind, equal or a millisecond ahead.
+    foreach (double offset in new[] { -0.001, 0, 0.001 })
     {
         const double measured = 1000,
             transit = 0.005,
             speed = 100;
         double worst = 0,
-            lag = 0;
+            off = 0;
         for (double since = 0; since <= 0.075; since += 0.005)
         {
-            double receivedThere = measured + transit + offset;
-            double nowThere = receivedThere + since;
+            double now = measured + transit + since;
             (double age, long stamp) = GhostCharacterHitRules.Shown(
                 (long)(measured * TimeSpan.TicksPerSecond),
-                nowThere - receivedThere,
+                now + offset - measured,
                 0.5
             );
             double shownAt = speed * (measured + age);
@@ -1525,15 +1524,15 @@ foreach (
                 worst,
                 Math.Abs(shownAt - speed * (stamp / (double)TimeSpan.TicksPerSecond))
             );
-            lag = Math.Max(lag, speed * (measured + transit + since) - shownAt);
+            off = Math.Max(off, Math.Abs(shownAt - speed * (now + offset)));
         }
         Check(
             $"hits: clocks {offset} s apart, the moment a ghost shows is where its body was then",
             worst < 0.001
         );
         Check(
-            $"hits: clocks {offset} s apart, a ghost is behind its body by the sample's way only",
-            Math.Abs(lag - speed * transit) < 0.001
+            $"hits: clocks {offset} s apart, a ghost is off its body by the clocks only, not by the sample's way",
+            off < 0.001
         );
     }
     Check(

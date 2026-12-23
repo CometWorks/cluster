@@ -1085,9 +1085,9 @@ like any other character.
   before the body is built, and no ghost is built of a character whose body is on the node. On the node the body
   left, the Registry lists it from its new node, and that node gets a ghost in turn.
 - A viewer takes a sample only from the node it watches the character on.
-- The clocks of the two hosts are never compared. A ghost is moved on from its last sample by the time since that
-  sample arrived, so it is behind its body by the sample's way between the nodes (1 m at 100 m/s and 10 ms). The moment
-  it shows is the sample's own time plus that same time, in the clock of the body's node, and a hit names that moment.
+- A ghost is moved on from its last sample by the time since that was measured. This compares the clocks of the two
+  hosts, so they must be synchronized: at 100 m/s a ghost is off by 1 m for each 10 ms between them. A hit names the
+  moment the ghost shows.
 - The snapshots a crowd needs when it comes into view are answered off the node's control listener, four at a time.
 - A new ghost's movement is sent to the clients at the game's high priority for `ghost.replaceBoostFrames` frames, as
   for a rebuilt ghost grid: a client shows movement from its second snapshot on.
@@ -2216,7 +2216,7 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
   ([SE-3033](https://tasks.cometworks.se/tasks/SE-3033)).
 - A ghost whose feed stops is held where its last record ends after `ghost.maxExtrapolationMs`, and its clients see
   it stand still until the next record. The node counts it (`stale`) and logs it at most every ten seconds.
-- For grids the prediction and the hit rewind compare the wall clocks of the two nodes. A clock offset between two hosts shows
+- The prediction and the hit rewind compare the wall clocks of the two nodes. A clock offset between two hosts shows
   as the ghost's speed times the offset (10 m for 100 ms at 100 m/s), ahead or behind. Nothing measures or corrects
   it yet, so the hosts of a cluster need synchronized clocks.
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to

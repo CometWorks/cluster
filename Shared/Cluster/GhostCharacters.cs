@@ -60,9 +60,6 @@ internal static partial class GhostCharacters
         public Sample Last;
         public long SeenMs;
 
-        /// <summary>When <see cref="Last"/> arrived (Stopwatch ticks).</summary>
-        public long Received;
-
         /// <summary>The moment the ghost shows since it was last placed, in wall time of the character's node; 0
         /// before the first sample.</summary>
         public long ShownTicks;
@@ -84,12 +81,8 @@ internal static partial class GhostCharacters
     /// <summary>Source character id -> its watch.</summary>
     private static readonly ConcurrentDictionary<long, Watching> Watched = new();
     private static readonly ConcurrentDictionary<long, bool> Installing = new();
-    private static readonly ConcurrentQueue<(
-        long DueMs,
-        long Received,
-        string Source,
-        Sample Sample
-    )> Incoming = new();
+    private static readonly ConcurrentQueue<(long DueMs, string Source, Sample Sample)> Incoming =
+        new();
 
     /// <summary>Game thread: the watched characters that sit in a seat now (<see cref="Seated"/>).</summary>
     private static readonly Dictionary<long, Seat> Seats = new();
@@ -214,7 +207,7 @@ internal static partial class GhostCharacters
         long nowMs = Environment.TickCount64;
         while (Incoming.TryPeek(out var next) && next.DueMs <= nowMs)
             if (Incoming.TryDequeue(out next))
-                Take(next.Source, next.Sample, next.Received, nowMs);
+                Take(next.Source, next.Sample, nowMs);
         long wall = DateTime.UtcNow.Ticks;
         long lostMs = ClusterConfig.GetInt("ghostCharacter.lostMs");
         double maxAge = ClusterConfig.GetInt("ghostCharacter.maxExtrapolationMs") / 1000.0;
@@ -386,19 +379,17 @@ internal static partial class GhostCharacters
     {
         if (!Enabled)
             return 0;
-        int delayMs = ClusterConfig.GetInt("ghost.testDelayMs");
-        long due = Environment.TickCount64 + delayMs;
-        long received = Stopwatch.GetTimestamp() + delayMs * Stopwatch.Frequency / 1000;
+        long due = Environment.TickCount64 + ClusterConfig.GetInt("ghost.testDelayMs");
         List<Sample> samples = Decode(body, out byte version);
         FeedVersions[source] = version;
         foreach (Sample sample in samples)
-            Incoming.Enqueue((due, received, source, sample));
+            Incoming.Enqueue((due, source, sample));
         Interlocked.Add(ref m_samplesIn, samples.Count);
         return samples.Count;
     }
 
     /// <summary>Game thread: one sample. The first one of a watched character starts the build of its ghost.</summary>
-    private static void Take(string source, Sample sample, long received, long nowMs)
+    private static void Take(string source, Sample sample, long nowMs)
     {
         // A record from a seat of a ghost grid shown here is a listing in itself (AnnouncePilots).
         if (
@@ -459,7 +450,6 @@ internal static partial class GhostCharacters
         }
         ghost.Last = sample;
         ghost.SeenMs = nowMs;
-        ghost.Received = received;
         MyCharacter entity = ghost.Entity;
         // What the node itself reads: a turret aims lower at a crouching character and leaves a dead one alone.
         MyCharacterMovementEnum state = dead
@@ -527,14 +517,14 @@ internal static partial class GhostCharacters
         MyMultiplayer.RaiseEvent(entity, x => x.OnSwitchToWeaponSuccess, id, (uint?)null, gun);
     }
 
-    /// <summary>Game thread: the ghost where its character is now, by its last sample and the time since it arrived.
-    /// Never by the sample's own time: the clock of another host may be off, and 10 ms are 1 m at 100 m/s.</summary>
+    /// <summary>Game thread: the ghost where its character is now, by its last sample and the time since that was measured.
+    /// This compares the clocks of two hosts: 10 ms apart are 1 m at 100 m/s.</summary>
     private static void Place(Ghost ghost, double maxAge)
     {
         Sample last = ghost.Last;
         (double age, long shownTicks) = GhostCharacterHitRules.Shown(
             last.WallTicks,
-            Stopwatch.GetElapsedTime(ghost.Received).TotalSeconds,
+            (DateTime.UtcNow.Ticks - last.WallTicks) / (double)TimeSpan.TicksPerSecond,
             maxAge
         );
         ghost.ShownTicks = last.WallTicks == 0 ? 0 : shownTicks;
@@ -620,7 +610,6 @@ internal static partial class GhostCharacters
             Entity = entity,
             Identity = entity.GetPlayerIdentityId(),
             SeenMs = Environment.TickCount64,
-            Received = Stopwatch.GetTimestamp(),
             Last = new Sample(
                 character,
                 0,
