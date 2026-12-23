@@ -199,7 +199,15 @@ class Rig:
         time.sleep(2)
         self.api.clear_input_state()
         time.sleep(0.5)
-        return {"meters": round(math.dist(before, where()), 2)}
+        moved = {"meters": round(math.dist(before, where()), 2)}
+        # Who leaves a flying ship keeps its speed, and the jetpack holds it.
+        self.node(
+            name,
+            f"/ghost-hit-test-velocity?grid={ship['grid']}&vx=0&vy=0&vz=0",
+            "POST",
+        )
+        time.sleep(1)
+        return moved
 
 
 def hop_off(rig: Rig) -> None:
@@ -431,16 +439,30 @@ def run(bench) -> None:
     wait_until(lambda: rig.row().get("Node"), 60, "the client's character row")
     rig.to_node2()
     rig.api.set_input_state(keys=["V"], mode="enqueue")  # first person
+    cases = [("hop off", lambda: hop_off(rig))]
+    for number in (1, 2, 3):
+        label = f"cockpit at once {number}"
+        cases.append((label, lambda label=label: hop_on(rig, SEATS[0], False, label)))
+    cases += [
+        ("parked, held", lambda: parked(rig, True)),
+        ("parked, free", lambda: parked(rig, False)),
+    ]
+    for number in (1, 2):
+        label = f"cockpit after an approach {number}"
+        cases.append((label, lambda label=label: hop_on(rig, SEATS[0], True, label)))
+    cases += [
+        (label, lambda seat=seat, label=label: hop_on(rig, seat, False, label))
+        for seat, label in (
+            (SEATS[1], "passenger seat at once"),
+            (SEATS[2], "cryo chamber at once"),
+        )
+    ]
     try:
-        hop_off(rig)
-        for number in (1, 2, 3):
-            hop_on(rig, SEATS[0], False, f"cockpit at once {number}")
-        for number in (1, 2):
-            hop_on(rig, SEATS[0], True, f"cockpit after an approach {number}")
-        hop_on(rig, SEATS[1], False, "passenger seat at once")
-        hop_on(rig, SEATS[2], False, "cryo chamber at once")
-        parked(rig, True)
-        parked(rig, False)
+        for label, case in cases:
+            try:
+                case()
+            except Exception as exception:  # noqa: BLE001 - the other cases stand alone
+                rig.check(f"{label}: the case ran to its end", False, str(exception))
     finally:
         bench.record("windows", rig.windows)
     bench.exercised(cases=[w["case"] for w in rig.windows])
