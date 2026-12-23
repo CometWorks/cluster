@@ -177,7 +177,8 @@ class Rig:
     def press(self, seat: dict, turn: int) -> dict:
         """Aims at the seat and presses use once: whether it was at a seat, and the client's own answer."""
         x, y, z = seat["position"]
-        height = (-0.3, -0.7, 0.0, -1.0)[turn % 4]
+        heights = (-0.3, -0.7, 0.0, -1.0, -0.5, 0.3, -0.15, -0.85)
+        height = heights[turn % len(heights)]
         _try(lambda: self.api.character_look_at(x, y + height, z, tolerance=1))
         time.sleep(0.1)
         answer = _try(self.api.character_use) or {}
@@ -217,7 +218,7 @@ def hop_off(rig: Rig) -> None:
         rig.before(ship, seat, 0)
         time.sleep(1)
         count, presses = rig.refused(), []
-        for turn in range(8):
+        for turn in range(12):
             presses.append(rig.press(seat, turn))
             time.sleep(0.6)
             if rig.state() == "sitting":
@@ -303,6 +304,8 @@ def hop_on(rig: Rig, subtype: str, approach: bool, label: str) -> None:
     real = _poll(
         lambda: (s := rig.seat(N1, ship, subtype)).get("pilot") and s, 10
     ) or rig.seat(N1, ship, subtype)
+    # The registry's row follows the body with the node's next report.
+    _poll(lambda: rig.row().get("Node") == N1, 10, 0.2)
     ghost = rig.seat(N2, ship, subtype)
     window = {
         "case": label,
