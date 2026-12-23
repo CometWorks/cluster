@@ -378,15 +378,23 @@ internal static class GhostCharacters
         }
         if (sample.WallTicks < ghost.Last.WallTicks)
             return;
+        bool dead = (sample.Flags & Dead) != 0;
+        // The clients keep the last living state: one that reads "Died" as plain state before the kill event skips
+        // the death animation and leaves the body standing (DieInternal returns at once in that state).
+        if (dead)
+            sample = sample with { State = ghost.Last.State };
         ghost.Last = sample;
         ghost.SeenMs = nowMs;
         MyCharacter entity = ghost.Entity;
-        // What the node itself reads: a turret aims lower at a crouching character.
-        if (entity.GetCurrentMovementState() != sample.State.MovementState)
-            entity.SetCurrentMovementState(sample.State.MovementState);
+        // What the node itself reads: a turret aims lower at a crouching character and leaves a dead one alone.
+        MyCharacterMovementEnum state = dead
+            ? MyCharacterMovementEnum.Died
+            : sample.State.MovementState;
+        if (entity.GetCurrentMovementState() != state)
+            entity.SetCurrentMovementState(state);
         if (sample.Held != ghost.Held)
             Hold(ghost, sample.Held);
-        if ((sample.Flags & Dead) != 0 && !ghost.Dead)
+        if (dead && !ghost.Dead)
         {
             ghost.Dead = true;
             // The clients' part of a death only: the body dies where it is simulated.

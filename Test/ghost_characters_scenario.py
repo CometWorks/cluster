@@ -627,6 +627,8 @@ def run(bench) -> None:
     bench.check("A dies: node-2's ghost is told", bool(dead))
     time.sleep(2)
     bench.screenshot(B, "death-1-after")
+    time.sleep(4)
+    bench.screenshot(B, "death-2-later")
     timeline, started = [], time.monotonic()
     while time.monotonic() - started < 40:
         timeline.append(
