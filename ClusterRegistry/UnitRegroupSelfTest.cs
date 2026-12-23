@@ -384,11 +384,15 @@ internal static partial class SelfTest
                     Place: new UnitPlace(1, 2, 3, 4, false, ViewGrids: grids)
                 )
             );
+        // Asked once, after a pause that ends what was asked before; the other nodes' heartbeats look again.
         long[] Ask(params long[] grids)
         {
+            bed.Wait(7);
             bed.Registry.GridsGone(grids);
-            bed.Wait(3);
-            return bed.Registry.GridsGone(grids);
+            bed.Wait(1.5);
+            bed.Registry.GridsGone();
+            bed.Wait(1.5);
+            return bed.Registry.GridsGone();
         }
         Regroup(bed, "one", [RegroupPart(9101, 0, 100, 2), RegroupPart(9102, 0, 100, 1)]);
         Tell(9101, 9101, 91);
@@ -408,6 +412,34 @@ internal static partial class SelfTest
         // One of its grids is deleted; the unit lives on.
         Tell(9101, 9101, 91);
         UnitAssert(Ask(9101, 91, 9102).SequenceEqual([9102L]), "a deleted grid of a unit is gone");
+        // Missing at two single looks only: once with the grid back in between, once with nobody looking in between.
+        bed.Wait(7);
+        bed.Registry.GridsGone([91, 92]);
+        bed.Wait(1.5);
+        Tell(9101, 9101, 91, 92);
+        bed.Registry.GridsGone();
+        Tell(9101, 9101, 91);
+        UnitAssert(bed.Registry.GridsGone([92]).Length == 0, "a grid that was back starts anew");
+        bed.Wait(1.5);
+        UnitAssert(bed.Registry.GridsGone([92]).Length == 0, "and is not gone 1.5 s later");
+        bed.Wait(7);
+        UnitAssert(bed.Registry.GridsGone([92]).Length == 0, "nobody looked for 7 s: starts anew");
+        bed.Wait(3);
+        UnitAssert(bed.Registry.GridsGone().SequenceEqual([92L]), "named 3 s after that");
+        // A loaded unit without a list blocks the answer, unless its owner has no copy of it.
+        bed.Wait(7);
+        bed.Registry.CreateUnit(9110, "one");
+        UnitAssert(Ask(92).Length == 0, "a unit has not told its grids: no answer");
+        bed.Beat("one", new UnitReport(9110, UnitReport.Sim, 1, NoCopy: true));
+        UnitAssert(Ask(92, 9110).SequenceEqual([92L]), "a unit without a copy doesn't block");
+        // The merge's owner still reports the ended unit: its game thread has not taken the answer yet.
+        bed.Wait(7);
+        Tell(9102, 9102);
+        UnitAssert(
+            Ask(92, 9102).SequenceEqual([92L]),
+            "the merged grid stays while its owner stalls"
+        );
+        Tell(9101, 9101, 91);
         // A node simulates a unit whose row the Registry lost.
         Tell(9109, 9109, 99);
         UnitAssert(Ask(99, 9109).Length == 0, "a grid some node simulates is not gone");

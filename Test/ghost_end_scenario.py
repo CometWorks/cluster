@@ -12,6 +12,9 @@ WA + node-1 + node-2, no client, with flip_scenario.py's timeouts and a 60 s Reg
   returned-close   the same with a grid the game closes, as when it is ground down or destroyed
   returned-merge   the same with a ship that docks: its unit ends, its grid lives on in the station's. The shadow ends,
                    and both ghosts go once the grids are gone
+  late-over        the same, with the Registry's messages to node-2 9 s late: when it hears that the ship's grant is over,
+                   it already holds a shadow of the station's unit with the ship in it. That shadow stays whole, and the
+                   flip hands over both grids
   member-delete    after a flip to node-2, one of the unit's two grids is deleted there: node-1 drops that ghost and
                    keeps the other
   docked-delete    a ship docked to a station, one unit with the station's id, whose grant was given back once: the
@@ -66,6 +69,7 @@ CASES = [
     "returned-delete",
     "returned-close",
     "returned-merge",
+    "late-over",
     "member-delete",
     "docked-delete",
     "docked-root",
@@ -274,6 +278,58 @@ def case_returned_merge(bench, index: int) -> None:
         close(bench, N1, grid)
     check_ended(bench, "returned-merge", keeper)
     check_gone(bench, "returned-merge", N2, [ended])
+
+
+def case_late_over(bench, index: int) -> None:
+    pair, keeper, ended = spawn_pair(bench, "late-over", index)
+    both = [keeper, ended]
+    blocks = {grid: station(bench, N1, grid)["blocks"] for grid in both}
+
+    def shadowed() -> dict[int, int]:
+        return {
+            row["grid"]: row["unit"]
+            for row in node(bench, N2, "/ghosts")["ghosts"]
+            if row["grid"] in both
+        }
+
+    fault(bench, N2, messageDelayMs=9000)
+    give_back(bench, ended)
+    fault(bench, N2, ackDelayMs=0)
+    dock(bench, "late-over", pair, ended)
+    bench.cluster.post(f"/registry/units/grant?unit={keeper}&target={N2}")
+    want = {grid: keeper for grid in both}
+    wait_until(
+        lambda: shadowed() == want, 20, "late-over: node-2 shadows the merged unit"
+    )
+    early = units(bench, N2, ended)["role"]
+    wait_until(
+        lambda: units(bench, N2, ended)["role"] == "ghost",
+        20,
+        "late-over: node-2 hears about the ship's grant",
+    )
+    time.sleep(1)
+    now = shadowed()
+    bench.check(
+        "late-over: the merged unit's shadow keeps both grids",
+        early == "shadow" and now == want,
+        json.dumps({"before": early, "units": now, "merged": keeper}),
+    )
+    fault(bench, N2, messageDelayMs=0)
+    time.sleep(10)
+    node(bench, N1, f"/unit-flip?unit={keeper}", "POST")
+    wait_until(
+        lambda: units(bench, N2, keeper)["role"] == "sim", 60, "late-over: the flip"
+    )
+    time.sleep(3)
+    states = {grid: station(bench, N2, grid) for grid in both}
+    bench.check(
+        "late-over: node-2 simulates both grids with every block",
+        all(
+            state["present"] and not state["ghost"] and state["blocks"] == blocks[grid]
+            for grid, state in states.items()
+        ),
+        json.dumps({"blocks": blocks, "node-2": states}),
+    )
 
 
 def case_member_delete(bench, index: int) -> None:

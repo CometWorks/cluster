@@ -413,24 +413,32 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    /// <summary>SE-2849: the grids asked about that no unit has, since when.</summary>
     private readonly Dictionary<long, DateTimeOffset> _gridsMissing = [];
+    private DateTimeOffset _gridsMissingChecked;
+    private DateTimeOffset _gridsMissingLogged;
 
-    /// <summary>SE-2849: the grids of units a node simulates and the Registry has no row of (a crash lost it), as of the
-    /// node's last heartbeat: they are not missing.</summary>
+    /// <summary>SE-2849: the grids of units a node simulates and the Registry has no row of, as of the node's last
+    /// heartbeat: they are not missing. A crash lost the row, or the node has not taken the answer to its regroup yet
+    /// (its game thread stalls) and still reports the unit that ended.</summary>
     private readonly Dictionary<UnitNode, long[]> _gridsWithoutRow = [];
 
     /// <summary>
     /// SE-2849: the grids of <paramref name="asked"/> that no unit has, under the lock: deleted from a unit that lives on,
     /// or ended with it unseen. None until every loaded unit has told its grids, so not right after a Gateway restart or
-    /// a split. A grid counts once it is still missing 2 s after the first ask: a node's report may be taken in the
-    /// middle of a regroup. A grid of an offline unit whose list a Gateway restart lost counts as missing; no node
-    /// simulates it, and its ghost comes back when the unit loads.
+    /// a split. A grid is named once every node's heartbeat in 2 s found it missing: a node's report may be taken in the
+    /// middle of a regroup. A grid of an offline unit whose list a Gateway restart lost counts as missing, and so does
+    /// one of a unit its owner has no copy of: no node simulates it, and its ghost comes back when the unit loads.
     /// </summary>
-    private List<long> MissingGrids(IReadOnlyList<long> asked)
+    private IEnumerable<long> MissingGrids(IReadOnlyList<long> asked)
     {
-        List<long> missing = [];
-        if (asked.Count == 0)
-            return missing;
+        DateTimeOffset now = _clock();
+        // Nobody looked in between: what was missing then says nothing about since then.
+        if (now - _gridsMissingChecked > TimeSpan.FromSeconds(6))
+            _gridsMissing.Clear();
+        if (asked.Count == 0 && _gridsMissing.Count == 0)
+            return [];
+        _gridsMissingChecked = now;
         HashSet<long> known =
         [
             .. _gridsWithoutRow.Where(x => !UnitNodeLost(x.Key)).SelectMany(x => x.Value),
@@ -441,27 +449,34 @@ internal sealed partial class GatewayRegistry
                 && last.Place.ViewGrids is { Length: > 0 } grids
             )
                 known.UnionWith(grids);
-            else if (row.Offline)
+            else if (row.Offline || _unitNoCopy.GetValueOrDefault(row.Unit, -1) == row.Epoch)
                 known.Add(row.Unit);
             else
-                return missing;
-        DateTimeOffset now = _clock();
-        foreach ((long grid, DateTimeOffset since) in _gridsMissing)
-            if (now - since > TimeSpan.FromMinutes(1))
-                _gridsMissing.Remove(grid);
+            {
+                _gridsMissing.Clear();
+                if (now - _gridsMissingLogged >= TimeSpan.FromMinutes(1))
+                {
+                    _gridsMissingLogged = now;
+                    Console.WriteLine(
+                        $"Unit {row.Unit}: {row.Owner.Node} has not reported its grids at epoch {row.Epoch}; no ghost of a missing grid is dropped until it does"
+                    );
+                }
+                return [];
+            }
         foreach (long grid in asked)
-            if (known.Contains(grid))
+            _gridsMissing.TryAdd(grid, now);
+        foreach ((long grid, DateTimeOffset since) in _gridsMissing)
+            if (known.Contains(grid) || now - since > GridsGoneFor)
                 _gridsMissing.Remove(grid);
-            else if (
-                !_gridsMissing.TryAdd(grid, now)
-                && now - _gridsMissing[grid] >= TimeSpan.FromSeconds(2)
-            )
-                missing.Add(grid);
-        return missing;
+        return _gridsMissing
+            .Where(x => now - x.Value >= TimeSpan.FromSeconds(2))
+            .Select(x => x.Key)
+            .ToArray();
     }
 
     /// <summary>SE-2849: the grids of a unit that ends in a merge are in the units made from it. Their owner tells so in
-    /// its next heartbeat; until then, however long it takes, the grids are not missing.</summary>
+    /// its next heartbeat; until then the grids are not missing, also when the owner hangs. An owner whose game thread alone
+    /// stalls still reports the ended unit (<see cref="_gridsWithoutRow"/>).</summary>
     private void MoveViewGrids(long ended, UnitRegroup regroup)
     {
         if (!_unitPlaces.TryGetValue(ended, out var from) || from.Place.ViewGrids is not { } grids)

@@ -76,22 +76,21 @@ internal static partial class GhostGrids
     /// </summary>
     private static void AskSilent(long now)
     {
-        long oldest = DateTime.UtcNow.Ticks - 5 * TimeSpan.TicksPerSecond;
         Ghost[] silent = Ghosts
             .Values.Where(ghost =>
                 ghost.Unit == 0
                 && ghost.Auto
                 && ghost.KeepIds
-                && ghost.Pose.WallTicks < oldest
-                && now - ghost.Asked >= 3000
+                && now - ghost.FedMs >= 5000
+                && now - ghost.AskedMs >= 3000
             )
-            .OrderBy(ghost => ghost.Asked)
+            .OrderBy(ghost => ghost.AskedMs)
             .Take(200)
             .ToArray();
         if (silent.Length == 0)
             return;
         foreach (Ghost ghost in silent)
-            ghost.Asked = now;
+            ghost.AskedMs = now;
         Interlocked.Add(ref m_silentAsked, silent.Length);
         Volatile.Write(ref m_silent, silent.Select(ghost => ghost.SourceGrid).ToArray());
     }
