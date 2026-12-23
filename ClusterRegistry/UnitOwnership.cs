@@ -427,14 +427,16 @@ internal sealed partial class GatewayRegistry
         List<long> missing = [];
         if (asked.Count == 0)
             return missing;
-        HashSet<long> known = [.. _state.Units.Keys];
+        HashSet<long> known = [];
         foreach (UnitRow row in _state.Units.Values)
             if (
                 _unitPlaces.TryGetValue(row.Unit, out var last)
                 && last.Place.ViewGrids is { Length: > 0 } grids
             )
                 known.UnionWith(grids);
-            else if (!row.Offline)
+            else if (row.Offline)
+                known.Add(row.Unit);
+            else
                 return missing;
         DateTimeOffset now = _clock();
         foreach ((long grid, DateTimeOffset since) in _gridsMissing)
