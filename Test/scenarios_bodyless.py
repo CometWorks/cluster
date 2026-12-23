@@ -1,13 +1,20 @@
-"""SE-1876: recycle a dead player's node while the player is choosing where to respawn."""
+"""SE-1876: recycle a dead player's node while the player is choosing where to respawn.
+
+SE-2947: P2-RETIRE-DEAD, P2-RETIRE-KILLED and P2-RETIRE-CLICKED do it while the node still simulates a unit that takes
+two minutes to leave, as on a real server. A respawn summons its station to the player's node and a retiring node gets
+none, so before the fix the player had no way to respawn for the whole drain.
+"""
 
 from __future__ import annotations
 
 import json
 import time
 
+from character_units_scenario import body_row, fault, make_unit, unit_row
+from cluster import _field
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _lines
 from scenarios_retire_loading import _node_by_backend
-from scenarios_wa_ops import _poll, _require, _session, _try
+from scenarios_wa_ops import _points, _poll, _require, _session, _try
 
 #: The relogged client's process key: a fresh data directory, as the rejoin lane does.
 RELOG = "relog"
@@ -115,6 +122,185 @@ def _suicide(api) -> float:
     raise RuntimeError("no suicide confirmation")
 
 
+#: How long the retiring node keeps simulating its unit after placement asked it to unload.
+PARK_SECONDS = 120
+#: The session is on the receiver, and a picked station gives a body, within this long.
+SWITCH_SECONDS = 30
+BODY_SECONDS = 30
+STATION = "retire-station"
+
+
+class Respawner:
+    """Samples the client, its session and the retiring node twice a second, and picks the station as a player does.
+
+    ``times`` holds the seconds since the retire began: moved (the session is on another node), clicked (the first
+    choice), hung (a sample in which the made choice still blocked the screen, the last one), again (the screen took a
+    choice again after that), reclicked and body.
+    """
+
+    def __init__(self, bench, source: str, backend: str, unit: int, row: str):
+        self.bench, self.source, self.backend, self.unit, self.row = bench, source, backend, unit, row
+        self.api = bench.apis[CLIENT_ID]
+        self.began = time.monotonic()
+        self.times: dict[str, float] = {}
+        self.held: dict = {}
+        self.samples: list[dict] = []
+        self.selected = 0.0
+
+    def now(self) -> float:
+        return time.monotonic() - self.began
+
+    def _pick(self, screen: int, state: dict) -> None:
+        """Selects the station's row, then presses Respawn once the screen offers it."""
+        if state.get("respawnButtonEnabled") is not True or not self.selected:
+            if time.monotonic() - self.selected > 3:
+                self.selected = time.monotonic()
+                _try(self.api.control_click, text=self.row, screen=screen)
+            return
+        _try(self.api.control_click, text="Respawn", screen=screen)
+        if (_try(self.api.get_respawn_state) or {}).get("respawning") is True:
+            self.times.setdefault("clicked", self.now())
+            if "again" in self.times:
+                self.times.setdefault("reclicked", self.now())
+            self.selected = 0.0
+
+    def step(self, pick: bool) -> None:
+        session = _session(self.bench) or {}
+        if "moved" not in self.times and session.get("worldReady") and session.get("backend") not in (None, self.backend):
+            self.times["moved"] = self.now()
+            self.held = {
+                "row": unit_row(self.bench, self.unit),
+                "role": (self.bench.node_units(self.source).get(self.unit) or {}).get("role"),
+            }
+        screens = _try(self.api.list_screens)
+        screen = next((s["index"] for s in screens if s.get("type") == "MyGuiScreenMedicals"), None) \
+            if isinstance(screens, list) else None
+        state = (_try(self.api.get_respawn_state) or {}) if screen is not None else {}
+        body = body_row(self.bench)
+        self.samples.append({
+            "t": round(self.now(), 1), "backend": session.get("backend"), "screen": screen,
+            "respawning": state.get("respawning"), "button": state.get("respawnButtonEnabled"),
+            "rows": state.get("rowsCount"), "body": body.get("Character"), "dead": body.get("Dead"),
+            "node": body.get("Node"),
+        })
+        if screen is None:
+            # Asked only without the respawn screen: a client without a character answers after a minute.
+            if isinstance(screens, list) and "clicked" in self.times and body.get("Dead") is False \
+                    and self.bench.living_character(CLIENT_ID) is not None:
+                self.times.setdefault("body", self.now())
+            return
+        if state.get("respawning") is True:
+            self.times["hung"] = self.now()
+        elif state.get("respawning") is False:
+            if "clicked" in self.times:
+                self.times.setdefault("again", self.now())
+            if pick:
+                self._pick(screen, state)
+
+    def until(self, done, seconds: float, pick: bool = True) -> bool:
+        end = time.monotonic() + seconds
+        while not done():
+            if time.monotonic() > end:
+                return False
+            self.step(pick)
+            time.sleep(0.5)
+        return True
+
+
+def _retire_holding(bench, variant: str) -> None:
+    bench.start_cluster()
+    # The stations stay loaded without a player near them.
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
+    bench.launch_client(CLIENT_ID)
+    bench.attach_api(CLIENT_ID)
+    bench.wait_spawned(CLIENT_ID)
+    before = _poll(lambda: (lambda s: s if s and s.get("worldReady") and s.get("backend") else None)(_session(bench)), 120)
+    _require(bench, "SETUP: the client is world-ready on a node", before is not None)
+    source = _node_by_backend(bench, before["backend"])
+    others = [str(_field(r, "node")) for r in _field(bench.cluster.get("/registry/status"), "nodes") or []
+              if _field(r, "serving") and not _field(r, "spare") and str(_field(r, "node")).startswith("node-")
+              and _field(r, "node") != source]
+    _require(bench, "SETUP: the client's node and another serving one are known", bool(source and others),
+             json.dumps([source, others]))
+    # The unit that holds the retiring node, far from the player, and the station the player picks, on another node.
+    unit = bench.cluster.node(source, "/shadow-test-spawn?x=20000&y=0&z=0&owner=0", "POST")["grid"]
+    make_unit(bench, unit, source)
+    spawned = bench.cluster.node(others[0], f"/shadow-test-spawn?x=0&y=0&z=60000&owner=0&medbay=1&name={STATION}", "POST")
+    make_unit(bench, spawned["grid"], others[0])
+    point = _poll(lambda: next((p for p in _points(bench, "wa-1").get("points") or []
+                                if p.get("RespawnEntityId") == spawned["medbay"] and p.get("Working")), None), 60)
+    _require(bench, "SETUP: the World Authority lists the station's room", point is not None)
+    _require(bench, f"SETUP: {source} simulates the unit",
+             _poll(lambda: (bench.node_units(source).get(unit) or {}).get("role") == "sim", 30) is not None)
+    fault(bench, source, parkDelayMs=PARK_SECONDS * 1000)
+    # Past the settle time of a new session, in which the Gateway moves none.
+    time.sleep(12)
+    player = Respawner(bench, source, before["backend"], unit, point["Name"])
+    if variant != "killed":
+        _kill(bench, source)
+        # Past the death countdown.
+        time.sleep(10)
+    if variant == "clicked":
+        _require(bench, "SETUP: the player picked the station", player.until(lambda: "clicked" in player.times, 60))
+        player.began, clicked = time.monotonic(), player.began + player.times["clicked"]
+        player.times = {"clicked": clicked - player.began}
+    recycled = bench.cluster.nodes_stop("recycle", source, reason=f"SE-2947: a dead player ({variant})")
+    bench.record("recycle", {"node": source, "answer": recycled})
+    drains = _poll(lambda: _lines(bench, "gateway", rf"Node control: {source} @.* drains \(recycle"), 60, 0.1)
+    _require(bench, "SETUP: the node retires", drains is not None)
+    if variant != "clicked":
+        player.began = time.monotonic()
+    if variant == "killed":
+        killed = _try(bench.cluster.node, source, f"/respawn-test-kill?userId={CLIENT_ID}", method="POST")
+        after = player.now()
+        bench.record("kill", {"seconds": after, "answer": killed})
+        _require(bench, "SETUP: the player died on the node within a second after the retire began",
+                 killed.get("killed") is True and after <= 1, f"{after:.2f} s, {json.dumps(killed)}")
+    if variant == "dead":
+        # The player looks at the respawn screen until the session moved.
+        player.until(lambda: "moved" in player.times, SWITCH_SECONDS, pick=False)
+    player.until(lambda: "body" in player.times and "moved" in player.times, PARK_SECONDS + 120)
+    times, after = player.times, _session(bench) or {}
+    bench.record("respawn", {"times": times, "held": player.held, "session": after, "samples": player.samples})
+    seconds = json.dumps({k: round(v, 1) for k, v in times.items()})
+    print(f"  {variant}: seconds since the retire began: {seconds}")
+    bench.check(f"the session is on the receiver within {SWITCH_SECONDS} s",
+                times.get("moved", 999) <= SWITCH_SECONDS, seconds)
+    bench.check("the retiring node still simulated its unit then",
+                player.held.get("role") == "sim" and (player.held.get("row") or {}).get("Offline") is False
+                and ((player.held.get("row") or {}).get("Owner") or {}).get("Node") == source, json.dumps(player.held)[:300])
+    bench.check(f"the player has a body within {BODY_SECONDS} s after the pick",
+                "body" in times and times["body"] - times["clicked"] <= BODY_SECONDS, seconds)
+    body = body_row(bench)
+    bench.check("the body is alive on the session's node, and the client has it",
+                body.get("Dead") is False and body.get("Node") == _node_by_backend(bench, after.get("backend", ""))
+                and bench.living_character(CLIENT_ID) is not None, json.dumps(body))
+    bench.check("the client kept its session", after.get("connectedAt") == before.get("connectedAt"), json.dumps(after)[:300])
+    bench.check("the client was never force-reconnected", not _forced(bench), json.dumps(_forced(bench))[:600])
+    view = _try(bench.cluster.nodes_wait, lambda v: not any(n.get("node") == source for n in v.get("nodes") or []), 300)
+    bench.check("the node closed afterwards", isinstance(view, dict) and "error" not in view, json.dumps(view)[:300])
+    bench.exercised(route=f"dead client on {source} ({variant}), which retires with a unit -> "
+                          f"{_node_by_backend(bench, after.get('backend', ''))} -> respawn at {STATION}")
+
+
+def p2_retire_dead(bench) -> None:
+    """Dead on the respawn screen before the node retires; the player picks a station once the session moved."""
+    _retire_holding(bench, "dead")
+
+
+def p2_retire_killed(bench) -> None:
+    """Killed within a second after the retire began; the player picks a station as soon as the screen offers it."""
+    _retire_holding(bench, "killed")
+
+
+def p2_retire_clicked(bench) -> None:
+    """The player picked a station just before the retire began, so the choice is under way when the session moves."""
+    _retire_holding(bench, "clicked")
+
+
+for _scenario in (p2_retire_dead, p2_retire_killed, p2_retire_clicked):
+    _scenario.node_control = True
+    _scenario.spare_nodes = 1
 p2_retire_bodyless.node_control = True
 p2_retire_bodyless.spare_nodes = 1
 
@@ -122,6 +308,21 @@ SCENARIOS_BODYLESS = {
     "P2-RETIRE-BODYLESS": (
         p2_retire_bodyless,
         "SE-1876: a node recycled under a dead, relogged client never force-reconnects it",
+        "3",
+    ),
+    "P2-RETIRE-DEAD": (
+        p2_retire_dead,
+        "SE-2947: a dead client leaves a node that retires with a unit still on it, and respawns",
+        "3",
+    ),
+    "P2-RETIRE-KILLED": (
+        p2_retire_killed,
+        "SE-2947: the same for a client killed just after the retire began",
+        "3",
+    ),
+    "P2-RETIRE-CLICKED": (
+        p2_retire_clicked,
+        "SE-2947: the same for a client who picked a station just before",
         "3",
     ),
 }
