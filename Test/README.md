@@ -190,6 +190,10 @@ proposed option defaults.
 a ship that another node simulates. With the hop off, each seat is refused and the player stays free to move. With the
 hop on, the player ends up in the seat on the ship's node and flies the ship. A player beside their own parked ship
 gets the seat once the ship and the station are on one node. The times until then are printed.
+`python Test/gear_relock_scenario.py` (P2-GEAR-RELOCK, SE-2432) needs no client. Ships locked to the ground and to a
+generated asteroid go offline and are loaded on the other node, twice, then flip with their grids built again, then come
+back from a clean restart. After each start they are locked to the same body and have not moved, and a ship whose gear
+was unlocked is still unlocked.
 `python Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS, SE-3032) runs on the
 Earth fixture with two rendering clients: node-2 shows the second client a ghost of the first client's character,
 which node-1 simulates. It checks that the stock client lists the ghost where the character is and follows it while it
