@@ -27,6 +27,7 @@ using VRage.Game.ObjectBuilders.Components;
 using VRage.Game.ObjectBuilders.Components.Beacon;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
+using VRage.Utils;
 using VRageMath;
 
 namespace ClusterTestPlugin;
@@ -455,6 +456,43 @@ internal static class OfflineTestRoutes
                     })
                 );
             }
+        );
+        // SE-2849: what the content hash reads of each definition, calculated now and not taken from its cache.
+        TestRoutes.Add(
+            "GET",
+            "/offline-test-definitions",
+            context =>
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var fingerprint = AccessTools.Method(Engine, "DefinitionFingerprint");
+                        var hash = AccessTools.Method(Engine, "ContentHash");
+                        bool ready = (bool)
+                            AccessTools.PropertyGetter(Engine, "ContentReady").Invoke(null, null);
+                        return new
+                        {
+                            hash = ready ? hash.Invoke(null, [Array.Empty<string>()]) : null,
+                            texts = MyStringId.GetOrCompute("DisplayName_Block_Refinery").Id,
+                            definitions = MyDefinitionManager
+                                .Static.GetAllDefinitions()
+                                .Where(d =>
+                                    d
+                                        is MyCubeBlockDefinition
+                                            or MyPhysicalItemDefinition
+                                            or MyBlueprintDefinitionBase
+                                            or MyGasProperties
+                                            or MyResourceDistributionGroupDefinition
+                                )
+                                .GroupBy(d => d.Id.ToString())
+                                .ToDictionary(
+                                    g => g.Key,
+                                    g => (string)fingerprint.Invoke(null, [g.First()])
+                                ),
+                        };
+                    })
+                )
         );
         TestRoutes.Add(
             "GET",
