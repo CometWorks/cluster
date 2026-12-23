@@ -241,6 +241,30 @@ internal sealed partial class DirectGateway
             await PostNode(target, $"character-die?client={client}&{death.GetString()}", null);
     }
 
+    /// <summary>SE-3032: brings a dormant target up to its full frame rate while the player still plays on the source.
+    /// A flip's target holds the unit and runs at the full rate already. A target that doesn't answer (one from before
+    /// this route) only costs the player a longer wait for the body.</summary>
+    private async Task WakeTarget(CharacterFollow follow)
+    {
+        if (!SessionOn(follow.Client, follow.Source))
+            return;
+        try
+        {
+            await PostNode(
+                    ControlNode(_registry!, follow.Target),
+                    $"character-wake?client={follow.Client}",
+                    null
+                )
+                .WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        catch (Exception failure)
+        {
+            Console.WriteLine(
+                $"Character of client {follow.Client}: {follow.Target} was not woken before the move: {failure.Message}"
+            );
+        }
+    }
+
     private async Task FollowBody(CharacterFollow follow)
     {
         GatewayRegistry registry = _registry!;
@@ -267,6 +291,7 @@ internal sealed partial class DirectGateway
             {
                 await BeginBodyMove();
                 moving = true;
+                await WakeTarget(follow);
                 try
                 {
                     await PostNode(

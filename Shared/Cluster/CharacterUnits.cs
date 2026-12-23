@@ -919,7 +919,8 @@ internal static class CharacterUnits
             context.Request.HttpMethod != "POST"
             || route
                 is not (
-                    "character-hop"
+                    "character-wake"
+                    or "character-hop"
                     or "character-bodyless"
                     or "character-release"
                     or "character-arrive"
@@ -941,6 +942,15 @@ internal static class CharacterUnits
         int status = 200;
         switch (route)
         {
+            case "character-wake":
+            {
+                // SE-3032: an online body is about to come. A dormant node ran at dormant.hz until the session arrived,
+                // and the player waited for the body that long. The answer comes from the first frame at the full rate.
+                ClusterRuntime.Wake(10);
+                ClusterControlServer.Invoke(() => true);
+                answer = "{}";
+                break;
+            }
             case "character-hop":
             {
                 // The Gateway moves an online body alone to another node (its client's session goes with it): from
