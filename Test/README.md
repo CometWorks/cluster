@@ -157,8 +157,11 @@ back. It checks that node-1 applies the hits, that the block damage is equal on 
 once each at a ghost wall and once at the same wall with the gun on the wall's node, and checks that the missile
 crossed, that both walls lost the same blocks and the same integrity within 2 %, and that the shooter's node got the
 explosion for its clients and that its ghost of the wall shows the damage. It detonates an armed warhead 15 m and
-5 m from the ghost wall with the same comparison, one explosion per node and no game loop exception, and one with a
-plate behind the wall, which the ghost wall has to shield as the wall does on one node. It sets off a warhead next to
+5 m from the ghost wall with the same comparison, one explosion per node and no game loop exception, one at 8 m, and
+two at 8 m with a plate behind the wall, which the ghost wall has to shield as the wall does on one node. For the
+wall in front of the plate the first of the two accepts both results the game has (the bare wall's, or fewer blocks
+when the node's pruning tree returns the plate first), and the second runs with `explosion.nearestGridFirst` on,
+where both walls have to lose the blocks of the walls without a plate. It sets off a warhead next to
 a ghost's armed warhead, which has to stay silent and unchanged, and then the real one, which explodes once on its
 node and by the relay. It fires a torpedo with a lock from the side, and checks that `missile.handover` and
 `explosion.relay` off leave the wall untouched and `ghost.damageFeed` off leaves the ghost as built. `python Test/near_field_bench.py [--parts area,flip,course,combat] [--quick]`

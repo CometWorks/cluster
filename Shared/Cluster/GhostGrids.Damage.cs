@@ -41,8 +41,18 @@ internal static partial class GhostGrids
     /// <summary>Game thread: the grids whose removed blocks are noted.</summary>
     private static readonly HashSet<long> DamageWatched = new();
     private static MyDamageSystem m_damageHooked;
+
+    /// <summary>Cells put into a message: once per grid and flush, whatever the number of nodes that get it, and
+    /// again each time the block is hit after a flush.</summary>
     private static long m_damageCellsSent;
+
+    /// <summary>Cells of the messages for a ghost this node shows.</summary>
+    private static long m_damageCellsReceived;
+
+    /// <summary>Of those, the cells that changed the ghost, and the ones it already showed that way. The rest are
+    /// cells the ghost has no block in: a ghost of less than full detail has no blocks inside the hull.</summary>
     private static long m_damageCellsApplied;
+    private static long m_damageCellsSame;
     private static long m_damageRefused;
 
     private static bool DamageFeed => ClusterConfig.GetBool("ghost.damageFeed");
@@ -227,6 +237,7 @@ internal static partial class GhostGrids
         ghost.State = null;
         ghost.Revision++;
         int applied = 0;
+        int same = 0;
         int index = 0;
         foreach (Vector3I cell in Cells(message.Changed))
         {
@@ -236,9 +247,13 @@ internal static partial class GhostGrids
                 grid.GetCubeBlock(cell) is not { } block
                 || float.IsNaN(build)
                 || float.IsNaN(integrity)
-                || (block.BuildIntegrity == build && block.Integrity == integrity)
             )
                 continue;
+            if (block.BuildIntegrity == build && block.Integrity == integrity)
+            {
+                same++;
+                continue;
+            }
             block.SetIntegrity_Server(build, integrity, MyIntegrityChangeEnum.Damage, 0);
             applied++;
         }
@@ -270,7 +285,9 @@ internal static partial class GhostGrids
             grid.SendRemovedBlocks();
             grid.Physics?.AddDirtyArea(min, max);
         }
+        Interlocked.Add(ref m_damageCellsReceived, cells / 3);
         Interlocked.Add(ref m_damageCellsApplied, applied);
+        Interlocked.Add(ref m_damageCellsSame, same);
         return null;
     }
 
