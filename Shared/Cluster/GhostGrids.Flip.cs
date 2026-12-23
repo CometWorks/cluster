@@ -1289,10 +1289,13 @@ internal static partial class GhostGrids
                 bool resumedParked = false;
                 string pluginStates = null;
                 bool copy = true;
+                // SE-1923: set for the Registry's save, the only copy that can be older than a courier's grant.
+                long savedTicks = 0;
                 if (saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp))
                 {
                     (from, builders, stamp) = ("the auto-save", saved.Builders, saved.Stamp);
                     loose = saved.Loose;
+                    savedTicks = stamp;
                     pluginStates = saved.PluginStates;
                     if (wake != null)
                         try
@@ -1370,8 +1373,10 @@ internal static partial class GhostGrids
                         builders = CleanResume(unit, builders);
                     Materialize(unit, builders, stamp, from);
                 }
+                foreach (var pilot in Pilots(builders))
+                    ContractLedger.CharacterBuilt(pilot, savedTicks);
                 if (LifecycleOn)
-                    BuildLoose(unit, loose);
+                    BuildLoose(unit, loose, savedTicks);
                 if (returning != null)
                     PluginHandoverService.Stayed(returning.Builders.Select(grid => grid.EntityId));
                 else if (resumedParked)
@@ -1525,13 +1530,7 @@ internal static partial class GhostGrids
     {
         long started = Stopwatch.GetTimestamp();
         // SE-1976 on units: the seated bodies keep the helmet their builder carries.
-        CharacterRegistryService.NoteHandedOver(
-            (builders ?? [])
-                .SelectMany(grid => grid.CubeBlocks)
-                .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
-                .Select(seat => seat.Pilot)
-                .Where(pilot => pilot != null)
-        );
+        CharacterRegistryService.NoteHandedOver(Pilots(builders));
         try
         {
             MaterializeNow(unit, builders, stamp, from, steady);
@@ -1541,6 +1540,15 @@ internal static partial class GhostGrids
             AddCost(ref m_startTicks, ref m_startMaxTicks, started);
         }
     }
+
+    private static IEnumerable<MyObjectBuilder_Character> Pilots(
+        MyObjectBuilder_CubeGrid[] builders
+    ) =>
+        (builders ?? [])
+            .SelectMany(grid => grid.CubeBlocks)
+            .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
+            .Select(seat => seat.Pilot)
+            .Where(pilot => pilot != null);
 
     // Game-thread time of the stops at T (capture and save) and of the starts (materialize), for the benches.
     private static long m_stopTicks;

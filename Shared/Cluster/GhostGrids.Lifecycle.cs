@@ -883,7 +883,11 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: the loose entities of a unit's save that are not on the node yet.</summary>
-    private static int BuildLoose(long unit, IEnumerable<MyObjectBuilder_EntityBase> loose)
+    private static int BuildLoose(
+        long unit,
+        IEnumerable<MyObjectBuilder_EntityBase> loose,
+        long savedTicks = 0
+    )
     {
         int built = 0;
         // SE-1976 on units: a body keeps the helmet its builder carries, not the Registry's record of it.
@@ -901,6 +905,8 @@ internal static partial class GhostGrids
                 {
                     Adopted[entity.EntityId] = unit;
                     built++;
+                    if (builder is MyObjectBuilder_Character body)
+                        ContractLedger.CharacterBuilt(body, savedTicks);
                 }
             }
             catch (Exception exception)

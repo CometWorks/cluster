@@ -909,7 +909,9 @@ internal static class CharacterUnits
         return Convert.ToBase64String(stream.ToArray());
     }
 
-    private static long Arrive(string encoded)
+    /// <summary>Game thread. <paramref name="savedTicks"/>: the UTC ticks of the Registry's save the body comes from, 0
+    /// for one that comes from another node as it is.</summary>
+    private static long Arrive(string encoded, long savedTicks = 0)
     {
         using MemoryStream stream = new MemoryStream(
             Convert.FromBase64String(encoded),
@@ -974,6 +976,7 @@ internal static class CharacterUnits
         MyEntity created =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
             ?? throw new InvalidOperationException("the character was not created");
+        ContractLedger.CharacterBuilt(builder, savedTicks);
         // SE-3032: now, before a client here gets the body.
         if (created is MyCharacter body)
             CarriedBody.TakeIds(body, xml);
@@ -1207,7 +1210,11 @@ internal static class CharacterUnits
                 if (ClusterSeams.HoldArrive?.Invoke() == true)
                     throw new InvalidOperationException("held by the test seam hold-arrive");
                 string encoded = new StreamReader(context.Request.InputStream).ReadToEnd();
-                long entity = ClusterControlServer.Invoke(() => Arrive(encoded));
+                // Only for a body from the Registry's save.
+                long savedTicks = long.TryParse(context.Request.QueryString["saved"], out long at)
+                    ? DateTimeOffset.FromUnixTimeMilliseconds(at).UtcTicks
+                    : 0;
+                long entity = ClusterControlServer.Invoke(() => Arrive(encoded, savedTicks));
                 Interlocked.Increment(ref m_arrived);
                 Log("character of client " + client + " arrived: entity " + entity);
                 answer = "{\"entity\":" + entity + "}";
