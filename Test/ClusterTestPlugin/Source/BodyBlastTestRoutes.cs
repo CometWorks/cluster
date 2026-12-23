@@ -6,6 +6,7 @@ using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
+using Sandbox.ModAPI;
 using VRageMath;
 
 namespace ClusterTestPlugin;

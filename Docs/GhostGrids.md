@@ -453,6 +453,8 @@ missile go on when its pool covers the health the ghost shows; the contact damag
 is as old as the ghost, since the feed carries none, which only matters for ammunition of mods with a pool below 100.
 No stock missile may home on a character (`CanSeekCharacters`); one of a mod homes on the ghost and explodes there.
 `explosion.relay` switches the blasts off, `GET /cluster/ghost-missiles` counts them under `bodyBlasts`.
+`Test/ghost_character_blasts_scenario.py` (P2-GHOST-CHARACTER-BLASTS) compares blasts across nodes with the same
+blasts on one node.
 
 **The warhead at the center.** A warhead explodes while it is still in its grid. A ray from another grid ends in the
 warhead's block, and from there the game lets the damage fall off from the center of that cell. With nothing at the

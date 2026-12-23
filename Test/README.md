@@ -173,7 +173,12 @@ Earth fixture with two rendering clients: node-2 shows the second client a ghost
 which node-1 simulates. It checks that the stock client lists the ghost where the character is and follows it while it
 runs, sprints, crouches and flies at 10, 50, 200 and 500 m, that a fixed gun, a turret and a ramming ship reach the
 ghost's damage call while the body takes none of it, that the ghost keeps its height on a block node-2 only shows, and
-that it closes when its feed stops and when its character dies. It needs `PLANET_WORLD_ARCHIVE` and about 30 GB of RAM.
+that it closes when its feed stops and when its character dies. It needs `PLANET_WORLD_ARCHIVE` and about 30 GB of RAM. `python Test/ghost_character_blasts_scenario.py [--kinds dose,near]`
+(P2-GHOST-CHARACTER-BLASTS, SE-3032) uses the same world and clients and sets off explosions at that character from
+node-2 and, as the control, from node-1: a blast of a set size, a rocket 3 m beside it, a rocket at it and a warhead
+at 10 m. It checks that node-1 has one explosion each time and that the health lost is what the game takes for it. It
+also checks the friendly fire rules, that `explosion.relay` off costs no health, who gets a kill, and that a shell
+flies on through a ghost.
 
 The original ghost-grid upgrade and rollback rigs require a build that still serves partitions.
 [Their last integration revision](https://github.com/CometWorks/cluster/tree/fc4946f1/Test) keeps
