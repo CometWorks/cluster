@@ -10,7 +10,7 @@ WA + node-1 + node-2 and a hot spare, node control on.
 
 1. Player A logs off seated in a ship on node X, far from everything, and the ship unloads. A's row still names X, and
    nothing drains such a body. X is recycled and closes when its patience is over.
-2. X is back as the hot spare. The other old node is recycled, so X serves again. Player B sits in a ship; the ship and
+2. The other nodes are recycled until X is back, first as the hot spare, then serving. Player B sits in a ship; the ship and
    ten more units are pinned to X, then the pins are lifted.
 3. X is recycled again. It has to hand over the units and B's session before it closes.
 
@@ -54,15 +54,23 @@ def owned(bench, node: str) -> list[int]:
     ]
 
 
-def serving(bench, node: str, spare: bool) -> bool:
-    step(bench)
-    return any(
-        _field(r, "node") == node
+def serves(r: dict, spare: bool) -> bool:
+    return (
+        str(_field(r, "node")).startswith("node-")
         and str(_field(r, "state")) in ("Active", "0")
         and bool(_field(r, "spare")) == spare
         and bool(_field(r, "serving"))
-        for r in nodes(bench)
     )
+
+
+def serving(bench, node: str, spare: bool) -> bool:
+    step(bench)
+    return any(_field(r, "node") == node and serves(r, spare) for r in nodes(bench))
+
+
+def spare_ready(bench) -> str | None:
+    step(bench)
+    return next((str(_field(r, "node")) for r in nodes(bench) if serves(r, True)), None)
 
 
 def recycle(bench, node: str, why: str) -> float:
@@ -150,16 +158,22 @@ def scenario(bench) -> None:
     bench.cluster.handover_config({"unit.joinHoldSeconds": "300"})
 
     # 2. X comes back, serves again, and gets B with its ship and ten more units.
-    _require(
-        bench, f"SETUP: {x_node} is back as the hot spare", _poll(lambda: serving(bench, x_node, True), 300, 1) is not None
-    )
-    home = next(n for n in ("node-1", "node-2") if n != x_node)
-    recycle(bench, home, "so that the spare serves")
-    bench.launch_client(B)
-    _require(bench, f"SETUP: {x_node} serves again", _poll(lambda: serving(bench, x_node, False), 300, 1) is not None)
+    # A new hot spare takes the first free name. X's is free again now, so X comes back as the spare of a later rotation
+    # and serves after one more.
+    for turn in range(4):
+        spare = _poll(lambda: spare_ready(bench), 300, 1)
+        _require(bench, f"SETUP: a hot spare is ready ({turn})", bool(spare))
+        old = next(str(_field(r, "node")) for r in nodes(bench) if serves(r, False) and _field(r, "node") != x_node)
+        if spare == x_node:
+            bench.launch_client(B)
+        recycle(bench, old, f"{old}, so that {x_node} comes back")
+        gone = _poll(lambda: step(bench) or state_of(bench, old) not in ("Active", "0"), 120, 1)
+        _require(bench, f"SETUP: {old} closed", bool(gone))
+        if spare == x_node:
+            break
+    _require(bench, f"SETUP: {x_node} serves again", serving(bench, x_node, False))
     bench.attach_api(B)
     bench.wait_spawned(B)
-    _poll(lambda: serving(bench, home, True), 300, 1)
     place = (bench.living_character(B) or {})["position"]
     here, ship = seated_ship(bench, B, (place[0] + 200, place[1] + 100, place[2]))
     everything = {ship}
@@ -192,8 +206,8 @@ def scenario(bench) -> None:
     )
     time.sleep(12)  # past the settle time of a new session, in which the Gateway moves none
     _require(
-        bench, f"SETUP: they are still there and a hot spare waits", arrived() and _poll(
-            lambda: serving(bench, home, True), 300, 1) is not None
+        bench, "SETUP: they are still there and a hot spare waits", arrived() and _poll(
+            lambda: spare_ready(bench), 300, 1) is not None
     )
     before, forced = session(bench), len(_lines(bench, "gateway", FORCED))
 
