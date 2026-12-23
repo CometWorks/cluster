@@ -14,8 +14,9 @@ internal static class UnitContactCourse
 {
     /// <summary>A unit for the contact rule: its sphere [x, y, z, r], whether it moves (at the rest speed or faster),
     /// its velocity [x, y, z] in m/s (zero at rest, null while it moves and its heading is not known yet), its
-    /// node's region, how many seconds old its place may be and its reported speed in m/s. Its body holds its
-    /// boxes: each grid's while it rests, their union while it moves, none when the owner sent none.</summary>
+    /// node's region, how many seconds old its place may be, its reported speed in m/s and how many connected
+    /// players are aboard. Its body holds its boxes: each grid's while it rests, their union while it moves, none
+    /// when the owner sent none.</summary>
     internal readonly record struct Craft(
         UnitRestPlacement.Body Body,
         double[] Sphere,
@@ -23,8 +24,31 @@ internal static class UnitContactCourse
         bool Moving,
         string Region,
         double Age = 0,
-        double Speed = 0
+        double Speed = 0,
+        int Players = 0
     );
+
+    /// <summary>The keeper of a pair of two regions. The mover's players play across the region link from then on,
+    /// so after the static one (a station never moves) the unit with more players aboard keeps, then the rest
+    /// rule's keeper (<see cref="UnitRestPlacement.Keeps"/>): the bigger one, else the lower id. Like the rest rule
+    /// it ranks units one by one, whatever the pair, so three units near each other end on the node of the same
+    /// one. The region tier uses it too (<c>DirectGateway.RegionMoveWaitsFor</c>).</summary>
+    internal static bool KeepsAcross(
+        UnitRestPlacement.Body a,
+        int playersA,
+        UnitRestPlacement.Body b,
+        int playersB
+    ) =>
+        a.Static == b.Static && playersA != playersB
+            ? playersA > playersB
+            : UnitRestPlacement.Keeps(a, b);
+
+    /// <summary>Whether <paramref name="a"/> keeps its node and <paramref name="b"/> comes to it: the rest rule's
+    /// keeper in a region, <see cref="KeepsAcross"/> between two.</summary>
+    internal static bool Keeps(Craft a, Craft b) =>
+        a.Region != b.Region
+            ? KeepsAcross(a.Body, a.Players, b.Body, b.Players)
+            : UnitRestPlacement.Keeps(a.Body, b.Body);
 
     /// <summary>The direction a unit moves in, from its place at the last pass (<paramref name="seen"/>, with the
     /// heading known then) to <paramref name="at"/>; null on first sight. A place that did not change is the same
@@ -135,9 +159,11 @@ internal static class UnitContactCourse
             : null;
     }
 
-    /// <summary>Every pair of <paramref name="crafts"/> of one region on a contact course, on one node or two, the
-    /// soonest contact first. The keeper is the one of the rest rule (<see cref="UnitRestPlacement.Keeps"/>): the
-    /// static one, else the bigger one, else the lower id.
+    /// <summary>Every pair of <paramref name="crafts"/> on a contact course, on one node or two, the soonest contact
+    /// first, with its keeper (<see cref="Keeps"/>). A pair of two regions counts only with
+    /// <paramref name="regionSeconds"/> above 0, which is its horizon in place of <paramref name="seconds"/>, and
+    /// <paramref name="regionTakeover"/> is its takeover time in place of <paramref name="takeover"/>: a takeover
+    /// across the region link takes longer, so such a pair has to be seen from farther away.
     ///
     /// A pair is late (<see cref="UnitRestPlacement.Approach.Late"/>, SE-3029) when its boxes show that it touches
     /// before a takeover ordered now can be over, <paramref name="takeover"/> seconds plus the age of the older
@@ -152,7 +178,9 @@ internal static class UnitContactCourse
         double steer = 0,
         double top = double.MaxValue,
         double takeover = 0,
-        double wait = 0
+        double wait = 0,
+        double regionSeconds = 0,
+        double regionTakeover = 0
     )
     {
         // ponytail: every moving unit is compared with every loaded unit. A sweep along X, like
@@ -164,12 +192,14 @@ internal static class UnitContactCourse
             Craft a = crafts[i],
                 b = crafts[j];
             // Two moving units meet twice in this loop: the lower index takes the pair.
-            if (i == j || b.Moving && j < i || a.Region != b.Region)
+            bool regions = a.Region != b.Region;
+            if (i == j || b.Moving && j < i || regions && regionSeconds <= 0)
                 continue;
-            if (Course(a, b, meters, seconds, steer, top) is not var (gap, closing, contact))
+            double horizon = regions ? regionSeconds : seconds;
+            if (Course(a, b, meters, horizon, steer, top) is not var (gap, closing, contact))
                 continue;
-            (Craft keeper, Craft mover) = UnitRestPlacement.Keeps(a.Body, b.Body) ? (a, b) : (b, a);
-            double within = takeover + Math.Max(a.Age, b.Age);
+            (Craft keeper, Craft mover) = Keeps(a, b) ? (a, b) : (b, a);
+            double within = (regions ? regionTakeover : takeover) + Math.Max(a.Age, b.Age);
             pairs.Add(
                 (
                     new UnitRestPlacement.Pair(
@@ -178,7 +208,7 @@ internal static class UnitContactCourse
                         gap,
                         Course: new(
                             closing,
-                            seconds,
+                            horizon,
                             contact,
                             within,
                             closing >= wait && contact > 0 && contact < within
