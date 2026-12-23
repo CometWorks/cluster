@@ -24,7 +24,7 @@ namespace ClusterPlugin;
 ///
 /// At T the source writes each running script's memory (<see cref="ScriptMemoryCodec"/>) into the plugin states of the
 /// final state. The target fills the new instance with it in place of running the constructor. A script that can't be
-/// carried starts from its storage and the log says why. CLUSTER_SCRIPT_HANDOVER=0 on a node turns off both ends.
+/// carried starts from its storage and the log says why. <c>flip.scriptMemory</c>=false turns it off.
 /// </summary>
 internal static class ScriptMemory
 {
@@ -34,8 +34,7 @@ internal static class ScriptMemory
     /// <summary>All scripts of one unit, compressed. They ride in the end marker, which the unit waits for.</summary>
     private const int MaxUnitBytes = 1024 * 1024;
 
-    private static readonly bool Enabled =
-        Environment.GetEnvironmentVariable("CLUSTER_SCRIPT_HANDOVER") != "0";
+    private static bool Enabled => ClusterConfig.GetBool("flip.scriptMemory");
 
     /// <summary>Game thread: memory that arrived for blocks whose script is not made yet. A block that is off keeps it
     /// until it is switched on.</summary>

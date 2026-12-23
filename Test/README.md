@@ -128,10 +128,10 @@ and shows the respawn screen again. Its `idle` case (SE-2970) requests the respa
 pending: the summons withdraws the unload, the owner never parks the unit and the player is alive within 35 s.
 `--cases retiring` (SE-2981) runs alone, with node control and a hot spare: it recycles the owner node first, so
 the pending unload is a retiring node's. The summons gets the unit by a grant and the player is alive within 20 s.
-`python Test/flight_handover_scenario.py [--flights ...] [--by flip|rotation|contact] [--proxies]` (P2-FLIGHT-HANDOVER,
+`python Test/flight_handover_scenario.py [--flights ...] [--by flip|rotation|contact] [--proxies] [--off]` (P2-FLIGHT-HANDOVER,
 SE-3050) has ships fly themselves, by a script or by AI blocks, and change nodes in mid-flight. Each flies against equal
-ships that change no node, and has to keep their points, times and path. With `CLUSTER_SCRIPT_HANDOVER=0` in the bench's
-environment the script-flown ships fly off with their overrides on, as on every build before it. No client; about 3
+ships that change no node, and has to keep their points, times and path. With `--off` (`flip.scriptMemory` and
+`flip.autopilotState` false) the script-flown ships fly off with their overrides on, as on every build before it. No client; about 3
 minutes. The script memory codec has a check without a game (a second):
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ScriptMemory`.
 `python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is

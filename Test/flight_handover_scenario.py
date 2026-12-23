@@ -38,7 +38,7 @@ A move to another region is the same with node-2 in the far region and its delay
     CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py --bed netns --delay on P2-FLIGHT-REGION
 
 --proxies turns on the script scheduler, counter and proxies of the Performance plugin, as live runs it.
-CLUSTER_SCRIPT_HANDOVER=0 and CLUSTER_AUTOPILOT_HANDOVER=0 turn the carried state off: the red arm.
+--off turns the carried state off (flip.scriptMemory, flip.autopilotState): the red arm.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -451,13 +451,13 @@ def with_proxies(bench) -> None:
     bench.cluster.prepare = prepared
 
 
-def run(bench, flights: list[str], by: str, proxies: bool) -> None:
+def run(bench, flights: list[str], by: str, proxies: bool, off: bool = False) -> None:
     if proxies:
         with_proxies(bench)
     bench.start_cluster()
     config = dict(CONFIG)
-    if by != "flip":  # a drain and a contact course are placement's
-        config |= {"unit.placement": "true", "unit.idleSeconds": "3600"}
+    if off:
+        config |= {"flip.scriptMemory": "false", "flip.autopilotState": "false"}
     bench.record("config", bench.cluster.handover_config(config))
     ships = [
         Ship(bench, flight, arm, 1 + i * len(ARMS) + j)
@@ -471,6 +471,15 @@ def run(bench, flights: list[str], by: str, proxies: bool) -> None:
             if ship.arm not in MOVING:
                 ship.flip()
                 ship.flips.clear()
+    if (
+        by != "flip"
+    ):  # a drain and a contact course are placement's, which would undo the flips above
+        placement = config | {
+            "unit.placement": "true",
+            "unit.spread": "false",
+            "unit.idleSeconds": "3600",
+        }
+        bench.record("placement", bench.cluster.handover_config(placement))
     if by == "contact":
         for ship in ships:
             ship.unit(ship.station)
@@ -525,7 +534,8 @@ def run(bench, flights: list[str], by: str, proxies: bool) -> None:
 def p2_flight_region(bench) -> None:
     """The flights on the multi-region rig: node-1 and node-2 are in two regions, so each change is a region move."""
     names = os.environ.get("SE3050_FLIGHTS", "script,patrol,recorder").split(",")
-    run(bench, names, "flip", proxies=False)
+    off = os.environ.get("SE3050_OFF") == "1"
+    run(bench, names, "flip", proxies=False, off=off)
 
 
 p2_flight_region.regular_nodes = 2
@@ -544,6 +554,7 @@ def main() -> int:
     parser.add_argument("--flights", default=",".join(FLIGHTS))
     parser.add_argument("--by", default="flip", choices=("flip", "rotation", "contact"))
     parser.add_argument("--proxies", action="store_true")
+    parser.add_argument("--off", action="store_true")
     args = parser.parse_args()
     flights = [name for name in args.flights.split(",") if name]
     unknown = [name for name in flights if name not in FLIGHTS]
@@ -557,7 +568,7 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
 
     def scenario(bench):
-        run(bench, flights, args.by, args.proxies)
+        run(bench, flights, args.by, args.proxies, args.off)
 
     scenario.regular_nodes = 2
     if args.by == "rotation":

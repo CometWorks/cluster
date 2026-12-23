@@ -26,7 +26,7 @@ namespace ClusterPlugin;
 /// - A connector or landing gear action of the reached waypoint, which vanilla runs one second later.
 ///
 /// The AI Basic and Recorder blocks push their route again when they start working on the target; the waypoint set
-/// here is then kept by MyAutopilotComponentPatch (T-0170).
+/// here is then kept by MyAutopilotComponentPatch (T-0170). <c>flip.autopilotState</c>=false turns it off.
 /// </summary>
 internal static class AutopilotHandover
 {
@@ -37,10 +37,7 @@ internal static class AutopilotHandover
     public static void Install()
     {
         s_registration?.Dispose();
-        s_registration =
-            Environment.GetEnvironmentVariable("CLUSTER_AUTOPILOT_HANDOVER") == "0"
-                ? null
-                : PluginHandoverService.Register(HandoverKey, new Handler());
+        s_registration = PluginHandoverService.Register(HandoverKey, new Handler());
     }
 
     private static IEnumerable<(MyTerminalBlock Block, MyAutopilotComponent Pilot)> Pilots(
@@ -61,6 +58,8 @@ internal static class AutopilotHandover
 
         public byte[] Leaving(long gridId)
         {
+            if (!ClusterConfig.GetBool("flip.autopilotState"))
+                return null;
             var result = new MemoryStream();
             var writer = new BinaryWriter(result, Encoding.UTF8);
             writer.Write(Version);
