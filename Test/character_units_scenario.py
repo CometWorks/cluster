@@ -2707,11 +2707,11 @@ def case_underway(run: Run) -> None:
             ship["at"] = (27.5, 3.9, 0)
             crate = bench.cluster.node(
                 here,
-                f"/trash-test-spawn?x={x + 27.5}&y={y + 4000 * (1 + len(ships)) + 2.6}&z={z}",
+                f"/trash-test-spawn?x={x + 27.5}&y={y + 4000 * (1 + len(ships)) + 2.6}&z={z}&batteries=1&charge=1",
                 "POST",
             )["grid"]
             ship |= {"loose": crate, "other": crate}
-            # This route builds the grid in the background.
+            # The wreckage cleaner takes a grid without power. This route builds the grid in the background.
             _poll(lambda: place(here, crate).get("found"), 10, interval=0.1)
             make_unit(bench, crate, here)
         elif layout in pair_layouts:
