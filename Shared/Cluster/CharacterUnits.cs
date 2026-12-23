@@ -898,6 +898,7 @@ internal static class CharacterUnits
         // SE-1976 on units: the body keeps the helmet it had on the source, not the Registry's record, which may be a
         // report or more behind (an open helmet of record in vacuum killed the player).
         CharacterRegistryService.NoteHandedOver([builder]);
+        GhostCharacters.MakeWay(builder.EntityId);
         MyEntity created =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
             ?? throw new InvalidOperationException("the character was not created");
