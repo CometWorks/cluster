@@ -180,8 +180,10 @@ then every 5 minutes: `ERROR: voxel_base_unusable storage=... units=...`. To end
 (`path` in `GET /registry/voxel-bases`, with the same checksum). `voxel.fenceSeconds` 0 starts the units without it, in
 uncut rock, which can destroy them. Meanwhile the unit keeps its row and its save, backups contain it, and nothing else
 waits: neither the node's start nor units elsewhere. A player whose body is aboard gets the respawn screen when they
-join. If they respawn, two bodies of the player exist once the unit is there. The World Authority keeps the one the player
-controls and has the other removed, with what it carries (`CharacterElection`).
+join. If they wait there until the unit has loaded, Respawn puts them back into that body. If they respawn earlier, two
+bodies of the player exist once the unit is there. The World Authority keeps the one the player controls and has the
+other removed (`CharacterElection`). What that one carried stays next to its place in a bag with the "body location"
+GPS, as after a death (`AbandonedBody`, `character.closedBodyBag`).
 
 An older target that acks without a look at the cuts is not used while there are cuts near the unit.
 
@@ -2216,6 +2218,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `character.buildWaitSeconds` | 900 | a join waits at most this long for the owner of the unit its body is aboard to build that unit, and the owner's reports of the player without a body are no death until then |
 | `character.keepBody` | false | true: a body on foot that changes nodes stays on its player's client while it flies or is off a planet (SE-3032); false: the client loses it and gets it streamed again. Works without a restart; turn it on once every node runs a build with this key |
 | `character.keepPlaceOnGrid` | true | a body aboard a unit that changes nodes arrives at its place on the ship, which flew on meanwhile (SE-3032); false: at the place in the world it had at T. The node the body leaves reads it at each change |
+| `character.closedBodyBag` | true | a body that is removed because its player lives in another one leaves its items in a bag with the "body location" GPS (SE-2849); false: they are gone with it. Works without a restart |
 | `character.followRetrySeconds` | 15 | a node asks the Gateway again for a body it sent with a flip and still holds after this long (see "Players aboard") |
 | `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
 | `unit.endedSaveKeepHours` | 24 | the Registry keeps the last save of a unit that ended as closed by the game before its owner saved it, for `POST /registry/units/restore?unit=`; 0 keeps none |

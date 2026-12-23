@@ -1215,8 +1215,20 @@ def _cross(a, b):
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
 
+# How far from the eye a basic hand drill still cuts: a 0.35 m ball 1 m ahead of the drill, which is held about half a
+# meter in front of the eye. Measured: cuts went on with the rock at up to 1.89 m. The server's ray is 2.7 m long, the
+# drill's own sensor, which hits rock that the drill never cuts.
+DRILL_REACH_M = 1.9
+# Where site 1 may lie around site 2. Some slopes give no stance to drill from.
+SITE1_AZIMUTHS = (0, 90, 180, 270, 45, 135, 225, 315)
+
+
 def _voxel_hits(state: dict | None) -> int:
-    return len([t for t in (state or {}).get("drillHitTypes") or [] if t and VOXEL_HIT.search(str(t))])
+    """The rock under the player's drill, as far as the drill cuts."""
+    state = state or {}
+    eye = state.get("logicalPosition")
+    return sum(bool(kind and VOXEL_HIT.search(str(kind)) and eye and math.dist(eye, at) <= DRILL_REACH_M)
+               for kind, at in zip(state.get("drillHitTypes") or [], state.get("drillHitPositions") or []))
 
 
 def _place(bench, node_id: str, client_id: int, storage: str, direction, align: bool) -> dict:
@@ -1406,8 +1418,9 @@ def p2_vox_01(bench) -> None:
     # client the server says has no voxel under its drill, and only fire once both do.
     prefire = {}
     ready = False
-    for azimuth in (0, 90, 180, 270):
-        if azimuth:
+    azimuths = iter(SITE1_AZIMUTHS)
+    for azimuth in azimuths:
+        if azimuth != SITE1_AZIMUTHS[0]:
             # This azimuth's terrain would not take a drill stance - rotate site 1 to a fresh direction (same
             # 7.5 km arc, so all geometry asserts hold) and retry.
             site1 = site1_direction(azimuth)
@@ -1434,7 +1447,8 @@ def p2_vox_01(bench) -> None:
     # The pre-fire placement moved the characters after prepare_drill_region measured its 64^3 region, so a
     # cut could land outside it. Re-measure the region and its baseline from where each character is now.
     drill_before = {}
-    for site, (state, record) in enumerate(((drill_state1, before1), (drill_state2, before2)), 1):
+
+    def measure(site: int, state: dict, record: dict) -> None:
         query = _drill_region(bench, state["position"], coord, storage)
         hashes = {node: _hash(bench, node, query) for node in ("node-1", "node-2", "wa-1")}
         _require(bench, f"site {site} drill region was consistent before drilling", len(set(hashes.values())) == 1,
@@ -1442,7 +1456,9 @@ def p2_vox_01(bench) -> None:
         record.update(query=query, before=hashes, remeasured=True)
         bench.record(f"p2-vox-client{site}-before", record)
         drill_before[site] = (query, hashes["node-1"])
-    query1, query2 = drill_before[1][0], drill_before[2][0]
+
+    measure(1, drill_state1, before1)
+    measure(2, drill_state2, before2)
 
     def refire():
         _try(api1.clear_input_state)
@@ -1459,29 +1475,51 @@ def p2_vox_01(bench) -> None:
     _require(bench, "the node-1 WA partition knob armed during the client drill",
              _node(bench, "node-1", "/test-wa-partition?ms=15000", "POST").get("active") is True)
     biting = lambda: _voxel_hits(_try(lambda: _node(bench, "node-1", f"/voxel-test-player-state?client={CLIENT_ID}"), {})) > 0  # noqa: E731
-    # The prefire gate can pass and the character still settle off-target before the trigger lands (steeper
-    # terrain drifts consistently). Watch the drill ray WHILE firing and re-align until it bites INSIDE the
-    # outage window, so live edits land in the outbox.
-    for _ in range(6):
-        time.sleep(1)
-        if biting():
-            break
-        refire()
-    # ACTIVE poll: the drill can exhaust its reachable material within seconds, so keep the outage window
-    # armed and the drill cutting (re-align on bite loss) until an entry actually queues in the outbox.
     outage_state = {}
-    held = False
-    for second in range(30):
-        if second % 10 == 0:
-            _try(lambda: _node(bench, "node-1", "/test-wa-partition?ms=15000", "POST"))
-        outage_state = _journal(bench, "node-1")
-        if outage_state.get("outboundQueued", 0) >= 1 and outage_state.get("outboxDrops") == 0:
-            held = True
+
+    def keep_outage():
+        _try(lambda: _node(bench, "node-1", "/test-wa-partition?ms=15000", "POST"))
+
+    def drill_through_outage() -> bool:
+        """Whether an entry of the live drill queued in the outbox. The drill can exhaust the rock in its reach within
+        seconds and the character can settle off its target before the trigger lands, so the outage stays armed and
+        the client is aligned again whenever its drill has no rock."""
+        nonlocal outage_state
+        for _ in range(30):
+            keep_outage()
+            outage_state = _journal(bench, "node-1")
+            if outage_state.get("outboundQueued", 0) >= 1 and outage_state.get("outboxDrops") == 0:
+                return True
+            if not biting():
+                refire()
+            time.sleep(1)
+        return False
+
+    # A slope where the client slides away from the rock it aimed at takes no cut in the whole window (azimuth 0 of
+    # this world, every time): node-1's rock is as before, so the outbox had nothing to hold. The next site then.
+    # Changed rock with an empty outbox is the fault this looks for, and stays a failure.
+    outage_sites = []
+    while True:
+        held = drill_through_outage()
+        uncut = _hash(bench, "node-1", drill_before[1][0]) == drill_before[1][1]
+        outage_sites.append({"site": site1, "held": held, "uncut": uncut, "outbox": _outbox(outage_state)})
+        azimuth = next(azimuths, None) if uncut and not held else None
+        if azimuth is None:
             break
-        if not biting():
-            refire()
+        _try(api1.clear_input_state)
+        site1 = site1_direction(azimuth)
+        _place(bench, "node-1", CLIENT_ID, storage, site1, False)
+        time.sleep(3)
+        keep_outage()
+        _place(bench, "node-1", CLIENT_ID, storage, site1, True)
         time.sleep(1)
-    _require(bench, "the outbox held the live drill edits during the outage", held, json.dumps(_outbox(outage_state)))
+        state = _node(bench, "node-1", f"/voxel-test-player-state?client={CLIENT_ID}")
+        drill_state1 = {**drill_state1, "position": state["position"]}
+        measure(1, drill_state1, before1)
+        refire()
+    query1, query2 = drill_before[1][0], drill_before[2][0]
+    bench.record("p2-vox-outage-sites", outage_sites)
+    _require(bench, "the outbox held the live drill edits during the outage", held, json.dumps(outage_sites))
     # Deepen the site-1 tunnel: 15 more seconds of sustained cutting (re-aim only on bite loss) so the cut is
     # unambiguously deep for the later rendered-cut observation.
     for _ in range(15):

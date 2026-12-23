@@ -765,6 +765,22 @@ internal static partial class GhostGrids
         ReportFarRiders(far);
     }
 
+    /// <summary>Game thread: a body aboard <paramref name="unit"/> left its items in a bag. The bag gets its unit now
+    /// instead of at the next pass, and both units are saved next. A crash before that brings back the body from the
+    /// older save; one between the saves of two units can bring back both or neither.</summary>
+    internal static void SaveWithBags(long unit, long owner)
+    {
+        AdoptLoose();
+        if (unit != 0)
+            CarrierChanged(unit);
+        foreach ((long id, long bagUnit) in Adopted)
+            if (
+                MyEntities.GetEntityById(id) is MyInventoryBagEntity bag
+                && bag.OwnerIdentityId == owner
+            )
+                CarrierChanged(bagUnit);
+    }
+
     /// <summary>Game thread: tells the Registry each unit's far riders when they changed
     /// (<c>POST /registry/units/riders</c>), off the game thread.</summary>
     private static void ReportFarRiders(Dictionary<long, List<(double X, double Y, double Z)>> far)
@@ -883,7 +899,11 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: the loose entities of a unit's save that are not on the node yet.</summary>
-    private static int BuildLoose(long unit, IEnumerable<MyObjectBuilder_EntityBase> loose)
+    private static int BuildLoose(
+        long unit,
+        IEnumerable<MyObjectBuilder_EntityBase> loose,
+        long savedTicks = 0
+    )
     {
         int built = 0;
         // SE-1976 on units: a body keeps the helmet its builder carries, not the Registry's record of it.
@@ -901,6 +921,8 @@ internal static partial class GhostGrids
                 {
                     Adopted[entity.EntityId] = unit;
                     built++;
+                    if (builder is MyObjectBuilder_Character body)
+                        ContractLedger.CharacterBuilt(body, savedTicks);
                 }
             }
             catch (Exception exception)

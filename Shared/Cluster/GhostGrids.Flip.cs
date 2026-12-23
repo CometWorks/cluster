@@ -1520,6 +1520,14 @@ internal static partial class GhostGrids
     private static bool Live(long unit) =>
         MyEntities.GetEntityById(unit) is MyCubeGrid grid && !grid.MarkedForClose && !IsGhost(grid);
 
+    /// <summary>Game thread: this node owns the unit, but its grids are still to be built here: the save is being read,
+    /// the unit waits for voxel edits or for its turn in <see cref="Builds"/>.</summary>
+    internal static bool AwaitsGrids(long unit)
+    {
+        (string role, long epoch) = UnitService.StateOf(unit);
+        return role == UnitNodeState.Sim && !Live(unit) && !HeldAt(unit, epoch);
+    }
+
     /// <summary>Game thread: resume from the newest of the stopped copy, the shadow and the Registry's auto-save.</summary>
     private static void Resume(long unit, long epoch)
     {
@@ -1534,13 +1542,19 @@ internal static partial class GhostGrids
                 long Stamp,
                 byte[] Profiles,
                 VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose,
-                string PluginStates
-            ) saved = (null, 0, null, null, null);
+                string PluginStates,
+                long WallTicks
+            ) saved = (null, 0, null, null, null, 0);
             object wake = null;
             string uncredited = null;
             try
             {
-                saved = FetchUnitSave(unit);
+                // A unit whose flip came back has its final state here and needs no second try.
+                saved = await ReadUnitSave(
+                    unit,
+                    epoch,
+                    ownCopy: Math.Max(ownStamp, parkedStamp) > 0
+                );
             }
             catch (Exception exception)
             {
@@ -1673,12 +1687,14 @@ internal static partial class GhostGrids
                 var final = new FinalSave { Epoch = epoch, Wall = DateTime.UtcNow.Ticks };
                 SeenStamp(saved.Stamp);
                 if (saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp))
-                    (final.Builders, final.Loose, final.PluginStates, final.Profiles) = (
-                        saved.Builders,
-                        saved.Loose,
-                        saved.PluginStates,
-                        saved.Profiles
-                    );
+                    (final.Builders, final.Loose, final.PluginStates, final.Profiles, final.Wall) =
+                        (
+                            saved.Builders,
+                            saved.Loose,
+                            saved.PluginStates,
+                            saved.Profiles,
+                            saved.WallTicks
+                        );
                 else if (
                     parkedStamp >= Math.Max(ownStamp, shadowStamp)
                     && ParkedUnits.TryGetValue(unit, out ParkedUnit parked)
@@ -1723,10 +1739,16 @@ internal static partial class GhostGrids
                 bool resumedParked = false;
                 string pluginStates = null;
                 bool copy = true;
+                // SE-1923: when the state of the copy was taken. After a crash any copy can be older than a courier's grant.
+                long savedTicks = 0;
+                long parkedTicks = ParkedUnits.TryGetValue(unit, out ParkedUnit kept)
+                    ? kept.WallTicks
+                    : 0;
                 if (saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp))
                 {
                     (from, builders, stamp) = ("the auto-save", saved.Builders, saved.Stamp);
                     loose = saved.Loose;
+                    savedTicks = saved.WallTicks;
                     pluginStates = saved.PluginStates;
                     if (uncredited != null)
                         from += " (offline interval NOT credited: " + uncredited + ")";
@@ -1785,6 +1807,7 @@ internal static partial class GhostGrids
                 )
                 {
                     (from, builders, stamp) = ("its parked state", parkedBuilders, parkedStamp);
+                    savedTicks = parkedTicks;
                     loose = parkedLoose;
                     resumedParked = true;
                 }
@@ -1792,7 +1815,10 @@ internal static partial class GhostGrids
                     ownStamp >= shadowStamp
                     && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
                 )
+                {
                     (from, builders, stamp) = ("its final state", own.Builders, own.Stamp);
+                    savedTicks = own.WallTicks;
+                }
                 else if (Shadows.TryGetValue(unit, out ShadowUnit held))
                 {
                     (from, builders, stamp) = (
@@ -1801,6 +1827,7 @@ internal static partial class GhostGrids
                         held.Stamp
                     );
                     pluginStates = held.PluginStates;
+                    savedTicks = held.WallTicks;
                     copy = false;
                 }
                 else
@@ -1829,8 +1856,10 @@ internal static partial class GhostGrids
                         builders = CleanResume(unit, builders);
                     Materialize(unit, builders, stamp, from);
                 }
+                foreach (var pilot in Pilots(builders))
+                    ContractLedger.CharacterBuilt(pilot, savedTicks);
                 if (LifecycleOn)
-                    BuildLoose(unit, loose);
+                    BuildLoose(unit, loose, savedTicks);
                 if (returning != null)
                     PluginHandoverService.Stayed(returning.Builders.Select(grid => grid.EntityId));
                 else if (resumedParked)
@@ -1963,13 +1992,68 @@ internal static partial class GhostGrids
         }
     }
 
-    /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none.</summary>
+    // A node that takes over a dead node's units resumes hundreds at once. Each read blocks its thread until the Registry
+    // answers. On pool threads they left none to handle an answer, the heartbeat's included, and the Registry declared
+    // this node dead too. So they run on threads of their own, a limited number at a time.
+    private const int ParallelSaveReads = 16;
+    private const int SaveReadAttempts = 30;
+    private static readonly SemaphoreSlim SaveReads = new(ParallelSaveReads);
+
+    /// <summary>For the units whose flip came back: they stand frozen here and don't wait behind a takeover.</summary>
+    private static readonly SemaphoreSlim OwnCopyReads = new(4);
+
+    /// <summary><see cref="FetchUnitSave"/> for a resume: a few at a time, and again when the Registry doesn't answer. A
+    /// read that failed is no missing save: the unit would stay unbuilt here, or start from an older copy.</summary>
+    private static async Task<(
+        MyObjectBuilder_CubeGrid[] Builders,
+        long Stamp,
+        byte[] Profiles,
+        VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose,
+        string PluginStates,
+        long WallTicks
+    )> ReadUnitSave(long unit, long epoch, bool ownCopy)
+    {
+        SemaphoreSlim slots = ownCopy ? OwnCopyReads : SaveReads;
+        int attempts = ownCopy ? 1 : SaveReadAttempts;
+        for (int attempt = 1; ; attempt++)
+        {
+            await slots.WaitAsync();
+            try
+            {
+                return await OnOwnThread(() => FetchUnitSave(unit));
+            }
+            catch (Exception exception)
+                when (exception is HttpRequestException or TaskCanceledException
+                    // No answer at all says nothing about the save, so only a refusal counts.
+                    && (
+                        exception is HttpRequestException { StatusCode: not null }
+                            ? attempt < attempts
+                            : !ownCopy
+                    )
+                    && Volatile.Read(ref m_finalPass) == 0
+                    && UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch)
+                )
+            {
+                if (attempt == 1)
+                    Log("auto-save of unit " + unit + " read again: " + exception.Message);
+            }
+            finally
+            {
+                slots.Release();
+            }
+            await Task.Delay(1000);
+        }
+    }
+
+    /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none. WallTicks: when its state was taken, in
+    /// UTC. The stamp only orders the saves: a node that closes saves an older copy again with a new one.</summary>
     internal static (
         MyObjectBuilder_CubeGrid[] Builders,
         long Stamp,
         byte[] Profiles,
         VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose,
-        string PluginStates
+        string PluginStates,
+        long WallTicks
     ) FetchUnitSave(long unit)
     {
         // SE-2942: the current save from this host's copy, when it holds one.
@@ -1983,7 +2067,8 @@ internal static partial class GhostGrids
                 local.Stamp,
                 local.Profiles,
                 saved.Where(entity => entity is not MyObjectBuilder_CubeGrid).ToArray(),
-                localPlugins
+                localPlugins,
+                local.WallTicks
             );
         }
         string gateway = Environment
@@ -1996,7 +2081,7 @@ internal static partial class GhostGrids
             .GetAwaiter()
             .GetResult();
         if ((int)response.StatusCode == 404)
-            return (null, 0, null, null, null);
+            return (null, 0, null, null, null, 0);
         response.EnsureSuccessStatusCode();
         byte[] body = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
         long stamp = long.Parse(
@@ -2022,7 +2107,11 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid[] builders = entities.OfType<MyObjectBuilder_CubeGrid>().ToArray();
         // SE-2939: the loose entities the unit adopted follow its grids.
         var loose = entities.Where(entity => entity is not MyObjectBuilder_CubeGrid).ToArray();
-        return (builders, stamp, profiles, loose, plugins);
+        // Without it the unit still loads; only a courier's package older than the save would not come back.
+        long wall = response.Headers.TryGetValues("X-Unit-Wall", out var walls)
+            ? long.Parse(walls.First(), CultureInfo.InvariantCulture)
+            : 0;
+        return (builders, stamp, profiles, loose, plugins, wall);
     }
 
     /// <summary>Game thread: the unit's grids become simulated entities on this node, with the ids they had, in place
@@ -2037,13 +2126,7 @@ internal static partial class GhostGrids
     {
         long started = Stopwatch.GetTimestamp();
         // SE-1976 on units: the seated bodies keep the helmet their builder carries.
-        CharacterRegistryService.NoteHandedOver(
-            (builders ?? [])
-                .SelectMany(grid => grid.CubeBlocks)
-                .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
-                .Select(seat => seat.Pilot)
-                .Where(pilot => pilot != null)
-        );
+        CharacterRegistryService.NoteHandedOver(Pilots(builders));
         try
         {
             MaterializeNow(unit, builders, stamp, from, steady);
@@ -2053,6 +2136,15 @@ internal static partial class GhostGrids
             AddCost(ref m_startTicks, ref m_startMaxTicks, started);
         }
     }
+
+    private static IEnumerable<MyObjectBuilder_Character> Pilots(
+        MyObjectBuilder_CubeGrid[] builders
+    ) =>
+        (builders ?? [])
+            .SelectMany(grid => grid.CubeBlocks)
+            .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
+            .Select(seat => seat.Pilot)
+            .Where(pilot => pilot != null);
 
     // Game-thread time of the stops at T (capture and save) and of the starts (materialize), for the benches.
     private static long m_stopTicks;
