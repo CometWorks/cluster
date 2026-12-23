@@ -1100,7 +1100,7 @@ internal static class MovedRoutes
                         CultureInfo.InvariantCulture,
                         out long payeeId
                     )
-                    || payeeId <= 0
+                    || payeeId < 0
                     || !long.TryParse(
                         context.Request.QueryString["amount"],
                         NumberStyles.Integer,
@@ -1132,7 +1132,8 @@ internal static class MovedRoutes
                     if (payment.Approved && commit)
                     {
                         debit = MyBankingSystem.ChangeBalance(payerId, -amount);
-                        credit = MyBankingSystem.ChangeBalance(payeeId, amount);
+                        // payeeId 0: goods without a seller, like a withdrawal at a store block.
+                        credit = payeeId != 0 && MyBankingSystem.ChangeBalance(payeeId, amount);
                         payment.Commit();
                     }
                     return JsonSerializer.Serialize(

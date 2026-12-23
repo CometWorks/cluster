@@ -16,6 +16,8 @@ node-1 is killed and stays down until the Registry has its epoch as Dead.
   on its data root. Its journal has the trade and replays the credit, so the World Authority charges the payer again
   and lets the credit through: payer 900, payee 100. Before, the credit was refused and the buyer kept the goods for
   free: payer 1,000, payee 0 (WaLedger model, MainLiveSameIdReconcile).
+* ``P2-STORE-PAY-NO-PAYEE`` (SE-2849, blocking): a payment nobody receives, like a withdrawal at a store block. It ended
+  before node-1 is killed, so nothing is refunded: payer 900. Before: payer 1,000 with the goods.
 
 Each row also runs as ``-BLOCKING`` with ``wa.asyncCommands=false`` from the cluster's start on.
 """
@@ -126,6 +128,26 @@ def p2_store_pay_replaced_sync(bench) -> None:
     bench.exercised(before=before, after=after, final=final)
 
 
+def p2_store_pay_no_payee(bench) -> None:
+    """SE-2849, a finished blocking payment without a payee: see the module docstring."""
+    bench.start_cluster()
+    bench.record("config", bench.cluster.handover_config({"store.asyncPayments": "false"}))
+    payer, payee = _store_accounts(bench, 1000)
+    pay = f"/banking-test-store-payment?payerId={payer}&payeeId=0&amount=100&commit=true"
+    trade = bench.cluster.node("node-1", pay, "POST")
+    _require(bench, "the trade finished", trade.get("approved") and trade.get("debit"), json.dumps(trade))
+    time.sleep(5)
+    before = _money(bench, payer, payee)
+    _require(bench, "the payer paid", before == {"payer": 900, "payee": 0}, json.dumps(before))
+    _kill_for_good(bench, "node-1")
+    refunded = _poll(lambda: _money(bench, payer, payee) != before or None, 90)
+    after = _money(bench, payer, payee)
+    bench.check("the WA does not refund a payment that ended: payer 900", not refunded, json.dumps(after))
+    orphaned = _lines(bench, "wa-1", rf"store_payment_orphan_settled .*payer={payer} ")
+    bench.check("[INFO] the WA's line: " + " | ".join(orphaned[-2:]), True)
+    bench.exercised(before=before, after=after)
+
+
 def p2_store_pay_restarted_late(bench) -> None:
     """SE-2499, a same-root restart after the World Authority refunded: see the module docstring."""
     p2_store_pay_replaced_sync(bench)
@@ -169,6 +191,11 @@ SCENARIOS_STORE_REPLACED = {
         "P2-STORE-PAY-REPLACED-SYNC": (
             p2_store_pay_replaced_sync,
             "SE-2499: a blocking store reserve of a node that never comes back is refunded by the WA",
+            "3",
+        ),
+        "P2-STORE-PAY-NO-PAYEE": (
+            p2_store_pay_no_payee,
+            "SE-2849: a finished blocking payment without a payee is not refunded when its node goes away",
             "3",
         ),
         "P2-STORE-PAY-RESTARTED-LATE": (
