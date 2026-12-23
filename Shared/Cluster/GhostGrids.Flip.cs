@@ -1686,8 +1686,11 @@ internal static partial class GhostGrids
                 bool resumedParked = false;
                 string pluginStates = null;
                 bool copy = true;
-                // SE-1923: set for the Registry's save, the only copy that can be older than a courier's grant.
+                // SE-1923: when the state of the copy was taken. After a crash any copy can be older than a courier's grant.
                 long savedTicks = 0;
+                long parkedTicks = ParkedUnits.TryGetValue(unit, out ParkedUnit kept)
+                    ? kept.WallTicks
+                    : 0;
                 if (saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp))
                 {
                     (from, builders, stamp) = ("the auto-save", saved.Builders, saved.Stamp);
@@ -1726,6 +1729,7 @@ internal static partial class GhostGrids
                 )
                 {
                     (from, builders, stamp) = ("its parked state", parkedBuilders, parkedStamp);
+                    savedTicks = parkedTicks;
                     loose = parkedLoose;
                     resumedParked = true;
                 }
@@ -1733,7 +1737,10 @@ internal static partial class GhostGrids
                     ownStamp >= shadowStamp
                     && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
                 )
+                {
                     (from, builders, stamp) = ("its final state", own.Builders, own.Stamp);
+                    savedTicks = own.WallTicks;
+                }
                 else if (Shadows.TryGetValue(unit, out ShadowUnit held))
                 {
                     (from, builders, stamp) = (
@@ -1742,6 +1749,7 @@ internal static partial class GhostGrids
                         held.Stamp
                     );
                     pluginStates = held.PluginStates;
+                    savedTicks = held.WallTicks;
                     copy = false;
                 }
                 else
@@ -1927,10 +1935,10 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid[] builders = entities.OfType<MyObjectBuilder_CubeGrid>().ToArray();
         // SE-2939: the loose entities the unit adopted follow its grids.
         var loose = entities.Where(entity => entity is not MyObjectBuilder_CubeGrid).ToArray();
-        long wall = long.Parse(
-            response.Headers.GetValues("X-Unit-Wall").First(),
-            CultureInfo.InvariantCulture
-        );
+        // Without it the unit still loads; only a courier's package older than the save would not come back.
+        long wall = response.Headers.TryGetValues("X-Unit-Wall", out var walls)
+            ? long.Parse(walls.First(), CultureInfo.InvariantCulture)
+            : 0;
         return (builders, stamp, profiles, loose, plugins, wall);
     }
 
