@@ -56,6 +56,16 @@ def world(bench) -> None:
         if count != 1:
             raise AssertionError(f"{name}: no empty <Mods /> to replace")
         path.write_text(text)
+    # The game keeps the sun direction as two angles and calculates it anew at each load. From this one it never gets back
+    # the same last digits, so every node start has a slightly different sun.
+    sector = bench.cluster.config.world_template / "SANDBOX_0_0_0_.sbs"
+    text = sector.read_text()
+    for name, value in (("SunAzimuth", "2.0392892"), ("SunElevation", "0.022790115")):
+        text, count = re.subn(rf"<{name}>[^<]*<", f"<{name}>{value}<", text)
+        if count != 1:
+            raise AssertionError(f"SANDBOX_0_0_0_.sbs: {count} times {name}")
+    sector.write_text(text)
+    (sector.parent / (sector.name + "B5")).unlink(missing_ok=True)
     bench.cluster.kill()
     bench.cluster.prepare(wipe=True)
     for process in ("wa-1", N1, N2):
@@ -185,7 +195,7 @@ def run(bench) -> None:
     )
     bench.check(
         "late: the log has the hash's time and the number of mods",
-        any(f"of {len(MODS)} mods ready after" in line for line in hashes),
+        any(f"of {len(MODS)} mods done after" in line for line in hashes),
         str(hashes),
     )
 

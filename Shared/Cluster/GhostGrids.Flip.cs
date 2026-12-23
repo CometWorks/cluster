@@ -1557,11 +1557,39 @@ internal static partial class GhostGrids
                 {
                     // For a node that closes meanwhile: the save it was to be built from is its final state.
                     Post(() => FenceWaits[unit] = (epoch, Newest));
-                    uncredited = await AwaitCredit(unit, epoch);
-                    if (uncredited == null)
-                        wake = OfflineCompensation.BeginWake([saved.Profiles]);
-                    while (wake != null && !OfflineCompensation.WakeReady(wake))
-                        Thread.Sleep(50);
+                    DateTime asked = DateTime.UtcNow;
+                    long deadline = Environment.TickCount64 + CreditWaitMs;
+                    uncredited = await AwaitCredit(
+                        unit,
+                        epoch,
+                        OfflineCompensation.CreditLacks,
+                        deadline
+                    );
+                    await CreditWakes.WaitAsync();
+                    try
+                    {
+                        // One sample of the clock serves all units that ask within 2 s. A World Authority that didn't
+                        // answer the last time gets no more time for each unit in the queue.
+                        if (!AccountingClock.FreshFailed)
+                            deadline = Math.Max(deadline, Environment.TickCount64 + 10_000);
+                        uncredited ??= await AwaitCredit(
+                            unit,
+                            epoch,
+                            () =>
+                                AccountingClock.EnsureFresh(asked)
+                                    ? null
+                                    : "a fresh accounting clock",
+                            deadline
+                        );
+                        if (uncredited == null)
+                            wake = OfflineCompensation.BeginWake([saved.Profiles]);
+                        while (wake != null && !OfflineCompensation.WakeReady(wake))
+                            await Task.Delay(50);
+                    }
+                    finally
+                    {
+                        CreditWakes.Release();
+                    }
                 }
             }
             catch (Exception exception)
@@ -1886,9 +1914,18 @@ internal static partial class GhostGrids
     /// <summary>How long the load of a parked unit waits for what its offline credit needs.</summary>
     private const long CreditWaitMs = 60_000;
 
-    /// <summary>Off the game thread, only for a parked unit with an interval to credit: waits until this node, which may
-    /// have just started, can credit it. Null then, else why the unit starts without its credit.</summary>
-    private static async Task<string> AwaitCredit(long unit, long epoch)
+    /// <summary>After a restart every unit of a node wants its credit at once. Only this many are calculated at a time.</summary>
+    private static readonly SemaphoreSlim CreditWakes = new(4);
+
+    /// <summary>Off the game thread, only for a parked unit with an interval to credit: waits until nothing is missing for
+    /// it on this node, which may have just started. Null then, else why the unit starts without its credit.</summary>
+    /// <param name="missing">Game thread: what is still missing, null once nothing.</param>
+    private static async Task<string> AwaitCredit(
+        long unit,
+        long epoch,
+        Func<string> missing,
+        long deadline
+    )
     {
         long started = Environment.TickCount64;
         while (true)
@@ -1896,12 +1933,15 @@ internal static partial class GhostGrids
             // A node that closes took the save as the final state (HeldAt), or another node owns the unit: no more wait.
             (string lacks, bool wanted) = await OnGameThread(() =>
                 (
-                    OfflineCompensation.CreditLacks(),
+                    missing(),
                     UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch) && !HeldAt(unit, epoch)
                 )
             );
-            long waited = Environment.TickCount64 - started;
-            if (lacks != null && wanted && waited < CreditWaitMs)
+            long now = Environment.TickCount64;
+            long waited = now - started;
+            if (!wanted)
+                return "the unit is not started here any more";
+            if (lacks != null && now < deadline)
             {
                 await Task.Delay(100);
                 continue;
