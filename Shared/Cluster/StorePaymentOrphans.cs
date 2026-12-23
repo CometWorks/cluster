@@ -165,6 +165,9 @@ internal static class StorePaymentOrphans
         return m_awaiting.Values.Any(entry => now - entry.SeenUtc >= Grace);
     }
 
+    /// <summary>A blocking payment of a build that never told the World Authority when one without a payee ended.</summary>
+    private static bool Dropped(Awaiting payment) => !payment.Async && payment.Payee == 0;
+
     /// <summary>
     /// The legs the World Authority runs for a payment whose node is gone, in order. A refund after a credit only runs
     /// when the credit is refused (<see cref="Leg.OnlyIfCreditRefused"/>).
@@ -185,7 +188,7 @@ internal static class StorePaymentOrphans
             else if (payment.CreditRefused && payment.Reserved)
                 legs.Add(new Leg("refund", "Change", payment.Payer, payment.Amount));
         }
-        else if (payment.Reserved && payment.Payee != 0)
+        else if (payment.Reserved && !Dropped(payment))
             // Blocking: the credit never arrived (or was refused), so the payer gets the money back.
             legs.Add(new Leg("refund", "Change", payment.Payer, payment.Amount));
         return legs;
@@ -366,14 +369,16 @@ internal static class StorePaymentOrphans
 
     /// <summary>
     /// The World Authority has the acceptance this deposit paid for, so the payment stands. If it was refunded because the
-    /// confirmation came after the node's epoch had ended, the payer is charged again.
+    /// confirmation came after the node's epoch had ended, the payer is charged again, unless the contract is
+    /// <paramref name="settled"/>: another player may have taken and finished it meanwhile.
     /// </summary>
-    internal static void Keep(Guid id)
+    internal static void Keep(Guid id, bool settled)
     {
         if (id == Guid.Empty)
             return;
         Load();
-        Reopen(id, 0);
+        if (!settled)
+            Reopen(id, 0);
         if (m_awaiting.Remove(id))
             Save();
     }
@@ -438,8 +443,12 @@ internal static class StorePaymentOrphans
                 m_refunded[payment.ReserveId] = payment;
         }
         m_awaiting.Remove(payment.ReserveId);
-        m_settled.Add(payment.ReserveId);
-        m_settledSet.Add(payment.ReserveId);
+        // Dropped, not finished: should its node come back with the payment open in its journal, those legs still count.
+        if (!Dropped(payment))
+        {
+            m_settled.Add(payment.ReserveId);
+            m_settledSet.Add(payment.ReserveId);
+        }
         while (m_settled.Count > Kept)
         {
             m_settledSet.Remove(m_settled[0]);

@@ -23,6 +23,7 @@ from scenarios_contracts import (
 from scenarios_core import _nodes
 from scenarios_recovery import RECOVERY_TIMEOUT
 from scenarios_saves import capture_units
+from scenarios_store_replaced import SETTLE_SECONDS, _kill_for_good
 from scenarios_wa_ops import _require
 
 
@@ -51,7 +52,8 @@ def _commits(journal, operation):
     ]
 
 
-def _run(bench, committed):
+def _run(bench, committed, late=False):
+    """``late``: the origin stays down until the World Authority has refunded the collateral it knew nothing about."""
     bench.start_cluster(nodes=[*REGULAR, "wa-1"])
     if committed:
         bench.record(
@@ -210,6 +212,13 @@ def _run(bench, committed):
             },
         )
 
+        if late:
+            _kill_for_good(bench, origin)
+            wait_until(
+                lambda: ledger.balance(payer) == balance,
+                SETTLE_SECONDS,
+                "WA refunded the collateral of an acceptance that never reached it",
+            )
         _restart(bench, origin, partition)
         settled = wait_until(
             lambda: authority(False, committed),
@@ -244,10 +253,11 @@ def _run(bench, committed):
             and after["packagesAfter"] == expected_packages,
             str(after),
         )
-        _require(
-            bench,
+        # After a refund the late confirmation charges the collateral again, once.
+        wait_until(
+            lambda: ledger.balance(payer) == expected_balance,
+            RECOVERY_TIMEOUT if late else 5,
             "recovery preserved the payer's exact balance",
-            ledger.balance(payer) == expected_balance,
         )
         _require(
             bench,
@@ -275,6 +285,10 @@ def p3_con_origin_release(bench):
 
 def p3_con_origin_confirm(bench):
     _run(bench, committed=True)
+
+
+def p3_con_origin_confirm_late(bench):
+    _run(bench, committed=True, late=True)
 
 
 def p3_con_old_authority(bench):
@@ -417,6 +431,11 @@ SCENARIOS_CONTRACT_ORIGIN = {
     "P3-CON-ORIGIN-CONFIRM": (
         p3_con_origin_confirm,
         "Confirm a committed courier after an origin crash",
+        "3",
+    ),
+    "P3-CON-ORIGIN-CONFIRM-LATE": (
+        p3_con_origin_confirm_late,
+        "SE-2849: a courier confirmed after its collateral was refunded is charged once",
         "3",
     ),
     "P3-CON-OLD-AUTHORITY": (
