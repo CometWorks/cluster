@@ -143,9 +143,10 @@ def run(bench) -> None:
         return grid, position
 
     def hud() -> set:
+        # What the client received: a headless client has no chat HUD
         return {
-            (m.get("sender"), m.get("text"), m.get("timestamp"))
-            for m in api.get_chat_messages().get("hud") or []
+            (m.get("Sender"), m.get("Text"), m.get("Sequence"))
+            for m in api.get_chat_messages().get("messages") or []
         }
 
     def grids_list(command: str = "!ess grids list") -> str:
