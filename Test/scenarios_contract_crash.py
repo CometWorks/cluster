@@ -11,7 +11,10 @@
   are paused, so the newest save of the player is from before the grant, and the origin is killed. The recovered
   character gets the package back. A second recovery, from a save taken after that, finds the package in the save and
   adds none. The player then delivers it once and is paid once. Red before SE-1923: the recovered character has no
-  package.
+  package. It runs with the default settings.
+* ``P3-CON-COURIER-PUT-AWAY`` - SE-2849: the player gives the package away, the cluster stops cleanly and stays down for
+  a minute. The save is from after the grant, so no second package comes. Red while the grant was on the cluster clock,
+  which stands still in a downtime.
 * ``P3-CON-COURIER-FLIP``, ``-CLOSE`` and ``-STOP`` - the same acceptance, but the player's ship changes nodes, its node
   is closed, or the cluster stops cleanly, before the next periodic save. The package is still there and pays once.
 """
@@ -184,17 +187,27 @@ def _courier_node_closes(bench, origin: str, unit: int) -> None:
     _wait_exit(bench, origin, 240)
 
 
-def _courier_cluster_stops(bench, origin: str, unit: int) -> None:
+def _courier_cluster_stops(bench, origin: str, unit: int, down: int = 0) -> None:
     stopped = bench.cluster.stop(grace=240)
     bench.check("the cluster stops cleanly", bool(stopped))
     bench.kill_client(CLIENT_ID)
+    time.sleep(down)
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
 
 
 def p3_con_courier_rollback(bench) -> None:
     """SE-1923 - a courier recovered from a save older than its acceptance gets its package back, once."""
-    _courier(bench)
+    _courier(bench, blocking=False)
+
+
+def p3_con_courier_put_away(bench) -> None:
+    """SE-2849 - a package the player gave away before a downtime of the cluster doesn't come back."""
+
+    def stops(bench, origin: str, unit: int) -> None:
+        _courier_cluster_stops(bench, origin, unit, down=60)
+
+    _courier(bench, stops, blocking=False, put_away=True)
 
 
 def p3_con_courier_flip(bench) -> None:
@@ -212,13 +225,16 @@ def p3_con_courier_stop(bench) -> None:
     _courier(bench, _courier_cluster_stops)
 
 
-def _courier(bench, leave=None) -> None:
-    """A player accepts a courier and its node goes away before the next periodic save: by a crash, or by ``leave``."""
+def _courier(bench, leave=None, blocking: bool = True, put_away: bool = False) -> None:
+    """A player accepts a courier and its node goes away before the next periodic save: by a crash, or by ``leave``.
+
+    ``blocking``: with the blocking deposit instead of the default settings."""
     bench.start_cluster(nodes=[*REGULAR, "wa-1"])
-    bench.record(
-        "config-sync-deposit",
-        bench.cluster.handover_config({"store.asyncPayments": "false"}),
-    )
+    if blocking:
+        bench.record(
+            "config-sync-deposit",
+            bench.cluster.handover_config({"store.asyncPayments": "false"}),
+        )
     ledger = _Ledger(bench)
     poster = _identity(bench, f"se1923-poster-{random.randrange(10**6)}")
     bench.start_client(CLIENT_ID)
@@ -374,10 +390,33 @@ def _courier(bench, leave=None) -> None:
         )
 
         if leave is not None:
+            if put_away:
+                gone = rpc(origin, "put-away", start)
+                _require(
+                    bench,
+                    "the player gave the package away",
+                    gone["packagesBefore"] == 1 and gone["packagesAfter"] == 0,
+                    str(gone),
+                )
             _try(lambda: bench.cluster.post("/automatic/resume"))
             leave(bench, origin, partition)
             serving, after = reattach("courier-moved")
             bench.record("after-leave", {"local": after, "serving": serving})
+            if put_away:
+                time.sleep(
+                    15
+                )  # the check runs once the ledger and the character are here
+                now = rpc(serving, "status", start)
+                bench.check(
+                    "the contract is still open and no second package came",
+                    now["character"] == character
+                    and now["packagesAfter"] == 0
+                    and bool(now["contract"].get("active"))
+                    and not restored_lines(serving),
+                    json.dumps(now)[:500] + str(restored_lines(serving)),
+                )
+                bench.exercised(contract=contract, origin=origin, down=60)
+                return
             bench.check(
                 "the same character still holds exactly one package",
                 after["identity"] == payer
@@ -569,6 +608,11 @@ SCENARIOS_CONTRACT_CRASH = {
     "P3-CON-COURIER-ROLLBACK": (
         p3_con_courier_rollback,
         "SE-1923: a courier recovered from a save before its acceptance gets its package back once",
+        "3",
+    ),
+    "P3-CON-COURIER-PUT-AWAY": (
+        p3_con_courier_put_away,
+        "SE-2849: a package the player gave away doesn't come back after a downtime of the cluster",
         "3",
     ),
     "P3-CON-COURIER-FLIP": (
