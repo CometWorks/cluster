@@ -650,6 +650,9 @@ def case_subgrid(bench, case: Case) -> None:
     ship.check_steady(
         "flying after the takeover", ship.sample("flying-after", N1, N2, 15), [0, 1]
     )
+    # A tilted ship is at the world's top speed by now, and a fall would not change its speed.
+    for grid in ship.grids:
+        node(bench, N2, f"/fast-test-velocity?entity={grid}&vx=0&vy=0&vz=0", "POST")
     node(bench, N2, f"/fast-test-dampeners?grid={ship.main}&enabled=false", "POST")
     time.sleep(0.5)
     falling = ship.sample("falling", N1, N2, 4)
