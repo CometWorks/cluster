@@ -302,13 +302,15 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
   left the source frozen with no record for reconciliation to abort. A flush writes everything
   pending, so a lease expiry or a release before the claim that hands the row out again goes down
   with that claim; lease expiry itself is no commit point. Claims are rare next to heartbeats and
-  saves, and a recovery claim is followed by a load that takes seconds.
+  saves, and a recovery claim is followed by a load that takes seconds. The store audit (below)
+  runs at most once a persist interval, so that these writes do not each pay for it under the
+  registry lock, a Commit's inside the handover's blackout.
 - **Completeness of change tracking.**
   - The self-test reloads the store after EVERY write in every section and compares it,
     property by property, with the live state. It was shown to fail by removing one `Touch`.
-  - In production, every write also audits the live partition rows and a rotating slice of every
-    table: stored bytes against the live serialisation (`CLUSTER_STORE_AUDIT_BUDGET`, default 50
-    rows per table).
+  - In production, a write also audits the live partition rows and a rotating slice of every table,
+    at most once a persist interval: stored bytes against the live serialisation
+    (`CLUSTER_STORE_AUDIT_BUDGET`, default 50 rows per table).
   - A row changed without being recorded is logged (`WARNING: registry store audit: ...`) and
     repaired by the next write.
   - `/registry/status` reports `storeAudited` and `storeAuditRepairs`.

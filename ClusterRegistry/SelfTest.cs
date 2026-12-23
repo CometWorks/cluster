@@ -440,6 +440,7 @@ internal static partial class SelfTest
         ("live-process-hold-recovery", TestLiveProcessHoldRecovery),
         ("live-process-hold-host-store", TestLiveProcessHoldHostStore),
         ("handover-reconcile-committed-pruned", TestHandoverReconcileCommittedPruned),
+        ("handover-reconcile-persistence-failed", TestHandoverReconcilePersistenceFailed),
         ("handover-finalization-lease", TestHandoverFinalizationLease),
         ("store-recovery", TestStoreRecovery),
         ("store-growth", TestStoreGrowth),
@@ -16168,8 +16169,9 @@ internal static partial class SelfTest
             }
 
             // The live audit: a change that bypassed tracking (a missing Touch) is found by the next
-            // write's audit and is in the store after the write after that. The full verifier would
-            // (rightly) flag the untracked change itself, so it is off for this part.
+            // write's audit and is in the store after the write after that. The audit runs at most once a
+            // persist interval. The full verifier would (rightly) flag the untracked change itself, so it
+            // is off for this part.
             string audit = Path.Combine(directory, "audit");
             bool verify = GatewayRegistry.VerifyStoreAfterWrite;
             GatewayRegistry.VerifyStoreAfterWrite = false;
@@ -16185,6 +16187,14 @@ internal static partial class SelfTest
                 long claimed = registry.ClaimPartition(5, node.Node, node.Epoch, 0).Generation;
                 registry.Flush();
                 registry.TestUntrackedChange(5, 100);
+                registry.Flush();
+                Assert(
+                    GatewayRegistry.PersistInterval == TimeSpan.Zero
+                        ? registry.StoreAuditRepairs == 1
+                        : registry.StoreAuditRepairs == 0
+                );
+                now += GatewayRegistry.PersistInterval;
+                registry.TestPersist();
                 registry.Flush();
                 Assert(registry.StoreAuditRepairs == 1);
                 registry.TestPersist();

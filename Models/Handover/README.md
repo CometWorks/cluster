@@ -34,7 +34,7 @@ Where the documents and the code differ, the model follows the code (`main` at `
 | Partitioning §6.2: six steps, the Registry sends Prepare, then Freeze, the source streams the snapshot to the target, the target reports Activated | The Gateway drives every step with a request to one node: capture (freeze and snapshot) on the source first, then prepare-import and import on the target, `Activate` and `Commit` in the Registry, commit on the target, release on the source |
 | Orchestration §3.3: the row is `HandoverPending(src, dst, gen+1)` during a handover | The row stays `Owned(src, gen)` until `Commit`; a separate `HandoverRecord` (Begun, Active, Committed, Aborted, and the Reconciled flag) carries the transaction |
 | Orchestration §9.7: source and target thaw or discard by themselves after `handoverResolveTimeout` (30 s) without a decision | No such timer on the nodes. A frozen source and a staged import wait for a request from the Gateway |
-| Partitioning §6.2: "registry WAL write is the commit point" | `Commit` is written with the coalesced flush (`GatewayRegistry.PersistInterval`, 60 s), like every Registry change. A killed Gateway can come back without it. The code calls that an accepted trade; what follows such a stop belongs to the cluster phases model (Models 5) |
+| Partitioning §6.2: "registry WAL write is the commit point" | `Begin` (SE-2352) and `Commit` (PR 318) are commit points: each is flushed before it is answered. `Activate`, `Abort` and `FinalizeReconciliation` go with the coalesced flush (`GatewayRegistry.PersistInterval`, 60 s); what a Gateway kill does to those belongs to the cluster phases model (Models 5) |
 | Partitioning §6.2: step deadlines 2 s, 10 s, 5 s | Per-call timeouts of the Gateway's HTTP client; the import's deadline grows with the sector size |
 
 ## Actors and state
@@ -86,8 +86,9 @@ does for handovers and the automatic pass.
 - One partition. Handovers of different partitions share no state in this protocol, and `Begin`
   refuses a second handover of the same one.
 - Registry writes are durable when made. Since PR 318 that is true of `Commit`, which flushes
-  before the Gateway tells the target to commit and the source to release. Other writes go out
-  with the 60 s flush (see Sources); a Gateway killed inside that window is Models 5.
+  before the Gateway tells the target to commit and the source to release, and since SE-2352 of
+  `Begin`, which flushes before the source freezes. Other writes go out with the 60 s flush (see
+  Sources); a Gateway killed inside that window is Models 5.
 - A flush can fail at `Commit` (`FlushFailure`). Then the Registry's memory is ahead of its disk,
   every later Registry write throws, and a Gateway restart reads the disk. Since SE-2468 (PR 342)
   neither the failed handover's cleanup nor reconciliation tells a node anything more. Without it,

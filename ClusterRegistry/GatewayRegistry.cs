@@ -9586,6 +9586,14 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// the old full-state serialise + deflate + fsync held the registry lock for ~3 s on w32.
     /// </summary>
     internal object LockForSelfTest => _lock;
+
+    /// <summary>Closes the store under the Registry, as a failing disk would leave it: the next write fails.</summary>
+    internal void CloseStoreForSelfTest()
+    {
+        lock (_lock)
+            _store.Dispose();
+    }
+
     internal long StoreCommits
     {
         get
@@ -9679,10 +9687,13 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
         // The live safety net: every live partition row and a rotating slice of every table are
         // compared with what the store holds; a row changed without a Touch is repaired by the next
-        // write (and logged, so the missing Touch can be fixed). About 10 ms under the lock.
-        if (++_writesSinceAudit >= StoreAuditEvery)
+        // write (and logged, so the missing Touch can be fixed). About 10 ms under the lock, so at most once a persist
+        // interval: ownership changes, handover Begin and Commit and node registrations are written before they are
+        // answered, and the audit would otherwise land on each of them, a Commit's inside the handover's blackout.
+        if (++_writesSinceAudit >= StoreAuditEvery && _clock() >= _nextAudit)
         {
             _writesSinceAudit = 0;
+            _nextAudit = _clock() + PersistInterval;
             _store.Audit(
                 _state,
                 StoreAuditBudget,
@@ -9694,6 +9705,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     }
 
     private int _writesSinceAudit;
+    private DateTimeOffset _nextAudit = DateTimeOffset.MinValue;
     private static readonly int StoreAuditEvery = EnvInt("CLUSTER_STORE_AUDIT_EVERY", 1);
     private static readonly int StoreAuditBudget = EnvInt("CLUSTER_STORE_AUDIT_BUDGET", 50);
 
