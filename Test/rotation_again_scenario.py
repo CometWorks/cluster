@@ -6,13 +6,15 @@ The Gateway counts how long a retiring node waits for its units and bodies (Unit
 to 0.4.38 the start of that wait stayed after a node had closed because its patience ran out. The node came back under
 the same name, and its next rotation closed it at once: 2026-12-23, 61 units and two players, both sent to the menu.
 
-WA + node-1 + node-2 and a hot spare, node control on.
+Needs a test-only Gateway: it retires the nodes named in the file ``CLUSTER_TEST_RETIRE_FILE``. Only a managed (Quasar)
+deployment gives a rotated node its name back; this bench's node control never uses a name twice, and nothing else
+retires a node by name. Everything after the retire is the product's own code. WA + node-1 + node-2.
 
 1. Player A logs off seated in a ship on node X, far from everything, and the ship unloads. A's row still names X, and
-   nothing drains such a body. X is recycled and closes when its patience is over.
-2. The other nodes are recycled until X is back, first as the hot spare, then serving. Player B sits in a ship; the ship and
-   ten more units are pinned to X, then the pins are lifted.
-3. X is recycled again. It has to hand over the units and B's session before it closes.
+   nothing drains such a body. X retires and closes when its patience is over.
+2. X starts again under its name. Player B sits in a ship; the ship and ten more units are pinned to X, then the pins
+   are lifted.
+3. X retires again. It has to hand over the units and B's session before it closes.
 
 ``ROTATION_AGAIN_PATIENCE`` names the patience of a test-only build in seconds (default 300, the production value; it is
 no setting of the cluster). Prints a line per check and PASS or FAIL.
@@ -24,6 +26,7 @@ import json
 import os
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import bench as bench_module
 from character_units_scenario import make_unit
@@ -39,10 +42,6 @@ A = CLIENT_ID + 1
 FORCED = rf"Force reconnect client {B}:"
 
 
-def step(bench) -> None:
-    _try(bench.cluster.actualize_step)
-
-
 def unit_rows(bench) -> list[dict]:
     rows = _try(bench.cluster.get, "/registry/units")
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
@@ -54,33 +53,28 @@ def owned(bench, node: str) -> list[int]:
     ]
 
 
-def serves(r: dict, spare: bool) -> bool:
-    return (
-        str(_field(r, "node")).startswith("node-")
-        and str(_field(r, "state")) in ("Active", "0")
-        and bool(_field(r, "spare")) == spare
-        and bool(_field(r, "serving"))
+def serving(bench, node: str) -> bool:
+    return any(
+        _field(r, "node") == node and str(_field(r, "state")) in ("Active", "0") and _field(r, "serving")
+        for r in nodes(bench)
     )
 
 
-def serving(bench, node: str, spare: bool) -> bool:
-    step(bench)
-    return any(_field(r, "node") == node and serves(r, spare) for r in nodes(bench))
-
-
-def spare_ready(bench) -> str | None:
-    step(bench)
-    return next((str(_field(r, "node")) for r in nodes(bench) if serves(r, True)), None)
-
-
-def recycle(bench, node: str, why: str) -> float:
-    """Recycles the node and returns when the Gateway began to drain it (time.monotonic)."""
-    pattern = rf"Node control: {node} @.* drains \(recycle"
+def retire(bench, node: str, why: str) -> float:
+    """Has the Gateway retire the node and returns when that began (time.monotonic)."""
+    pattern = rf"Scale: retiring node {node}: test"
     before = len(_lines(bench, "gateway", pattern))
-    bench.record(f"recycle {why}", bench.cluster.nodes_stop("recycle", node, reason=f"SE-2943: {why}"))
+    ask = retire_file(bench)
+    draft = ask.with_suffix(".draft")
+    draft.write_text(node + "\n")
+    draft.rename(ask)
     drains = _poll(lambda: len(_lines(bench, "gateway", pattern)) > before, 60, 0.1)
     _require(bench, f"SETUP: {node} retires ({why})", drains is not None)
     return time.monotonic()
+
+
+def retire_file(bench) -> Path:
+    return Path(bench.cluster.config.root) / "retire-ask"
 
 
 def until_closed(bench, node: str, began: float, seconds: float, interval: float) -> dict:
@@ -91,7 +85,6 @@ def until_closed(bench, node: str, began: float, seconds: float, interval: float
         if state not in ("Active", "0"):
             return {"closedAfterS": round(time.monotonic() - began, 1), "state": state, **last}
         last = {"units": owned(bench, node), "session": node_at(bench, session(bench).get("backend"))}
-        step(bench)
         time.sleep(interval)
     return {"closedAfterS": None, **last}
 
@@ -122,6 +115,7 @@ def seated_ship(bench, client: int, at) -> tuple[str, int]:
 
 
 def scenario(bench) -> None:
+    os.environ["CLUSTER_TEST_RETIRE_FILE"] = str(retire_file(bench))
     bench.start_cluster()
     # Placement loads the ship of a player who logged off less than unit.joinHoldSeconds (300 s) ago on another node, and
     # A's body goes with it. On live such a player is long gone.
@@ -145,7 +139,7 @@ def scenario(bench) -> None:
         bool(offline) and row(bench, A).get("Node") == x_node and not row(bench, A).get("Dead"),
         json.dumps(row(bench, A))[:300],
     )
-    began = recycle(bench, x_node, "first rotation")
+    began = retire(bench, x_node, "first rotation")
     first = until_closed(bench, x_node, began, PATIENCE_SECONDS + 60, 0.5)
     bench.record("first", {**first, "row": row(bench, A)})
     _require(
@@ -158,20 +152,14 @@ def scenario(bench) -> None:
     bench.cluster.handover_config({"unit.joinHoldSeconds": "300"})
 
     # 2. X comes back, serves again, and gets B with its ship and ten more units.
-    # A new hot spare takes the first free name. X's is free again now, so X comes back as the spare of a later rotation
-    # and serves after one more.
-    for turn in range(4):
-        spare = _poll(lambda: spare_ready(bench), 300, 1)
-        _require(bench, f"SETUP: a hot spare is ready ({turn})", bool(spare))
-        old = next(str(_field(r, "node")) for r in nodes(bench) if serves(r, False) and _field(r, "node") != x_node)
-        if spare == x_node:
-            bench.launch_client(B)
-        recycle(bench, old, f"{old}, so that {x_node} comes back")
-        gone = _poll(lambda: step(bench) or state_of(bench, old) not in ("Active", "0"), 120, 1)
-        _require(bench, f"SETUP: {old} closed", bool(gone))
-        if spare == x_node:
-            break
-    _require(bench, f"SETUP: {x_node} serves again", serving(bench, x_node, False))
+    _require(
+        bench,
+        f"SETUP: {x_node} ended",
+        _poll(lambda: _lines(bench, "gateway", rf"Scale: node {x_node} retired"), 120, 1) is not None,
+    )
+    bench.launch_client(B)
+    bench.cluster.restart_node(x_node)
+    _require(bench, f"SETUP: {x_node} serves again", _poll(lambda: serving(bench, x_node), 300, 1) is not None)
     bench.attach_api(B)
     bench.wait_spawned(B)
     place = (bench.living_character(B) or {})["position"]
@@ -186,7 +174,6 @@ def scenario(bench) -> None:
         bench.cluster.post(f"/registry/units/pin?unit={unit}&node={x_node}")
 
     def arrived() -> bool:
-        step(bench)
         body = row(bench)
         return (
             everything <= set(owned(bench, x_node))
@@ -205,22 +192,16 @@ def scenario(bench) -> None:
         json.dumps({"units": len(everything & set(owned(bench, x_node))), "row": row(bench)})[:400],
     )
     time.sleep(12)  # past the settle time of a new session, in which the Gateway moves none
-    _require(
-        bench, "SETUP: they are still there and a hot spare waits", arrived() and _poll(
-            lambda: spare_ready(bench), 300, 1) is not None
-    )
+    _require(bench, "SETUP: they are still there", arrived())
     before, forced = session(bench), len(_lines(bench, "gateway", FORCED))
 
     # 3. The second rotation of X.
-    began = recycle(bench, x_node, "second rotation")
+    began = retire(bench, x_node, "second rotation")
     second = until_closed(bench, x_node, began, PATIENCE_SECONDS + 60, 0.2)
     bench.record("second", second)
     print(f"  second rotation: {json.dumps({**second, 'units': len(second.get('units') or [])})}")
     # A session cut off or left away from its body shows within a minute.
-    end = time.monotonic() + 60
-    while time.monotonic() < end:
-        step(bench)
-        time.sleep(1)
+    time.sleep(60)
     after, character = session(bench), _try(_character, bench.apis[B]) or {}
     cut = _lines(bench, "gateway", FORCED)[forced:]
     bench.record(
@@ -247,14 +228,12 @@ def scenario(bench) -> None:
     bench.check(
         f"all {len(everything)} units are loaded on another node", not lost, f"{len(lost)} are not"
     )
-    bench.exercised(route=f"{x_node} out of patience -> hot spare -> serves B and {len(everything)} units -> recycled again")
+    bench.exercised(route=f"{x_node} out of patience -> started again -> serves B and {len(everything)} units -> retired again")
 
 
 def main() -> int:
     results = bench_module.HOST.results / datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-rotation-again")
     results.mkdir(parents=True, exist_ok=True)
-    scenario.node_control = True
-    scenario.spare_nodes = 1
     outcome = bench_module.run_scenario(
         scenario, "P2-ROTATION-AGAIN", "SE-2943: the second rotation after one that ran out of patience", "2", results
     )
