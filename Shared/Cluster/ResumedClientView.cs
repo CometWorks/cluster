@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
+using HarmonyLib;
 using Sandbox;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Replication;
@@ -24,6 +26,11 @@ namespace ClusterPlugin;
 /// moved for as long as <see cref="ResendWait"/> says. Only roots are noted: a child comes with its parent, and one
 /// component of every body stays pending for good (<see cref="CarriedBody"/>).
 /// </para>
+/// <para>
+/// A removal can be lost the same way. The player dies, the grid goes out of range, and only the client still waits for
+/// it. So the node also remembers what it told each client to remove shortly before a link loss, and says it again at
+/// the resume.
+/// </para>
 /// </summary>
 internal static class ResumedClientView
 {
@@ -38,6 +45,92 @@ internal static class ResumedClientView
         public ResendWait Wait;
     }
 
+    /// <summary>Longer than the 30 s of silence after which both ends call a node link lost.</summary>
+    private static readonly TimeSpan UnnoticedLoss = TimeSpan.FromSeconds(40);
+
+    /// <summary>The network ids a client was told to remove. Lock it: the hold starts on the network thread.</summary>
+    private sealed class Removals
+    {
+        public readonly Queue<(DateTime At, uint Id)> Recent = new Queue<(DateTime, uint)>();
+        public readonly List<uint> Lost = new List<uint>();
+
+        public void Forget(DateTime now)
+        {
+            while (Recent.Count > 0 && now - Recent.Peek().At > UnnoticedLoss)
+                Recent.Dequeue();
+        }
+    }
+
+    // By the membership: a client that joins again starts with nothing.
+    private static readonly ConditionalWeakTable<MyClient, Removals> RemovalsOf =
+        new ConditionalWeakTable<MyClient, Removals>();
+
+    /// <summary>Notes a removal before it is sent.</summary>
+    internal static void Removing(MyReplicationServer server, EndpointId recipient, uint networkId)
+    {
+        if (
+            DirectTransportNodeLinkPatch.LinkLossHoldSeconds <= 0
+            || !server.m_clientStates.TryGetValue(new Endpoint(recipient, 0), out MyClient client)
+            || ClusterConfig.GetInt("control.resumeResendSeconds") <= 0
+        )
+            return;
+        Removals removals = RemovalsOf.GetOrCreateValue(client);
+        DateTime now = DateTime.UtcNow;
+        lock (removals)
+        {
+            removals.Forget(now);
+            removals.Recent.Enqueue((now, networkId));
+        }
+    }
+
+    /// <summary>The client's node link is lost: what was sent last may be too. Later packets queue in the hold.</summary>
+    internal static void Held(ulong clientId)
+    {
+        if (
+            MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || !server.m_clientStates.TryGetValue(
+                new Endpoint(new EndpointId(clientId), 0),
+                out MyClient client
+            )
+            || !RemovalsOf.TryGetValue(client, out Removals removals)
+        )
+            return;
+        lock (removals)
+        {
+            removals.Forget(DateTime.UtcNow);
+            removals.Lost.AddRange(removals.Recent.Select(removal => removal.Id));
+            removals.Recent.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Says the lost removals again. A client that got one the first time ignores the second. What is in its view again
+    /// was sent again after the removal and stays.
+    /// </summary>
+    private static void RemoveAgain(MyReplicationServer server, Endpoint endpoint, MyClient client)
+    {
+        if (!RemovalsOf.TryGetValue(client, out Removals removals))
+            return;
+        List<uint> lost;
+        lock (removals)
+        {
+            lost = removals.Lost.Distinct().ToList();
+            removals.Lost.Clear();
+        }
+        lost.RemoveAll(id =>
+            server.GetObjectByNetworkId(new NetworkId(id)) is IMyReplicable replicable
+            && client.Replicables.ContainsKey(replicable)
+        );
+        if (lost.Count == 0)
+            return;
+        foreach (uint id in lost)
+            ReplicationClientViewPatch.SendDestroy(server, endpoint, id);
+        MyLog.Default?.WriteLineAndConsole(
+            $"[ClusterPlugin] resumed client {endpoint.Id.Value}: sent {lost.Count} removal(s) again, "
+                + "they may be lost with its node link"
+        );
+    }
+
     /// <summary>Game thread, from <see cref="ResumedClientRespawn"/>.</summary>
     internal static void Resumed(ulong clientId)
     {
@@ -49,6 +142,7 @@ internal static class ResumedClientView
             || !server.m_clientStates.TryGetValue(endpoint, out MyClient client)
         )
             return;
+        RemoveAgain(server, endpoint, client);
         CheckLater(
             new Watch
             {
@@ -212,5 +306,21 @@ internal static class ResumedClientView
             $"[ClusterPlugin] resumed client {endpoint.Id.Value}: sent {plan.Redeliver.Count} pending replicable(s) again, "
                 + $"lost with its node link: {string.Join(", ", plan.Redeliver.Take(12).Select(ReplicationClientViewPatch.Describe))}"
         );
+    }
+}
+
+[HarmonyPatch(typeof(MyReplicationServer), "SendReplicationDestroy")]
+public static class ResumedClientViewSendDestroyPatch
+{
+    [HarmonyPrefix]
+    private static void Prefix(
+        MyReplicationServer __instance,
+        IMyReplicable obj,
+        List<EndpointId> recipients
+    )
+    {
+        uint id = __instance.GetNetworkIdByObject(obj).Value;
+        foreach (EndpointId recipient in recipients)
+            ResumedClientView.Removing(__instance, recipient, id);
     }
 }

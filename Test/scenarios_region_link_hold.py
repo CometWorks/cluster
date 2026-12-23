@@ -173,9 +173,11 @@ def _resend_part(bench, config) -> None:
 
 
 def _dead_part(bench, config, region_gateway, tries: str) -> None:
-    """Client 3 dies next to a grid whose stream was lost, right before a 60 s cut. Observes, checks only the setup.
+    """Client 3 dies next to a grid whose stream was lost, right before a 60 s cut. The grid's removal is lost with the
+    link as well. With the resend on, the client must respawn; with it off this only observes the respawn screen.
     ``tries``: what ends each try, a comma list of ``relog`` and ``delete`` (the grid)."""
-    bench.cluster.handover_config({"control.resumeResendSeconds": os.environ.get("SE2849_RESEND_SECONDS", "0")})
+    seconds = os.environ.get("SE2849_RESEND_SECONDS", "0")
+    bench.cluster.handover_config({"control.resumeResendSeconds": seconds})
     # Shows that the probe works, before it says that a player can't move.
     bench.assert_move_probe(3, "client 3 before the tries")
     for turn, way_out in enumerate(tries.split(","), 1):
@@ -234,6 +236,8 @@ def _dead_part(bench, config, region_gateway, tries: str) -> None:
         stuck = seen()
         print("  [INFO]", label, json.dumps({"before": before, "respawnedAfterS": spawned, "after": stuck}), flush=True)
         bench.check(f"{label}: the grid was pending before the death", bool((before["grid"] or {}).get("pending")))
+        if seconds != "0":
+            bench.check(f"{label}: the client respawned by itself", spawned is not None)
         started = time.time()
         if way_out == "delete":
             bench.cluster.node("node-1", f"/test-close-entity?entity={grid}", "POST")
