@@ -55,7 +55,9 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             respawn screen, stays on it until the ship is there, then clicks Respawn: it is in its old body, with its
             gold. CLUSTER_TEST_WAITING=rejoin leaves and joins again instead of the click; =early respawns before the
             ship is there: the old body is removed and its gold lies in a bag. =split does that with the new body on
-            another node than the ship, then loses the ship's node: one bag, no old body
+            another node than the ship, then loses the ship's node: one bag, no old body. In all of these the ship
+            comes after character.joinBuildSeconds (60 s), which a join waits for it. =held brings it before that: the
+            join is held, no respawn screen shows, and the client is in its old body in the cockpit, with its gold
   underway  run alone. SE-3032: the player stands on a ship under way that changes nodes: at rest, at 30 and 100 m/s, turning,
             at 5 m/s2 along the deck and with the deck dropping, in a closed room, on a rotor's top, and when the source
             takes the ship back. It keeps its place on the ship as the server sees it. A player on a station or a second
@@ -1999,7 +2001,9 @@ def case_waiting(run: Run) -> None:
     )
     time.sleep(6)
     variant = os.environ.get("CLUSTER_TEST_WAITING", "stay")
-    fault(bench, there, resumeHoldMs=420000 if variant == "split" else 150000)
+    # The client asks to join 20 to 40 s after the kill and waits 60 s for the ship. held: it comes within these 60 s.
+    holds = {"split": 480000, "held": 60000}
+    fault(bench, there, resumeHoldMs=holds.get(variant, 210000))
 
     def loads() -> int:
         return len(_lines(bench, there, rf"unit {run.grid} simulated here from "))
@@ -2045,6 +2049,9 @@ def case_waiting(run: Run) -> None:
         legs["puppets"],
     )
     run.api = bench.start_client(CLIENT_ID)
+    if variant == "held":
+        held_join(run, there, body, gold, legs, lambda: loads() > before, seen)
+        return
     screen = _poll(lambda: medical_screens(bench) > 0, 120)
     legs["waiting"] = seen()
     legs["thrownOut"] = _lines(bench, there, "ALARM control_liveness_failed")
@@ -2075,7 +2082,7 @@ def case_waiting(run: Run) -> None:
         "waiting: the ship was still waiting when the player was looked at",
         loads() == before,
     )
-    wait_until(lambda: loads() > before, 450 if variant == "split" else 200, "the ship")
+    wait_until(lambda: loads() > before, 500 if variant == "split" else 260, "the ship")
     time.sleep(15)
     legs["loaded"] = seen()
     if variant == "rejoin":
@@ -2198,6 +2205,46 @@ def case_waiting(run: Run) -> None:
     )
     run.check(
         "waiting: it sits in the cockpit",
+        (legs["endClient"] or {}).get("state") == "sitting",
+    )
+
+
+def held_join(run: Run, there: str, body: int, gold: float, legs, loaded, seen) -> None:
+    """The join waits for the ship: looked at from the client's start until it sits in its old body."""
+    bench = run.bench
+    screens = []
+
+    def sitting() -> bool:
+        screens.append(medical_screens(bench))
+        return (_character(run.api) or {}).get("state") == "sitting"
+
+    _poll(sitting, 180)
+    # The screen would come with the world, a moment before the body.
+    until = time.monotonic() + 15
+    while time.monotonic() < until:
+        screens.append(medical_screens(bench))
+        time.sleep(1)
+    legs["end"], legs["endClient"] = seen(), _character(run.api)
+    legs["held"] = [
+        line
+        for line in _lines(bench, "gateway", "Client|Holding join|Route lookup")
+        if str(CLIENT_ID) in line and "to build it" in line
+    ][-3:]
+    legs["screens"] = [len(screens), max(screens)]
+    bench.record("waiting", legs)
+    detail = json.dumps(legs)
+    print("  [INFO] waiting: " + detail, flush=True)
+    run.check("held: the join waited for the ship to be built", legs["held"], detail)
+    run.check("held: the ship came", loaded())
+    run.check("held: no respawn screen at any time", max(screens) == 0)
+    run.check(
+        "held: the player is in the old body with its gold",
+        legs["end"]["character"] == body
+        and legs["end"]["client"] == body
+        and legs["end"]["gold"] == gold,
+    )
+    run.check(
+        "held: it sits in the cockpit",
         (legs["endClient"] or {}).get("state") == "sitting",
     )
 
