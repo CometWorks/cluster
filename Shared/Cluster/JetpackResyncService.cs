@@ -45,7 +45,12 @@ namespace ClusterPlugin;
 public static class JetpackResyncService
 {
     private const double WindowMilliseconds = 20000;
+
+    /// <summary>On and powered this long, the jetpack has survived the arrival: from then on, off is the player's own
+    /// switch.</summary>
+    private const double SettledMilliseconds = 1000;
     private static readonly Dictionary<long, double> Wanted = new Dictionary<long, double>();
+    private static readonly Dictionary<long, double> RunningSince = new Dictionary<long, double>();
 
     public static void Remember(MyEntity entity, MyObjectBuilder_EntityBase builder)
     {
@@ -55,10 +60,15 @@ public static class JetpackResyncService
             || !character.JetpackEnabled
         )
             return;
+        RunningSince.Remove(entity.EntityId);
         Wanted[entity.EntityId] = ClusterRuntime.LocalMilliseconds + WindowMilliseconds;
     }
 
-    public static void Forget(long entityId) => Wanted.Remove(entityId);
+    public static void Forget(long entityId)
+    {
+        Wanted.Remove(entityId);
+        RunningSince.Remove(entityId);
+    }
 
     public static void Update()
     {
@@ -86,8 +96,19 @@ public static class JetpackResyncService
             }
             // Wait for the power, do not fight it: turning the jetpack on while the suit is still
             // unpowered just runs PowerChangedInternal again and turns it straight back off.
-            if (!character.JetpackComp.IsPowered || character.JetpackComp.TurnedOn)
+            if (!character.JetpackComp.IsPowered)
+            {
+                RunningSince.Remove(entityId);
                 continue;
+            }
+            if (character.JetpackComp.TurnedOn)
+            {
+                if (!RunningSince.TryGetValue(entityId, out double since))
+                    RunningSince[entityId] = now;
+                else if (now - since >= SettledMilliseconds)
+                    (done ??= new List<long>()).Add(entityId);
+                continue;
+            }
             character.JetpackComp.TurnOnJetpack(true);
             (done ??= new List<long>()).Add(entityId);
             MyLog.Default?.WriteLine(
@@ -97,6 +118,6 @@ public static class JetpackResyncService
         }
         if (done != null)
             foreach (long entityId in done)
-                Wanted.Remove(entityId);
+                Forget(entityId);
     }
 }
