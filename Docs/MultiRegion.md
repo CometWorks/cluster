@@ -274,12 +274,21 @@ region's nodes restarted together, so while the link is up the Gateway tells the
 the window it would continue ends; a cut in the quiet ends the relay's hold 5 s before that
 ([SE-2417](https://tasks.cometworks.se/tasks/SE-2417)). No unit or save is lost.
 
-A link counts as lost 10 to 30 s into a cut (the relay gives up on a reliable packet after 10 s, both ends on a silent
-link after 30 s). What a node sent to a held client in the cut before it noticed is gone; later packets wait for the link. The game sends each part of a grid once, so a grid half sent at the cut used to stay missing for that
-client while in range, and a player who respawned kept the respawn screen. After the return the node now sends what
-was pending again once none of it arrived for `control.resumeResendSeconds` (`ResumedClientView`). What it logs:
-`resumed client ID: sent N pending replicable(s) again`. An object deleted in that time can still stay visible to
-that client until it leaves its range.
+A link counts as lost 10 to 30 s into a cut (the relay gives up on a reliable packet after 10 s, both
+ends on a silent link after 30 s). What a node sent to a held client in the cut before it noticed is
+gone; later packets wait for the link. The game sends each part of a grid and each removal once. So a
+grid half sent at the cut stayed missing for that client while in range, and a player who respawned
+kept the respawn screen, which waits for every grid the client still expects. After the return the
+node now repairs both (`ResumedClientView`, off with `control.resumeResendSeconds` = 0):
+
+- It repeats the removals of the last 40 s before it noticed the loss, and logs
+  `resumed client ID: sent N removal(s) again`.
+- It sends again what was pending at the return, once none of that moved for
+  `control.resumeResendSeconds` plus the time its size takes at 50 KB/s, 40 s at most. It logs
+  `resumed client ID: sent N pending replicable(s) again`. A slow client that is still receiving a
+  grid is left alone.
+
+Other one-time messages lost in those seconds (a sound, a chat line, a block's one-time event) are not repeated.
 
 The window is kept with the Registry state, so a Gateway restart during a cut neither ends nor
 restarts it ([SE-2367](https://tasks.cometworks.se/tasks/SE-2367)). The Registry writes the window
