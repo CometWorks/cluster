@@ -1274,6 +1274,19 @@ station it docks at 600 s later, and the contact course would bring it back.
   contact course would keep (see "Placement") goes first, and the others follow it to its new node. Ships that came
   together go home together or not at all.
 
+A carrier that is pinned or summoned to a node waits for the end of that hold (SE-3026): placement would take it back
+3 s after the move. A respawn holds the unit of its room for `unit.summonSeconds`. Logged once: `Region move: unit 9803
+stays on one, not to eu: it is pinned or summoned to one`.
+
+A player aboard goes with the unit (SE-3026, `GatewayRegistry.CharacterPlaces`). After a flip the unit runs
+on its new node for a second or more while its rider's session is still on the way. The rider counts for placement on the new node from
+the flip on, at the unit's place, and holds the unit there (`HeldCarriers`) if the session takes longer than 10 s.
+Before, the ship had no player in those seconds, and placement gave it to any player of another node within
+`unit.wakeMeters`. A pilot near another region's station saw a takeover at every dwell for as long as they stayed
+there; inside a region a ship that was moved could be moved once more. `unit.keepMoved` = false turns
+both rules off. Self-test: `rider-in-transit`; rigs: `unit_contact_scenario.py --cases rider` and the `home` case of
+`P2-UNIT-CONTACT-REGION`.
+
 The Gateway logs a waiting carrier once per unit it waits for: `Region move: unit 9803 stays on one, not to eu:
 unit 9801, in contact range of it or of a unit that goes with it, stays with a player there or goes first`. The
 wait is off with `unit.contactRegionSeconds` or `unit.contactSeconds` at 0.
@@ -1408,6 +1421,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactRegionSeconds` | 10 | the contact course's horizon for two units on nodes of two regions, in place of `unit.contactSeconds`: longer, since the takeover crosses the region link; 0: such pairs are left alone and the region tier waits for no unit beside a carrier, while pairs of one region go on (Registry, see "Placement") |
 | `unit.contactRegionTakeoverSeconds` | 3.5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
 | `unit.contactAtRest` | true | units at rest within `unit.contactMeters` of a ship that a player is aboard or beside come onto one node before anything moves; false: only a unit that moves is brought over (Registry) |
+| `unit.keepMoved` | true | a player aboard a unit that has moved counts on its new node before that node reports the player, and the region tier leaves a pinned or summoned unit alone (SE-3026); false: a nearby player of another node can win the unit in those seconds (Registry) |
 | `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
 | `unit.contactTakeoverSeconds` | 2.5 | what a takeover may take: a pair on a contact course whose boxes touch sooner than this plus the age of its places, and that closes in at `unit.contactWaitMps` or faster, is not brought onto one node, by any rule, until the units have passed or slowed down (Registry, SE-3029) |
 | `unit.contactWaitMps` | 15 | the closing speed from which a takeover that ends inside the other unit breaks ships: a slower pair is brought onto one node at once (Registry, SE-3029) |

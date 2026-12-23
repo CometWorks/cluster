@@ -19,7 +19,8 @@ namespace ClusterRegistry;
 /// - SE-3010: a group waits while one of its players is still loading the world (<see cref="LoadingHolds"/>). Its
 ///   confirmation runs on, so it moves on the first pass after the last one is world-ready;
 /// - SE-3026: a carrier waits while a unit that stays behind is in contact range of it on its node
-///   (<see cref="RegionMoveWaitsFor"/>): placement's contact course would bring it straight back.
+///   (<see cref="RegionMoveWaitsFor"/>): placement's contact course would bring it straight back;
+/// - SE-3026: a carrier that is pinned or summoned to a node waits for the end of that hold.
 ///
 /// Inside a region, units spread by placement's own rules, which never cross a region.
 /// </summary>
@@ -30,7 +31,8 @@ internal sealed partial class DirectGateway
     /// <summary>SE-3010: the clients a region move is waiting for, each logged once.</summary>
     private readonly HashSet<ulong> _regionLoadingNoted = [];
 
-    /// <summary>SE-3026: the carriers a region move leaves beside a unit, with that unit, each logged once.</summary>
+    /// <summary>SE-3026: the carriers a region move leaves beside a unit, with that unit (0: the carrier is pinned or
+    /// summoned), each logged once.</summary>
     private HashSet<(long Carrier, long Partner)> _regionContactNoted = [];
 
     /// <summary>A unit, or a body alone, and the players with it changed region: their dwell starts
@@ -178,6 +180,8 @@ internal sealed partial class DirectGateway
         RegionInputs inputs = RegionInputsOf([.. reports.Select(x => x.Node.Node)]);
         if (!inputs.Active)
             return;
+        HashSet<string> served = [.. reports.Select(x => x.Node.Node)];
+        bool keepMoved = UnitKeepMovedOn;
         HashSet<string> retiring = [.. registry.RetiringNodes()];
         IReadOnlySet<string> held = registry.LapsedHeldNodes();
         var units = registry.Units();
@@ -244,6 +248,24 @@ internal sealed partial class DirectGateway
             },
             (group, preferred) =>
             {
+                // SE-3026: placement would take a pinned or summoned unit back 3 s after the move, and the tier would
+                // move it again once the dwell is over. A respawn holds the unit of its room for 90 s this way.
+                if (
+                    keepMoved
+                    && group.Carrier != 0
+                    && PinOf(group.Carrier, now, served, retiring) is { } pin
+                )
+                {
+                    if (
+                        waiting.Add((group.Carrier, 0))
+                        && !_regionContactNoted.Contains((group.Carrier, 0))
+                    )
+                        Console.WriteLine(
+                            $"Region move: unit {group.Carrier} stays on {group.Node}, not to {preferred}: it is pinned "
+                                + $"or summoned to {pin}"
+                        );
+                    return true;
+                }
                 if (
                     group.Carrier == 0
                     || RegionMoveWaitsFor(

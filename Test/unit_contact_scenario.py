@@ -1,6 +1,6 @@
 """SE-3026: two units of different nodes on a contact course come onto one node before they touch.
 
-    python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]   (Test/'s virtualenv, host.env done)
+    python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock|rider]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2. A ship is the test station spawned as a dynamic grid (ShadowTestHarness, static=0), a unit of
 its node, pushed with /ghost-hit-test-velocity; nothing steers it. Placement is on. The first three cases have no
@@ -23,6 +23,11 @@ client 2 is there (a pinned unit takes no partner, so the pin comes off before t
            3 m/s for 25 s and is stopped by it. Through a ghost it would come out on the far side. After rest it
            uses the same ship and station
 
+``--cases rider`` runs alone, on two clients as well: the station of the other node, with client 2 beside it, is 400 m
+from the ship client 1 sits in. The ship is granted to the station's node and back, over and over. Each grant back opens
+the seconds in which the ship runs on its new node and the pilot is still on the way. With unit.keepMoved=false client
+2's node wins the ship in them (rounds until the first time, at most 10); with the default it never does (10 rounds).
+
 A ship is stopped as soon as its case has its answer. Prints a line per check and PASS or FAIL. rest and dock have
 not been run yet: they assume a cockpit within 10 m of the spawn and a body that floats where it is put.
 """
@@ -41,6 +46,8 @@ from scenarios_core import _enter_nearest_cockpit, _lines
 
 N1, N2 = "node-1", "node-2"
 CASES = ["base", "headon", "flyby", "rest", "dock"]
+ALONE = ["rider"]  # places the two clients differently
+RIDER_ROUNDS = 10
 PILOT, DWELLER = 1, 2
 CONFIG = {
     "offline.enabled": "false",
@@ -367,6 +374,93 @@ def case_dock(bench, x: float) -> None:
     )
 
 
+def won_back(bench, ship: int, name: str) -> list[str]:
+    """The Gateway's lines of placement granting the ship to `name` for a player near it."""
+    return _lines(
+        bench,
+        "gateway",
+        rf"Unit placement: unit {ship} granted to {name} at \d+: its player is ",
+    )
+
+
+def rider_rounds(bench, name: str, there: str, ship: int, send, rounds: int) -> list:
+    """Calls `send` up to `rounds` times: it moves the ship away from `there`, with its pilot. Watches each time for
+    15 s whether placement gives the ship back to `there`. Returns the rounds' answers: the line, or None. With
+    unit.keepMoved false it stops at the first line, which is all the red arm has to show.
+    """
+    answers = []
+    for number in range(1, rounds + 1):
+        before = len(won_back(bench, ship, there))
+        send()
+        deadline = time.monotonic() + 15
+        lines: list[str] = []
+        while time.monotonic() < deadline and not lines:
+            time.sleep(1)
+            if bench.log_mirror is not None:
+                bench.log_mirror.sync()
+            lines = won_back(bench, ship, there)[before:]
+        answers.append(lines[0].strip() if lines else None)
+        print(f"INFO {name} round {number}: {answers[-1] or 'stays'}", flush=True)
+        if lines and name.endswith("off"):
+            break
+    bench.record(name, answers)
+    return answers
+
+
+def rider_check(bench, case: str, there: str, ship: int, send, rounds: int) -> None:
+    """The two arms of a case: unit.keepMoved false, then the default."""
+    bench.cluster.handover_config({"unit.keepMoved": "false"})
+    try:
+        red = rider_rounds(bench, f"{case}-off", there, ship, send, RIDER_ROUNDS)
+    finally:
+        bench.cluster.handover_config({"unit.keepMoved": None})
+    bench.check(
+        f"{case}: with unit.keepMoved=false the other node's player wins the ship while its pilot is on the way",
+        any(red),
+        f"round {len(red)}: {red[-1]}"[:300],
+    )
+    green = rider_rounds(bench, f"{case}-on", there, ship, send, rounds)
+    bench.check(
+        f"{case}: with the default the ship stays where it was moved, {rounds} of {rounds} times",
+        not any(green),
+        json.dumps([line for line in green if line])[:300],
+    )
+
+
+def case_rider(bench, x: float) -> None:
+    ship, station = park(bench, x_gap=400)
+    here, there = unit_owner(bench, ship), station.owner()
+
+    def move(target: str) -> None:
+        """Grants the ship to `target` and waits until it runs there."""
+        bench.cluster.post(f"/registry/units/grant?unit={ship}&target={target}")
+        wait_until(
+            lambda: unit_owner(bench, ship) == target,
+            60,
+            f"{target} owns the ship",
+            interval=0.1,
+        )
+
+    def send() -> None:
+        if unit_owner(bench, ship) != there:
+            move(there)
+        wait_until(
+            lambda: (r := rows(bench).get(str(PILOT)) or {}).get("Node") == there
+            and not r.get("Transit"),
+            60,
+            f"the pilot's row names {there}",
+        )
+        # Placement decides on a unit once in 10 s: the round must not hide behind the last one's decision.
+        time.sleep(12)
+        move(here)
+
+    rider_check(bench, "rider", there, ship, send, RIDER_ROUNDS)
+    bench.check(
+        "rider: the pilot is still seated",
+        (bench.living_character(PILOT) or {}).get("state") == "sitting",
+    )
+
+
 def run(bench, selected: list[str]) -> None:
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
@@ -389,9 +483,11 @@ def main() -> int:
     parser.add_argument("--cases", default=",".join(CASES))
     args = parser.parse_args()
     selected = [name for name in args.cases.split(",") if name]
-    unknown = [name for name in selected if name not in CASES]
+    unknown = [name for name in selected if name not in CASES + ALONE]
     if unknown:
         parser.error(f"unknown cases {unknown}")
+    if len(selected) > 1 and set(selected) & set(ALONE):
+        parser.error(f"{ALONE} run alone")
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-unit-contact")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
