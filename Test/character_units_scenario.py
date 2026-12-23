@@ -2347,9 +2347,10 @@ def case_wake(run: Run) -> None:
         "wake: the empty node is dormant again after the last hop",
         bool(_poll(dormant, 90)),
     )
-    # The console and the game log print each line.
-    woken = set(_lines(bench, other, r"dormant=false \(woken by the control plane\)"))
-    arrived = set(_lines(bench, other, r"client \d+ arrived: entity"))
+    # The console log alone: the game log repeats each line under another time stamp.
+    text = (bench.run_root / f"{other}.log").read_text(errors="replace")
+    woken = re.findall(r"dormant=false \(woken by the control plane\)", text)
+    arrived = re.findall(r"client \d+ arrived: entity", text)
     run.check(
         "wake: the move woke it each time",
         len(woken) >= len(arrived) == 3,
