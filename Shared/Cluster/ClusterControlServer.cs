@@ -1582,12 +1582,7 @@ internal sealed partial class ClusterControlServer
                 string hitBody = Encoding.UTF8.GetString(
                     ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
                 );
-                Write(
-                    context,
-                    200,
-                    "application/json",
-                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(GhostGrids.OnHit(hitBody)))
-                );
+                AnswerLater(context, GhostGrids.OnHit(hitBody));
                 return;
             }
             if (
@@ -1620,12 +1615,7 @@ internal sealed partial class ClusterControlServer
                 string weapons = Encoding.UTF8.GetString(
                     ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
                 );
-                Write(
-                    context,
-                    200,
-                    "application/json",
-                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(GhostGrids.OnWeapons(weapons)))
-                );
+                AnswerLater(context, GhostGrids.OnWeapons(weapons));
                 return;
             }
             if (
@@ -3620,6 +3610,65 @@ internal sealed partial class ClusterControlServer
             return false;
         byte[] supplied = SHA256.HashData(Encoding.UTF8.GetBytes(value.Substring(prefix.Length)));
         return CryptographicOperations.FixedTimeEquals(supplied, m_adminTokenHash);
+    }
+
+    /// <summary>
+    /// SE-2860: answers a request once the game thread did its work, without a thread waiting for it. A fight sends tens
+    /// of weapon requests a frame, and <see cref="Invoke"/> on the one listener thread serves one a frame while every
+    /// other control request queues. The work is queued before this returns, so requests keep their order.
+    /// Null work: nothing was done and nothing will be, 503.
+    /// </summary>
+    private static async void AnswerLater<T>(HttpListenerContext context, Task<T> work)
+    {
+        int status = 200;
+        string contentType = "application/json";
+        string text;
+        try
+        {
+            if (work == null)
+                (status, contentType, text) = (503, "text/plain", "too many requests are waiting");
+            else
+                text = JsonSerializer.Serialize(await work.ConfigureAwait(false));
+        }
+        catch (Exception e)
+        {
+            Log("ERROR: " + context.Request.Url?.AbsolutePath + " failed: " + e);
+            (status, contentType, text) = (500, "text/plain", e.GetType().Name + ": " + e.Message);
+        }
+        try
+        {
+            Write(context, status, contentType, Encoding.UTF8.GetBytes(text));
+        }
+        catch (Exception)
+        {
+            // The caller gave up on its request.
+        }
+    }
+
+    /// <summary>As <see cref="Invoke"/>, without a thread that waits and without its time limit: everything queued by
+    /// the next frame runs in that frame, in the order of the calls.</summary>
+    internal static Task<T> InvokeAsync<T>(Func<T> action)
+    {
+        if (MySandboxGame.Static == null)
+            throw new InvalidOperationException("Game is not running");
+        TaskCompletionSource<T> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Interlocked.Increment(ref WaitForTargetFrameRateSeams.PendingControlCalls);
+        MySandboxGame.Static.Invoke(
+            () =>
+            {
+                Interlocked.Decrement(ref WaitForTargetFrameRateSeams.PendingControlCalls);
+                try
+                {
+                    done.SetResult(action());
+                }
+                catch (Exception e)
+                {
+                    done.SetException(e);
+                }
+            },
+            "ClusterPlugin control request"
+        );
+        return done.Task;
     }
 
     internal static T Invoke<T>(Func<T> action)

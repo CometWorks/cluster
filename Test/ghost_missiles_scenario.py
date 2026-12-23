@@ -36,6 +36,11 @@ again, node-2's real warhead is detonated and explodes once, on node-2 and by th
 switch missile.handover, explosion.relay and ghost.damageFeed off: the rocket stays on node-2, the warhead's blast
 stays there too and the wall is untouched, as before SE-2860; without the feed the ghost stays as it was built.
 
+--stall repeats the kinds of --stall-kinds with node-1 stopped (SIGSTOP) for STALL_S seconds while node-2 fires: the
+reference shot is over by then, and the same checks have to hold, so each missile and each blast did its damage exactly
+once although node-2 got no answer for seconds. --flood posts FLOOD batches without content to node-1 at once and asks
+for its state meanwhile: the batches take a few frames together, not a frame each, and the control listener answers.
+
 The plain torpedo is fired without a lock, so it flies straight: the harness switches the launcher's "require target
 lock" off, with which a launcher loaded with seeking ammunition holds fire. A gun that can't fire fails the shoot call
 with the game's reason. Prints a line per check and PASS or FAIL.
@@ -45,8 +50,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import sys
+import threading
 import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import bench as bench_module
@@ -81,6 +91,8 @@ SETUP = {
 BLASTS = ("warhead", "close", "bare", "shield", "sorted")
 # The kinds with a plate behind the wall: "shield" with the game's order of the grids, "sorted" nearest first.
 PLATED = ("shield", "sorted")
+# With node-1 stopped. Not the lock: its hit point depends on where the turn ends, so it can't show a double.
+STALL_KINDS = ("rocket", "artillery", "assault", "railgun", "torpedo", "warhead")
 # Behind the wall and its battery, inside the blast of a warhead 8 m in front of the wall.
 WITNESS_Z = -13
 WALL_Z = 40000
@@ -90,6 +102,9 @@ DEPTH = 4
 SPACING = 400
 REFERENCE_Y = 2000
 TOLERANCE = 0.02
+# Longer than the 2 s after which the sender used to put a missile back, with the 2 s a railgun takes to fire.
+STALL_S = 5.0
+FLOOD = 600
 NEAR_M = 60
 CONFIG = {
     "offline.enabled": "false",
@@ -249,7 +264,22 @@ def pictured(bench, wall: int, seconds: float = 10) -> str | None:
         time.sleep(0.5)
 
 
-def weapon(bench, kind: str, index: int, owners: dict) -> None:
+def stalled_shot(bench, reference: dict, shot: dict) -> dict:
+    """The reference shot, and after it the shot across while node-1 stands still."""
+    fired = {"reference": shoot(bench, TARGET, reference["gun"])}
+    # The large railgun fires 2 s after the trigger, the slowest missile flies 300 m in 3 s.
+    time.sleep(8.0)
+    pid = bench.cluster._node_pid(TARGET)
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        fired["across"] = shoot(bench, SHOOTER, shot["gun"])
+        time.sleep(STALL_S)
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    return fired
+
+
+def weapon(bench, kind: str, index: int, owners: dict, stall: bool = False) -> None:
     reference = pair(bench, kind, index, TARGET, REFERENCE_Y, owners)
     shot = across(bench, kind, index, owners)
     time.sleep(2.0)  # the guns' power and the ghosts' first poses
@@ -282,17 +312,27 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
         ghost_plate = state(bench, TARGET, shot["witness"]).get("present", False)
         bench.record(f"{kind}-plate-on-node-1", {"ghost": ghost_plate})
     walls = {"reference": reference, "across": shot}
-    fired = {
-        "reference": shoot(bench, TARGET, reference["gun"]),
-        "across": shoot(bench, SHOOTER, shot["gun"]),
-    }
+    if stall:
+        fired = stalled_shot(bench, reference, shot)
+    else:
+        fired = {
+            "reference": shoot(bench, TARGET, reference["gun"]),
+            "across": shoot(bench, SHOOTER, shot["gun"]),
+        }
     quiet(bench, kind)
+    if stall:
+        # A missile put back on node-2 crosses again half a second later.
+        time.sleep(3.0)
+        quiet(bench, kind)
     after = {name: state(bench, TARGET, made["wall"]) for name, made in walls.items()}
     if kind not in BLASTS:
         after["gun"] = state(bench, SHOOTER, shot["gun"])
     if kind in PLATED:
         after["plate"] = state(bench, TARGET, reference["witness"])
         after["plate across"] = state(bench, SHOOTER, shot["witness"])
+    blast = kind in BLASTS
+    if stall:
+        kind = f"stall-{kind}"
     sender, receiver = missiles(bench, SHOOTER), missiles(bench, TARGET)
     bench.record(
         f"{kind}",
@@ -307,7 +347,7 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
         "node-2": explosions_near(bench, SHOOTER, shot["at"]),
     }
     bench.record(f"{kind}-explosions", blasts)
-    if kind in BLASTS:
+    if blast:
         bench.check(
             f"{kind}: node-2 sent its explosion and node-1 applied it",
             sent["explosionsSent"] >= 1
@@ -545,6 +585,52 @@ def handed_over(bench, kind: str, sent: dict, got: dict, receiver: dict) -> None
     )
 
 
+def flood(bench) -> None:
+    """FLOOD batches at once from a node that isn't there, and node-1's state asked for meanwhile."""
+    control = next(n.control for n in bench.cluster.config.nodes if n.node_id == TARGET)
+    first = time.time_ns()
+
+    def post(number: int) -> None:
+        request = urllib.request.Request(
+            f"http://{control}/cluster/ghost-weapons",
+            data=json.dumps({"Source": "rig", "Seq": first + number}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        urllib.request.urlopen(request, timeout=60).read()
+
+    waits: list[float] = []
+    over = threading.Event()
+
+    def ask() -> None:
+        while not over.is_set():
+            asked = time.monotonic()
+            node(bench, TARGET, "/node-state")
+            waits.append(time.monotonic() - asked)
+            time.sleep(0.02)
+
+    asking = threading.Thread(target=ask)
+    asking.start()
+    started = time.monotonic()
+    try:
+        with ThreadPoolExecutor(100) as pool:
+            list(pool.map(post, range(FLOOD)))
+    finally:
+        over.set()
+        asking.join()
+    took = time.monotonic() - started
+    bench.record("flood", {"seconds": took, "node-state": waits})
+    bench.check(
+        f"flood: {FLOOD} batches take less than half the time of a frame each",
+        took < FLOOD / 60 / 2,
+        f"{took:.2f} s, {FLOOD / took:.0f} batches a second",
+    )
+    bench.check(
+        "flood: node-1's control listener answers meanwhile within 0.5 s",
+        max(waits) < 0.5,
+        f"slowest of {len(waits)} answers {max(waits) * 1000:.0f} ms",
+    )
+
+
 def switched_off(bench, index: int, owners: dict) -> None:
     bench.cluster.handover_config({"missile.handover": "false"})
     shot = across(bench, "rocket", index, owners)
@@ -623,18 +709,32 @@ def run(bench) -> None:
             bench.cluster.handover_config({"explosion.nearestGridFirst": "false"})
         else:
             weapon(bench, kind, index, owners)
-    switched_off(bench, len(run.kinds), owners)
+    if run.kinds:
+        switched_off(bench, len(run.kinds), owners)
+    for index, kind in enumerate(run.stall_kinds, len(run.kinds) + 3):
+        weapon(bench, kind, index, owners, stall=True)
+    if run.flood:
+        flood(bench)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--kinds", default=",".join(KINDS))
+    parser.add_argument("--stall", action="store_true")
+    parser.add_argument("--stall-kinds", default=",".join(STALL_KINDS))
+    parser.add_argument("--flood", action="store_true")
     arguments = parser.parse_args()
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-ghost-missiles")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
     run.regular_nodes = 2
     run.kinds = [kind for kind in arguments.kinds.split(",") if kind]
+    run.stall_kinds = (
+        [kind for kind in arguments.stall_kinds.split(",") if kind]
+        if arguments.stall
+        else []
+    )
+    run.flood = arguments.flood
     # The kinds with a plate compare their walls with the bare ones.
     plated = [index for index, kind in enumerate(run.kinds) if kind in PLATED]
     if plated and "bare" not in run.kinds[: plated[0]]:
