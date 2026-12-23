@@ -76,5 +76,6 @@
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityAdd"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityDelete"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityRemove"/>
+    <DoNotPublicize Include="Sandbox.Game:Sandbox.Engine.Networking.MyNetworkMonitor.OnTick"/>
   </ItemGroup>
 </Project>

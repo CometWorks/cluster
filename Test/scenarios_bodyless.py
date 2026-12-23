@@ -8,13 +8,15 @@ none, so before the fix the player had no way to respawn for the whole drain.
 from __future__ import annotations
 
 import json
+import os
+import re
 import time
 
 from character_units_scenario import body_row, fault, make_unit, unit_row
 from cluster import _field
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _lines
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _character, _enter_nearest_cockpit, _join, _lines
 from scenarios_retire_loading import _node_by_backend
-from scenarios_wa_ops import _points, _poll, _require, _session, _try
+from scenarios_wa_ops import _medical_click, _pod_world, _points, _poll, _require, _session, _try
 
 #: The relogged client's process key: a fresh data directory, as the rejoin lane does.
 RELOG = "relog"
@@ -458,7 +460,195 @@ def p2_retire_selected(bench) -> None:
     _retire_holding(bench, "selected")
 
 
-for _scenario in (p2_retire_rising, p2_retire_selected, p2_retire_dead, p2_retire_killed, p2_retire_clicked, p2_retire_clicked_here):
+#: P2-RETIRE-SHIP and P2-POD-SHIP: a round of the source's network thread takes this long while the client leaves, so the
+#: removals of the client's view wait in the queue. CLUSTER_TEST_NETWORK_MS=0 leaves the thread alone.
+NETWORK_MS = int(os.environ.get("CLUSTER_TEST_NETWORK_MS", "200"))
+#: How long the retiring node keeps the ship.
+SHIP_PARK_SECONDS = 15
+#: "P2P packet not sent" lines of any detach, whose client is gone: its leave messages.
+LEAVE_PACKETS = 3
+
+
+def _seconds(line: str) -> float:
+    hours, minutes, seconds = re.search(r" (\d+):(\d+):([\d.]+)", line).groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def _detach(bench, source: str) -> dict:
+    """The client's last detach from SOURCE: the grids and other roots it had to drop, and the packets the node could not
+    send within 10 ms and within a second after it."""
+    lines = _lines(bench, source, rf"client_view_prune client={CLIENT_ID} |P2P packet not sent")
+    last = max((i for i, line in enumerate(lines) if "client_view_prune" in line and re.match(r"\d{4}-", line)), default=None)
+    if last is None:
+        return {}
+    began = _seconds(lines[last])
+    late = [_seconds(line) - began for line in lines[last + 1:] if "not sent" in line]
+    return {
+        "roots": int(re.search(r"destroyedRoots=(\d+)", lines[last])[1]),
+        "unsent10ms": sum(t <= 0.01 for t in late),
+        "unsent1s": sum(t <= 1 for t in late),
+    }
+
+
+def _client_marks(bench) -> dict:
+    """What the client logs about blocks without a link to the server."""
+    text = "\n".join(p.read_text(errors="replace") for p in bench.clients[CLIENT_ID].user_data.glob("SpaceEngineers_*.log"))
+    return {"notRecognized": text.count("not recognized by replication"), "alreadyExists": text.count("Replicated object already exists")}
+
+
+def _near(bench, position: list) -> dict:
+    """The ship's cockpit as the client sees it, when the client is within 30 m of POSITION."""
+    api = bench.apis[CLIENT_ID]
+    blocks = _try(api.find_nearby_blocks, block_type="Cockpit", max_distance=40, limit=10)
+    return next((b for b in blocks if sum((a - c) ** 2 for a, c in zip(b["worldPosition"], position)) < 25), {}) \
+        if isinstance(blocks, list) else {}
+
+
+def _grid_position(api, grid: int) -> list | None:
+    at = (_try(api.get_grid, grid) or {}).get("position")
+    return [at[axis] for axis in "xyz"] if isinstance(at, dict) else at
+
+
+def _sits(bench, node: str, cockpit: dict) -> tuple[bool, int]:
+    """Puts the player beside the cockpit and uses it, from five sides, twice. Whether it sits, and the tries."""
+    api = bench.apis[CLIENT_ID]
+    seat = _near(bench, cockpit["worldPosition"]).get("worldPosition") or cockpit["worldPosition"]
+    tries = 0
+    for offset in [(0, 2, 0), (2, 0, 0), (0, 0, 2), (-2, 0, 0), (0, 0, -2)] * 2:
+        # The route places by the grid's position; the cockpit's own is known from the client.
+        base = _grid_position(api, cockpit["gridId"]) or seat
+        x, y, z = (s - b + o for s, b, o in zip(seat, base, offset))
+        _try(bench.cluster.node, node, f"/test-position?entity={body_row(bench).get('Character')}"
+                                       f"&relativeTo={cockpit['gridId']}&x={x}&y={y}&z={z}", "POST")
+        time.sleep(1.5)
+        tries += 1
+        _try(api.character_look_at, *seat)
+        _try(api.character_use)
+        if _poll(lambda: (_character(api) or {}).get("state") == "sitting", 3, 0.2):
+            return True, tries
+    return False, tries
+
+
+def _use_ship(bench, source: str, cockpit: dict, before: dict) -> None:
+    """The player is back at the ship, now with another node: the client dropped the old copy, and the seat works."""
+    node = _node_of_session(bench)
+    _require(bench, "SETUP: the client sees the ship's cockpit again", _poll(
+        lambda: _near(bench, cockpit["worldPosition"]), 90) is not None)
+    # The blocks' links follow the grid.
+    time.sleep(8)
+    detach = _detach(bench, source)
+    sits, tries = _sits(bench, node, cockpit)
+    player = _player(bench, node)
+    marks = {k: v - before[k] for k, v in _client_marks(bench).items()}
+    result = {"network ms": NETWORK_MS, **detach, "seat works": sits, "tries": tries, **marks}
+    bench.record("ship", {**result, "player": player, "unit": unit_row(bench, cockpit["gridId"]), "view": _try(
+        bench.cluster.node, node, f"/client-view?client={CLIENT_ID}&entityId={cockpit['gridId']}")})
+    print(f"  ship: {json.dumps(result)}")
+    bench.check("the node sent the removals of the client's view before the client left",
+                detach.get("roots", 0) > 0 and detach["unsent1s"] <= LEAVE_PACKETS, json.dumps(detach))
+    bench.check("the client sits in the ship's cockpit", sits, json.dumps(result))
+    bench.check("the player controls the ship on its node", player.get("controlled") == cockpit["entityId"], json.dumps(player))
+    bench.check("the client knows every block it used", marks["notRecognized"] == 0, json.dumps(marks))
+
+
+def _ship(bench, source: str) -> dict:
+    """The start ship, a unit of SOURCE; the player has sat in it and stands beside its cockpit."""
+    api = bench.apis[CLIENT_ID]
+    cockpit = _enter_nearest_cockpit(bench, api)
+    make_unit(bench, cockpit["gridId"], source)
+    api.character_use()
+    _require(bench, "SETUP: the player stands up", _poll(
+        lambda: (_character(api) or {}).get("state") not in (None, "sitting"), 15) is not None)
+    _require(bench, f"SETUP: the ship is on {source}", _poll(
+        lambda: (unit_row(bench, cockpit["gridId"]).get("Owner") or {}).get("Node") == source, 30) is not None)
+    return cockpit
+
+
+def p2_retire_ship(bench) -> None:
+    """The player dies beside its ship, the node retires, the session leaves before the ship. The ship loads later on the
+    receiver with the same ids beside the respawned player, who sits down in it."""
+    bench.start_cluster()
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
+    api = bench.start_client(CLIENT_ID)
+    bench.wait_spawned(CLIENT_ID)
+    bench.ensure_gameplay_focus(CLIENT_ID)
+    before = _poll(lambda: (lambda s: s if s and s.get("worldReady") and s.get("backend") else None)(_session(bench)), 120)
+    _require(bench, "SETUP: the client is world-ready on a node", before is not None)
+    source = _node_by_backend(bench, before["backend"])
+    other = next(str(_field(r, "node")) for r in _field(bench.cluster.get("/registry/status"), "nodes") or []
+                 if _field(r, "serving") and not _field(r, "spare") and str(_field(r, "node")).startswith("node-")
+                 and _field(r, "node") != source)
+    cockpit = _ship(bench, source)
+    spawned = bench.cluster.node(other, f"/shadow-test-spawn?x=0&y=0&z=60000&owner=0&medbay=1&name={STATION}", "POST")
+    station = spawned["grid"]
+    make_unit(bench, station, other)
+    point = _poll(lambda: next((p for p in _points(bench, "wa-1").get("points") or []
+                                if p.get("RespawnEntityId") == spawned["medbay"] and p.get("Working")), None), 60)
+    _require(bench, "SETUP: the World Authority lists the station's room", point is not None)
+    fault(bench, source, parkDelayMs=SHIP_PARK_SECONDS * 1000)
+    time.sleep(12)
+    _kill(bench, source)
+    time.sleep(10)
+    marks = _client_marks(bench)
+    player = Respawner(bench, source, before["backend"], cockpit["gridId"], station, point["Name"])
+    bench.cluster.node(source, f"/test-network-load?ms={NETWORK_MS}", "POST")
+    bench.cluster.nodes_stop("recycle", source, reason="SE-2947: a player who died beside its ship")
+    _require(bench, "SETUP: the session is on the receiver", player.until(lambda: "moved" in player.times, 60, pick=False))
+    _try(bench.cluster.node, source, "/test-network-load?ms=0", "POST")
+    grids = [g.get("entityId") for g in _try(api.list_grids) or [] if isinstance(g, dict)]
+    bench.record("after-switch", {"times": player.times, "held": player.held, "clientHasShip": cockpit["gridId"] in grids, "grids": grids})
+    print(f"  the client still has the ship after the switch: {cockpit['gridId'] in grids}")
+    _require(bench, "SETUP: the player respawns at the station", player.until(lambda: "body" in player.times, 60))
+    receiver = _node_of_session(bench)
+    x, y, z = cockpit["worldPosition"]
+    bench.cluster.node(receiver, f"/test-position?entity={body_row(bench)['Character']}&relativeTo={station}"
+                                 f"&x={x}&y={y + 8}&z={z - 60000}", "POST")
+    _require(bench, "SETUP: the ship loads on the receiver", _poll(
+        lambda: (lambda r: r.get("Offline") is False and (r.get("Owner") or {}).get("Node") == receiver)(
+            unit_row(bench, cockpit["gridId"])), 120) is not None, json.dumps(unit_row(bench, cockpit["gridId"]))[:300])
+    _use_ship(bench, source, cockpit, marks)
+    bench.check("the client kept its session", (_session(bench) or {}).get("connectedAt") == before.get("connectedAt"))
+    bench.exercised(route=f"dead beside its ship on {source}, which retires -> {receiver} -> the ship loads there -> its seat")
+
+
+def p2_pod_ship(bench) -> None:
+    """The player dies beside its ship and respawns in a Space Pod on another node, comes back and sits down in the ship."""
+    bench.cluster.config.world_template = _pod_world(bench)
+    api = _join(bench)
+    source = _node_of_session(bench)
+    cockpit = _ship(bench, source)
+    target = bench.cluster.get("/registry/pod-placement").get("node")
+    _require(bench, "SETUP: the pod goes to another node", target not in (None, source), json.dumps([source, target]))
+    known = {g.get("entityId") for g in _try(api.list_grids) or [] if isinstance(g, dict)}
+    time.sleep(12)
+    _kill(bench, source)
+    time.sleep(10)
+    marks = _client_marks(bench)
+    screen = _medical_click(bench, api, "Space Pod")
+    bench.cluster.node(source, f"/test-network-load?ms={NETWORK_MS}", "POST")
+    api.control_click(text="Respawn", screen=screen)
+    _require(bench, f"SETUP: the player is alive in a pod on {target}", _poll(
+        lambda: (lambda b: b.get("Dead") is False and b.get("Node") == target and b.get("Carrier"))(body_row(bench)), 90) is not None,
+        json.dumps(body_row(bench)))
+    _try(bench.cluster.node, source, "/test-network-load?ms=0", "POST")
+    _require(bench, "SETUP: the client has its body", _poll(lambda: bench.living_character(CLIENT_ID), 60) is not None)
+    time.sleep(5)
+    if (_character(api) or {}).get("state") == "sitting":
+        api.character_use()
+        _require(bench, "SETUP: the player left the pod's seat", _poll(
+            lambda: (_character(api) or {}).get("state") not in (None, "sitting"), 15) is not None)
+    grids = [g for g in _try(api.list_grids) or [] if isinstance(g, dict)]
+    bench.record("after-switch", {"known": sorted(known), "grids": grids})
+    pod = body_row(bench).get("Carrier") or next(g["entityId"] for g in grids if g.get("entityId") not in known)
+    at = _grid_position(api, pod)
+    _require(bench, "SETUP: the client sees its pod", at is not None, json.dumps(grids)[:300])
+    x, y, z = (a - b for a, b in zip(cockpit["worldPosition"], at))
+    bench.cluster.node(target, f"/test-position?entity={body_row(bench)['Character']}&relativeTo={pod}&x={x}&y={y + 8}&z={z}", "POST")
+    _use_ship(bench, source, cockpit, marks)
+    bench.exercised(route=f"dead beside its ship on {source} -> Space Pod on {target} -> back at the ship -> its seat")
+
+
+for _scenario in (p2_retire_ship, p2_retire_rising, p2_retire_selected, p2_retire_dead, p2_retire_killed, p2_retire_clicked, p2_retire_clicked_here):
     _scenario.node_control = True
     _scenario.spare_nodes = 1
 p2_retire_bodyless.node_control = True
@@ -498,6 +688,16 @@ SCENARIOS_BODYLESS = {
     "P2-RETIRE-SELECTED": (
         p2_retire_selected,
         "SE-2947: as P2-RETIRE-DEAD for a client who looks at the station's preview meanwhile",
+        "3",
+    ),
+    "P2-RETIRE-SHIP": (
+        p2_retire_ship,
+        "SE-2947: a dead client leaves a retiring node before its ship, and can use the ship on the next node",
+        "3",
+    ),
+    "P2-POD-SHIP": (
+        p2_pod_ship,
+        "SE-2947: a client who respawned in a pod on another node can use the ship it died beside",
         "3",
     ),
 }
