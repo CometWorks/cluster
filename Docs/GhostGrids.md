@@ -111,7 +111,8 @@ Periodic saves (SE-2893) are paced so that hundreds of owned units don't flood t
   `GhostGrids.Shadow.cs`) don't count, and a timer's countdown isn't synced. Text and programs that are not synced
   fields (LCD text, programmable block code and storage) are saved by the age limit.
 - A node writes at most `unit.savesPerSecond` saves and `unit.saveBytesPerSecond` bytes per second, four at a time.
-  A unit over the budget waits for the next pass.
+  A unit over the budget waits for the next pass, and the unit that has waited longest goes first. When a node owns
+  more units than its budget covers, all their saves get older together: watch the age of the oldest save below.
 - The Registry commits a periodic save with its next flush. The final save after a flip and the park save, which the
   node acts on, are stored before the Registry answers.
 - Every minute the node logs `unit_saves` with its owned units, saves, skipped and deferred ones, errors, and the age

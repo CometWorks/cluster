@@ -523,7 +523,8 @@ internal static partial class GhostGrids
     /// or sooner when its passengers change, at most every <c>unit.passengerSaveSeconds</c> then. It is saved when it
     /// changed (<see cref="Changed"/>) since its last save at this epoch, or that save is <c>unit.saveMaxSeconds</c>
     /// old, within the node's budget of <c>unit.savesPerSecond</c> and <c>unit.saveBytesPerSecond</c>, a few at a time.
-    /// A unit the budget defers is looked at again on the next pass.</summary>
+    /// The pass ends at the first unit over the budget. That unit has waited longest, so the next pass starts with it.
+    /// </summary>
     // SE-2893: the delay of a new owner's first periodic save of a unit.
     private const long FirstSaveDelayMs = 5000;
 
@@ -548,11 +549,8 @@ internal static partial class GhostGrids
 
         List<(long Unit, long Epoch)> owned = UnitService.Owned();
         if (ChangedCarriers.Count > 0)
-        {
             ChangedCarriers.IntersectWith(owned.Select(x => x.Unit));
-            owned = owned.OrderByDescending(x => ChangedCarriers.Contains(x.Unit)).ToList();
-        }
-        foreach ((long unit, long epoch) in owned)
+        foreach ((long unit, long epoch) in SaveOrder(owned))
         {
             if (!UnitSaveStates.TryGetValue(unit, out UnitSaveState state))
                 UnitSaveStates[unit] = state = new UnitSaveState { SinceMs = nowMs };
@@ -581,7 +579,7 @@ internal static partial class GhostGrids
                 && nowMs - since < maxMs
             )
             {
-                state.DueMs = nowMs + seconds * 1000L;
+                state.DueMs = NextUnchangedDue(nowMs, since, seconds * 1000L, maxMs);
                 Interlocked.Increment(ref m_unitSavesUnchanged);
                 continue;
             }
@@ -616,6 +614,80 @@ internal static partial class GhostGrids
         {
             m_nextSaveReportMs = nowMs + 60_000;
             ReportSaveAges(owned, nowMs);
+        }
+    }
+
+    /// <summary>Changed carriers first, then units new at their epoch (their first-save delay has to start), then the
+    /// longest due. A fixed order would never reach its last units while the node is over its save budget.</summary>
+    private static List<(long Unit, long Epoch)> SaveOrder(List<(long Unit, long Epoch)> owned) =>
+        owned
+            .OrderByDescending(x => ChangedCarriers.Contains(x.Unit))
+            .ThenBy(x =>
+                UnitSaveStates.TryGetValue(x.Unit, out UnitSaveState state)
+                && state.Epoch == x.Epoch
+                    ? state.DueMs
+                    : long.MinValue
+            )
+            .ToList();
+
+    /// <summary>An unchanged unit is looked at again after a period, or when its last save reaches the age limit.
+    /// </summary>
+    private static long NextUnchangedDue(long nowMs, long sinceMs, long periodMs, long maxMs) =>
+        Math.Min(nowMs + periodMs, sinceMs + maxMs);
+
+    /// <summary>Self-test section <c>unit-save-order</c>: with more units than the save budget covers, every unit still
+    /// gets its turn, and an unchanged unit is due once its save reaches the age limit. Uses unit ids no world has.
+    /// </summary>
+    internal static void SaveOrderSelfTest()
+    {
+        const int units = 10,
+            perPass = 2;
+        List<(long Unit, long Epoch)> owned = Enumerable
+            .Range(0, units)
+            .Select(i => (Unit: -9_100_000L - i, Epoch: 1L))
+            .ToList();
+        try
+        {
+            foreach ((long unit, long epoch) in owned)
+                UnitSaveStates[unit] = new UnitSaveState { Epoch = epoch };
+            HashSet<long> saved = new();
+            for (int pass = 1; pass <= units / perPass; pass++)
+                foreach ((long unit, _) in SaveOrder(owned).Take(perPass))
+                {
+                    saved.Add(unit);
+                    // Due again at once: the node can't keep up.
+                    UnitSaveStates[unit].DueMs = pass;
+                }
+            if (saved.Count != units)
+                throw new InvalidOperationException(
+                    "unit-save-order: " + saved.Count + " of " + units + " units got a turn"
+                );
+            long last = owned[^1].Unit,
+                moved = owned[^2].Unit;
+            UnitSaveStates[last].DueMs = long.MaxValue;
+            ChangedCarriers.Add(last);
+            UnitSaveStates[moved].Epoch = 0;
+            UnitSaveStates[moved].DueMs = long.MaxValue;
+            List<(long Unit, long Epoch)> order = SaveOrder(owned);
+            if (order[0].Unit != last || order[1].Unit != moved)
+                throw new InvalidOperationException(
+                    "unit-save-order: a changed carrier and a unit at a new epoch don't come first"
+                );
+            if (
+                NextUnchangedDue(60_000, 0, 60_000, 100_000) != 100_000
+                || NextUnchangedDue(120_000, 0, 120_000, 600_000) != 240_000
+            )
+                throw new InvalidOperationException(
+                    "unit-save-order: an unchanged unit is due at the wrong time"
+                );
+        }
+        finally
+        {
+            foreach ((long unit, _) in owned)
+            {
+                UnitSaveStates.Remove(unit);
+                ChangedCarriers.Remove(unit);
+            }
         }
     }
 

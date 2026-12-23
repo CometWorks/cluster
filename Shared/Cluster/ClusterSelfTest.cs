@@ -123,6 +123,7 @@ internal static partial class ClusterSelfTest
         ("admin-menu", AdminMenuRules),
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
         ("unit-save-trigger", GhostGrids.QueueUnitSavesSelfTest),
+        ("unit-save-order", GhostGrids.SaveOrderSelfTest),
         ("ghost-seats", GhostGrids.EmptySeatsRules), // SE-2955
         ("ghost-character-feed", GhostCharacters.FeedVersionRules), // SE-3032
     };
