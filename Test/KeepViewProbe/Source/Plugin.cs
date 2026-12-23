@@ -43,7 +43,7 @@ public class Plugin : IPlugin
     private readonly Dictionary<long, (int Added, int Removed, string What)> blocks = new();
     private object body;
     private string path;
-    private int states;
+    private int stateRound;
     private long nextState,
         nextFlush,
         nextBytes;
@@ -180,9 +180,9 @@ public class Plugin : IPlugin
         if (now >= nextState)
         {
             nextState = now + 250;
-            states++;
+            stateRound++;
             foreach (MyCubeGrid grid in grids.Values)
-                if (grid.CubeBlocks.Count < 400 || states % 16 == 0)
+                if (grid.CubeBlocks.Count < 400 || stateRound % 16 == 0)
                     State(grid);
         }
         if (now >= nextBytes)
