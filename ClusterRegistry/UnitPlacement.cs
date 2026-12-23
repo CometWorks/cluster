@@ -597,7 +597,8 @@ internal sealed partial class DirectGateway
             bound.UnionWith([pair.Mover.Unit, pair.Keeper.Unit]);
             if (
                 _unitAsked.TryGetValue(pair.Mover.Unit, out DateTime asked)
-                && now - asked < (pair.Course != null ? UnitContactSpacing : UnitDecisionSpacing)
+                && now - asked
+                    < (pair.Course is { AtRest: false } ? UnitContactSpacing : UnitDecisionSpacing)
             )
                 continue;
             UnitDecision decision = UnitRestPlacement.Decide(pair, Busy, retiring, held);
@@ -689,7 +690,7 @@ internal sealed partial class DirectGateway
     private HashSet<(long Unit, string Node)> _unitLate = [];
 
     /// <summary>SE-3026: a contact course asks again this soon after the last decision on its mover.
-    /// <see cref="UnitDecisionSpacing"/> is longer than the whole horizon.</summary>
+    /// <see cref="UnitDecisionSpacing"/> is longer than the whole horizon. A pair at rest has that time.</summary>
     private static readonly TimeSpan UnitContactSpacing = TimeSpan.FromSeconds(2);
 
     private static (long, long) ContactKey(long a, long b) => a < b ? (a, b) : (b, a);
@@ -723,10 +724,15 @@ internal sealed partial class DirectGateway
     ///
     /// Two units on nodes of two regions are a pair as well, with a horizon of their own,
     /// <c>unit.contactRegionSeconds</c> (10 s; 0 leaves such pairs alone), and
-    /// <c>unit.contactRegionTakeoverSeconds</c> (5 s) for the takeover across the region link. The mover's players
+    /// <c>unit.contactRegionTakeoverSeconds</c> (3.5 s) for the takeover across the region link. The mover's players
     /// play across that link afterwards, so the unit with more players aboard keeps
     /// (<see cref="UnitContactCourse.KeepsAcross"/>), and the region tier takes the mover home once it has left
     /// (<see cref="RegionMoveWaitsFor"/>).
+    ///
+    /// Units at rest come together as well, around a ship that a player is aboard or beside
+    /// (<see cref="UnitContactCourse.Parked"/>; <c>unit.contactAtRest</c>, false turns that off): such a ship can
+    /// be at a connector 12 m away before a takeover ordered at its first movement is over. The players are the
+    /// online bodies the nodes report (<see cref="GatewayRegistry.CharacterPlaces"/>), bots included.
     /// </summary>
     private List<UnitRestPlacement.Pair> ContactPairs(
         GatewayRegistry registry,
@@ -748,6 +754,20 @@ internal sealed partial class DirectGateway
         double fastMps = HandoverSetting("unit.fastMps", 500);
         double regionSeconds = HandoverSetting("unit.contactRegionSeconds", 10);
         Dictionary<long, int> aboard = regionSeconds > 0 ? PlayersAboard(registry) : [];
+        double meters = HandoverSetting("unit.contactMeters", 50);
+        CharacterPlace[] bodies = UnitContactAtRestOn ? registry.CharacterPlaces() : [];
+        // A ship that may fly off at any moment: a player of its node is aboard it, or on foot within the contact
+        // range of it. A station goes nowhere, whoever stands on it.
+        bool Crewed(UnitRow row, UnitPlace place) =>
+            !place.Static
+            && bodies.Any(body =>
+                body.Node == row.Owner.Node
+                && (
+                    body.Carrier == row.Unit
+                    || body.Carrier == 0 && BodyGap(place, body.X, body.Y, body.Z) <= meters
+                )
+            );
+        Dictionary<long, UnitPlace> placed = [];
         var crafts = new List<UnitContactCourse.Craft>();
         var headings = new Dictionary<long, (double[] At, double[]? Heading)>();
         foreach (UnitRow row in rows)
@@ -769,6 +789,7 @@ internal sealed partial class DirectGateway
             if (place.Fast || place.Speed >= fastMps)
                 continue;
             bool moving = place.Speed >= restMps;
+            placed[row.Unit] = place;
             crafts.Add(
                 new UnitContactCourse.Craft(
                     ContactBody(row, place),
@@ -782,7 +803,8 @@ internal sealed partial class DirectGateway
                     // The owner measured the place up to 1 s before the heartbeat that carried it.
                     registry.UnitPlaceAge(row.Unit) + 1,
                     place.Speed,
-                    aboard.GetValueOrDefault(row.Unit)
+                    aboard.GetValueOrDefault(row.Unit),
+                    !moving && Crewed(row, place)
                 )
             );
         }
@@ -791,22 +813,40 @@ internal sealed partial class DirectGateway
         double topSpeed = HandoverSetting("lookahead.maxSpeed", 0);
         List<UnitRestPlacement.Pair> courses = UnitContactCourse.Pairs(
             crafts,
-            HandoverSetting("unit.contactMeters", 50),
+            meters,
             seconds,
             HandoverSetting("unit.contactSteerMps2", 10),
             topSpeed > 0 ? 2 * topSpeed : double.MaxValue,
             HandoverSetting("unit.contactTakeoverSeconds", 2.5),
             HandoverSetting("unit.contactWaitMps", 15),
             regionSeconds,
-            HandoverSetting("unit.contactRegionTakeoverSeconds", 5)
+            HandoverSetting("unit.contactRegionTakeoverSeconds", 3.5),
+            UnitContactAtRestOn,
+            // Between two regions units at rest come together only where the region tier would leave the mover:
+            // at a keeper that a player who stays is at.
+            (keeper, mover) =>
+                StayingPlayers(keeper.Body.Node, mover.Body.Unit, mover.Region, bodies)
+                    .Any(body =>
+                        BodyGap(placed[keeper.Body.Unit], body.X, body.Y, body.Z) <= meters
+                    )
         );
         // SE-3029: a takeover that ends while the two units are inside each other tears both apart. A fast pair
         // whose boxes touch sooner than a takeover may take is not ordered, by this rule or another one, until the
         // units have passed or stopped; passing through each other as ghosts harms neither.
         HashSet<(long Unit, string Node)> late = [];
+        // A pair whose grant is in flight comes inside the takeover's time on every flight: it is not late, it is
+        // on its way, and the log must not say that it was refused.
+        HashSet<(long Unit, string Node)> granted =
+        [
+            .. rows.Where(row => row.Grant != null)
+                .Select(row => (row.Unit, row.Grant!.Target.Node)),
+        ];
         foreach (
             UnitRestPlacement.Pair pair in courses.Where(pair =>
-                pair.Split && pair.Course is { Late: true }
+                pair.Split
+                && pair.Course is { Late: true }
+                && !granted.Contains((pair.Mover.Unit, pair.Keeper.Node))
+                && !granted.Contains((pair.Keeper.Unit, pair.Mover.Node))
             )
         )
         {
@@ -814,7 +854,7 @@ internal sealed partial class DirectGateway
             late.Add((pair.Keeper.Unit, pair.Mover.Node));
             if (
                 !_unitLate.Contains((pair.Mover.Unit, pair.Keeper.Node))
-                && pair.Course is var (closing, _, contact, takeover, _)
+                && pair.Course is var (closing, _, contact, takeover, _, _)
             )
                 Console.WriteLine(
                     $"Unit placement: unit {pair.Mover.Unit} not granted to {pair.Keeper.Node}: on a contact course "
@@ -854,6 +894,33 @@ internal sealed partial class DirectGateway
                 )
             ),
         ];
+    }
+
+    /// <summary>SE-3026: whether units at rest around a crewed ship come together
+    /// (<see cref="UnitContactCourse.Parked"/>). On unless <c>unit.contactAtRest</c> is false.</summary>
+    private bool UnitContactAtRestOn =>
+        _registry != null
+        && (
+            !_registry.HandoverConfig().Values.TryGetValue("unit.contactAtRest", out string? value)
+            || !bool.TryParse(value, out bool on)
+            || on
+        );
+
+    /// <summary>How far a body at the point is from a unit: from its nearest grid box where the owner reports
+    /// them, else from its sphere. 0 inside.</summary>
+    internal static double BodyGap(UnitPlace place, double x, double y, double z)
+    {
+        double[] point = [x, y, z, x, y, z];
+        return place.GridBoxes is { Length: > 0 } boxes
+            ? boxes.Min(box => UnitRestPlacement.BoxGap(point, box))
+            : Math.Max(
+                0,
+                Math.Sqrt(
+                    (place.X - x) * (place.X - x)
+                        + (place.Y - y) * (place.Y - y)
+                        + (place.Z - z) * (place.Z - z)
+                ) - place.Radius
+            );
     }
 
     /// <summary>A unit as the contact rule ranks it. A moving unit reports no grid boxes: its union box decides the

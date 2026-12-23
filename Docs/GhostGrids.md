@@ -1110,7 +1110,10 @@ What is inside a box nobody tells placement: a hangar, a pad and an empty corner
 - A slower pair is ordered at once, however near. A ship that is first seen inside a station's sphere after a
   respawn, a relog, a drain or a rotation and creeps toward a pad or a connector gets onto the station's node
   before it sets down, and the rest join, the players' meeting, a summons and the unit a player is aboard work as
-  they did.
+  they did. When that takeover comes after the ship has reached the other unit's blocks, the node holds it
+  (SE-3029) and the ship goes through as a ghost: nothing stops a ship at a ghost. A client flight from rest, 12 m
+  from a connector at 3 m/s, ended that way twice, which is why units at rest come together before anything moves
+  (see "Units at rest" below).
 - A pair whose boxes overlap already is ordered too, at any speed: placement cannot tell a ship in a hangar from one
   inside a wall. The node holds or refuses a takeover while blocks touch (SE-3029).
 - While a pair waits, no rule grants either unit to the other one's node: the nearest-player rule, the players'
@@ -1123,7 +1126,8 @@ What is inside a box nobody tells placement: a hangar, a pad and an empty corner
   closing 30 m/s), contact in 1.3 s is sooner than a takeover within 3.5 s; they stay on two nodes until they have
   passed or stopped`. A grant's line has the same numbers: `(gap 440 m, closing 90 m/s, horizon 7 s, contact in
   4.9 s, takeover within 3.5 s)`, with `slow enough to bump` for a slow pair that touches sooner and `may touch
-  already` for boxes that overlap.
+  already` for boxes that overlap. A pair whose grant is in flight comes inside the takeover's time on every
+  flight and is not logged: it is on its way, and nothing withdraws that grant.
 
 The wait misses what the boxes and the present closing speed do not show, and the node's own check of a takeover
 (SE-3029) is the net for it:
@@ -1162,15 +1166,76 @@ How it orders with the other rules:
   node that a fleet flew to therefore keeps the fleet's manned ships after they leave, over its load budget too,
   until a drain, a rotation or the region tier moves them.
 
+**Units at rest.** A ship that is parked next to a unit of another node needs no contact course to get into it.
+From 12 m away a small ship is at a connector 2 to 4 s after its pilot touches the controls, and the order needs the
+ship's first report, a heartbeat, a pass and the takeover: up to 5.3 s. So units at rest come together before
+anything moves (`UnitContactCourse.Parked`):
+
+- A crewed ship is a unit without a static grid that a player of its node is aboard (seated or standing on it), or
+  beside: on foot within `unit.contactMeters` of its grid boxes. It may fly off at any moment. A station goes
+  nowhere, so a player standing on a station makes nothing crewed. Players are the online bodies the nodes report,
+  bots included: a trader bot docks like a pilot.
+- A crewed ship at rest and every loaded unit at rest within `unit.contactMeters` of it belong on one node. The gap
+  counts between the nearest grid boxes of the two, as for the rest join, and between the spheres only where an
+  owner reports no boxes: the sphere around a long station holds far more than the station (SE-2944).
+- In a region such links chain. All units linked to each other are a group, and each of them comes to the node of
+  the group's keeper, the first by the rest rule's rank (static, then volume, then the lower id). A ship parked
+  between two stations of two nodes brings the smaller station to the bigger one's node and can dock at either. The
+  rank orders units one by one, so a group has one keeper whoever joins it and no unit goes back and forth. A player
+  on foot at a unit that moved follows it by the bodies' hop rule (`character.hopMeters`).
+- A pair at rest never waits for a takeover's time, and is ordered again 10 s after the last decision on its mover,
+  not 2 s: a takeover the node refuses (see below) would be ordered every 2 s otherwise.
+- The grant's log line: `unit 9902 granted to one at 2: parked 12 m from unit 9901 on one: a ship in their contact
+  range has a player aboard or beside it`.
+- `unit.contactAtRest` = false turns this part off alone; the contact course goes on. `unit.contactSeconds` = 0
+  turns it off with the whole rule.
+
+What it does to load. Units come to the keeper's node that would come there anyway at their first movement inside
+the contact range (the contact course ignores the load budget), only sooner: a busy station gets its crewed
+visitors when they appear (a login, a respawn, a wake) and not when they lift off. A parked ship nobody is at pulls
+nothing and is pulled only by a crewed neighbor within 50 m of its boxes. There is no cap on a group. Grants are
+paced by `unit.maxPendingMoves`, and an overloaded keeper node takes the movers with the same log note as for a
+contact course. A crewed ship that never moves is the one case that adds load: it would have stayed on its own node.
+The players' meeting keeps manned units off a node over its budget; that bound has held only for ships that never
+move in the contact range since the contact course came, and it no longer holds for a crewed ship parked there.
+
+What it does not cover. A ship nobody is aboard or beside that starts by itself (an autopilot, a programmable
+block, a remote control from far away) is seen at its first movement, as before: the nodes do not report which
+units can do that. So is a pilot who boards from more than `unit.contactMeters` away and lifts off within the 2 to
+4 s the join takes.
+
+When the takeover still comes late, the node decides (SE-3029), and placement only asks again:
+
+- The target holds the takeover while the unit would start inside one of its grids, and the owner gives the grant
+  back after `flip.attempts` announcements. Placement orders the pair again at the first pass that sees it without
+  a grant. Between the give-back and the next announcement lie a heartbeat, a pass, the grant's delivery and the
+  shadow's first state: 2 to 4 s in which the units may part unseen. The test flight was taken over 93 m behind the
+  station for that reason. A standing order belongs to the flip: the owner would have to keep announcing while the
+  target answers "overlap".
+- A ship that stops inside a ghost is at rest, and its boxes overlap the other unit's, so the rest join orders it
+  every 10 s. At rest the node refuses only a full armor cube inside a full armor cube. Any other overlap (a
+  connector in a connector, armor in a sloped block) is taken over where it is, and the game's physics separates
+  the blocks. A ship that sits cube in cube stays on two nodes, ordered and refused every 10 s, until its pilot
+  backs out; moving out, it is taken over as soon as its blocks are clear.
+
 Two units on nodes of two regions are a pair by the same conditions (0.3.86 simulated two ships at one place on one
 node whatever their players' regions). Three things differ:
 
-- The takeover crosses the region link. Placement allows `unit.contactRegionTakeoverSeconds` (5 s) for it and looks
-  `unit.contactRegionSeconds` (10 s) ahead, so such a pair forms at a gap of 100 m at 10 m/s, 1,000 m at 100 m/s,
-  3,600 m at 360 m/s and 7,200 m at 720 m/s. The 5 s rest on one test flight over a link of 150 ms round trip: 4.7
-  and 4.9 s from the order to ship and pilot on the new node. No takeover across regions has been timed from its
-  grant yet. The takeover wait counts with the 5 s too, so a pair first seen less than about 7 s from contact that
-  closes in at `unit.contactWaitMps` or faster passes through as ghosts, where a pair of one region has about 4.5 s.
+- The takeover crosses the region link. Placement allows `unit.contactRegionTakeoverSeconds` (3.5 s) for it and
+  looks `unit.contactRegionSeconds` (10 s) ahead, so such a pair forms at a gap of 100 m at 10 m/s, 1,000 m at
+  100 m/s, 3,600 m at 360 m/s and 7,200 m at 720 m/s. Over a link of 220 ms round trip three takeovers of a
+  21-block ship took 1.7 to 2.1 s from the grant: 1.1 to 1.5 s until the target held the shadow and 0.6 to 0.7 s
+  from there to the simulated unit. The 3.5 s are the worst takeover measured in a region (2.3 s) plus four trips
+  over such a link (the grant, the stream's start, the announcement and its ack, the end marker), rounded up. With
+  the block count grow the first state, which is a snapshot of every block that crosses the link and is applied on
+  the game thread in one piece, and the start, which puts every block back into the physics world and compiles the
+  unit's scripts again; the announcement's lead and the round trips do not. No large ship and no loaded node has
+  been timed across a link.
+- The takeover wait counts with the 3.5 s, plus the age of the places (1.2 to 2.2 s). A pair first seen less than
+  about 5.5 s from contact that closes in at `unit.contactWaitMps` or faster passes through as ghosts; a pair of one
+  region has about 4.5 s. That leaves about 4.5 s of the 10 s in which a pair can be ordered, four or five passes.
+  The first default of 5 s left 3 s. A takeover that outlasts the 3.5 s is held by the node (SE-3029), so the price
+  of a default that is too short is a pass through, the same as for one that is too long.
 - The mover's players play across the region link from then on, like every player whose body is in another region:
   one more round trip of the link on everything they do, and the cross-region notice in chat. So the players choose
   the keeper. A station stays. Else the unit with more connected players aboard keeps (bots count for nothing),
@@ -1181,10 +1246,17 @@ node whatever their players' regions). Three things differ:
   player of the other region is at. A unit without a player aboard has no home: it follows its nearest player, as
   every unit does.
 
-`unit.contactRegionSeconds` = 0 turns this part off alone: units of two regions stay ghosts to each other and the
-region tier waits for no unit beside a carrier. The players' meeting still joins units of one region only: two manned
-units of two regions that are parked within its range and never approached each other, after a join loaded one of
-them, come together when one of them moves.
+Units at rest of two regions come together pair by pair, without groups: the crewed ship and a unit within
+`unit.contactMeters` of it, with the keeper of a pair of two regions, and only where a player who stays is at that
+keeper (aboard it or within `unit.contactMeters` of it, and no bot). That is the region tier's own test for leaving
+a carrier where it is. From any other unit the tier would take the ship home after its 600 s and the pair would
+bring it back, for as long as the ship is parked there. A unit with no player of its own node near follows its
+nearest player across regions as before. One that a player of its node keeps from 50 to 500 m away stays a ghost to
+the parked ship until the ship moves, and is then a pair on a contact course.
+
+`unit.contactRegionSeconds` = 0 turns this part off alone: units of two regions stay ghosts to each other, at rest
+too, and the region tier waits for no unit beside a carrier. The players' meeting still joins units of one region
+only.
 
 An offline unit keeps its boxes and rest flags from its parked save (`Box`, `GridBoxes`, `AtRest`, `Static` on the
 unit row; the grid boxes travel after the save's profiles, so a unit of many grids fits). When placement loads an
@@ -1621,7 +1693,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.playersMeetMeters` | 50 | two units of different nodes of one region, each with a living player aboard and neither fast, come onto one node when their spheres are this near; 0: off (see "Placement") |
 | `unit.contactSeconds` | 7 | the contact course's horizon: two units of different nodes of one region come onto one node when they close in and the gap between their spheres is at most their closing speed times this; 0: the rule is off (Registry, see "Placement") |
 | `unit.contactRegionSeconds` | 10 | the contact course's horizon for two units on nodes of two regions, in place of `unit.contactSeconds`: longer, since the takeover crosses the region link; 0: such pairs are left alone and the region tier waits for no unit beside a carrier, while pairs of one region go on (Registry, see "Placement") |
-| `unit.contactRegionTakeoverSeconds` | 5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
+| `unit.contactRegionTakeoverSeconds` | 3.5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
+| `unit.contactAtRest` | true | units at rest within `unit.contactMeters` of a ship that a player is aboard or beside come onto one node before anything moves; false: only a unit that moves is brought over (Registry) |
 | `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
 | `unit.contactTakeoverSeconds` | 2.5 | what a takeover may take: a pair on a contact course whose boxes touch sooner than this plus the age of its places, and that closes in at `unit.contactWaitMps` or faster, is not brought onto one node, by any rule, until the units have passed or slowed down (Registry, SE-3029) |
 | `unit.contactWaitMps` | 15 | the closing speed from which a takeover that ends inside the other unit breaks ships: a slower pair is brought onto one node at once (Registry, SE-3029) |
