@@ -28,7 +28,8 @@ from scenarios_planet import CLIENT_ID, _poll
 GRINDER, WELDER = "AngleGrinderItem", "WelderItem"
 IN_HAND[WELDER] = "/Welder"
 REWARD = 1000
-FUNDS = 1_000_000
+# A million unlocks a Steam achievement, which disconnects a test client without Steam.
+FUNDS = 100_000
 #: How long a refused request gets to change something after all.
 SETTLE_SECONDS = 4
 TOOL_SECONDS = 3
