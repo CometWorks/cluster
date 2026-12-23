@@ -12,6 +12,8 @@
   character gets the package back. A second recovery, from a save taken after that, finds the package in the save and
   adds none. The player then delivers it once and is paid once. Red before SE-1923: the recovered character has no
   package. It runs with the default settings.
+* ``P3-CON-COURIER-ALONE`` - SE-2849: the same with the player's body alone in space, 500 m from its ship. The Registry
+  keeps the save of such a body itself and a serving node loads it when the player joins again.
 * ``P3-CON-COURIER-PUT-AWAY`` - SE-2849: the player gives the package away, the cluster stops cleanly and stays down for
   a minute. The save is from after the grant, so no second package comes. Red while the grant was on the cluster clock,
   which stands still in a downtime.
@@ -202,6 +204,11 @@ def p3_con_courier_rollback(bench) -> None:
     _courier(bench, blocking=False)
 
 
+def p3_con_courier_alone(bench) -> None:
+    """SE-2849 - a courier whose body was alone when its node died gets its package back with the body's save, once."""
+    _courier(bench, blocking=False, alone=True)
+
+
 def p3_con_courier_put_away(bench) -> None:
     """SE-2849 - a package the player gave away before a downtime of the cluster doesn't come back."""
 
@@ -226,10 +233,33 @@ def p3_con_courier_stop(bench) -> None:
     _courier(bench, _courier_cluster_stops)
 
 
-def _courier(bench, leave=None, blocking: bool = True, put_away: bool = False) -> None:
+def _body_save(bench) -> dict:
+    """The Registry's save of the player's body, which it keeps while the body is aboard no unit."""
+    saves = bench.cluster.get("/registry/character-units")["saves"]
+    return next((save for save in saves if save["Client"] == CLIENT_ID), {})
+
+
+def _new_body_save(bench) -> dict:
+    asked = time.time() * 1000
+    bench.cluster.handover_config({"unit.saveSeconds": "2"})
+    return wait_until(
+        lambda: (save := _body_save(bench)).get("At", 0) > asked and save,
+        RECOVERY_TIMEOUT,
+        "a new save of the player's body",
+    )
+
+
+def _courier(
+    bench,
+    leave=None,
+    blocking: bool = True,
+    put_away: bool = False,
+    alone: bool = False,
+) -> None:
     """A player accepts a courier and its node goes away before the next periodic save: by a crash, or by ``leave``.
 
-    ``blocking``: with the blocking deposit instead of the default settings."""
+    ``blocking``: with the blocking deposit instead of the default settings. ``alone``: the player's body is aboard no
+    unit."""
     bench.start_cluster(nodes=[*REGULAR, "wa-1"])
     if blocking:
         bench.record(
@@ -298,8 +328,17 @@ def _courier(bench, leave=None, blocking: bool = True, put_away: bool = False) -
             )
             return node, rpc(node, "status", start)
 
-        def restored_lines(node: str) -> list[str]:
-            return _lines(bench, node, rf"contract_package_restored id={contract} ")
+        def restored_lines() -> list[str]:
+            """On both nodes: the player can be on the other one by now. Each line is in two logs of its node."""
+            return sorted(
+                {
+                    line[line.index("contract_package_restored") :]
+                    for node in ("node-1", "node-2")
+                    for line in _lines(
+                        bench, node, rf"contract_package_restored id={contract} "
+                    )
+                }
+            )
 
         def deliver(serving: str) -> None:
             """Delivered once, paid once."""
@@ -347,11 +386,27 @@ def _courier(bench, leave=None, blocking: bool = True, put_away: bool = False) -
         )
         for part in {partition, sp, ep}:
             _capture(bench, origin, part)
-        baseline = unit_stamp(bench, partition)
+        if alone:
+            ledger.node(
+                origin,
+                f"/test-position?entity={character}&relativeTo={partition}&x=500",
+                "POST",
+            )
+            wait_until(
+                lambda: _body_save(bench).get("Character") == character,
+                RECOVERY_TIMEOUT,
+                "the player's body is alone",
+            )
+
+        def newest_save() -> int:
+            return _body_save(bench)["At"] if alone else unit_stamp(bench, partition)
 
         # -- accepted while periodic unit saves are paused: the newest player save predates the grant --
         if leave is None:
-            bench.cluster.handover_config({"unit.saveSeconds": "0"})
+            # 0 pauses the saves of the units, but a body alone would go along with every report.
+            bench.cluster.handover_config({"unit.saveSeconds": "600" if alone else "0"})
+            time.sleep(3)
+        baseline = newest_save()
         queued = rpc(origin, "queue-accept", start)
         _require(
             bench,
@@ -391,7 +446,7 @@ def _courier(bench, leave=None, blocking: bool = True, put_away: bool = False) -
         _require(
             bench,
             "the player's newest save still predates the acceptance",
-            unit_stamp(bench, partition) == baseline,
+            newest_save() == baseline,
         )
         bench.record(
             "before-crash",
@@ -421,8 +476,8 @@ def _courier(bench, leave=None, blocking: bool = True, put_away: bool = False) -
                     now["character"] == character
                     and now["packagesAfter"] == 0
                     and bool(now["contract"].get("active"))
-                    and not restored_lines(serving),
-                    json.dumps(now)[:500] + str(restored_lines(serving)),
+                    and not restored_lines(),
+                    json.dumps(now)[:500] + str(restored_lines()),
                 )
                 bench.exercised(contract=contract, origin=origin, down=60)
                 return
@@ -446,24 +501,33 @@ def _courier(bench, leave=None, blocking: bool = True, put_away: bool = False) -
         bench.cluster.handover_config({"unit.saveSeconds": None})
         serving, after = reattach("courier-recovered")
         # The unit recovers on either node, and may follow the player to another one before this looks.
-        read = [
-            line
-            for node in ("node-1", "node-2")
-            for line in _lines(
+        read = (
+            _lines(
                 bench,
-                node,
-                rf"unit {partition} simulated here from .*\(stamp {baseline}[^0-9]",
+                "gateway",
+                rf"character {character} was alone on lost node .*loading its save",
             )
-        ]
+            if alone
+            else [
+                line
+                for node in ("node-1", "node-2")
+                for line in _lines(
+                    bench,
+                    node,
+                    rf"unit {partition} simulated here from .*\(stamp {baseline}[^0-9]",
+                )
+            ]
+        )
         _require(
             bench,
             "the recovery read the save from before the grant",
             bool(read),
             str(read),
         )
+        _poll(restored_lines, 15)  # the log is written a little later
         bench.record(
             "after-crash",
-            {"local": after, "serving": serving, "restored": restored_lines(serving)},
+            {"local": after, "serving": serving, "restored": restored_lines()},
         )
         bench.check(
             "recovered from before the grant: the same character holds exactly one package",
@@ -474,8 +538,8 @@ def _courier(bench, leave=None, blocking: bool = True, put_away: bool = False) -
         )
         bench.check(
             "the package was restored by the ledger",
-            bool(restored_lines(serving)),
-            str(restored_lines(serving)),
+            bool(restored_lines()),
+            str(restored_lines()),
         )
         bench.check(
             "the collateral stays debited once",
@@ -484,13 +548,17 @@ def _courier(bench, leave=None, blocking: bool = True, put_away: bool = False) -
         )
 
         # -- a save after the restored package, then another crash: the save has it, nothing is added --
-        serving, now = wait_until(
-            lambda: _client_partition(bench, CLIENT_ID),
-            RECOVERY_TIMEOUT,
-            "player partition again",
-        )
-        _capture(bench, serving, now)
-        restored_before = len(restored_lines(serving))
+        if alone:
+            now = partition
+            bench.record("second-save", _new_body_save(bench))
+        else:
+            serving, now = wait_until(
+                lambda: _client_partition(bench, CLIENT_ID),
+                RECOVERY_TIMEOUT,
+                "player partition again",
+            )
+            _capture(bench, serving, now)
+        restored_before = len(restored_lines())
         _restart(bench, serving, now)
         serving, again = reattach("courier-recovered-again")
         bench.record("after-second-crash", {"local": again, "serving": serving})
@@ -499,10 +567,11 @@ def _courier(bench, leave=None, blocking: bool = True, put_away: bool = False) -
             again["character"] == character and again["packagesAfter"] == 1,
             json.dumps(again)[:500],
         )
+        time.sleep(5)
         bench.check(
             "no package added from a save that had it",
-            len(restored_lines(serving)) <= restored_before,
-            str(restored_lines(serving)),
+            len(restored_lines()) <= restored_before,
+            str(restored_lines()),
         )
 
         deliver(serving)
@@ -617,6 +686,11 @@ SCENARIOS_CONTRACT_CRASH = {
     "P3-CON-COURIER-ROLLBACK": (
         p3_con_courier_rollback,
         "SE-1923: a courier recovered from a save before its acceptance gets its package back once",
+        "3",
+    ),
+    "P3-CON-COURIER-ALONE": (
+        p3_con_courier_alone,
+        "SE-2849: a courier recovered from the save of its body alone gets its package back once",
         "3",
     ),
     "P3-CON-COURIER-PUT-AWAY": (

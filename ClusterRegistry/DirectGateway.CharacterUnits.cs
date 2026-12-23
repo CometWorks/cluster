@@ -859,7 +859,7 @@ internal sealed partial class DirectGateway
         {
             JsonElement arrived = await PostNode(
                 ControlNode(_registry!, load.Node),
-                $"character-arrive?client={load.Client}",
+                $"character-arrive?client={load.Client}&saved={load.At}",
                 load.Body
             );
             Console.WriteLine(

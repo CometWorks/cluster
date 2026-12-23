@@ -803,7 +803,8 @@ internal sealed partial class GatewayRegistry
             load,
             _state.Nodes[load].Epoch,
             save.Character,
-            save.Body
+            save.Body,
+            save.At
         );
         _characterLoadMarks.Remove(client);
         Console.WriteLine(
@@ -1467,7 +1468,8 @@ internal sealed record CharacterLoad(
     string Node,
     long Epoch,
     long Character,
-    string Body
+    string Body,
+    long At // when the body was saved, Unix ms
 )
 {
     public int Posted;

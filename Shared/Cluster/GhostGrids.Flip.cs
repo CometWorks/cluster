@@ -1534,8 +1534,9 @@ internal static partial class GhostGrids
                 long Stamp,
                 byte[] Profiles,
                 VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose,
-                string PluginStates
-            ) saved = (null, 0, null, null, null);
+                string PluginStates,
+                long WallTicks
+            ) saved = (null, 0, null, null, null, 0);
             object wake = null;
             try
             {
@@ -1633,12 +1634,14 @@ internal static partial class GhostGrids
                 var final = new FinalSave { Epoch = epoch, Wall = DateTime.UtcNow.Ticks };
                 SeenStamp(saved.Stamp);
                 if (saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp))
-                    (final.Builders, final.Loose, final.PluginStates, final.Profiles) = (
-                        saved.Builders,
-                        saved.Loose,
-                        saved.PluginStates,
-                        saved.Profiles
-                    );
+                    (final.Builders, final.Loose, final.PluginStates, final.Profiles, final.Wall) =
+                        (
+                            saved.Builders,
+                            saved.Loose,
+                            saved.PluginStates,
+                            saved.Profiles,
+                            saved.WallTicks
+                        );
                 else if (
                     parkedStamp >= Math.Max(ownStamp, shadowStamp)
                     && ParkedUnits.TryGetValue(unit, out ParkedUnit parked)
@@ -1689,7 +1692,7 @@ internal static partial class GhostGrids
                 {
                     (from, builders, stamp) = ("the auto-save", saved.Builders, saved.Stamp);
                     loose = saved.Loose;
-                    savedTicks = stamp;
+                    savedTicks = saved.WallTicks;
                     pluginStates = saved.PluginStates;
                     if (wake != null)
                         try
@@ -1862,13 +1865,15 @@ internal static partial class GhostGrids
             ClusterConfig.GetInt("unit.arrivalGraceSeconds")
         );
 
-    /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none.</summary>
+    /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none. WallTicks: when its state was taken, in
+    /// UTC. The stamp only orders the saves: a node that closes saves an older copy again with a new one.</summary>
     internal static (
         MyObjectBuilder_CubeGrid[] Builders,
         long Stamp,
         byte[] Profiles,
         VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose,
-        string PluginStates
+        string PluginStates,
+        long WallTicks
     ) FetchUnitSave(long unit)
     {
         // SE-2942: the current save from this host's copy, when it holds one.
@@ -1882,7 +1887,8 @@ internal static partial class GhostGrids
                 local.Stamp,
                 local.Profiles,
                 saved.Where(entity => entity is not MyObjectBuilder_CubeGrid).ToArray(),
-                localPlugins
+                localPlugins,
+                local.WallTicks
             );
         }
         string gateway = Environment
@@ -1895,7 +1901,7 @@ internal static partial class GhostGrids
             .GetAwaiter()
             .GetResult();
         if ((int)response.StatusCode == 404)
-            return (null, 0, null, null, null);
+            return (null, 0, null, null, null, 0);
         response.EnsureSuccessStatusCode();
         byte[] body = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
         long stamp = long.Parse(
@@ -1921,7 +1927,11 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid[] builders = entities.OfType<MyObjectBuilder_CubeGrid>().ToArray();
         // SE-2939: the loose entities the unit adopted follow its grids.
         var loose = entities.Where(entity => entity is not MyObjectBuilder_CubeGrid).ToArray();
-        return (builders, stamp, profiles, loose, plugins);
+        long wall = long.Parse(
+            response.Headers.GetValues("X-Unit-Wall").First(),
+            CultureInfo.InvariantCulture
+        );
+        return (builders, stamp, profiles, loose, plugins, wall);
     }
 
     /// <summary>Game thread: the unit's grids become simulated entities on this node, with the ids they had, in place
