@@ -2146,6 +2146,9 @@ def case_waiting(run: Run) -> None:
             and body_row(bench).get("Character") == new
             and not any(living(bench, body).values()),
         )
+        # Known red from 0.4.30 on, until the hotfix: e6af8a3c is reverted there, because its patch left players
+        # without a character after a node change. The old body that loads with the ship takes over the player's
+        # game, which has no body once that one is removed; a rejoin helps. The items are not affected.
         run.check(
             "waiting: the player's game has the new body before and after the ship loads",
             legs["early"]["client"] == new and legs["end"]["client"] == new,
