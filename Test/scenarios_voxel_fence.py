@@ -387,10 +387,13 @@ class _Leg:
 class _AsteroidLeg(_Leg):
     """A ship in a hole of a procedural asteroid that node-2 has never generated. The base class digs in a planet."""
 
-    def __init__(self, bench, name: str, rock: dict):
+    def __init__(self, bench, name: str, rocks: list[dict]):
+        """Takes the first of ``rocks`` that has rock on the way to its center."""
+        cut = None
+        while rocks and cut is None:
+            cut = _hole(bench, rock := rocks.pop(0))
         self.bench, self.name, self.storage = bench, name, rock["storage"]
         self.aboard, self.drill, self.delay_ms, self.rock = False, 0, 0, rock
-        cut = _hole(bench, rock)
         _require(bench, f"{name}: there is a hole in the asteroid", cut is not None)
         x, y, z = (v - SIDE // 2 for v in cut["voxel"])
         self.site, self.layers, self.top = {"min": [x, y, z]}, SIDE, y + SIDE - 1
@@ -471,9 +474,10 @@ def _near(bench, node: str, at, radius: int) -> list[dict]:
 def p2_vox_flip_asteroid(bench) -> None:
     """The target has no asteroid where the ship is: it makes it and replays the cuts before the ship starts."""
     rocks = _asteroids(bench)
-    for name, rock in (("asteroid", rocks[0]), ("asteroid-source-dies", rocks[1])):
+    for name in ("asteroid", "asteroid-source-dies"):
         try:
-            leg = _AsteroidLeg(bench, name, rock)
+            leg = _AsteroidLeg(bench, name, rocks)
+            rock = leg.rock
             _require(
                 bench, f"{name}: node-2 has no such asteroid", leg.on_target() is None
             )
@@ -552,8 +556,8 @@ def p2_vox_fence_keep(bench) -> None:
     """The saved base of an asteroid is broken on every host and its node dies: the ship in its hole waits, also over a
     clean stop, and comes back whole once the base is good again. Nothing else waits."""
     rocks = _asteroids(bench)
-    rock = rocks[0]
-    leg = _AsteroidLeg(bench, "keep", rock)
+    leg = _AsteroidLeg(bench, "keep", rocks)
+    rock = leg.rock
     away = next(
         at
         for step in range(1, 40)
@@ -582,7 +586,12 @@ def p2_vox_fence_keep(bench) -> None:
     time.sleep(3)
     rows = _node(bench, "wa-1", "/voxel-compact", "POST")
     basis = next((r for r in rows if r["storage"] == leg.storage), {})
-    _require(bench, "the cuts are in a base", basis.get("tailSequence", 0) > 0, basis)
+    _require(
+        bench,
+        "the cuts are in a base",
+        basis.get("tailSequence", 0) > 0,
+        json.dumps(basis),
+    )
     good = Path(basis["path"]).read_bytes()
     time.sleep(5)
 
