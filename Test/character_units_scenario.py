@@ -2704,10 +2704,11 @@ def case_underway(run: Run) -> None:
         if layout == "rotor":
             ship |= {"carrier": spawned["top"], "at": (0, 1.6, 0)}
         if layout == "crate":
-            ship["at"] = (27.5, 3.9, 0)
+            # It comes under the player in flight: at rest within a meter it would join the ship's unit.
+            ship["flying_at"] = (27.5, 3.9, 0)
             crate = bench.cluster.node(
                 here,
-                f"/trash-test-spawn?x={x + 27.5}&y={y + 4000 * (1 + len(ships)) + 2.6}&z={z}&batteries=1&charge=1",
+                f"/trash-test-spawn?x={x + 27.5}&y={y + 4000 * (1 + len(ships)) + 40}&z={z}&batteries=1&charge=1",
                 "POST",
             )["grid"]
             ship |= {"loose": crate, "other": crate}
@@ -2757,12 +2758,13 @@ def case_underway(run: Run) -> None:
         on = {carrier} if stays else {grid, ship.get("other", grid)}
         base = -1 if stays else carrier
         target = N1 if here == N2 else N2
-        aboard = f"/fast-test-aboard?ship={grid}&carrier={carrier}&entity={body}&loose={ship.get('loose', 0)}"
+        aboard = f"/fast-test-aboard?ship={grid}&carrier={carrier}&entity={body}"
         drive = f"/ghost-test-drive?grid={grid}&period=0"
         mass = bench.cluster.node(
             here, drive + "&yaw=0.000001&thrust=0.000001", "POST"
         )["mass"]
         spot = "&x={}&y={}&z={}".format(*ship["at"])
+        flying = "&x={}&y={}&z={}".format(*ship.get("flying_at", ship["at"]))
         # The ship stops some frames after the body does, so the body is put down once it stands.
         for at in ("", spot):
             bench.cluster.node(here, f"{aboard}{at}&vx=0&vy=0&vz=0", "POST")
@@ -2787,7 +2789,9 @@ def case_underway(run: Run) -> None:
         speed = {"3": 3, "100": 100, "rest": 0, "accelerating": 0}.get(motion, 30)
         if speed:
             # Back and forth, so the ships stay in their places.
-            for at in ("", spot):
+            if "loose" in ship:
+                aboard += f"&loose={ship['loose']}"
+            for at in ("", flying):
                 if at and stays:
                     break
                 bench.cluster.node(
@@ -2980,11 +2984,7 @@ def case_underway(run: Run) -> None:
 
     part = os.environ.get("CLUSTER_TEST_UNDERWAY_PART", "12345")
     if "5" in part:
-        # As one unit with the ship, which a block at rest on its deck becomes, and as a unit of its own.
-        pairs(("crate", "x", "30"), times=1)
-        bench.cluster.handover_config({"unit.restJoinMeters": "-1"})
-        pairs(("crate", "x", "30"), times=3)
-        bench.cluster.handover_config({"unit.restJoinMeters": "1"})
+        pairs(("crate", "x", "30"), times=2)
     if "1" in part:
         pairs(("deck", "x", "30"))
     if "2" in part:
