@@ -2980,7 +2980,11 @@ def case_underway(run: Run) -> None:
 
     part = os.environ.get("CLUSTER_TEST_UNDERWAY_PART", "12345")
     if "5" in part:
-        pairs(("crate", "x", "30"), times=2)
+        # As one unit with the ship, which a block at rest on its deck becomes, and as a unit of its own.
+        pairs(("crate", "x", "30"), times=1)
+        bench.cluster.handover_config({"unit.restJoinMeters": "-1"})
+        pairs(("crate", "x", "30"), times=3)
+        bench.cluster.handover_config({"unit.restJoinMeters": "1"})
     if "1" in part:
         pairs(("deck", "x", "30"))
     if "2" in part:
