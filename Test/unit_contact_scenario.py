@@ -774,6 +774,40 @@ def case_remote(bench, x: float) -> None:
         "; ".join(reconnects)[:300],
     )
 
+    # The end of the hold: client 1 lets go, and 90 s after the last summons placement is free to move the docked group.
+    before_end = len(_lines(bench, "gateway", r"Unit placement: unit \d+ granted to "))
+    node(bench, here, f"/rc-test-release?block={block}", "POST")
+    time.sleep(150)  # the hold, unit.contactQuietSeconds and a few passes
+    ended = {
+        "units": {
+            grid: node(bench, here, f"/partition-of?entity={grid}").get("unit")
+            for grid in (ship, station)
+        },
+        "group": node(
+            bench,
+            here,
+            f"/dock-handover-test-state?grids={ship},{station}&base={station}",
+        )["grids"],
+        "grants": _lines(bench, "gateway", r"Unit placement: unit \d+ granted to ")[
+            before_end:
+        ],
+        "summons": _lines(bench, "gateway", rf"unit ({ship}|{station}) summoned to ")[
+            -1:
+        ],
+    }
+    bench.record("remote-hold-ended", ended)
+    bench.check(
+        "remote: after the hold ends the docked group stays together on its node, with no further move",
+        len(set(ended["units"].values())) == 1
+        and unit_owner(bench, ended["units"][ship]) == here
+        and all(
+            grid["exists"] and grid["connectors"][0]["status"] == "Connected"
+            for grid in ended["group"].values()
+        )
+        and not ended["grants"],
+        json.dumps(ended)[:900],
+    )
+
 
 def run(bench, selected: list[str]) -> None:
     bench.start_cluster()
