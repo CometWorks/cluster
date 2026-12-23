@@ -157,7 +157,10 @@ starts it again: the start is Warm and the grid is back on one node, in its unit
 (P2-GHOST-HITS, SE-2853) shoots at a ghost: node-2 shows node-1's armor wall as a ghost and fires a fixed gatling gun and
 a gatling turret at it, then fires again after node-1 moved the wall out of the line while node-2's pose feed was held
 back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, and that the shots beyond
-`ghost.hitToleranceCm` are rejected. `python Test/ghost_missiles_scenario.py [--kinds rocket,railgun,warhead]`
+`ghost.hitToleranceCm` are rejected. `python Test/ghost_clock_scenario.py` (P2-GHOST-CLOCK, SE-3033) flies a ship of
+node-1 at 100 m/s past a gun of node-2 three times: with equal clocks, with node-2's wall clock 800 ms ahead
+(`node.testClockSkewMs`) and `node.clockOffset` off, where the ghost has to be about 80 m from the ship and every hit
+rejected, and with the correction on, where the ghost is back at the ship and the hits count. `python Test/ghost_missiles_scenario.py [--kinds rocket,railgun,warhead]`
 (P2-GHOST-MISSILES, SE-2860) fires a rocket launcher, artillery, an assault cannon, a railgun and a torpedo launcher
 once each at a ghost wall and once at the same wall with the gun on the wall's node, and checks that the missile
 crossed, that both walls lost the same blocks and the same integrity within 2 %, and that the shooter's node got the

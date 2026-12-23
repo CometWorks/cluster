@@ -131,6 +131,7 @@ public static class ClusterNet
                     or "mod-deliver"
                     or "mod-locate"
                     or "partition-of"
+                    or "ghost-clock"
                     or "ghost-feed"
                     or "ghost-snapshot"
                     or "ghost-subscribe"

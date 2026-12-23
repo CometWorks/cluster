@@ -95,7 +95,7 @@ internal static partial class GhostGrids
     )
     {
         long now = Stopwatch.GetTimestamp();
-        long wall = DateTime.UtcNow.Ticks;
+        long wall = NodeClock.UtcTicks;
         List<(Ghost Ghost, int Revision, MyObjectBuilder_CubeGrid Builder)> encode = new();
         foreach (MyCubeGrid grid in grids)
         {

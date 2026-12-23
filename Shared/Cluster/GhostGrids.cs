@@ -109,7 +109,7 @@ internal static partial class GhostGrids
         internal MatrixD Predict(out Vector3 linear, out Vector3 angular)
         {
             double seconds =
-                (DateTime.UtcNow.Ticks - Pose.WallTicks) / (double)TimeSpan.TicksPerSecond;
+                (NodeClock.UtcTicks - Pose.WallTicks) / (double)TimeSpan.TicksPerSecond;
             return Pose.Predict(Math.Min(seconds, MaxAge), MaxSpeed, out linear, out angular);
         }
     }
@@ -170,7 +170,7 @@ internal static partial class GhostGrids
 
     /// <summary>The peer and gateway client. SE-2891: it presents the join token, which the node-to-node ghost routes
     /// require once a cluster has control credentials (every Quasar-managed one).</summary>
-    private static readonly HttpClient Http = PeerClient();
+    internal static readonly HttpClient Http = PeerClient();
 
     private static HttpClient PeerClient()
     {
@@ -247,7 +247,7 @@ internal static partial class GhostGrids
         )
             return;
         long started = Stopwatch.GetTimestamp();
-        long wall = DateTime.UtcNow.Ticks;
+        long wall = NodeClock.UtcTicks;
         m_frame++;
         if (Ghosts.Count > 0 || !Incoming.IsEmpty)
         {
@@ -487,11 +487,13 @@ internal static partial class GhostGrids
             && motion.Pose.SpeedsUp(motion.MaxSpeed);
     }
 
+    /// <summary>A sample for the bench, at the host's own clock: with a test skew in it the comparison of two nodes'
+    /// samples would hide what the skew does.</summary>
     private static void Sample(List<(long, Vector3D)> samples, long wall, Vector3D origin)
     {
         lock (samples)
             if (samples.Count < MaxSamples)
-                samples.Add((wall, origin));
+                samples.Add((wall - NodeClock.SkewTicks, origin));
     }
 
     private static void MarkDirty(MyCubeGrid grid)
@@ -821,8 +823,9 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Handler thread: POST /cluster/ghost-feed, a batch of records from a source. Applied in arrival order, after
-    /// <c>ghost.testDelayMs</c> (± <c>ghost.testJitterMs</c>, a normal sample) when a test sets them.</summary>
-    internal static int OnFeed(byte[] body)
+    /// <c>ghost.testDelayMs</c> (± <c>ghost.testJitterMs</c>, a normal sample) when a test sets them. A record's wall
+    /// time is the source's on the wire and this node's from here on (SE-3033, <see cref="NodeClock.ToLocal"/>).</summary>
+    internal static int OnFeed(string source, byte[] body)
     {
         int count = body.Length / GhostPose.Size;
         double delayMs = ClusterConfig.GetInt("ghost.testDelayMs");
@@ -843,7 +846,12 @@ internal static partial class GhostGrids
             due = Math.Max(due, m_lastDue);
             m_lastDue = due;
             for (int i = 0; i < count; i++)
-                Incoming.Enqueue((due, GhostPose.Read(reader)));
+            {
+                GhostPose pose = GhostPose.Read(reader);
+                Incoming.Enqueue(
+                    (due, pose with { WallTicks = NodeClock.ToLocal(source, pose.WallTicks) })
+                );
+            }
         }
         Interlocked.Add(ref m_feedBytesIn, body.Length);
         Interlocked.Increment(ref m_feedPostsIn);
@@ -876,6 +884,7 @@ internal static partial class GhostGrids
                         bySource[source] = Array.Empty<long>();
                 foreach (KeyValuePair<string, long[]> pair in bySource)
                 {
+                    NodeClock.Use(pair.Key);
                     string control = SpawnDirectorService.ResolveNodeControl(pair.Key).Control;
                     using HttpResponseMessage response = Http.PostAsync(
                             control.TrimEnd('/')
@@ -955,6 +964,8 @@ internal static partial class GhostGrids
             Subscribers.TryRemove(node, out _);
             return new { node, grids = 0 };
         }
+        // The viewer's shots come with its wall time (SE-3033): the link is measured from the subscription on.
+        NodeClock.Use(node);
         Subscriber subscriber = Subscribers.GetOrAdd(node, _ => new Subscriber { Node = node });
         subscriber.Grids = grids;
         subscriber.ExpiresMs =
@@ -1193,7 +1204,7 @@ internal static partial class GhostGrids
                             blocks = ghost.Blocks,
                             snapshotBytes = ghost.SnapshotBytes,
                             poseAgeMs = ghost.HasPose
-                                ? (DateTime.UtcNow.Ticks - ghost.Pose.WallTicks)
+                                ? (NodeClock.UtcTicks - ghost.Pose.WallTicks)
                                     / TimeSpan.TicksPerMillisecond
                                 : -1,
                             moving = ghost.Motion.Moving,
@@ -1232,6 +1243,7 @@ internal static partial class GhostGrids
             stale = Interlocked.Read(ref m_stale),
             fullRangeMeters = FullRange(),
             syncMeters = MyLayers.GetSyncDistance(),
+            clock = NodeClock.Status(reset),
             kept = KeptStatus(reset),
             ghostSamples = samples ? Samples(GhostSamples) : null,
             truthSamples = samples ? Samples(TruthSamples) : null,

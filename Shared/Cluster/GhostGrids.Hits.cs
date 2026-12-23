@@ -152,7 +152,7 @@ internal static partial class GhostGrids
         customdata = null;
         found = true;
         // The entity moves every few frames: it shows the grid as it was when it was last moved, not as it is now.
-        long shown = best.PlacedTicks != 0 ? best.PlacedTicks : DateTime.UtcNow.Ticks;
+        long shown = best.PlacedTicks != 0 ? best.PlacedTicks : NodeClock.UtcTicks;
         m_shot = new GhostShot(best, line, bestHit, best.Entity.WorldMatrix, shown);
     }
 
@@ -422,7 +422,9 @@ internal static partial class GhostGrids
             return (Reject(hit, "not simulated here", 0), null, null);
         MatrixD now = grid.WorldMatrix;
         MatrixD displayed = Mat(hit.Displayed);
-        MatrixD truth = PoseAt(hit.Grid, hit.WallTicks, now, DateTime.UtcNow.Ticks) ?? now;
+        MatrixD truth =
+            PoseAt(hit.Grid, NodeClock.ToLocal(hit.Source, hit.WallTicks), now, NodeClock.UtcTicks)
+            ?? now;
         Vector3D point = Vec(hit.Hit);
         // How far the displayed pose was from the truth where the shot met it.
         Vector3D local = Vector3D.Transform(point, MatrixD.Invert(displayed));
