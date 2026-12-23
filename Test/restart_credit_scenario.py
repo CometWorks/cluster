@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import wait_until
+from scenarios_blocks import _identity
 from scenarios_core import _lines
 from unit_final_scenario import present
 from unit_lifecycle_scenario import N1, node, rows, state
@@ -84,7 +85,8 @@ def restart(bench, label: str, grid: int) -> tuple[dict, dict]:
 def run(bench) -> None:
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config({"unit.placement": "false"}))
-    grid = node(bench, N1, "/offline-test-owned-fixture?owner=0", "POST")["grid"]
+    owner = _identity(bench, "restart-credit")
+    grid = node(bench, N1, f"/offline-test-owned-fixture?owner={owner}", "POST")["grid"]
     unit = wait_until(
         lambda: (
             (entry := state(bench, [grid])[grid])["unit"] in rows(bench)
