@@ -112,6 +112,82 @@ internal static class OfflineCompensation
 
     internal static bool ContentReady => (bool)Call("ContentReady");
 
+    private static readonly System.Diagnostics.Stopwatch s_contentTime = new();
+    private static bool s_contentDone;
+
+    /// <summary>Game thread, every update: starts the hash over the world's mod files once the session is up, and logs how
+    /// long it took. The credit of an offline interval needs it. Only its first use started it before, so the first
+    /// parked unit a node loaded lost its credit, however long the node had been up.</summary>
+    internal static void PrepareContent()
+    {
+        if (
+            s_contentDone
+            || !ClusterRuntime.IsClustered
+            || ClusterRuntime.IsWorldAuthority
+            || MySession.Static?.Ready != true
+            || !ClusterConfig.GetBool("offline.compensate")
+        )
+            return;
+        string result;
+        try
+        {
+            s_contentTime.Start();
+            if (!ContentReady)
+                return;
+            result = "ready after " + s_contentTime.ElapsedMilliseconds + " ms";
+        }
+        catch (Exception exception)
+        {
+            result = "failed: " + exception.Message;
+        }
+        s_contentDone = true;
+        MyLog.Default?.WriteLineAndConsole(
+            "[ClusterPlugin] offline compensation: content hash of "
+                + MySession.Static.Mods.Count
+                + " mods "
+                + result
+        );
+    }
+
+    /// <summary>Game thread: what an offline interval's credit still lacks on a node that just started; null once
+    /// nothing.</summary>
+    internal static string CreditLacks() =>
+        !ClusterRuntime.HasAuthorityClock || !AccountingClock.Ready ? "the accounting clock"
+        : SessionClockPatch.AppliedOffsetMilliseconds != TimeOfDayService.OffsetMilliseconds
+            ? "the time of day"
+        : !ContentReady ? "the hash of the mod files"
+        : null;
+
+    /// <summary>The profiles hold an interval to credit.</summary>
+    internal static bool HasInterval(byte[] profiles) =>
+        profiles != null
+        && ClusterConfig.GetBool("offline.compensate")
+        && Call("FrozenFrame", profiles) != null;
+
+    /// <summary>Game thread, after <see cref="Apply(IDictionary{long, MyObjectBuilder_EntityBase}, IEnumerable{ValueTuple{byte[], HashSet{long}}}, object)"/>
+    /// of these profiles: how many of their grid groups were credited, and why the others were not.</summary>
+    internal static (int Credited, int Groups, string Reasons) Outcome(byte[] profiles)
+    {
+        JsonElement read = JsonSerializer.SerializeToElement(
+            Call("AdminRead", Array.Empty<long>(), profiles),
+            Json
+        );
+        HashSet<long> groups = read.GetProperty("groups")
+            .EnumerateArray()
+            .Select(group => group.GetProperty("group").GetInt64())
+            .ToHashSet();
+        string[] skipped = read.GetProperty("results")
+            .EnumerateArray()
+            .Where(result => groups.Contains(result.GetProperty("Group").GetInt64()))
+            .Select(result => result.GetProperty("Skipped").GetString())
+            .ToArray();
+        return (
+            skipped.Count(reason => reason == null),
+            skipped.Length,
+            string.Join("; ", skipped.Where(reason => reason != null).Distinct())
+        );
+    }
+
     internal static string Readiness(MyCubeGrid grid) => (string)Call("Readiness", grid);
 
     /// <summary>SE-2880: the offline profiles of a parked unit, scope = the unit id (its epoch is the generation the

@@ -211,8 +211,9 @@ internal static partial class GhostGrids
             // Empty meanwhile left the resumed unit simulated here while the sweep gave it to another node.
             if (Resuming.Contains(unit))
             {
-                // One that waits for the rock around it may wait for hours, and nothing has changed it since its copy
-                // was taken: that copy is its final state. The wait ends, and nothing is built.
+                // One that waits for the rock around it may wait for hours, one that waits for its offline credit a
+                // minute, and nothing has changed it since its copy was taken: that copy is its final state. The wait
+                // ends, and nothing is built.
                 if (
                     FenceWaits.TryGetValue(unit, out var wait)
                     && wait.Epoch == epoch
@@ -225,7 +226,7 @@ internal static partial class GhostGrids
                     Log(
                         "final state of unit "
                             + unit
-                            + " is the copy it was to be built from: it still waited for the voxel edits around it"
+                            + " is the copy it was to be built from: it still waited for the voxel edits around it or for its offline credit"
                     );
                 }
                 else

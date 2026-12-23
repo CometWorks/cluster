@@ -1818,6 +1818,7 @@ public static class ClusterRuntime
     {
         Interlocked.Exchange(ref m_lastGameThreadUpdate, Environment.TickCount64);
         AccountingClock.Update();
+        OfflineCompensation.PrepareContent();
         if (IsClustered)
             ClientDiagnostics.Update();
         GridListCommand.Update();

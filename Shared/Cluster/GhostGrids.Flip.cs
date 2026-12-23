@@ -1537,24 +1537,36 @@ internal static partial class GhostGrids
                 string PluginStates
             ) saved = (null, 0, null, null, null);
             object wake = null;
+            string uncredited = null;
             try
             {
                 saved = FetchUnitSave(unit);
-                // SE-2880: an offline unit's save carries its profiles: the offline interval is credited before the
-                // grids are built, once (a later auto-save carries none).
+            }
+            catch (Exception exception)
+            {
+                Log("auto-save of unit " + unit + " unreadable: " + exception.Message);
+            }
+            // SE-2880: an offline unit's save carries its profiles: the offline interval is credited before the grids are
+            // built, once (a later auto-save carries none).
+            try
+            {
                 if (
-                    saved.Profiles != null
-                    && saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp)
+                    saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp)
+                    && OfflineCompensation.HasInterval(saved.Profiles)
                 )
                 {
-                    wake = OfflineCompensation.BeginWake([saved.Profiles]);
+                    // For a node that closes meanwhile: the save it was to be built from is its final state.
+                    Post(() => FenceWaits[unit] = (epoch, Newest));
+                    uncredited = await AwaitCredit(unit, epoch);
+                    if (uncredited == null)
+                        wake = OfflineCompensation.BeginWake([saved.Profiles]);
                     while (wake != null && !OfflineCompensation.WakeReady(wake))
                         Thread.Sleep(50);
                 }
             }
             catch (Exception exception)
             {
-                Log("auto-save of unit " + unit + " unreadable: " + exception.Message);
+                uncredited = exception.Message;
             }
             // SE-2939: a unit waits for the voxel edits around the copy it is built from, whatever copy that is. Built
             // before them, its grids sat inside the old voxels (planet rescues, SE-2935).
@@ -1688,7 +1700,9 @@ internal static partial class GhostGrids
                     (from, builders, stamp) = ("the auto-save", saved.Builders, saved.Stamp);
                     loose = saved.Loose;
                     pluginStates = saved.PluginStates;
-                    if (wake != null)
+                    if (uncredited != null)
+                        from += " (offline interval NOT credited: " + uncredited + ")";
+                    else if (wake != null)
                         try
                         {
                             Dictionary<
@@ -1706,12 +1720,24 @@ internal static partial class GhostGrids
                             builders = builders
                                 .Select(grid => (MyObjectBuilder_CubeGrid)entities[grid.EntityId])
                                 .ToArray();
-                            from += " (offline interval credited)";
-                            Interlocked.Increment(ref m_unitCredits);
+                            (int credited, int groups, string reasons) =
+                                OfflineCompensation.Outcome(saved.Profiles);
+                            from +=
+                                credited == 0 ? " (offline interval NOT credited: " + reasons + ")"
+                                : credited == groups ? " (offline interval credited)"
+                                : " (offline interval credited for "
+                                    + credited
+                                    + " of "
+                                    + groups
+                                    + " groups: "
+                                    + reasons
+                                    + ")";
+                            if (credited > 0)
+                                Interlocked.Increment(ref m_unitCredits);
                         }
                         catch (Exception exception)
                         {
-                            Log("offline credit of unit " + unit + " failed: " + exception.Message);
+                            from += " (offline interval NOT credited: " + exception.Message + ")";
                         }
                 }
                 else if (
@@ -1856,6 +1882,35 @@ internal static partial class GhostGrids
             builders.Select(builder => builder.EntityId),
             ClusterConfig.GetInt("unit.arrivalGraceSeconds")
         );
+
+    /// <summary>How long the load of a parked unit waits for what its offline credit needs.</summary>
+    private const long CreditWaitMs = 60_000;
+
+    /// <summary>Off the game thread, only for a parked unit with an interval to credit: waits until this node, which may
+    /// have just started, can credit it. Null then, else why the unit starts without its credit.</summary>
+    private static async Task<string> AwaitCredit(long unit, long epoch)
+    {
+        long started = Environment.TickCount64;
+        while (true)
+        {
+            // A node that closes took the save as the final state (HeldAt), or another node owns the unit: no more wait.
+            (string lacks, bool wanted) = await OnGameThread(() =>
+                (
+                    OfflineCompensation.CreditLacks(),
+                    UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch) && !HeldAt(unit, epoch)
+                )
+            );
+            long waited = Environment.TickCount64 - started;
+            if (lacks != null && wanted && waited < CreditWaitMs)
+            {
+                await Task.Delay(100);
+                continue;
+            }
+            if (waited >= 1000)
+                Log("unit " + unit + " waited " + waited + " ms for its offline credit");
+            return lacks == null ? null : lacks + " was not ready after " + waited + " ms";
+        }
+    }
 
     /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none.</summary>
     internal static (
