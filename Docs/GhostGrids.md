@@ -698,9 +698,12 @@ difference moved a ghost by 10 m at 100 m/s and made the hit rewind look up the 
   is 1.5 m at 100 m/s; 75 ms at the very worst. The two nodes of a link measure on their own, so each side's error
   is its own.
 - **See it.** `clock` in `GET /cluster/ghosts` lists the links: `offsetMs` (the other node's clock ahead of this
-  one), `roundTripMs`, `ageMs` of the last answer, `samples`, `steps`, `failures`. `largeOffsets` counts the answers
+  one), `roundTripMs`, `ageMs` of the last answer, `samples`, `steps`, `failures`, `refused`. `largeOffsets` counts the answers
   that left an estimate past 250 ms, and the log says so at most once a minute: the correction covers it, but such
   hosts need their time synchronization looked at.
+- **Old and new nodes together.** A node of a build without the route (0.4.0) answers 401, 403 or 404 and logs each
+  try, so it is asked once a minute and both sides take the clocks as equal, as that build does. Back with a build
+  that has the route it asks this node in turn (`ghost-clock?source=`), which ends the wait at once.
 - **Off.** `node.clockOffset=false` stops the exchanges and takes the clocks as equal, as before. Until a link's
   first answer is back (some milliseconds after the first subscription) its times also pass unchanged; a record
   that came in before can make the ghost ignore the next records for as long as the offset is, once.
@@ -1828,7 +1831,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghost-snapshot?grid=&detail=` | source, peer | the grid's gzip'd builder |
 | `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
-| `GET /cluster/ghost-clock` | both, peer | this node's wall time in ticks, for the offset the asking node keeps of the link (SE-3033) |
+| `GET /cluster/ghost-clock?source=` | both, peer | this node's wall time in ticks, for the offset the asking node keeps of the link (SE-3033) |
 | `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
 | `GET /cluster/ghost-shadow-sent?unit=` | owner, peer | the builders of the state the target acknowledged last, stamp in `X-Shadow-Stamp` |
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |

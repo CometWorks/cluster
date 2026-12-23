@@ -18,13 +18,20 @@ namespace ClusterPlugin;
 /// A link is measured while something uses it: once a second until the window is full, then every 5 s, and no more a
 /// minute after its last use. The estimate stays for the next use: hosts drift slowly, and a clock that was set
 /// meanwhile shows in the first exchange (<see cref="ClockOffset.Steps"/>). <c>node.clockOffset=false</c> stops the exchanges and makes <see cref="ToLocal"/> return
-/// its input, as before SE-3033. Tests: <c>node.testClockSkewMs</c> = <c>node:milliseconds</c> moves that node's
-/// <see cref="UtcTicks"/>, which is what a host with a wrong clock looks like to the other nodes.
+/// its input, as before SE-3033.
+///
+/// A node of a build without the route (0.4.0) refuses the request and logs each one, so it is asked once a minute, and
+/// its times are taken as they are, as that build does with this node's. When it comes back with a build that has the
+/// route it asks this node in turn (<see cref="Asked"/>), and is measured from then on.
+///
+/// Tests: <c>node.testClockSkewMs</c> = <c>node:milliseconds</c> moves that node's <see cref="UtcTicks"/>, which is what
+/// a host with a wrong clock looks like to the other nodes.
 /// </summary>
 internal static class NodeClock
 {
     private const long WarnTicks = 250 * TimeSpan.TicksPerMillisecond;
     private const int UnusedMs = 60_000;
+    private const int RefusedMs = 60_000;
 
     private sealed class Link
     {
@@ -33,6 +40,9 @@ internal static class NodeClock
         public long DueMs;
         public long SampledMs;
         public long Failures;
+
+        /// <summary>The node answered 401, 403 or 404: its build has no such route.</summary>
+        public volatile bool Refused;
     }
 
     private static readonly string Self =
@@ -73,6 +83,15 @@ internal static class NodeClock
     /// <summary>Starts or keeps the measurement of the link to <paramref name="node"/>. <see cref="ToLocal"/> does this
     /// too; a caller that knows the node before its first message has the estimate ready by then.</summary>
     internal static void Use(string node) => Track(node);
+
+    /// <summary>Handler thread: <paramref name="node"/> asked for this node's time, so its build has the route.</summary>
+    internal static void Asked(string node)
+    {
+        if (string.IsNullOrEmpty(node) || !Links.TryGetValue(node, out Link link) || !link.Refused)
+            return;
+        link.Refused = false;
+        Volatile.Write(ref link.DueMs, 0);
+    }
 
     private static Link Track(string node)
     {
@@ -123,17 +142,20 @@ internal static class NodeClock
                 long now = Environment.TickCount64;
                 if (
                     !Links.TryGetValue(node, out Link link)
-                    || now < link.DueMs
+                    || now < Volatile.Read(ref link.DueMs)
                     || now - Volatile.Read(ref link.UsedMs) > UnusedMs
                 )
                     continue;
-                link.DueMs =
+                bool answered = Exchange(node, link);
+                Volatile.Write(
+                    ref link.DueMs,
                     now
-                    + (
-                        Exchange(node, link) && link.Offset.Samples < ClockOffset.Window
-                            ? 1000
+                        + (
+                            link.Refused ? RefusedMs
+                            : answered && link.Offset.Samples < ClockOffset.Window ? 1000
                             : 5000
-                    );
+                        )
+                );
             }
         }
         catch (Exception exception)
@@ -158,7 +180,12 @@ internal static class NodeClock
             long sent = UtcTicks;
             long started = Stopwatch.GetTimestamp();
             using HttpResponseMessage response = GhostGrids
-                .Http.GetAsync(control.TrimEnd('/') + "/cluster/ghost-clock", timeout.Token)
+                .Http.GetAsync(
+                    control.TrimEnd('/')
+                        + "/cluster/ghost-clock?source="
+                        + Uri.EscapeDataString(Self),
+                    timeout.Token
+                )
                 .GetAwaiter()
                 .GetResult();
             long received =
@@ -168,6 +195,7 @@ internal static class NodeClock
                     * (double)TimeSpan.TicksPerSecond
                     / Stopwatch.Frequency
                 );
+            link.Refused = (int)response.StatusCode is 401 or 403 or 404;
             response.EnsureSuccessStatusCode();
             long theirs = long.Parse(
                 response.Content.ReadAsStringAsync().GetAwaiter().GetResult(),
@@ -236,6 +264,7 @@ internal static class NodeClock
                     samples = pair.Value.Offset.Samples,
                     steps = pair.Value.Offset.Steps,
                     failures = Interlocked.Read(ref pair.Value.Failures),
+                    refused = pair.Value.Refused,
                 })
                 .ToArray(),
         };
