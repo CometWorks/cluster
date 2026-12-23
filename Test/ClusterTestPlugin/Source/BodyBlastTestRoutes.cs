@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
@@ -7,6 +9,10 @@ using Sandbox.Game.Multiplayer;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using Sandbox.ModAPI;
+using VRage;
+using VRage.Game;
+using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
 using VRageMath;
 
 namespace ClusterTestPlugin;
@@ -52,8 +58,9 @@ internal static class BodyBlastTestRoutes
                 );
             }
         );
-        // POST /body-blast-test-explode?x=&y=&z=&radius=&damage=&client=: a blast without voxel damage or push that the
+        // POST /body-blast-test-explode?x=&y=&z=&radius=&damage=&client=[&blocks=true]: a blast without voxel damage or push that the
         // body of the client on this node owns, as a hand launcher's rocket that respects the friendly fire setting.
+        // It damages blocks with blocks=true, without removing them, as a rocket does.
         TestRoutes.Add(
             "POST",
             "/body-blast-test-explode",
@@ -67,6 +74,7 @@ internal static class BodyBlastTestRoutes
                 );
                 double radius = TestRoutes.Double(context, "radius");
                 float damage = (float)TestRoutes.Double(context, "damage");
+                bool blocks = TestRoutes.Query(context, "blocks", "false") == "true";
                 TestRoutes.Json(
                     context,
                     200,
@@ -82,13 +90,36 @@ internal static class BodyBlastTestRoutes
                         {
                             ExplosionFlags =
                                 MyExplosionFlags.APPLY_FORCE_AND_DAMAGE
-                                | MyExplosionFlags.CREATE_PARTICLE_EFFECT,
+                                | MyExplosionFlags.CREATE_PARTICLE_EFFECT
+                                | (blocks ? MyExplosionFlags.APPLY_DEFORMATION : 0),
+                            KeepAffectedBlocks = true,
                             OwnerEntity = Body(client),
                             IgnoreFriendlyFireSetting = false,
                         };
                         MyExplosions.AddExplosion(ref info);
                         return new { owned = info.OwnerEntity != null };
                     })
+                );
+            }
+        );
+        // POST /body-blast-test-seat?client=&x=&y=&z=&owner= -> {grid, seat}: an open cockpit on an armor block, facing
+        // world +Z, with the body of the client in it.
+        TestRoutes.Add(
+            "POST",
+            "/body-blast-test-seat",
+            context =>
+            {
+                ulong client = (ulong)TestRoutes.Long(context, "client");
+                long owner = TestRoutes.Long(context, "owner");
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Seat(client, at, owner))
                 );
             }
         );
@@ -143,6 +174,7 @@ internal static class BodyBlastTestRoutes
             present = true,
             character = body.EntityId,
             identity = body.GetPlayerIdentityId(),
+            seated = body.UsingEntity is MyCockpit,
             health = body.StatComp?.Health?.Value ?? -1,
             dead = body.IsDead,
             position = Raw(body.PositionComp.GetPosition()),
@@ -152,6 +184,45 @@ internal static class BodyBlastTestRoutes
     }
 
     private static double[] Raw(Vector3D v) => new[] { v.X, v.Y, v.Z };
+
+    private static object Seat(ulong client, Vector3D at, long owner)
+    {
+        MyCharacter body = Body(client) ?? throw new KeyNotFoundException("No body of " + client);
+        var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+        builder.GridSizeEnum = MyCubeSize.Large;
+        builder.IsStatic = true;
+        builder.CreatePhysics = true;
+        builder.PersistentFlags = MyPersistentEntityFlags2.InScene;
+        builder.PositionAndOrientation = new MyPositionAndOrientation(
+            at,
+            Vector3D.Backward,
+            Vector3D.Up
+        );
+        builder.DisplayName = "body-blast-seat";
+        var seat = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Cockpit>(
+            "OpenCockpitLarge"
+        );
+        var floor = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeBlock>(
+            "LargeBlockArmorBlock"
+        );
+        floor.Min = new SerializableVector3I(0, -1, 0);
+        foreach (MyObjectBuilder_CubeBlock block in new[] { seat, floor })
+        {
+            block.Owner = block.BuiltBy = owner;
+            builder.CubeBlocks.Add(block);
+        }
+        MyCubeGrid grid =
+            MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) as MyCubeGrid
+            ?? throw new InvalidOperationException("Could not spawn the seat");
+        MyCockpit cockpit = grid.GetFatBlocks<MyCockpit>().First();
+        cockpit.AttachPilot(body, 0);
+        return new
+        {
+            grid = grid.EntityId,
+            seat = cockpit.EntityId,
+            seated = cockpit.Pilot == body,
+        };
+    }
 
     private static object Aim(long gridId, double x, double y)
     {
@@ -181,7 +252,7 @@ internal static class BodyBlastTestRoutes
         if (!factions.m_factions.TryGetValue(FactionId, out MyFaction made))
         {
             made = new MyFaction(FactionId, "BLT", "Blast test", "", "", first);
-            made.m_members[second] = new VRage.Game.MyFactionMember(second, isLeader: false);
+            made.m_members[second] = new MyFactionMember(second, isLeader: false);
             factions.m_factions[FactionId] = made;
         }
         made.EnableFriendlyFire = faction;

@@ -1,6 +1,6 @@
 """SE-3032: does an explosion hurt a player on foot whom another node simulates, as it does on one node?
 
-    python Test/ghost_character_blasts_scenario.py [--kinds dose,near,direct,warhead,rules,off,kill,shell]
+    python Test/ghost_character_blasts_scenario.py [--kinds dose,near,direct,warhead,rules,off,pilot,kill,shell]
     (Test/'s virtualenv, host.env done; needs PLANET_WORLD_ARCHIVE)
 
 WA + node-1 + node-2 on the Earth fixture, two stock clients. A hovers 30 m over the pole; its body is on node-1. B
@@ -19,6 +19,8 @@ warhead  a large warhead 10 m from A
 rules    the dose from B under the friendly fire settings: none to an ally with the world's or the faction's switched
          off, the full loss to a stranger
 off      explosion.relay=false: the dose and the warhead across cost nothing
+pilot    A in an open cockpit of node-1, a rocket's blast 3 m in front of it from each node: the same loss. The
+         puppet node-2 may show in the ghost's seat must not add to it.
 kill     full damage: a direct rocket kills across and on one node, across it counts for B; a warhead kills and
          counts for nobody
 shell    an artillery shell at the ghost flies on without exploding, as a shell does through the body it kills. The
@@ -44,11 +46,13 @@ from ghost_characters_scenario import (
     SOURCE,
     VIEWER,
     Site,
+    add,
     gap,
     ghost,
     jetpack,
     node,
     source_row,
+    status,
     steers,
     teleport,
 )
@@ -61,7 +65,17 @@ from scenarios_planet import (
     planet_template,
 )
 
-KINDS = ("dose", "near", "direct", "warhead", "rules", "off", "kill", "shell")
+KINDS = (
+    "dose",
+    "near",
+    "direct",
+    "warhead",
+    "rules",
+    "off",
+    "pilot",
+    "kill",
+    "shell",
+)
 # What fires, and the share of the damage A takes so that it lives.
 WEAPONS = {
     "dose": (None, 1.0),
@@ -277,6 +291,61 @@ def check_rules(bench, api_a, at, owner: int) -> None:
     rules(bench, True, True, False)
 
 
+def check_pilot(bench, api_a, at, owner: int) -> None:
+    losses = {}
+    for label, arm in ARMS:
+        place(bench, api_a, add(at, [0.0, 6.0, 0.0]))
+        made = node(
+            bench,
+            SOURCE,
+            f"/body-blast-test-seat?client={A}&x={at[0]}&y={at[1]}&z={at[2]}&owner={owner}",
+            "POST",
+        )
+        wait_until(
+            lambda: node(bench, VIEWER, f"/ghost-hit-test-state?grid={made['grid']}")[
+                "present"
+            ],
+            40,
+            "node-2 shows the cockpit's grid as a ghost",
+        )
+        # The puppet comes a moment after the ghost, in a build that has puppets.
+        time.sleep(3)
+        for name in (SOURCE, VIEWER):
+            node(bench, name, "/ghost-hit-test-explosions?reset=true")
+        before = node(
+            bench, SOURCE, f"/body-blast-test-ready?client={A}&modifier=0.1", "POST"
+        )
+        node(
+            bench,
+            arm,
+            f"/body-blast-test-explode?x={at[0]}&y={at[1]}&z={at[2] + 3}"
+            f"&radius=4&damage=500&client={B}&blocks=true",
+            "POST",
+        )
+        time.sleep(4)
+        after = body(bench)
+        result = {
+            "loss": round(before["health"] - after["health"], 2),
+            "seated": [before["seated"], after["seated"]],
+            "explosions": len(near(bench, SOURCE, at)),
+            "puppets": status(bench).get("pilots"),
+        }
+        bench.record(f"pilot-{arm}", result)
+        print(f"  pilot on {arm}: {json.dumps(result)}", flush=True)
+        losses[label] = result
+        node(bench, SOURCE, f"/ghost-test-close?grids={made['grid']}", "POST")
+        time.sleep(2)
+    one, across = losses["one node"], losses["across"]
+    bench.check(
+        "pilot: a blast at a cockpit costs the pilot the same across as on one node, once",
+        one["loss"] > 2 * TOLERANCE
+        and abs(one["loss"] - across["loss"]) <= 1
+        and one["explosions"] == across["explosions"] == 1
+        and all(r["seated"] == [True, True] for r in losses.values()),
+        json.dumps(losses)[:500],
+    )
+
+
 def check_kill(bench, api_a, at, owner: int) -> None:
     for kind, arm, credits in (
         ("direct", VIEWER, 1),
@@ -402,6 +471,8 @@ def run(bench) -> None:
             )
         bench.cluster.handover_config({"explosion.relay": "true"})
         time.sleep(1)
+    if "pilot" in run.kinds:
+        check_pilot(bench, api_a, at, owner)
     if "kill" in run.kinds:
         check_kill(bench, api_a, at, owner)
     if "shell" in run.kinds:
