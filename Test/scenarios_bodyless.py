@@ -252,6 +252,9 @@ def _retire_holding(bench, variant: str) -> None:
         time.sleep(10)
     clicked_first = variant.startswith("clicked")
     if clicked_first:
+        if variant == "clicked":
+            # Pinned until the retire began: a station this small is with the source in a second, and the player alive.
+            bench.cluster.post(f"/registry/units/pin?unit={station}&node={others[0]}")
         _require(bench, "SETUP: the player picked the station", player.until(lambda: "clicked" in player.times, 60))
         player.began, clicked = time.monotonic(), player.began + player.times["clicked"]
         if variant == "clicked-here":
@@ -265,6 +268,8 @@ def _retire_holding(bench, variant: str) -> None:
     bench.record("recycle", {"node": source, "answer": recycled})
     drains = _poll(lambda: _lines(bench, "gateway", rf"Node control: {source} @.* drains \(recycle"), 60, 0.1)
     _require(bench, "SETUP: the node retires", drains is not None)
+    if variant == "clicked":
+        bench.cluster.post(f"/registry/units/pin?unit={station}&node=")
     if not clicked_first:
         player.began = time.monotonic()
     if variant == "killed":
@@ -283,8 +288,9 @@ def _retire_holding(bench, variant: str) -> None:
     print(f"  {variant}: seconds since the retire began: {seconds}")
     bench.check(f"the session is on the receiver within {SWITCH_SECONDS} s",
                 times.get("moved", 999) <= SWITCH_SECONDS, seconds)
-    bench.check("the retiring node still simulated its unit then",
-                player.held.get("role") == "sim" and (player.held.get("row") or {}).get("Offline") is False
+    # parkDelayMs holds the unit's grids after its role changed to parked.
+    bench.check("the retiring node still held its unit then",
+                player.held.get("role") in ("sim", "parked") and (player.held.get("row") or {}).get("Offline") is False
                 and ((player.held.get("row") or {}).get("Owner") or {}).get("Node") == source, json.dumps(player.held)[:300])
     patience = BODY_SECONDS + (BUILD_SECONDS if variant == "clicked-here" else 0)
     bench.check(f"the player has a body within {patience} s after the pick",
