@@ -1,6 +1,7 @@
 // #define LIST_ALL_TYPES
 
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
@@ -109,6 +110,41 @@ public static class PatchHelpers
             return false;
         }
 
+        return CompileAgain(log, harmony);
+    }
+
+    /// <summary>
+    /// SE-2849: Harmony compiles the copy of a method the moment it patches it, and a method is only kept from being
+    /// inlined once it is patched itself. A copy could therefore have a small method built in that a later class
+    /// patches, and that patch never ran from there: <c>MyPlayerCollection.TryGetPlayerId</c> in more than ten copies.
+    /// Compiled once more after the last patch, every copy calls the patched methods. <c>Test/PatchInlining</c>
+    /// checks it.
+    /// </summary>
+    private static bool CompileAgain(IPluginLogger log, Harmony harmony)
+    {
+        var started = Stopwatch.StartNew();
+        var methods = harmony.GetPatchedMethods().ToList();
+        foreach (var method in methods)
+        {
+            try
+            {
+                harmony.CreateProcessor(method).Patch();
+            }
+            catch (Exception ex)
+            {
+                log.Critical(
+                    ex,
+                    "Failed to compile the patched {0} again",
+                    method.FullDescription()
+                );
+                return false;
+            }
+        }
+        log.Info(
+            "Compiled {0} patched methods again in {1} ms",
+            methods.Count,
+            started.ElapsedMilliseconds
+        );
         return true;
     }
 

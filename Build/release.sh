@@ -134,9 +134,13 @@ if [[ -n "${MAGNETAR_SDK:-}" && -f "$MAGNETAR_SDK/VERSION" ]] &&
     cp "$NODE_OUT/0Harmony.dll" "$SDK_DIRECTORY"
 fi
 dotnet build "$REPO/Test/PackagedPluginCheck/PackagedPluginCheck.csproj" -c "$CONFIGURATION" --nologo -v q
+dotnet build "$REPO/Test/PatchInlining/PatchInlining.csproj" -c "$CONFIGURATION" --nologo -v q
 for plugin in ClusterNode WorldAuthority; do
     # Separate processes ensure one role cannot accidentally supply another role's dependencies.
     dotnet "$REPO/Test/PackagedPluginCheck/bin/$CONFIGURATION/net10.0/PackagedPluginCheck.dll" \
+        "$STAGING/plugins/$plugin/$plugin.dll" "$GAME_DIRECTORY" "$SDK_DIRECTORY"
+    # Every patch must also run where another patched method calls its target.
+    dotnet "$REPO/Test/PatchInlining/bin/$CONFIGURATION/net10.0/PatchInlining.dll" \
         "$STAGING/plugins/$plugin/$plugin.dll" "$GAME_DIRECTORY" "$SDK_DIRECTORY"
 done
 dotnet "$REGISTRY_OUT/ClusterRegistry.dll" --check-plugin-sdk "${SDK_DIRECTORY}PluginSdk.dll"
