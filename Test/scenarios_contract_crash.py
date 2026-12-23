@@ -45,7 +45,7 @@ from scenarios_contracts import (
     _node_line,
     _restart,
 )
-from scenarios_core import _lines, _move_unit
+from scenarios_core import _character, _lines, _move_unit
 from scenarios_ext import node_self_test
 from scenarios_recovery import RECOVERY_TIMEOUT, _epoch, _wait_exit
 from scenarios import _all_partitions
@@ -276,7 +276,7 @@ def _courier(
         )
     ledger = _Ledger(bench)
     poster = _identity(bench, f"se1923-poster-{random.randrange(10**6)}")
-    bench.start_client(CLIENT_ID)
+    api = bench.start_client(CLIENT_ID)
     bench.wait_spawned(CLIENT_ID)
     origin, partition = wait_until(
         lambda: _client_partition(bench, CLIENT_ID),
@@ -387,16 +387,29 @@ def _courier(
         for part in {partition, sp, ep}:
             _capture(bench, origin, part)
         if alone:
+            if (_character(api) or {}).get("state") == "sitting":
+                api.character_use()
+                wait_until(
+                    lambda: (_character(api) or {}).get("state")
+                    not in (None, "sitting"),
+                    15,
+                    "the character stands up",
+                )
             ledger.node(
                 origin,
                 f"/test-position?entity={character}&relativeTo={partition}&x=500",
                 "POST",
             )
+            # The first report aboard a unit brings a save of the body too, so the row says when it is alone.
             wait_until(
-                lambda: _body_save(bench).get("Character") == character,
+                lambda: bench.cluster.get("/registry/character-units")["rows"][
+                    str(CLIENT_ID)
+                ]["Carrier"]
+                == 0,
                 RECOVERY_TIMEOUT,
                 "the player's body is alone",
             )
+            _new_body_save(bench)
 
         def newest_save() -> int:
             return _body_save(bench)["At"] if alone else unit_stamp(bench, partition)
