@@ -111,7 +111,7 @@ items into a backpack where it happens.
 | `Stop` | `CharacterUnits.AtStop`: `SentBody.Pose` and `Velocity` |
 | `Move` | vanilla's inventory transfers; `GhostInventoryTransferPatch` and `GhostInventoryDropPatch` refuse those that touch a ghost |
 | `Hit` | `MyCharacterPatch.KillPrefix` → `CharacterUnits.DefersDeath`: a sent body doesn't die on the source ([SE-2966](https://tasks.cometworks.se/tasks/SE-2966)). `SentBody.Death` keeps the first lethal hit; one after the release is lost with the copy. The model has no body alone: one that isn't released yet dies on the source, and its release is refused |
-| `Release` | `character-release`: `CharacterUnits.Serialize(body, sent)`, the live body at the pose of T. The hit goes along in `death`; `CarryBody` posts it to the target's `character-die` ahead of the body, and `ApplyDeaths` kills the body once its player controls it there |
+| `Release` | `character-release`: `CharacterUnits.Serialize(body, sent)`, the live body at the pose of T. The hit goes along in `death`; `CarryBody` posts it to the target's `character-die` ahead of the body, and `ApplyDeaths` kills the body once its player controls it there. What the client still shows of the body (`CarriedBody`, SE-3032) is not modeled |
 | `Resume` | `CharacterUnits.KeepOrForget`, `Keep` → `Stays`: the hit kills the body on the source |
 
 | Configuration | Rule left out | Result |
