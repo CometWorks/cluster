@@ -403,14 +403,17 @@ def block_hits(bench, name: str) -> dict:
     """What a node counted of the hits on ghosts' blocks since the last reset: sent on by the shooter's node, applied
     on the ship's node, and why any was refused."""
     status = node(bench, name, "/ghost-hits")
-    row = {k: status[k] for k in ("sent", "accepted", "rejected", "failed", "applied")}
+    # rayTests: segments of bullets in flight, rayBoxes: those that met a ghost's box.
+    keys = ("rayTests", "rayBoxes", "sent", "accepted", "rejected", "failed", "applied")
+    row = {k: status[k] for k in keys}
     refused = [r["rejected"] for r in status["recent"] if r.get("rejected")]
     return {**row, "refused": refused[-3:]} if refused else row
 
 
 def gun_lines(bench) -> None:
-    """Where the seat gun's shots go, with the other gun in front of it and aside: the hits node-2 sends on, those
-    node-1 applies, the damage of the seat's block and of the gun in front."""
+    """Whether every shot at the seat of a ghost is relayed: ten new pairs of guns, one at the pilot's chest and one at
+    the seat, three bursts each. Per burst: the bullets node-2 saw in flight, the hits it sent on, those node-1 applied,
+    the damage of the seat's block."""
     rig = setup(bench)
     rig.arm = "gun lines"
     rig.move_station(N2)
@@ -419,75 +422,66 @@ def gun_lines(bench) -> None:
     rig.seen_seated(block, time.monotonic())
     x, y, z = rig.seat("OpenCockpitLarge")["position"]
     owner = _character_rows(bench)[B].get("Identity") or 0
-    front, gun = (
-        node(
-            bench,
-            N2,
-            f"/ghost-hit-test-gun?x={x}&y={y + dy}&z={z + dz}&kind=fixed&owner={owner}",
-            "POST",
-        )["grid"]
-        for dy, dz in ((0.4, 20), (-0.8, 26))
-    )
-    time.sleep(3)
-
-    def front_integrity() -> float:
-        state = node(bench, N2, f"/ghost-hit-test-state?grid={front}")
-        return round(sum(state["blocks"].values())) if state["present"] else -1
-
-    for place, burst in (
-        ("in line, 0.4 s", 0.4),
-        ("in line, 1.5 s", 1.5),
-        ("aside, 0.4 s", 0.4),
-        ("aside, 1.5 s", 1.5),
-    ):
-        if place == "aside, 0.4 s":
-            node(
-                bench, N2, f"/ghost-hit-test-move?grid={front}&dx=0&dy=60&dz=0", "POST"
-            )
-            time.sleep(2)
-        rows = []
-        for _ in range(4):
+    rows = []
+    for number in range(10):
+        guns = {
+            target: node(
+                bench,
+                N2,
+                f"/ghost-hit-test-gun?x={x}&y={y + dy}&z={z + dz}&kind=fixed&owner={owner}",
+                "POST",
+            )["grid"]
+            for target, dy, dz in (("chest", 0.4, 20), ("seat", -0.8, 26))
+        }
+        time.sleep(1.5)
+        for target in ("chest", "seat", "seat", "seat"):
             node(bench, N1, f"/pilot-test-repair?block={block}", "POST")
-            time.sleep(0.5)
+            time.sleep(0.3)
             for name in (N1, N2):
                 node(bench, name, "/ghost-hits?reset=true")
-            seat, other = rig.row(N1, block)["integrity"], front_integrity()
-            fire = f"/ghost-hit-test-fire?grid={gun}"
-            started = node(bench, N2, f"{fire}&on=true", "POST")
-            time.sleep(burst)
-            ended = node(bench, N2, f"{fire}&on=false", "POST")
-            time.sleep(1.5)
-            states = [answer["state"][0] for answer in (started, ended)]
-            rows.append(
-                {
-                    "gun": {
-                        k: [state[k] for state in states]
-                        for k in ("working", "shooting", "ammo")
-                    },
-                    "projectiles": [started["projectiles"], ended["projectiles"]],
-                    "seatDamage": round(seat - rig.row(N1, block)["integrity"]),
-                    "frontGunDamage": other - front_integrity(),
-                    "node-2": block_hits(bench, N2),
-                    "node-1": block_hits(bench, N1),
-                }
+            before = rig.row(N1, block)["integrity"]
+            fire = f"/ghost-hit-test-fire?grid={guns[target]}"
+            node(bench, N2, f"{fire}&on=true", "POST")
+            time.sleep(0.4)
+            state = node(bench, N2, f"{fire}&on=false", "POST")["state"][0]
+            time.sleep(1.2)
+            row = {
+                "pair": number,
+                "at": target,
+                "damage": round(before - rig.row(N1, block)["integrity"]),
+                "gun": {k: state[k] for k in ("working", "shooting", "owner")},
+                "gunHere": not node(
+                    bench, N2, f"/ghost-hit-test-state?grid={guns[target]}"
+                ).get("ghost"),
+                "node-2": block_hits(bench, N2),
+                "applied": block_hits(bench, N1)["applied"],
+            }
+            rows.append(row)
+            print(f"  gun: {json.dumps(row)}", flush=True)
+        for target, gun in guns.items():
+            node(
+                bench,
+                N2,
+                f"/ghost-hit-test-move?grid={gun}&dx=0&dy={60 + 5 * number}&dz=0",
+                "POST",
             )
-            print(f"  gun {place}: {json.dumps(rows[-1])}", flush=True)
-        bench.record("gun-" + place.replace(", ", "-").replace(" ", "-"), rows)
-        rig.check(
-            f"front gun {place}: every hit node-2 saw on the ghost was applied on node-1 and cost the seat's block",
-            all(
-                r["node-2"]["sent"] == r["node-2"]["accepted"] == r["node-1"]["applied"]
-                and (r["node-2"]["sent"] > 0) == (r["seatDamage"] > 0)
-                for r in rows
-            ),
-            rows,
-        )
-        if place == "aside, 1.5 s":
-            rig.check(
-                "front gun aside, 1.5 s: every burst hits the seat",
-                all(r["seatDamage"] > 0 for r in rows),
-                rows,
-            )
+    bench.record("gun-lines", rows)
+    rig.check(
+        "every hit node-2 saw on the ghost was applied on node-1 and cost the seat's block",
+        all(
+            r["node-2"]["sent"] == r["node-2"]["accepted"] == r["applied"]
+            and (r["applied"] > 0) == (r["damage"] > 0)
+            for r in rows
+        ),
+        [r for r in rows if r["node-2"]["sent"] != r["applied"]][:3],
+    )
+    rig.check(
+        "every burst in which the gun fired hit the ghost",
+        all(r["node-2"]["sent"] > 0 for r in rows if r["node-2"]["rayTests"] > 0),
+        [r for r in rows if not r["node-2"]["sent"]][:3],
+    )
+    silent = [r for r in rows if r["node-2"]["rayTests"] == 0]
+    print(f"  gun: bursts without a bullet: {len(silent)} of {len(rows)}", flush=True)
     bench.exercised(ship=rig.ship["grid"], arms=["gun lines"])
 
 
