@@ -696,6 +696,7 @@ public static class ReplicationClientViewPatch
         try
         {
             client.IsReady = false;
+            Pruning = client;
             foreach (IMyReplicable extra in extras)
             {
                 client.PermanentReplicables.Remove(extra);
@@ -757,7 +758,14 @@ public static class ReplicationClientViewPatch
             Resume(server, endpoint);
             throw;
         }
+        finally
+        {
+            Pruning = null;
+        }
     }
+
+    /// <summary>The client whose view is being emptied here right now: it has to hear these destroys (KeptView).</summary>
+    internal static MyClient Pruning { get; private set; }
 
     private static string Describe(IMyReplicable replicable) =>
         replicable.GetType().Name

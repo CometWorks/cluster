@@ -390,7 +390,8 @@ class Rig:
 
     def differs(self, client: int) -> dict:
         """Per grid the blocks the client shows neither as the grid's node has them nor as its own node does: a ghost
-        shows new blocks and paint only once it is built again, with the key off as well.
+        shows new blocks and paint only once it is built again, with the key off as well. The paint of a ghost doesn't
+        count, as the client may have a newer one than its node and still not the owner's.
         """
         probe = self.probes[client]
         result: dict = {}
@@ -413,10 +414,17 @@ class Rig:
                     ).get("blocks")
                     or {}
                 )
+                ghost = self.owner(grid) != self.session(client)
+
+                def shown(block: str | None) -> list[str] | None:
+                    parts = block.split("|") if block else None
+                    return parts[:2] + parts[3:] if parts and ghost else parts
+
                 result[name] = {
                     at: [ours.get(at), theirs.get(at)]
                     for at in set(ours) | set(theirs)
-                    if theirs.get(at) not in (ours.get(at), near.get(at))
+                    if shown(theirs.get(at))
+                    not in (shown(ours.get(at)), shown(near.get(at)))
                 }
                 return not result[name]
 

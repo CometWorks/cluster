@@ -727,7 +727,9 @@ internal static class KeptView
         recipients.RemoveAll(client =>
             // Not ready: on its way here (nothing is adopted yet, and the Gateway passes on what this node sends it
             // meanwhile) or away from here. Nothing of its view is this node's to end.
-            TryClient(server, client.Value, out MyClient state) && !state.IsReady
+            TryClient(server, client.Value, out MyClient state)
+                && !state.IsReady
+                && state != ReplicationClientViewPatch.Pruning
             || Views.TryGetValue(client.Value, out View view) && view.Ids.ContainsKey(id)
         );
     }
