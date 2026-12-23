@@ -1055,6 +1055,8 @@ internal sealed partial class VoxelJournalService
         }
     }
 
+    private const int MaxInstalls = 8;
+
     private void ReplayAppearedStorages()
     {
         if (m_installing.IsEmpty)
@@ -1069,12 +1071,16 @@ internal sealed partial class VoxelJournalService
                     m_replaying.TryRemove(storage, out _);
                     continue;
                 }
+                // Each blocks a pool thread; a node that takes over many units has many asteroids to install.
                 if (
-                    !m_baseFetchFailed.TryGetValue(storage, out long failed)
-                    || Environment.TickCount64 - failed
-                        >= VoxelReplayPolicy.RetryMs(
-                            m_unusableBases.GetValueOrDefault(storage)?.Failures ?? 0
-                        )
+                    m_installing.Values.Count(x => x is { IsCompleted: false }) < MaxInstalls
+                    && (
+                        !m_baseFetchFailed.TryGetValue(storage, out long failed)
+                        || Environment.TickCount64 - failed
+                            >= VoxelReplayPolicy.RetryMs(
+                                m_unusableBases.GetValueOrDefault(storage)?.Failures ?? 0
+                            )
+                    )
                 )
                     m_installing[storage] = Task.Run(() => PrepareReplay(storage));
                 continue;

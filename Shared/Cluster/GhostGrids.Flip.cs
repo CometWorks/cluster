@@ -1552,7 +1552,7 @@ internal static partial class GhostGrids
                 saved = await ReadUnitSave(
                     unit,
                     epoch,
-                    attempts: Math.Max(ownStamp, parkedStamp) > 0 ? 1 : SaveReadAttempts
+                    ownCopy: Math.Max(ownStamp, parkedStamp) > 0
                 );
                 // SE-2880: an offline unit's save carries its profiles: the offline interval is credited before the
                 // grids are built, once (a later auto-save carries none).
@@ -1893,6 +1893,9 @@ internal static partial class GhostGrids
     private const int SaveReadAttempts = 30;
     private static readonly SemaphoreSlim SaveReads = new(ParallelSaveReads);
 
+    /// <summary>For the units whose flip came back: they stand frozen here and don't wait behind a takeover.</summary>
+    private static readonly SemaphoreSlim OwnCopyReads = new(4);
+
     /// <summary><see cref="FetchUnitSave"/> for a resume: a few at a time, and again when the Registry doesn't answer. A
     /// read that failed is no missing save: the unit would stay unbuilt here, or start from an older copy.</summary>
     private static async Task<(
@@ -1902,23 +1905,25 @@ internal static partial class GhostGrids
         VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose,
         string PluginStates,
         long WallTicks
-    )> ReadUnitSave(long unit, long epoch, int attempts)
+    )> ReadUnitSave(long unit, long epoch, bool ownCopy)
     {
+        SemaphoreSlim slots = ownCopy ? OwnCopyReads : SaveReads;
+        int attempts = ownCopy ? 1 : SaveReadAttempts;
         for (int attempt = 1; ; attempt++)
         {
-            await SaveReads.WaitAsync();
+            await slots.WaitAsync();
             try
             {
-                return await Task.Factory.StartNew(
-                    () => FetchUnitSave(unit),
-                    CancellationToken.None,
-                    TaskCreationOptions.LongRunning,
-                    TaskScheduler.Default
-                );
+                return await OnOwnThread(() => FetchUnitSave(unit));
             }
             catch (Exception exception)
                 when (exception is HttpRequestException or TaskCanceledException
-                    && attempt < attempts
+                    // No answer at all says nothing about the save, so only a refusal counts.
+                    && (
+                        exception is HttpRequestException { StatusCode: not null }
+                            ? attempt < attempts
+                            : !ownCopy
+                    )
                     && Volatile.Read(ref m_finalPass) == 0
                     && UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch)
                 )
@@ -1928,7 +1933,7 @@ internal static partial class GhostGrids
             }
             finally
             {
-                SaveReads.Release();
+                slots.Release();
             }
             await Task.Delay(1000);
         }
