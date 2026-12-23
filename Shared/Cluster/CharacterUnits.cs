@@ -623,7 +623,9 @@ internal static class CharacterUnits
         List<BoundingBoxD> boxes = grids
             .Select(grid => grid.PositionComp.WorldAABB.GetInflated(StandMeters))
             .ToList();
+        // The unit isn't this node's any more: without its own boxes, a crate in its hold would count as a floor to stay on.
         List<(long Unit, BoundingBoxD Box)> live = CarrierBoxes();
+        live.AddRange(boxes.Select(box => (unit, box)));
         foreach (MyEntity entity in MyEntities.GetEntities().ToArray())
             if (
                 entity is MyCharacter standing
