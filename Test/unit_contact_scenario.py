@@ -537,7 +537,8 @@ def case_remote(bench, x: float) -> None:
             print(f"INFO remote: the take failed: {exception}", flush=True)
         time.sleep(2)
     bench.check("remote: client 1 steers the ship from afar", controlled())
-    # The control: the same two grids on one node that no unit ever left, 0.1 m above the docking spot.
+    # The control: the same two grids on one node that no unit ever left. A connector reaches 0.3 m, which is the
+    # gap at the docking spot: both ships go 0.15 m below it.
     twin = node(
         bench,
         here,
@@ -548,7 +549,7 @@ def case_remote(bench, x: float) -> None:
     node(
         bench,
         here,
-        f"/lifecycle-test-move?grid={twin['ship']}&dx=0&dy=-9.9&dz=0",
+        f"/lifecycle-test-move?grid={twin['ship']}&dx=0&dy=-10.15&dz=0",
         "POST",
     )
 
@@ -685,7 +686,7 @@ def case_remote(bench, x: float) -> None:
         f"height {height():.1f} m; {'; '.join(line.strip() for line in lines)}"[:400],
     )
     descend(40, lambda: height() < 3)
-    descend(60, lambda: height() < 0.1, speed=0.25)
+    descend(60, lambda: height() < -0.1, speed=0.2)
     locked: dict = {}
 
     def dock() -> bool:
