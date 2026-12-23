@@ -600,7 +600,7 @@ internal static partial class GhostCharacters
         builder.Inventory = null;
         builder.IsPersistenceCharacter = false;
         MyCharacter entity =
-            MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) as MyCharacter
+            Create(builder)
             ?? throw new InvalidOperationException("the ghost character was not created");
         entity.Save = false;
         Ghost ghost = new Ghost
@@ -632,6 +632,25 @@ internal static partial class GhostCharacters
         Log("ghost " + entity.EntityId + " of character " + character + " of " + node);
         Raise(nameof(Built), Built, handler => handler(ghost.Info));
         return true;
+    }
+
+    /// <summary>This thread is initializing a ghost's entity. <see cref="MyCharacterPatch.CharacterLoaded"/> puts
+    /// every other body into its owner's saved set. A ghost there would be the body the game gives its player on a
+    /// join: they would sit in the cockpit of the ghost ship, which the control check answers with a reconnect.</summary>
+    [field: ThreadStatic]
+    internal static bool Creating { get; private set; }
+
+    private static MyCharacter Create(MyObjectBuilder_Character builder)
+    {
+        Creating = true;
+        try
+        {
+            return MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) as MyCharacter;
+        }
+        finally
+        {
+            Creating = false;
+        }
     }
 
     private static void Drop(Ghost ghost, CloseReason reason)

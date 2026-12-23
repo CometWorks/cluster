@@ -14,11 +14,12 @@ public static class MyCharacterPatch
     /// character: the set arrives empty, MySpaceRespawnComponent.TryFindExistingCharacter finds nothing
     /// and the rejoining player spawns a second body next to the one they left. The body itself names
     /// its owner (OwningPlayerIdentityId) and its entity id survives both saves and partition imports,
-    /// so the node that loads it can restore the link on its own.
+    /// so the node that loads it can restore the link on its own. A ghost character is another node's body and
+    /// is left out.
     /// </summary>
     public static void CharacterLoaded(MyCharacter character, long ownerIdentityId)
     {
-        if (!Sync.IsServer || ownerIdentityId == 0)
+        if (!Sync.IsServer || ownerIdentityId == 0 || GhostCharacters.Creating)
             return;
         MySession
             .Static?.Players?.TryGetIdentity(ownerIdentityId)

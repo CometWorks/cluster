@@ -306,7 +306,7 @@ internal static partial class GhostCharacters
         builder.MovementState = MyCharacterMovementEnum.Standing;
         builder.PositionAndOrientation = new MyPositionAndOrientation(cockpit.WorldMatrix);
         builder.LinearVelocity = default;
-        if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is not MyCharacter entity)
+        if (Create(builder) is not { } entity)
         {
             pilot.Builder = null;
             Interlocked.Increment(ref m_pilotAttachFailures);
