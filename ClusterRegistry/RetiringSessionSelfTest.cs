@@ -57,7 +57,6 @@ internal static partial class SelfTest
             );
         Body(2, dead: false);
         Check(registry.CharacterUnits()[501].Node == "one", "the body's row moved to one");
-        registry.BeginRetiring(["two"], "rotation");
         MethodInfo pass = typeof(DirectGateway).GetMethod("ScaleInPass", flags)!;
         object reports = Array.CreateInstance(
             pass.GetParameters()[0].ParameterType.GetElementType()!,
@@ -65,6 +64,12 @@ internal static partial class SelfTest
         );
         NodeState State() => registry.Nodes().Single(x => x.Node == "two").State;
         void Pass() => pass.Invoke(bed.Gateway, [reports]);
+        // An earlier retirement of "two" ran out of patience, and it came back. Its next one waits anew: with the old start
+        // it closed within a second, with two players and 61 units on it.
+        var since = (Dictionary<string, DateTime>)bed.Field("_retiringUnitsSince")!;
+        since["two"] = DateTime.UtcNow - TimeSpan.FromHours(2);
+        Pass();
+        registry.BeginRetiring(["two"], "rotation");
         Pass();
         Check(
             State() == NodeState.Active,
@@ -81,7 +86,6 @@ internal static partial class SelfTest
             "the body lives again: the session holds it"
         );
         // The drain's patience runs out: the node closes all the same.
-        var since = (Dictionary<string, DateTime>)bed.Field("_retiringUnitsSince")!;
         since["two"] = DateTime.UtcNow - TimeSpan.FromMinutes(6);
         Pass();
         Check(State() == NodeState.Closed, $"after the patience two closes, not {State()}");

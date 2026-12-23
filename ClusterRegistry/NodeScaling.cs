@@ -433,6 +433,10 @@ internal sealed partial class DirectGateway
         // bodies off it under way (a flip's follow, a send).
         // SE-2943: also for every body on it and every session whose body lives (RetiringNodeHolds).
         DrainBodiesAlone(registry, reports, retiring);
+        // The wait is per retirement. A node that closed because its patience ran out comes back under the same name, and
+        // with the old start its next rotation would close it at once, with its players and units.
+        foreach (string node in _retiringUnitsSince.Keys.Except(retiring).ToArray())
+            _retiringUnitsSince.Remove(node);
         foreach (string node in retiring)
         {
             string? holds = RetiringNodeHolds(registry, node);
