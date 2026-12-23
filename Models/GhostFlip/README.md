@@ -85,6 +85,7 @@ variant constants keep the other readings checkable. The code follows the decide
 | `Query`, `RegOnQuery` | A stopped source or a shadow without an end marker asks the Registry | "If the link drops after the source stopped" |
 | `RegReprobe`, `OnProbe`, `RegOnAnswer` | The Registry asks the target; its answer binds it and says whether it holds a shadow | Decision 1 |
 | `OnDecision`, `RegResend` | A node acts on a newer owner decision; the Registry repeats a lost one to the owner | |
+| `RegGrantOver`, `OnGrantOver` | The Registry tells a node that reports a shadow that its grant is over (given back, or decided for another node); the shadow of that grant ends (`TellOver` switch) | SE-2849 |
 | `Lose` | A link drop loses a message | "Lost announcement, lost ack, link drop at each step" |
 | `Crash`, `RegLost`, `RegReassign` | A node is lost; the Registry declares it once its lease lapsed and gives its group to another node | "Node loss", decision 2 |
 | `RegUnload`, `OnUnload` | Placement unloads the unit; the owner parks it unless it is in a flip or has started its final pass (see UnitSaves, LatePark) | SE-2880 |
@@ -116,6 +117,8 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `RegResendGrant`, `RegReprobe`, `RegResend` | `UnitMessagesFor`, called by `UnitHeartbeat` |
 | `RegOnAbandon`, `RegOnStarted`, `RegOnAnswer`, `RegOnQuery` | `OnUnitReport` |
 | `Commit`, `SetOwner` | `Commit`, `SetUnitOwner` |
+| `RegGrantOver` | `UnitHeartbeat`: `over` with the reported grant's epoch, in every answer while the node reports that shadow. Also when the unit has no row any more, which the model doesn't have |
+| `OnGrantOver` | `UnitNodeState.OnGrantOver`; `GhostGrids.DowngradeUnit` then makes the shadow a plain ghost |
 | `RegLost`, `RegReassign` | `ReconcileUnits`, from the lease sweep (`ExpireLeases`); `ReassignTarget` picks the owner before the last flip, else the live node with the fewest units |
 | `seen`, `refused`, `uep`, `role`, `flip` | `UnitNodeState.Seen`, `Refused`, `Epoch`, `Role`, `FlipGrant` and `FlipTarget` |
 | `OnDecision`, `OnGrant`, `OnProbe`, `Abandon` | `UnitNodeState.OnDecision`, `OnGrant`, `OnProbe`, `Abandon`; `Apply` takes a heartbeat answer. `OnProbe` answers "started" as `sim` or `parked` at the grant's epoch (finding 7) |
@@ -244,6 +247,7 @@ Where the code differs from the model:
 | L1 | `KeepsSimulating` | Once failures stop, the group is simulated again: no lost group, no group frozen for good |
 | L2 | `StopResolves` | A stopped source does not hold the final state for good |
 | L3 | `GrantSettles` | Every grant is used or given back |
+| L5 | `ShadowEnds` | A shadow does not outlive its grant for good |
 | S5 | `OfflineNone` | No node simulates an offline unit |
 | L4 | `ParkResolves` | A parked owner does not stay parked for good: the unit goes offline or is simulated again |
 | S6 | `OfflineAsked` | The unit goes offline only while an unload is pending: an unload that placement withdrew, or dropped for a grant, never takes it offline |
@@ -359,6 +363,13 @@ grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Regis
    `OfflineUnits` configuration has. Rule: an owner that started at the grant and has parked since still answers
    "started" (`OnProbe`). The code meets this only when a heartbeat answer arrives after a later one; the rule is in
    `UnitNodeState.OnProbe`, checked by `GhostGridsChecks`.
+
+8. **A shadow outlives a grant that was given back (L5, `ShadowKept`, SE-2849).** `Abandon` leaves the row at its
+   epoch, and the target of a second grant has seen that epoch: it ignores the answer to its query and stays a shadow
+   until a later grant or decision. In the game the unit was deleted meanwhile and its ghost stayed for good. Rule:
+   the Registry answers a reported shadow of a grant that is no longer pending with that grant's epoch
+   (`RegGrantOver`). A new owner epoch at the give-back would end it too, but the owner would then resume a unit whose
+   grids a player had just deleted.
 
 Findings 5 and 6 refine decisions 1 to 3 and were not asked separately.
 

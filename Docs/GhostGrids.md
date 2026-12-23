@@ -14,7 +14,12 @@ this node for `ghost.leaseSeconds`, the node drops the plain ghost. A unit that 
 ground down, stored, destroyed) is not waited out: the Registry names those grids in every node's heartbeat answer
 for 15 s (`GridsGone`), and a node drops its plain ghost of one at once (`GhostGrids.DropGone`, SE-2997). That also
 reaches the node that owned the unit before a flip, whose grids became ghosts with no lease running and stayed for
-good. An operator can also request a view with
+good. A grid deleted from a unit that lives on, such as a docked ship, is in no such list. So a node asks about
+every plain ghost that got no feed for 5 s, in view or not (`SilentGrids` in the heartbeat, each ghost every 3 s, at
+most 200 at a time), and the Registry adds those that no unit has to `GridsGone` (SE-2849). It answers only when every
+loaded unit has told its grids, and names a grid only when it is still in no unit 2 s after the first question. Such
+a ghost is gone about 10 s after its grid. A node or Gateway that hangs costs no ghost: its units keep their rows, and
+without an answer the ghost stays. An operator can also request a view with
 `POST /cluster/ghost-watch`. See `Models/GhostDiscovery` for the late reply checks and `Models/GhostFlip` for
 ownership, shadows and the flip.
 
@@ -136,6 +141,13 @@ marker for that long (after an acked T, or since its last state), ask the Regist
 pending the Registry probes the target, and the answer binds it. "Started" commits the grant. "Not started" is a promise
 never to start at that grant, after which the owner resumes at a new epoch and a late end marker is dropped. A node that
 can't reach the Registry keeps the unit frozen.
+
+**A grant that is over.** The answer to a query names the owner at the row's epoch. A grant given back leaves that
+epoch as it was, so a target that had seen it ignored the answer and kept its shadow, also after the unit was deleted.
+A shadow is a ghost that nothing closes, so players saw the grid until the node restarted. The Registry now answers
+every reported shadow whose grant is no longer pending, or whose unit has ended, with `over` and that grant's epoch
+(SE-2849). The shadow becomes a plain ghost, which follows the rules of the introduction. An `over` for an older grant
+does not touch the shadow of a newer one.
 
 **No start inside another grid.** A unit that becomes physical while its blocks are inside a grid the node already
 simulates is torn apart with it. Seen with a ship flying at another node's ship at 30 m/s: the takeover ended with the
