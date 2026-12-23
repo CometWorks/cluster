@@ -192,6 +192,7 @@ class Range:
         seconds: float = 3,
         neutrals: bool = True,
         moving: bool = False,
+        heal: bool = True,
     ) -> dict:
         """One weapon of one node at A; returns what A took."""
         chest = self.hover()
@@ -205,7 +206,7 @@ class Range:
         )
         try:
             time.sleep(2)
-            arm(self.bench)
+            arm(self.bench, heal)
             victim = self.api.get_character()["entityId"]
             if moving:
                 self.weave(lambda: self.fire(name, grid, seconds))
@@ -425,6 +426,7 @@ def run(bench) -> None:
         return results
 
     controls = {}
+    lane = Range(bench, api_a, site)
     # Rows by name on the command line, all without.
     wanted = lambda stage: (  # noqa: E731
         not sys.argv[1:] or stage.__name__ in sys.argv[1].split(",")
@@ -437,6 +439,17 @@ def run(bench) -> None:
         controls["rifle"] = by_hand(SOURCE, RIFLE, 4, HEIGHTS, 3)
         controls["grinder"] = by_hand(SOURCE, GRINDER, 1.6, (1.2,), 2)
         print(json.dumps({k: [r["types"] for r in v] for k, v in controls.items()}))
+
+    def revive() -> None:
+        """A alive on node-1. The body it respawned in may be on either node; the rows need it on node-1."""
+        nonlocal api_a
+        _try(lambda: bench.wait_spawned(A, 120))
+        for _ in range(3):
+            if source_row(bench) and _poll(lambda: steers(bench), 15, interval=1):
+                break
+            api_a, _ = _join_first(bench)
+        lane.api = api_a
+        shown()
 
     def rifle() -> None:
         """Body and head, B on node-2."""
@@ -602,20 +615,19 @@ def run(bench) -> None:
 
     def ram() -> None:
         """A ship flies into A, once just above the speed that hurts and once well above."""
-        for speed in (21, 25):
+        for speed in (21, 50):
             control, across = both(
                 bench, f"ram-{speed}", lambda name: lane.ram(name, b_identity, speed)
             )
             bench.check(
-                f"a ship that rams A at {speed} m/s hurts it across nodes as on one",
-                lost(control, "Environment") > 0
-                and lost(across, "Environment") > 0
-                and total(across) < 2 * total(control),
+                f"a ship that rams A at {speed} m/s hurts it across nodes, never more than on one",
+                0 < total(across) <= 1.05 * total(control),
                 json.dumps(
                     {
                         "control": control["series"],
                         "across": across["series"],
                         "records": across["records"],
+                        "notRelayed": across["sender"]["notRelayed"],
                     }
                 ),
             )
@@ -636,16 +648,23 @@ def run(bench) -> None:
         )
 
     def rocket() -> None:
-        """Its contact with A."""
-        control, across = both(
-            bench, "rocket", lambda name: lane.shoot(name, "assault", b_identity)
-        )
+        """One shell each, without the refill: the game gives a shell a damage of at most the health it meets."""
+        control = lane.shoot(SOURCE, "assault", b_identity, heal=False)
+        revive()
+        across = lane.shoot(VIEWER, "assault", b_identity, heal=False)
+        bench.record("shell", {"control": control, "across": across})
+        revive()
         bench.check(
-            "a shell's contact hurts A across nodes as on one",
-            calls(control, "Rocket") > 0
-            and calls(across, "Rocket") > 0
-            and not across["receiver"]["refused"],
-            brief(control, across),
+            "one shell's contact kills A across nodes as on one, for the same health, once",
+            lost(control, "Rocket") > 0
+            and lost(across, "Rocket") == lost(control, "Rocket")
+            and len(across["kills"]) == len(control["kills"]) == 1,
+            json.dumps(
+                {
+                    "control": [control["series"], control["types"], control["kills"]],
+                    "across": [across["series"], across["types"], across["kills"]],
+                }
+            ),
         )
 
     def weaving() -> None:
@@ -778,26 +797,22 @@ def run(bench) -> None:
     for stage in (rifle, kill):
         if wanted(stage):
             attempt(stage)
-    # The body A respawned in may be on either node; the rows below need it on node-1 with a ghost on node-2.
-    for _ in range(3):
-        if source_row(bench) and _poll(lambda: steers(bench), 15, interval=1):
-            break
-        api_a, _ = _join_first(bench)
+    if wanted(kill):
+        revive()
     bench.check(
         "the new body has its ghost on node-2",
         bool(shown()),
         json.dumps({"row": source_row(bench), "status": status(bench)})[:600],
     )
-    lane = Range(bench, api_a, site)
     for stage in (
         guns,
         forgeries,
         relay_off,
         weaving,
         grinder,
-        rocket,
         factions,
         ram,
+        rocket,
     ):
         if wanted(stage):
             attempt(stage)
