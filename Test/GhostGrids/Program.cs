@@ -1496,15 +1496,17 @@ foreach (
     );
 
     // A ship passes through a ghost for 20 frames, comes back 2 s later, and a second ship hits meanwhile.
-    GhostCharacterHitRules.Contacts<string> rams = new(quietMs: 1000);
-    int counted = Enumerable.Range(0, 20).Count(frame => rams.Counts("ship", frame * 16, 48));
-    Check("hits: a ram counts in its first frames only", counted == 3, $"{counted}");
+    GhostCharacterHitRules.Contacts<string> rams = new(quietMs: 1000, frames: 2);
+    int counted = Enumerable
+        .Range(0, 80)
+        .Count(call => rams.Counts("ship", call / 4 * 16, call / 4));
+    Check("hits: a ram counts with all calls of its first two frames", counted == 8, $"{counted}");
     Check(
         "hits: a ram that lasts longer than the pause stays one contact",
-        !Enumerable.Range(1, 5).Any(step => rams.Counts("ship", 304 + step * 900, 48))
+        !Enumerable.Range(1, 5).Any(step => rams.Counts("ship", 304 + step * 900, 19 + step * 54))
     );
-    Check("hits: another ship's ram counts by itself", rams.Counts("other", 4900, 48));
-    Check("hits: a ram after a pause counts again", rams.Counts("ship", 304 + 4500 + 1000, 48));
+    Check("hits: another ship's ram counts by itself", rams.Counts("other", 4900, 300));
+    Check("hits: a ram after a pause counts again", rams.Counts("ship", 304 + 4500 + 1000, 350));
 }
 
 // SE-2860: weapon batches. A node that stands still (SIGSTOP, a long frame) answers late or not at all.
