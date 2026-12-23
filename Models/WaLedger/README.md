@@ -118,7 +118,7 @@ Where the documents and the code differ (the models follow the code):
 | `StartChangeSync`, `SyncChangeAnswer`, `SyncChangeTimeout` | Blocking balance change; after a timeout the journal asks again and undoes it (SE-2333) | §6.1 | `ChangeBalancePrefix`, `Blocking`, `GlobalStateChannel.SendCommandCore`, `StorePaymentJournal.Unanswered`, `SettleUnanswered` |
 | `StartChangeAsync` | Replica approval of a balance change | MultiRegion §8 | `MyBankingSystemPatch.ChangeAsync`, `StorePaymentJournal.SettleBanking` |
 | `StartTrade` | Replica approval of a store trade | none | `StorePaymentHolds.TryHold`, `StorePaymentScope.CommitAsync` |
-| `StartSaga`, `SagaAnswer`, `SagaTimeout` | Reserve-first store payment | §6.2 | `StorePaymentScope` (constructor, `Commit`, `Dispose`), `StorePaymentJournal.Reserve`, `Commit`, `Abandon` |
+| `StartSaga`, `SagaAnswer`, `SagaTimeout` | Reserve-first store payment. One without a payee has the same steps: its credit is 0 and goes to the payer. The deposit of a player's contract isn't modeled: the confirmation of the acceptance is its credit step (`StorePaymentOrphans.Keep`) | §6.2 | `StorePaymentScope` (constructor, `Commit`, `Dispose`), `StorePaymentJournal.Reserve`, `Commit`, `Abandon` |
 | `WorkerSend`, `WorkerAnswer`, `WorkerDone` | The outbox settles one entry leg by leg and closes it | §10 | `WaOutbox.Loop`, `StorePaymentJournal.Settle`, `SettleAsync`, `SettleUnanswered`, `Answer`, `Close` |
 | `WorkerRotate` | Variant: several entries in flight | SE-2204 | not built |
 | `NodeRefresh` | A snapshot arrives; releases end | §2 | `MyBankingSystemPatch.ApplySnapshot`, `ReleasePending`, `StorePaymentHolds.Update` |
