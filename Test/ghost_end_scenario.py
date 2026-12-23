@@ -13,8 +13,8 @@ WA + node-1 + node-2, no client, with flip_scenario.py's timeouts and a 60 s Reg
   returned-merge   the same with a ship that docks: its unit ends, its grid lives on in the station's. The shadow ends,
                    and both ghosts go once the grids are gone
   late-over        the same, with the Registry's messages to node-2 9 s late: when it hears that the ship's grant is over,
-                   it already holds a shadow of the station's unit with the ship in it. That shadow stays whole, and the
-                   flip hands over both grids
+                   it already holds a shadow of the station's unit with the ship in it. That shadow stays whole, no ghost
+                   is built again (a blink), and the flip hands over both grids
   member-delete    after a flip to node-2, one of the unit's two grids is deleted there: node-1 drops that ghost and
                    keeps the other
   docked-delete    a ship docked to a station, one unit with the station's id, whose grant was given back once: the
@@ -301,18 +301,20 @@ def case_late_over(bench, index: int) -> None:
     wait_until(
         lambda: shadowed() == want, 20, "late-over: node-2 shadows the merged unit"
     )
+    time.sleep(1.5)
+    churned(bench, index * 20000.0, reset=True)
     early = units(bench, N2, ended)["role"]
     wait_until(
         lambda: units(bench, N2, ended)["role"] == "ghost",
         20,
         "late-over: node-2 hears about the ship's grant",
     )
-    time.sleep(1)
-    now = shadowed()
+    time.sleep(3)
+    now, churn = shadowed(), churned(bench, index * 20000.0)
     bench.check(
-        "late-over: the merged unit's shadow keeps both grids",
-        early == "shadow" and now == want,
-        json.dumps({"before": early, "units": now, "merged": keeper}),
+        "late-over: the merged unit's shadow keeps both grids and builds none again",
+        early == "shadow" and now == want and not any(churn.values()),
+        json.dumps({"before": early, "units": now, "merged": keeper, "churn": churn}),
     )
     fault(bench, N2, messageDelayMs=0)
     time.sleep(10)
@@ -412,9 +414,8 @@ def case_hung_gateway(bench, index: int) -> None:
     hung(bench, "hung-gateway", index, gateway=True)
 
 
-def churned(bench, index: int, reset: bool = False) -> dict:
-    """The grids node-2 added and removed near the crowd since the last reset: a removal is a blink for a player."""
-    x = index * 20000.0 + 100 * CROWD
+def churned(bench, x: float, reset: bool = False) -> dict:
+    """The grids node-2 added and removed within 5 km of x since the last reset: a removal is a blink for a player."""
     query = f"x={x}&y=0&z=0&radius=5000&reset={int(reset)}"
     counts = node(bench, N2, f"/entity-churn?{query}")
     return {key: value for key, value in counts.items() if isinstance(value, int)}
@@ -426,14 +427,14 @@ def asked(bench) -> int:
 
 def without_blink(bench, label: str, index: int, disturb, seconds: float) -> None:
     grids = crowd(bench, label, index)
-    churned(bench, index, reset=True)
+    churned(bench, index * 20000.0 + 100 * CROWD, reset=True)
     before = asked(bench)
     disturb(bench, grids)
     started, fewest = time.monotonic(), CROWD
     while time.monotonic() - started < seconds:
         fewest = min(fewest, sum(ghost(bench, N2, grid) for grid in grids))
         time.sleep(0.5)
-    counts = churned(bench, index)
+    counts = churned(bench, index * 20000.0 + 100 * CROWD)
     questions = asked(bench) - before
     bench.check(
         f"{label}: node-2 keeps all {CROWD} ghosts for {seconds:.0f} s and builds none again",
