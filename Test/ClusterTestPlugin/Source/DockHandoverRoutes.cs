@@ -417,7 +417,7 @@ internal static class DockHandoverRoutes
                     })
                     .ToArray(),
                 gears = grid.GetFatBlocks()
-                    .OfType<IMyLandingGear>()
+                    .OfType<MyLandingGear>()
                     .Select(gear => new
                     {
                         block = gear.EntityId,

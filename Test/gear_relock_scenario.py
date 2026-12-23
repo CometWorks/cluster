@@ -39,6 +39,9 @@ CONFIG = {
     "unit.summonSeconds": "10",
 }
 
+# Where a ship is lowered, in meters beside the chosen place: the next one when its gear gets no hold.
+SPOTS = [(0, 0), (30, 0), (-30, 0), (0, 30), (0, -30)]
+
 
 def node(bench, name: str, path: str, method: str = "GET"):
     return bench.cluster.node(name, path, method)
@@ -66,12 +69,16 @@ def spawn_ship(bench, at: list, label: str) -> int:
 
 def locked(state: dict) -> bool:
     gears = state.get("gears") or []
-    return bool(gears) and all(gear["lockMode"] == "Locked" and gear["attached"] for gear in gears)
+    return bool(gears) and all(
+        gear["lockMode"] == "Locked" and gear["attached"] for gear in gears
+    )
 
 
-def spawn_locked(bench, at: list, label: str, above: float = 1.0, below: float = 3.0) -> int:
+def spawn_locked(
+    bench, at: list, label: str, above: float = 1.0, below: float = 3.0
+) -> int:
     """A ship over a point, lowered from ABOVE meters until its gear locks to what is below. Each step stops it, so it
-    neither falls nor tips over on a slope. 0: the gear found nothing to lock to."""
+    neither falls nor tips over on a slope. 0: it is not locked."""
     grid = spawn_ship(bench, [at[0], at[1] + 6.25 + above, at[2]], label)
     state = {}
     for _ in range(int((above + below) / 0.1)):
@@ -80,6 +87,10 @@ def spawn_locked(bench, at: list, label: str, above: float = 1.0, below: float =
             break
         path = f"/test-position?entity={grid}&relativeTo={grid}&x=0&y=-0.1&z=0"
         node(bench, N1, path, "POST")
+    if locked(state):
+        # Settled: a gear that was pressed into the rock breaks off in this time.
+        time.sleep(4)
+        state = ship_state(bench, N1, grid)
     print(f"{label}: {json.dumps(state)[:600]}", flush=True)
     return grid if locked(state) else 0
 
@@ -136,7 +147,9 @@ def procedural_rocks(bench, near: list, count: int) -> list[dict]:
         for rock in _try(lambda: node(bench, N1, path)["asteroids"]) or []:
             if (
                 100 < rock["halfExtent"] < 1500
-                and all(math.dist(rock["center"], other["center"]) > 5000 for other in rocks)
+                and all(
+                    math.dist(rock["center"], other["center"]) > 5000 for other in rocks
+                )
                 and rock_top(bench, rock)
             ):
                 rocks.append(rock)
@@ -147,10 +160,10 @@ def procedural_rocks(bench, near: list, count: int) -> list[dict]:
     return rocks
 
 
-def spawn_ships(bench, site: Site, rock: dict, leg: int) -> dict:
+def spawn_ships(bench, site: Site, rock: dict, other: dict, leg: int) -> dict:
     """A fresh set for a leg, kilometers from the others: a ship near units of node-2 would go there."""
 
-    def on_rock(dx: float, dz: float, label: str) -> int:
+    def on_rock(rock: dict, dx: float, dz: float, label: str) -> int:
         top = rock_top(bench, rock, dx, dz)
         if not top:
             return 0
@@ -161,15 +174,20 @@ def spawn_ships(bench, site: Site, rock: dict, leg: int) -> dict:
         return next((grid for place in places if (grid := spawn(*place))), 0)
 
     ships = {
-        "ground": spawn_locked(bench, site.at(40, 4000.0 * leg), f"ground ship {leg}"),
+        "ground": first(
+            SPOTS,
+            lambda dx, dz: spawn_locked(
+                bench, site.at(40 + dx, 4000.0 * leg + dz), f"ground ship {leg}"
+            ),
+        ),
         "asteroid": first(
-            [(0, 0), (12, 0), (-12, 0)],
-            lambda dx, dz: on_rock(dx, dz, f"rock ship {leg}"),
+            SPOTS,
+            lambda dx, dz: on_rock(rock, dx, dz, f"rock ship {leg}"),
         ),
         # Not on the slope of the ground, where it slides and can't go offline.
         "unlocked": first(
-            [(40, 0), (-40, 0), (0, 40), (0, -40), (60, 60), (-60, -60)],
-            lambda dx, dz: on_rock(dx, dz, f"rock ship {leg} to unlock"),
+            SPOTS,
+            lambda dx, dz: on_rock(other, dx, dz, f"rock ship {leg} to unlock"),
         ),
     }
     bench.check(
@@ -178,8 +196,8 @@ def spawn_ships(bench, site: Site, rock: dict, leg: int) -> dict:
         json.dumps(ships),
     )
     lock(bench, N1, ships["unlocked"], False)
-    # Stopped, a bit off the rock: a ship that drifts can't go offline.
-    path = f"/test-position?entity={ships['unlocked']}&relativeTo={ships['unlocked']}&x=0&y=0.1&z=0"
+    # Stopped, a meter off the rock: a ship that drifts can't go offline.
+    path = f"/test-position?entity={ships['unlocked']}&relativeTo={ships['unlocked']}&x=0&y=1&z=0"
     node(bench, N1, path, "POST")
     for name, grid in ships.items():
         wait_until(lambda: row(bench, grid), 30, f"gears: {name} is a unit")
@@ -189,12 +207,14 @@ def spawn_ships(bench, site: Site, rock: dict, leg: int) -> dict:
 
 def case_gears(bench) -> None:
     site = Site(bench)
-    rocks = procedural_rocks(bench, [0.0, site.origin[1] + 300000.0, 0.0], 3)
+    rocks = procedural_rocks(bench, [0.0, site.origin[1] + 300000.0, 0.0], 6)
     ships, before = {}, {}
 
     def fresh(leg: int) -> list[int]:
-        ships.update(spawn_ships(bench, site, rocks[leg], leg))
-        before.update({name: ship_state(bench, N1, grid) for name, grid in ships.items()})
+        ships.update(spawn_ships(bench, site, rocks[leg], rocks[leg + 3], leg))
+        before.update(
+            {name: ship_state(bench, N1, grid) for name, grid in ships.items()}
+        )
         bench.record(f"gears-before-{leg}", {"ships": ships, "states": before})
         return list(ships.values())
 
@@ -210,7 +230,9 @@ def case_gears(bench) -> None:
             moved = math.dist(was["position"], state["position"])
             bench.check(
                 f"gears: {leg}: the ship on the {name} is locked to the same body and has not moved",
-                locked(state) and state["gears"][0]["attached"] == was["gears"][0]["attached"] and moved < 0.25,
+                locked(state)
+                and state["gears"][0]["attached"] == was["gears"][0]["attached"]
+                and moved < 0.25,
                 json.dumps(
                     {
                         "moved": round(moved, 3),
@@ -275,7 +297,12 @@ def case_gears(bench) -> None:
             )
     bench.record(
         "gears-log",
-        {name: _lines(bench, name, r"landing gears locked again|gears are left")[-20:] for name in (N1, N2)},
+        {
+            name: _lines(bench, name, r"landing gears locked again|gears are left")[
+                -20:
+            ]
+            for name in (N1, N2)
+        },
     )
 
 
@@ -300,9 +327,15 @@ def main() -> int:
         "2",
         results,
     )
-    print(f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed")
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
     for item in outcome.checks:
-        print(("ok     " if item.passed else "FAILED ") + item.label + (f" - {item.detail}" if item.detail else ""))
+        print(
+            ("ok     " if item.passed else "FAILED ")
+            + item.label
+            + (f" - {item.detail}" if item.detail else "")
+        )
     print("PASS" if outcome.passed else "FAIL")
     return 0 if outcome.passed else 1
 
