@@ -555,10 +555,9 @@ internal static partial class GhostGrids
                 admitted.Add(message);
         }
         int explosions = Apply(batch, admitted, refused);
-        GhostCharacters.HitResult[] characterHits =
-            batch.CharacterHits is { Length: > 0 } hits
-                ? GhostCharacters.ApplyHits(batch.Source, hits)
-                : null;
+        GhostCharacters.HitResult[] characterHits = batch.CharacterHits is { Length: > 0 } hits
+            ? GhostCharacters.ApplyHits(batch.Source, hits)
+            : null;
         foreach (MissileRefusal refusal in refused)
         {
             Interlocked.Increment(ref m_missilesTurnedAway);
