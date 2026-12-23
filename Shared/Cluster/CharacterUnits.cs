@@ -473,7 +473,11 @@ internal static class CharacterUnits
         foreach (MyEntity entity in MyEntities.GetEntities())
         {
             if (entity is MyCharacter standing)
-                yield return standing;
+            {
+                // SE-3032: a ghost character is another node's body.
+                if (!GhostCharacters.IsGhost(standing))
+                    yield return standing;
+            }
             else if (entity is MyCubeGrid grid && !GhostGrids.IsGhost(grid))
                 // MyRemoteControl.Pilot can be operating the grid from a different unit.
                 foreach (MyCockpit seat in grid.GetFatBlocks<MyCockpit>())
@@ -591,6 +595,8 @@ internal static class CharacterUnits
             if (
                 entity is MyCharacter standing
                 && !standing.MarkedForClose
+                // SE-3032: a ghost character is another node's body.
+                && !GhostCharacters.IsGhost(standing)
                 && boxes.Any(box =>
                     box.Contains(standing.PositionComp.GetPosition()) == ContainmentType.Contains
                 )

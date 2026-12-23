@@ -69,6 +69,13 @@ public static class ClusterConfig
         // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and a
         // full ghost a player is within sync range of is not switched to the shell. False builds it again at each switch.
         ["ghost.keepEntity"] = "true",
+        // SE-3032: ghost characters (GhostCharacters.cs). enabled=false builds, feeds and accepts none. A character is
+        // sampled every feedFrames frames for each node that shows it; a ghost with no sample for lostMs is closed, and
+        // between samples it moves on by its velocity for at most maxExtrapolationMs.
+        ["ghostCharacter.enabled"] = "true",
+        ["ghostCharacter.feedFrames"] = "4",
+        ["ghostCharacter.lostMs"] = "2000",
+        ["ghostCharacter.maxExtrapolationMs"] = "500",
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",

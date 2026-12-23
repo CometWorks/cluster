@@ -841,6 +841,37 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   follow the row too.
 - A respawn screen's preview of a medical room in a unit summons the unit to the player's node (SE-2936).
 
+### Ghost characters
+
+A character outside a seat is simulated by one node. Another node can show it to its own clients as a ghost character
+([SE-3032](https://tasks.cometworks.se/tasks/SE-3032), `Shared/Cluster/GhostCharacters.cs`): a real character entity
+that no player controls. Clients run the stock game, so the ghost reaches them through the game's own replication,
+like any other character.
+
+- The viewer watches a character (`POST /cluster/ghost-character-watch`), subscribes to its node for
+  `ghost.leaseSeconds` and renews that every 3 s. The source samples each subscribed character every
+  `ghostCharacter.feedFrames` frames and sends the samples of a frame in one batch: position, rotation, velocity, the
+  state a client animates a character from (movement state and flags, jetpack, head angles, speed), the weapon or tool
+  in hand, and whether the body is dead.
+- At the first sample the viewer fetches the character's builder and builds the ghost from it, with an entity id of
+  its own, an empty inventory and `Save` off. It keeps the owner's identity. The ghost never enters the update lists,
+  so it does not walk, fall, use oxygen or die on the viewer. Every frame the viewer puts it where the last sample
+  says the character is now (position plus velocity times the sample's age, for at most
+  `ghostCharacter.maxExtrapolationMs`).
+- The viewer's clients get the ghost's pose from the game's physics state group, and with it the state the source
+  sent in place of the idle ghost's own, so they animate it as they animate any remote player. A change of the
+  weapon in hand is raised to them as the game raises it for a player, and a death as the clients' part of a death.
+- The ghost keeps its body in the physics world, so bullets, turrets and contacts find it. Every damage to a
+  character ends in `MyCharacter.DoDamage`; for a ghost the call is counted and not applied.
+- A ghost without a sample for `ghostCharacter.lostMs` is closed, and so is one whose character is gone or sat down.
+  The next sample of a watched character builds it again.
+- A ghost is no body: the character reports to the Registry, the bodies aboard a unit at a flip, the loose entities
+  of a unit and the zone evacuation leave it out.
+
+`ghostCharacter.enabled=false` switches all of it off: no node builds, feeds or accepts a ghost character, and a
+watch is refused. `Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS) shows a ghost to a second stock client at
+10, 50, 200 and 500 m, shoots and rams it, and stops its feed.
+
 ## Placement
 
 The Gateway places units once a second, in its unit control loop (SE-2881, `ClusterRegistry/UnitPlacement.cs`,
@@ -1473,6 +1504,10 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `ghost.childrenEvery` | 6 | a moving ghost's blocks that keep their own world matrix are moved every Nth pose move (each move when it comes to rest) |
 | `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player |
 | `ghost.keepEntity` | true | a unit's grid keeps its entity through ghost, shadow, sim and stop, and a full ghost within a player's sync range stays full (see "Keeping the entity") |
+| `ghostCharacter.enabled` | true | ghost characters (see "Ghost characters"); `false`: none is built, fed or accepted |
+| `ghostCharacter.feedFrames` | 4 | the source samples a character for the nodes that show it every N frames |
+| `ghostCharacter.lostMs` | 2000 | a ghost character without a sample for this long is closed |
+| `ghostCharacter.maxExtrapolationMs` | 500 | between samples a ghost character moves on by its velocity for at most this long |
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
 | `ghost.testViewerAt` | (empty) | tests: `x,y,z` counts as a player at that point on every node, for the detail switches |
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
@@ -1555,6 +1590,12 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
 | `GET /cluster/ghost-shadow-sent?unit=` | owner, peer | the builders of the state the target acknowledged last, stamp in `X-Shadow-Stamp` |
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
+| `POST /cluster/ghost-character-watch?source=node&character=id` | viewer, operator | show a character of another node as a ghost: `{character, source}`; refused while `ghostCharacter.enabled` is off |
+| `DELETE /cluster/ghost-character-watch[?character=id]` | viewer, operator | drop one ghost character, or all of them |
+| `GET /cluster/ghost-characters[?reset=true]` | both, operator | the ghost characters (`fed` and actual `position`, state, weapon, `dead`, `ageMs` of the last sample), the watches, the subscribers, and counters: `samplesIn`, `samplesOut`, `feedErrors`, `built`, `closed`, `damage` with the last calls in `recentDamage` |
+| `GET /cluster/ghost-character-snapshot?character=` | source, peer | the character's builder (XML) |
+| `POST /cluster/ghost-character-subscribe?node=` | source, peer | body: comma-separated character ids this node shows; empty ends the subscription |
+| `POST /cluster/ghost-character-feed?source=` | viewer, peer | a batch of character samples (binary) |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
 | `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), the announcements held and end markers refused for a unit inside a grid (`overlapHolds`, `overlapRefusals`, SE-3029), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |

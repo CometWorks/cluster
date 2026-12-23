@@ -676,7 +676,9 @@ internal static partial class GhostGrids
         entity
             is MyFloatingObject
                 or MyInventoryBagEntity
-                or MyCharacter { IsDead: false, Parent: null };
+                or MyCharacter { IsDead: false, Parent: null }
+        // SE-3032: a ghost character is another node's body.
+        && !GhostCharacters.IsGhost(entity);
 
     private static UnitRegroupPlanner.LooseKind KindOf(MyEntity entity) =>
         entity switch
