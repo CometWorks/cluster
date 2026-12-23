@@ -127,6 +127,15 @@ internal static class AccountingClock
     /// <summary>True when the last fresh request got no sample (the WA unreachable).</summary>
     internal static bool FreshFailed { get; private set; }
 
+    // Game thread: when the first of the failed requests in a row was made, and when the last one ended; 0 = none failed.
+    private static long s_failingSince;
+    private static long s_lastFailed;
+
+    /// <summary>Game thread, after <see cref="EnsureFresh"/>: for how long every fresh request has failed, 0 after one that
+    /// got its sample. A failure from before a pause of 10 s without requests doesn't count.</summary>
+    internal static long FreshFailingMs =>
+        s_failingSince == 0 ? 0 : Environment.TickCount64 - s_failingSince;
+
     private static bool AsyncFresh =>
         ClusterRuntime.IsClustered && !ClusterRuntime.IsWorldAuthority && WaOutbox.Enabled;
 
@@ -155,6 +164,9 @@ internal static class AccountingClock
         if (s_freshRequest != null)
             return false;
         DateTime asked = DateTime.UtcNow;
+        long began = Environment.TickCount64;
+        if (began - s_lastFailed > 10_000)
+            s_failingSince = 0;
         s_freshRequest = Task.Run(() =>
         {
             bool ok = false;
@@ -185,6 +197,14 @@ internal static class AccountingClock
                 () =>
                 {
                     FreshFailed = !ok;
+                    if (ok)
+                        s_failingSince = 0;
+                    else
+                    {
+                        s_lastFailed = Environment.TickCount64;
+                        if (s_failingSince == 0)
+                            s_failingSince = began;
+                    }
                     s_freshRequest = null;
                     Action[] waiting = s_freshArrived.ToArray();
                     s_freshArrived.Clear();
