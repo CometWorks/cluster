@@ -2979,6 +2979,8 @@ def case_underway(run: Run) -> None:
                 rows(layout, axis, motion, times, keep_place=keep_place)
 
     part = os.environ.get("CLUSTER_TEST_UNDERWAY_PART", "12345")
+    if "5" in part:
+        pairs(("crate", "x", "30"), times=2)
     if "1" in part:
         pairs(("deck", "x", "30"))
     if "2" in part:
@@ -2991,8 +2993,6 @@ def case_underway(run: Run) -> None:
             ("room", "x", "turning"),
             ("deck", "x", "rest"),
         )
-    if "5" in part:
-        pairs(("crate", "x", "30"), times=2)
     if "4" in part:
         pairs(("rotor", "x", "30"))
         rows("deck", "x", "resumes", 2)
