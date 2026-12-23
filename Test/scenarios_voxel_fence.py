@@ -6,7 +6,9 @@ import time
 
 from cluster import wait_until
 from scenarios import _all_partitions
+from ownership import sim_overlap
 from scenarios_core import _lines, _unit_of
+from scenarios_ext import node_self_test
 from scenarios_planet import (
     _earthlike,
     _hash,
@@ -141,15 +143,36 @@ SIDE = 12
 PIT_LAYERS = 12
 DEEPER = 5
 BOX_LAYERS = 40
-WATCH_SECONDS = 8
-# name, direction from the planet's center, World Authority append delay ms, frames per layer the ship digs, config
-FLIP_LEGS = (
-    ("pit", (0.0, 1.0, 0.0), 4000, 0, {}),
-    ("drill", (0.01, 1.0, 0.0), 0, 30, {}),
-    ("quiet", (0.02, 1.0, 0.0), 4000, 0, {}),
-    ("off", (0.03, 1.0, 0.0), 4000, 0, {"voxel.fenceSeconds": "0"}),
-    ("late", (0.04, 1.0, 0.0), 9000, 0, {"voxel.fenceSeconds": "2"}),
-)
+WATCH_SECONDS = 6
+DIGS = tuple(f"drill-{n}" for n in range(1, 6))
+DELAY = "/voxel-test-append-delay"
+WATCH = "/voxel-flip-test-watch"
+# Long enough to cut the floor in the last part of the lead: a cut made after the target's ack.
+LONG_LEAD = {"flip.leadMs": "3000"}
+BEFORE_T = 2.4
+# leg: World Authority append delay ms, frames per layer the ship digs, config. Each leg has a shaft of its own.
+FLIP_LEGS = {
+    "plain-1": (0, 0, {}),
+    "plain-2": (0, 0, {}),
+    "quiet": (4000, 0, {}),
+    "pit": (4000, 0, {}),
+    "aboard": (4000, 0, {}),
+    **{name: (0, 30, {}) for name in DIGS},
+    "off": (4000, 0, {"voxel.fenceSeconds": "0"}),
+}
+REFUSE_LEGS = {
+    "refused": (9000, 0, LONG_LEAD),
+    "refused-aboard": (9000, 0, LONG_LEAD),
+    "silent": (40000, 0, {}),
+    "slow-drill": (4000, 30, {}),
+    "authority-dies": (0, 0, {}),
+}
+DEATH_LEGS = {
+    "target-dies": (9000, 0, LONG_LEAD),
+    "source-dies": (14000, 0, LONG_LEAD),
+    "source-closes": (1200, 0, LONG_LEAD),
+    "source-closes-slow": (9000, 0, LONG_LEAD),
+}
 
 
 def _box(storage: str, site: dict, layers: int, top: int) -> str:
@@ -171,193 +194,461 @@ def _cut(bench, storage: str, site: dict, top: int, layers: int) -> None:
         )
 
 
-def _push(bench, ship: int) -> None:
-    """A spawned ship, and one whose floor a script cut away, sleeps in the air until something moves it."""
-    _node(
-        bench,
-        "node-1",
-        f"/fast-test-velocity?entity={ship}&vx=0&vy=-1&vz=0",
-        "POST",
-    )
+class _Leg:
+    """One ship in a shaft on node-1, whose floor is cut around the time it flips to node-2."""
 
-
-def _flip_leg(bench, storage: str, name: str, direction, delay_ms, drill):
-    """One ship in a shaft on node-1, flipped to node-2 right after (or while) the floor under it is cut."""
-    dx, dy, dz = direction
-    site = _node(
-        bench,
-        "node-1",
-        f"/voxel-fence-test-site?storage={storage}&depth=0&size={SIDE}&dx={dx}&dy={dy}&dz={dz}",
-    )
-    # The shaft: air above the surface included, its floor PIT_LAYERS under the surface.
-    top = site["min"][1] + SIDE + SIDE - 1
-    _cut(bench, storage, site, top, SIDE + PIT_LAYERS)
-    floor = top - SIDE - PIT_LAYERS
-    box = _box(storage, site, BOX_LAYERS, top)
-    hashed = _query(storage, site["min"][0] - 2, floor - 24, site["min"][2] - 2, 32)
-    _try(
-        lambda: wait_until(
-            lambda: _hash(bench, "node-1", hashed) == _hash(bench, "node-2", hashed),
-            30,
-            f"{name}: both nodes hold the shaft",
-        )
-    )
-    x, y, z = site["pitCenter"]
-    ship = int(
-        _node(bench, "node-1", f"/trash-test-spawn?x={x}&y={y}&z={z}&blocks=8", "POST")[
-            "grid"
-        ]
-    )
-    unit = wait_until(lambda: _unit_of(bench, "node-1", ship), 30, f"{name}: the unit")
-    _push(bench, ship)
-    time.sleep(3)  # it lands on the floor
-    grant = bench.cluster.post(f"/registry/units/grant?unit={unit}&target=node-2")[
-        "grant"
-    ]
-    wait_until(
-        lambda: (row := bench.node_units("node-2").get(unit))
-        and row["role"] == "shadow"
-        and row["epoch"] == grant,
-        30,
-        f"{name}: node-2 holds the shadow",
-    )
-    time.sleep(1)
-    for node in NODES:
-        _node(
+    def __init__(self, bench, storage: str, name: str, direction, delay_ms, drill):
+        self.bench, self.storage, self.name = bench, storage, name
+        self.delay_ms, self.drill = delay_ms, drill
+        dx, dy, dz = direction
+        self.site = _node(
             bench,
-            node,
-            f"/voxel-flip-test-watch?grid={ship}&{box}&side={SIDE}&layers={BOX_LAYERS}&drill={drill}",
-            "POST",
+            "node-1",
+            f"/voxel-fence-test-site?storage={storage}&depth=0&size={SIDE}&dx={dx}&dy={dy}&dz={dz}",
         )
-    delay = "/voxel-test-append-delay"
-    if delay_ms:
-        _node(bench, "wa-1", f"{delay}?ms={delay_ms}", "POST")
-    try:
-        if name == "quiet":
-            # The cut is far from the ship: nothing to wait for.
-            far = _node(
-                bench,
-                "node-1",
-                f"/voxel-fence-test-site?storage={storage}&depth=0&size={SIDE}&dx=0&dy=1&dz=0.1",
+        # The shaft: air above the surface included, its floor PIT_LAYERS under the surface.
+        self.top = self.site["min"][1] + SIDE + SIDE - 1
+        _cut(bench, storage, self.site, self.top, SIDE + PIT_LAYERS)
+        self.floor = self.top - SIDE - PIT_LAYERS
+        x, _, z = self.site["min"]
+        self.hashed = _query(storage, x - 2, self.floor - 24, z - 2, 32)
+        self.same_rock(NODES)
+        x, y, z = self.site["pitCenter"]
+        self.started_ms = int(time.time() * 1000)
+        self.ship = int(
+            _node(
+                bench, "node-1", f"/trash-test-spawn?x={x}&y={y}&z={z}&blocks=8", "POST"
+            )["grid"]
+        )
+        self.seat = f"/overlap-test-seat?grid={self.ship}"
+        self.aboard = "aboard" in name
+        if self.aboard:
+            _node(bench, "node-1", self.seat, "POST")
+        self.unit = wait_until(
+            lambda: _unit_of(bench, "node-1", self.ship), 30, f"{name}: the unit"
+        )
+        self.push()
+        time.sleep(3)  # it lands on the floor
+        self.grant()
+        self.watch(drill)
+
+    def same_rock(self, nodes) -> bool:
+        return bool(
+            _try(
+                lambda: wait_until(
+                    lambda: len(
+                        {_hash(self.bench, node, self.hashed) for node in nodes}
+                    )
+                    == 1,
+                    30,
+                    f"{self.name}: every node holds the same rock",
+                    interval=1,
+                )
             )
-            _cut(bench, storage, far, far["min"][1] + SIDE - 1, SIDE)
-        elif not drill:
-            _cut(bench, storage, site, floor + SIDE - DEEPER, SIDE)
-        _push(bench, ship)
-        time.sleep(2.5 if drill else 1.3)  # the ship falls to the new floor
-        _node(bench, "node-1", f"/unit-flip?unit={unit}", "POST")
+        )
 
-        def started():
-            state = _node(bench, "node-2", "/voxel-flip-test-watch")
-            return state if state["live"] else None
-
-        wait_until(started, 30, f"{name}: node-2 simulates the ship", interval=0.1)
-        time.sleep(WATCH_SECONDS)
-        source = _node(bench, "node-1", "/voxel-flip-test-watch")
-        target = _node(bench, "node-2", "/voxel-flip-test-watch")
-    finally:
-        _try(lambda: _node(bench, "wa-1", f"{delay}?ms=0", "POST"))
-    for node in NODES:  # stops the digging
+    def push(self) -> None:
+        """A spawned ship, and one whose floor a script cut away, sleeps in the air until something moves it."""
         _node(
-            bench,
-            node,
-            f"/voxel-flip-test-watch?grid={ship}&{box}&side={SIDE}&layers={BOX_LAYERS}",
+            self.bench,
+            "node-1",
+            f"/fast-test-velocity?entity={self.ship}&vx=0&vy=-1&vz=0",
             "POST",
         )
-    stop = [e for e in source["events"] if e["kind"] == "stop"][-1]
-    start = [e for e in target["events"] if e["kind"] == "start"][0]
-    same = _try(
-        lambda: wait_until(
-            lambda: len({_hash(bench, n, hashed) for n in ("wa-1", *NODES)}) == 1,
+
+    def grant(self) -> None:
+        grant = self.bench.cluster.post(
+            f"/registry/units/grant?unit={self.unit}&target=node-2"
+        )["grant"]
+        wait_until(
+            lambda: (row := self.bench.node_units("node-2").get(self.unit))
+            and row["role"] == "shadow"
+            and row["epoch"] == grant,
             30,
-            f"{name}: every node holds the same rock",
-            interval=1,
+            f"{self.name}: node-2 holds the shadow",
         )
+
+    def watch(self, drill: int = 0, nodes=NODES) -> None:
+        for node in nodes:
+            _node(
+                self.bench,
+                node,
+                f"{WATCH}?grid={self.ship}&{_box(self.storage, self.site, BOX_LAYERS, self.top)}"
+                f"&side={SIDE}&layers={BOX_LAYERS}&drill={drill}",
+                "POST",
+            )
+
+    def state(self, node: str) -> dict:
+        return _node(self.bench, node, WATCH)
+
+    def event(self, node: str, kind: str, first: bool = False) -> dict | None:
+        found = [e for e in self.state(node)["events"] if e["kind"] == kind]
+        return (found[0] if first else found[-1]) if found else None
+
+    def delay(self, ms: int) -> None:
+        _node(self.bench, "wa-1", f"{DELAY}?ms={ms}", "POST")
+
+    def deepen(self) -> None:
+        _cut(self.bench, self.storage, self.site, self.floor + SIDE - DEEPER, SIDE)
+        self.push()
+
+    def flip(self) -> None:
+        _node(self.bench, "node-1", f"/unit-flip?unit={self.unit}", "POST")
+
+    def flip_and_cut_late(self) -> dict:
+        """The cut comes after the target's ack: the ship stops at T, and the end marker has to wait."""
+        self.flip()
+        time.sleep(BEFORE_T)
+        self.delay(self.delay_ms)
+        self.deepen()
+        return wait_until(
+            lambda: self.event("node-1", "stop"),
+            10,
+            f"{self.name}: node-1 stopped the ship",
+            interval=0.05,
+        )
+
+    def moves(self, seconds: int) -> dict:
+        """Asks for the move again and again, as placement would, until node-2 simulates the ship."""
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if state := self.event("node-2", "start"):
+                return state
+            row = self.bench.node_units("node-2").get(self.unit) or {}
+            if row.get("role") != "shadow":
+                _try(self.grant)
+            _try(self.flip)
+            time.sleep(1)
+        raise TimeoutError(f"{self.name}: node-2 never simulated the ship")
+
+    def line(self, node: str, pattern: str) -> list:
+        return _lines(self.bench, node, pattern)[-1:]
+
+    def result(self, stop: dict, start: dict, holders=("wa-1", *NODES)) -> dict:
+        """After the move: node-2 simulates the ship since ``start``; node-1 stopped it at ``stop``."""
+        time.sleep(WATCH_SECONDS)
+        target = self.state("node-2")
+        live = [node for node in holders if node != "wa-1" and self.state(node)["live"]]
+        _try(lambda: self.delay(0))
+        self.watch(nodes=[node for node in holders if node != "wa-1"])
+        result = {
+            "gapMs": start["ms"] - stop["ms"],
+            # cells the source had cut at T and the target still held when the ship started there
+            "uncut": sum(max(0, b - a) for a, b in zip(stop["rock"], start["rock"])),
+            "blocks": [start["blocks"], target["blocks"]],
+            "farthest": round(target["farthest"], 2),
+            "fastest": round(target["fastest"], 2),
+            "converged": self.same_rock(holders),
+            "liveOn": live,
+            "bothSimulate": sim_overlap(
+                {
+                    node: (self.bench.node_units(node).get(self.unit) or {}).get(
+                        "history"
+                    )
+                    or []
+                    for node in holders
+                    if node != "wa-1"
+                },
+                self.started_ms,
+            ),
+            "owner": _all_partitions(self.bench).get(self.unit),
+        }
+        if "node-1" in holders:
+            result["wait"] = self.line("node-1", rf"voxel_flip_fence unit={self.unit} ")
+        if self.aboard:
+            result["seated"] = [
+                _node(self.bench, node, self.seat).get("seated")
+                for node in reversed(NODES)
+            ]
+        return result
+
+
+def _healthy_leg(leg: _Leg) -> dict:
+    """The cut is made before the flip, or the ship digs all along."""
+    bench, name = leg.bench, leg.name
+    if leg.delay_ms:
+        leg.delay(leg.delay_ms)
+    if name == "quiet":
+        # The cut is far from the ship: nothing to wait for.
+        far = _node(
+            bench,
+            "node-1",
+            f"/voxel-fence-test-site?storage={leg.storage}&depth=0&size={SIDE}&dx=0&dy=1&dz=0.1",
+        )
+        _cut(bench, leg.storage, far, far["min"][1] + SIDE - 1, SIDE)
+    elif not leg.drill and not name.startswith("plain"):
+        leg.deepen()
+    leg.push()
+    time.sleep(2.5 if leg.drill else 1.3)  # the ship falls to the new floor
+    asked = time.time()
+    leg.flip()
+    start = wait_until(
+        lambda: leg.event("node-2", "start"),
+        30,
+        f"{name}: node-2 simulates the ship",
+        interval=0.1,
     )
-    result = {
-        "gapMs": start["ms"] - stop["ms"],
-        # cells the source had cut at T and the target still held when the ship started there
-        "uncut": sum(max(0, b - a) for a, b in zip(stop["rock"], start["rock"])),
-        "fell": round(source["farthest"], 2),
-        "blocks": [start["blocks"], target["blocks"]],
-        "farthest": round(target["farthest"], 2),
-        "fastest": round(target["fastest"], 2),
-        "cuts": [source["cuts"], target["cuts"]],
-        "converged": bool(same),
-        "wait": _lines(bench, "node-1", rf"voxel_flip_fence unit={unit} ")[-1:],
+    moved = time.time() - asked
+    return {
+        **leg.result(leg.event("node-1", "stop"), start),
+        "movedAfterS": round(moved, 1),
     }
-    bench.record(f"{name}-events", {"node-1": source, "node-2": target})
-    print(f"  [INFO] {name}: {json.dumps(result)}", flush=True)
+
+
+def _refuse_leg(leg: _Leg) -> dict:
+    """The World Authority owes the cut for too long: the ship stays or comes back, and moves once it answers."""
+    bench, name = leg.bench, leg.name
+    if name.startswith("refused"):
+        stop = leg.flip_and_cut_late()
+        back = wait_until(
+            lambda: leg.event("node-1", "start"),
+            30,
+            f"{name}: node-1 simulates the ship again",
+            interval=0.1,
+        )
+        back = leg.event("node-1", "start")
+        first = {
+            "backMs": back["ms"] - stop["ms"],
+            "backBlocks": back["blocks"],
+            "startedOnTarget": leg.event("node-2", "start") is not None,
+            "refusal": leg.line(
+                "node-2", rf"unit {leg.unit} is not started at the end"
+            ),
+            "inPlace": leg.line("node-1", rf"unit {leg.unit} simulated here again in"),
+        }
+        if leg.aboard:
+            first["seatedBack"] = _node(bench, "node-1", leg.seat).get("seated")
+    else:
+        if name == "authority-dies":
+            bench.cluster.kill(slot="wa-1")
+        else:
+            leg.delay(leg.delay_ms)
+        if leg.drill:
+            time.sleep(2)
+        else:
+            leg.deepen()
+        leg.flip()
+        time.sleep(35 if name == "silent" else 20)
+        first = {
+            "stopsWhileSilent": sum(
+                e["kind"] == "stop" for e in leg.state("node-1")["events"]
+            ),
+            "liveWhileSilent": [n for n in NODES if leg.state(n)["live"]],
+        }
+        if name == "authority-dies":
+            bench.cluster.restart_node("wa-1")
+    _try(lambda: leg.delay(0))
+    asked = time.time()
+    start = leg.moves(180 if name == "authority-dies" else 90)
+    first["movedLaterS"] = round(time.time() - asked, 1)
+    return {**leg.result(leg.event("node-1", "stop"), start), **first}
+
+
+def _wait_serving(bench, name: str) -> None:
+    wait_until(
+        lambda: _try(lambda: _node(bench, name, "/node-state")["state"]) == "Serving",
+        240,
+        f"{name} serves again",
+        interval=1,
+    )
+    time.sleep(5)
+
+
+def _death_leg(leg: _Leg) -> dict:
+    """A node dies or closes while the ship is stopped and the target still lacks the cut."""
+    bench, name = leg.bench, leg.name
+    stop = leg.flip_and_cut_late()
+    if name == "target-dies":
+        bench.cluster.kill(slot="node-2")
+        back = wait_until(
+            lambda: leg.event("node-1", "start"),
+            90,
+            f"{name}: node-1 simulates the ship again",
+            interval=0.2,
+        )
+        time.sleep(3)
+        result = {
+            "backMs": back["ms"] - stop["ms"],
+            "blocks": leg.state("node-1")["blocks"],
+            "owner": _all_partitions(bench).get(leg.unit),
+            "liveOn": ["node-1"] if leg.state("node-1")["live"] else [],
+        }
+        _try(lambda: leg.delay(0))
+        bench.cluster.restart_node("node-2")
+        _wait_serving(bench, "node-2")
+        return result
+    if name == "source-dies":
+        time.sleep(0.3)  # the cut is with the World Authority, which holds it back
+        bench.cluster.kill(slot="node-1")
+    else:
+        epoch = next(
+            int(row["Epoch"])
+            for row in bench.cluster.get("/registry/nodes")
+            if row["Node"] == "node-1"
+        )
+        bench.cluster.post(
+            f"/registry/nodes/close?node=node-1&epoch={epoch}&forceAfterSeconds=180"
+        )
+
+    def started():
+        if name == "source-dies":
+            bench.cluster.post("/registry/leases/expire")
+        return leg.event("node-2", "start")
+
+    start = wait_until(started, 90, f"{name}: node-2 simulates the ship", interval=0.2)
+    result = {
+        **leg.result(stop, start, holders=("wa-1", "node-2")),
+        "resume": leg.line(
+            "node-2", rf"voxel_recovery_fence unit={leg.unit} .*met=True"
+        ),
+        "reported": leg.line(
+            "node-2", rf"ERROR: voxel_recovery_fence unit={leg.unit} "
+        ),
+    }
+    bench.cluster.restart_node("node-1")
+    _wait_serving(bench, "node-1")
     return result
 
 
-def p2_vox_flip(bench) -> None:
-    """A ship on fresh cuts changes node: it starts on the target only once the target holds the cuts."""
+def _flip_legs(bench, legs: dict, run) -> dict:
     planet_template(bench)
+    bench.cluster.config.lease_ttl_seconds = 6
     bench.start_cluster(nodes=["wa-1", *NODES])
     base = {
         "unit.placement": "false",
         "offline.enabled": "false",
-        "voxel.fenceSeconds": "5",
+        "voxel.fenceSeconds": "2",
+        "flip.leadMs": "500",
     }
     bench.cluster.handover_config(base)
+    # A build without the wait has no such section: the red run goes on.
+    selftest = _try(lambda: node_self_test(bench, "voxel-cuts"), {}) or {}
+    bench.check("node self-test voxel-cuts", selftest.get("ok"), json.dumps(selftest))
     storage, _, _ = _earthlike(bench)
     results = {}
-    for name, direction, delay_ms, drill, config in FLIP_LEGS:
+    for index, (name, (delay_ms, drill, config)) in enumerate(legs.items()):
         bench.cluster.handover_config({**base, **config})
+        leg = None
         try:
-            results[name] = _flip_leg(bench, storage, name, direction, delay_ms, drill)
+            leg = _Leg(bench, storage, name, (index * 0.01, 1.0, 0.0), delay_ms, drill)
+            results[name] = run(leg)
         except (
             Exception
         ) as error:  # noqa: BLE001 - one leg failing must not hide the others
             bench.check(f"{name}: ran to the end", False, f"{error}")
-            continue
-        result = results[name]
-        detail = json.dumps(result)
-        waits = name in ("pit", "drill")
-        if waits:
-            bench.check(
-                f"{name}: the target held every cut when the ship started there",
-                result["uncut"] == 0,
-                detail,
-            )
-            bench.check(
-                f"{name}: the ship kept its blocks",
-                result["blocks"] == [8, 8],
-                detail,
-            )
-        if name == "pit":
-            bench.check(
-                "pit: the ship stayed where it stood", result["farthest"] < 1, detail
-            )
-        if name == "quiet":
-            bench.check(
-                "quiet: a cut far from the ship delays nothing",
-                result["gapMs"] < 500,
-                detail,
-            )
-        if name == "off":
-            bench.check(
-                "off: no wait, the ship starts in uncut rock",
-                result["uncut"] > 0 and result["gapMs"] < 500,
-                detail,
-            )
-        if name == "late":
-            bench.check(
-                "late: the ship starts after voxel.fenceSeconds although the cut is missing",
-                2000 <= result["gapMs"] < 3500,
-                detail,
-            )
-        bench.check(
-            f"{name}: every node ends with the same rock", result["converged"], detail
-        )
+        else:
+            print(f"  [INFO] {name}: {json.dumps(results[name])}", flush=True)
+            _judge(bench, name, results[name])
+        finally:
+            _try(lambda: _node(bench, "wa-1", f"{DELAY}?ms=0", "POST"))
+            if leg:
+                for node in NODES:
+                    _try(lambda: bench.record(f"{name}-{node}", leg.state(node)))
     bench.exercised(**results)
+    return results
+
+
+def p2_vox_flip(bench) -> None:
+    """A ship on fresh cuts changes node: it starts on the target only once the target holds the cuts."""
+    results = _flip_legs(bench, FLIP_LEGS, _healthy_leg)
+    gaps = sorted(results[name]["gapMs"] for name in DIGS if name in results)
+    if gaps:
+        bench.exercised(
+            digStandstillMs={"median": gaps[len(gaps) // 2], "worst": gaps[-1]}
+        )
+
+
+def p2_vox_flip_refuse(bench) -> None:
+    """The World Authority owes the cuts for longer than a ship may stand still."""
+    _flip_legs(bench, REFUSE_LEGS, _refuse_leg)
+
+
+def p2_vox_flip_death(bench) -> None:
+    """Target or source dies, or the source closes, while the ship is stopped and waits for the cuts."""
+    _flip_legs(bench, DEATH_LEGS, _death_leg)
+
+
+def _judge(bench, name: str, result: dict) -> None:
+    detail = json.dumps(result)
+
+    def check(label: str, ok: bool) -> None:
+        bench.check(f"{name}: {label}", ok, detail)
+
+    if name == "target-dies":
+        check("the source has the ship back, whole", result["blocks"] == 8)
+        check(
+            "the Registry names the source, which simulates it",
+            result["owner"] == "node-1" and result["liveOn"] == ["node-1"],
+        )
+        return
+    blocks = 9 if "aboard" in name else 8
+    check("never simulated on both nodes", result["bothSimulate"] is None)
+    check(
+        "node-2 alone has the ship at the end",
+        result["owner"] == "node-2" and result["liveOn"] == ["node-2"],
+    )
+    check("every node ends with the same rock", result["converged"])
+    if name == "off":
+        check(
+            "no wait, the ship starts in uncut rock",
+            result["uncut"] > 0 and result["gapMs"] < 200,
+        )
+        return
+    check("the target held every cut at the start", result["uncut"] == 0)
+    check("the ship kept its blocks", result["blocks"] == [blocks, blocks])
+    if name in ("plain-1", "plain-2", "quiet", "pit", "aboard"):
+        check("nothing cut since the ack, no wait", not result["wait"])
+        check("it starts at once", result["gapMs"] < 200)
+    if name in ("pit", "aboard"):
+        check("the ship stayed where it stood", result["farthest"] < 1)
+    if "aboard" in name:
+        check("the body sits in the ship on the target", result["seated"][0] == 1)
+    if name in DIGS:
+        check("the ship stood still for under 1 s", result["gapMs"] < 1000)
+    if name.startswith("refused"):
+        check(
+            "the target refused it and never started it",
+            bool(result["refusal"]) and not result["startedOnTarget"],
+        )
+        check(
+            "the source goes on in the entity it kept, within 3.5 s",
+            bool(result["inPlace"])
+            and result["backBlocks"] == blocks
+            and result["backMs"] < 3500,
+        )
+        if "aboard" in name:
+            check("the pilot kept the seat", result["seatedBack"] == 1)
+    if name in ("silent", "authority-dies"):
+        check(
+            "the ship runs on on the source while the World Authority is silent",
+            result["stopsWhileSilent"] == 0 and result["liveWhileSilent"] == ["node-1"],
+        )
+    if name == "slow-drill":
+        check(
+            "it never ran on two nodes while the World Authority was slow",
+            len(result["liveWhileSilent"]) <= 1,
+        )
+    if name == "source-dies":
+        check(
+            "the node reported the resume that waits, and built the ship once it had the cut",
+            bool(result["resume"]) and bool(result["reported"]),
+        )
 
 
 SCENARIOS_VOXEL_FENCE = {
     "P2-VOX-FLIP": (
         p2_vox_flip,
         "A ship standing on fresh cuts or digging changes node: the target starts it once it holds the cuts",
+        "2",
+    ),
+    "P2-VOX-FLIP-REFUSE": (
+        p2_vox_flip_refuse,
+        "The World Authority is slow or silent about the cuts near a ship: it stays on its node and moves later",
+        "2",
+    ),
+    "P2-VOX-FLIP-DEATH": (
+        p2_vox_flip_death,
+        "A node dies or closes while a ship is stopped for its flip and waits for the cuts",
         "2",
     ),
     "P2-VOX-RECOVERY": (
