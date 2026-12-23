@@ -740,8 +740,16 @@ public void Main(string argument, UpdateType updateSource) {
                         true,
                     }
                 );
+        // SE-3032: a turntable on a ship under way, 3 rpm.
+        if (rotor && extras.Thrust != "")
+            foreach (MyMotorStator stator in grid.GetFatBlocks<MyMotorStator>())
+                ((Sandbox.ModAPI.IMyMotorStator)stator).TargetVelocityRPM = 3;
         return new
         {
+            top = grid.GetFatBlocks<Sandbox.Game.Entities.Blocks.MyMechanicalConnectionBlockBase>()
+                .FirstOrDefault()
+                ?.TopGrid?.EntityId
+                ?? 0,
             grid = grid.EntityId,
             blocks = grid.BlocksCount,
             pcu = grid.GetBlocks().Sum(block => block.BlockDefinition.PCU),

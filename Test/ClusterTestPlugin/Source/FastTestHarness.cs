@@ -186,6 +186,63 @@ internal static class FastTestHarness
                 );
             }
         );
+        // POST /fast-test-aboard?ship=&carrier=&entity=[&x=&y=&z=]&vx=&vy=&vz= (SE-3032): in one frame gives every grid of
+        // the ship's physical group and the body on it that velocity, without a spin, so the body notices nothing. With
+        // x, y, z it first puts the body at that place of the carrier (a grid of the ship).
+        TestRoutes.Add(
+            "POST",
+            "/fast-test-aboard",
+            context =>
+            {
+                long ship = TestRoutes.Long(context, "ship");
+                long carrier = TestRoutes.Long(context, "carrier");
+                long entity = TestRoutes.Long(context, "entity");
+                Vector3D? at =
+                    TestRoutes.Query(context, "x", "") == ""
+                        ? null
+                        : new Vector3D(
+                            TestRoutes.Double(context, "x"),
+                            TestRoutes.Double(context, "y"),
+                            TestRoutes.Double(context, "z")
+                        );
+                Vector3 velocity = new Vector3(
+                    (float)TestRoutes.Double(context, "vx"),
+                    (float)TestRoutes.Double(context, "vy"),
+                    (float)TestRoutes.Double(context, "vz")
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyEntity body = MyEntities.GetEntityById(entity);
+                        foreach (
+                            var node in MyCubeGridGroups
+                                .Static.Physical.GetGroup(
+                                    (MyCubeGrid)MyEntities.GetEntityById(ship)
+                                )
+                                .Nodes
+                        )
+                        {
+                            node.NodeData.Physics.LinearVelocity = velocity;
+                            node.NodeData.Physics.AngularVelocity = Vector3.Zero;
+                        }
+                        if (at is Vector3D place)
+                        {
+                            MatrixD on = MyEntities.GetEntityById(carrier).WorldMatrix;
+                            MatrixD world = MatrixD.CreateWorld(
+                                Vector3D.Transform(place, on),
+                                on.Forward,
+                                on.Up
+                            );
+                            body.PositionComp.SetWorldMatrix(ref world);
+                        }
+                        body.Physics.LinearVelocity = velocity;
+                        return Place(entity, carrier);
+                    })
+                );
+            }
+        );
         // POST /fast-test-dampeners?grid=&enabled= - T-0401 velocity gate: switch a grid's inertial dampeners (vanilla
         // MyCubeGrid.EnableDampingInternal, internal: by reflection) so a written velocity is not braked away by the grid's
         // own thrusters; the state is in the grid's builder (DampenersEnabled), so it travels with a handover.
@@ -370,8 +427,11 @@ internal static class FastTestHarness
                     ship.PositionComp.WorldMatrixNormalizedInv
                 )
             ),
-            ghostBody = body is MyCharacter character && GhostCharacters.IsGhost(character),
-            ghostShip = ship is MyCubeGrid grid && GhostGrids.IsGhost(grid),
+            ghostBody = body is Sandbox.Game.Entities.Character.MyCharacter character
+                && ClusterPlugin.GhostCharacters.IsGhost(character),
+            ghostShip = ship is MyCubeGrid grid && ClusterPlugin.GhostGrids.IsGhost(grid),
+            health = (body as Sandbox.Game.Entities.Character.MyCharacter)?.StatComp?.Health?.Value
+                ?? 0f,
             bodySpeed = Vec(body.Physics?.LinearVelocity ?? Vector3.Zero),
             shipSpeed = Vec(ship.Physics?.LinearVelocity ?? Vector3.Zero),
         };
