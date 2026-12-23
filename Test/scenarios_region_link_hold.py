@@ -173,7 +173,7 @@ def _resend_part(bench, config) -> None:
 
 
 def _dead_part(bench, config, region_gateway, tries: str) -> None:
-    """Client 3 dies next to a grid whose stream was lost, right before a 60 s cut. The grid's removal is lost with the
+    """Client 3 dies next to a grid whose stream was lost, 5 s before a 60 s cut. The grid's removal is lost with the
     link as well. With the resend on, the client must respawn; with it off this only observes the respawn screen.
     ``tries``: what ends each try, a comma list of ``relog`` and ``delete`` (the grid)."""
     seconds = os.environ.get("SE2849_RESEND_SECONDS", "0")
@@ -213,10 +213,12 @@ def _dead_part(bench, config, region_gateway, tries: str) -> None:
         before = seen()
         wait_until(lambda: _try_suicide(bench.apis[3]), 90, "client 3's suicide confirmation")
         died = time.time()
-        time.sleep(0.2)
+        # The node drops the client's whole view 30 s after the death, and notices the cut after 30 s at the latest. The
+        # 5 s make the first come first, so the grid's removal is always lost.
+        time.sleep(5)
         netem.cut(config, True)
         during = []
-        while time.time() < died + 60:
+        while time.time() < died + 65:
             answer = _quietly(lambda: bench.cluster.node("node-1", "/stream-test-pending?client=3")) or {}
             now = {
                 "s": round(time.time() - died, 1),
