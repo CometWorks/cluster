@@ -642,7 +642,7 @@ def p2_vox_fence_keep(bench) -> None:
             ref
             for ref in bench.cluster.post(
                 "/registry/snapshots/online?id=keep&clusterTime=1"
-            ).get("Units")
+            ).get("UnitRefs")
             or []
             if leg.unit in ref.values()
         ]
@@ -706,7 +706,10 @@ def p2_vox_fence_keep(bench) -> None:
             and len(set(grids)) == 1
             and result["saveAfterStop"]["owner"] in NODES,
         ),
-        ("a backup taken meanwhile has it", len(result["snapshot"]) == 1),
+        (
+            "a backup taken meanwhile has it",
+            [ref["Stamp"] for ref in result["snapshot"]] == [before["save"]["stamp"]],
+        ),
         (
             "the stop is clean and does not wait for it",
             result["stopped"] and result["stopS"] < 90,
