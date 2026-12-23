@@ -14,7 +14,7 @@ import time
 
 from character_units_scenario import body_row, fault, make_unit, unit_row
 from cluster import _field
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _character, _enter_nearest_cockpit, _join, _lines
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _character, _enter_nearest_cockpit, _join, _lines, _move_unit
 from scenarios_retire_loading import _node_by_backend
 from scenarios_wa_ops import _medical_click, _pod_world, _points, _poll, _require, _session, _try
 
@@ -553,10 +553,15 @@ def _use_ship(bench, source: str, cockpit: dict, before: dict) -> None:
     bench.check("the client knows every block it used", marks["notRecognized"] == 0, json.dumps(marks))
 
 
-def _ship(bench, source: str) -> dict:
-    """The start ship, a unit of SOURCE; the player has sat in it and stands beside its cockpit."""
+def _ship(bench, source: str, walk: bool = True) -> dict:
+    """The start ship, a unit of SOURCE; the player has sat in it and stands beside its cockpit. Without WALK the player
+    is put there: with no jetpack, in Survival, it doesn't get to the cockpit."""
     api = bench.apis[CLIENT_ID]
-    cockpit = _enter_nearest_cockpit(bench, api)
+    if walk:
+        cockpit = _enter_nearest_cockpit(bench, api)
+    else:
+        cockpit = _poll(lambda: next(iter(_try(api.find_nearby_blocks, block_type="Cockpit", max_distance=15, limit=1) or []), None), 30)
+        _require(bench, "SETUP: the player sits in the ship", cockpit is not None and _sits(bench, source, cockpit)[0])
     make_unit(bench, cockpit["gridId"], source)
     api.character_use()
     _require(bench, "SETUP: the player stands up", _poll(
@@ -622,7 +627,7 @@ def p2_pod_ship(bench) -> None:
     bench.cluster.config.world_template = _pod_world(bench)
     api = _join(bench)
     source = _node_of_session(bench)
-    cockpit = _ship(bench, source)
+    cockpit = _ship(bench, source, walk=False)
     target = bench.cluster.get("/registry/pod-placement").get("node")
     _require(bench, "SETUP: the pod goes to another node", target not in (None, source), json.dumps([source, target]))
     known = {g.get("entityId") for g in _try(api.list_grids) or [] if isinstance(g, dict)}
@@ -644,13 +649,19 @@ def p2_pod_ship(bench) -> None:
         _require(bench, "SETUP: the player left the pod's seat", _poll(
             lambda: (_character(api) or {}).get("state") not in (None, "sitting"), 15) is not None)
     grids = [g for g in _try(api.list_grids) or [] if isinstance(g, dict)]
-    bench.record("after-switch", {"known": sorted(known), "grids": grids})
+    stale = cockpit["gridId"] in {g.get("entityId") for g in grids}
+    bench.record("after-switch", {"known": sorted(known), "clientHasShip": stale, "grids": grids})
+    print(f"  in the pod, the client still has the ship: {stale}")
     pod = body_row(bench).get("Carrier") or next(g["entityId"] for g in grids if g.get("entityId") not in known)
     at = _grid_position(api, pod)
     _require(bench, "SETUP: the client sees its pod", at is not None, json.dumps(grids)[:300])
+    # The ship goes first and stays pinned: next to a ship its old node holds, the player goes back to that node.
+    bench.record("ship-move", _move_unit(bench, cockpit["gridId"], target))
     x, y, z = (a - b for a, b in zip(cockpit["worldPosition"], at))
     bench.cluster.node(target, f"/test-position?entity={body_row(bench)['Character']}&relativeTo={pod}&x={x}&y={y + 8}&z={z}", "POST")
     _use_ship(bench, source, cockpit, marks)
+    owner = (unit_row(bench, cockpit["gridId"]).get("Owner") or {}).get("Node")
+    _require(bench, f"SETUP: the ship was on {target} all the time", owner == target, str(owner))
     bench.exercised(route=f"dead beside its ship on {source} -> Space Pod on {target} -> back at the ship -> its seat")
 
 
