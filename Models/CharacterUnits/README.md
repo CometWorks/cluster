@@ -244,6 +244,31 @@ same distinct state counts (`Validated` 148,765,131 generated in 231 s, `Validat
   (`CharacterMoveStarted`, `CharacterMoveEnded`; self-test `character-send-join-hold`). An online player's session
   stays on the source until `CarryBody` moves it, so only a join (a reconnect or a logged-off player) hits this.
 
+### A join before the unit is built
+
+`CharacterUnits.tla` gives a unit to its next owner and builds it there in one step. `JoinUnbuilt.tla` (SE-2849) has the
+two apart: a node that takes over hundreds of units owns them long before it has built them, and a player let in before
+that got the respawn screen while the body was still to come with the ship.
+
+| Action | Code |
+| --- | --- |
+| `Move`, `Unload`, `Load` | `UnitOwnership`: another owner at a new epoch, so `_unitSimSince` no longer holds |
+| `Build` | `GhostGrids.Flip`, the queue `Builds`. No fairness: a unit beside an asteroid whose base is broken isn't built |
+| `ReportPlace` | the owner's `UnitReport.Place` → `_unitSimSince` |
+| `Sample` | `ReportCharacters` with `asOf` → `_bodiesAsOf` |
+| `GatewayRestart` | both are in memory only; a waiting join starts over |
+| `Join`, `WaitOver` | `ResolveCharacterRoute`: busy while `BeingBuilt`, `character.joinBuildSeconds` at most |
+| `Bodyless` | vanilla's respawn screen on a node without the player's body |
+
+| Configuration | Rule left out | Result |
+| --- | --- | --- |
+| `JoinBuilt` | none | pass: the respawn screen only after the whole wait, and every join ends |
+| `JoinUnbuilt` | `WaitBuilt` (the code before SE-2849) | `NoEarlyScreen` violated: the owner is lost, the player joins the next one, no body |
+| `JoinWaitsForever` | `WaitEnds` | `JoinEnds` violated: the unit is never built |
+
+The model has no save of the body alone (`BoardedSave.tla` has) and no clock: `CLUSTER_JOIN_HOLD` can end the join first.
+On 2026-12-23, Linux, TLC 2.19, 2 workers, 1 GB heap: 492, 58 and 137 distinct states, 1 s each.
+
 ### A dead player's node becomes the hot spare
 
 `SpareRespawn.tla` ([SE-2967](https://tasks.cometworks.se/tasks/SE-2967)) has one dead player, the offline unit of

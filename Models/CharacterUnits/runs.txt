@@ -43,3 +43,6 @@ HopOnce.cfg              HopReport.tla    pass                    ci
 RepeatedHop.cfg          HopReport.tla    violates:NoReconnect    ci
 LateHopReport.cfg        HopReport.tla    violates:NoReconnect    ci
 RefusedHop.cfg           HopReport.tla    pass                    ci
+JoinBuilt.cfg            JoinUnbuilt.tla  pass                    ci
+JoinUnbuilt.cfg          JoinUnbuilt.tla  violates:NoEarlyScreen  ci
+JoinWaitsForever.cfg     JoinUnbuilt.tla  violates:JoinEnds       ci
