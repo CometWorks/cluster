@@ -55,14 +55,15 @@ internal static class CarriedBody
         if (view.State.ControlledReplicable != root || view.State.CharacterReplicable != root)
             return "the player controls something else: "
                 + (view.State.ControlledReplicable?.InstanceName ?? "nothing");
-        all = Tree(server, root);
-        foreach (IMyReplicable each in all)
-            if (
-                !view.Replicables.TryGetValue(each, out MyReplicableClientData data)
-                || data.IsPending
-                || data.IsStreaming
-            )
-                return "not all of it reached the client: " + each.GetType().Name;
+        // Some parts never reach a client: the target's stay with the ids they get there.
+        all = Tree(server, root).Where(view.Replicables.ContainsKey).ToList();
+        if (all.FirstOrDefault() != root)
+            return "the client doesn't have it";
+        IMyReplicable underWay = all.Find(each =>
+            view.Replicables[each].IsPending || view.Replicables[each].IsStreaming
+        );
+        if (underWay != null)
+            return "still on its way to the client: " + underWay.GetType().Name;
         return Ids(server, all) == null ? "a part of it has no id of its own" : null;
     }
 
@@ -95,13 +96,15 @@ internal static class CarriedBody
         if (mismatch == null)
             foreach (IMyReplicable replicable in all)
             {
-                uint[] ids = theirs[ReplicationNetworkIdPatch.Identity(server, replicable, true)];
+                string identity = ReplicationNetworkIdPatch.Identity(server, replicable, true);
+                if (!theirs.TryGetValue(identity, out uint[] ids))
+                    continue;
                 int next = 0;
                 foreach (IMyNetObject each in Objects(server, replicable))
                     ReplicationNetworkIdPatch.Reassign(server, each, ids[next++]);
             }
         Console.WriteLine(
-            $"[ClusterPlugin] character body {body.EntityId} {(mismatch == null ? "keeps its network ids" : "gets new network ids: " + mismatch)} ({theirs.Count} replicables)"
+            $"[ClusterPlugin] character body {body.EntityId} {(mismatch == null ? "keeps its network ids" : "gets new network ids: " + mismatch)} ({theirs.Count} of {ours?.Count ?? 0} replicables)"
         );
         return mismatch == null;
     }
@@ -122,9 +125,7 @@ internal static class CarriedBody
                 return $"{own.Length} state groups here, {ids.Length} there: {identity}";
             else if (ids.Any(id => id == 0 || used(id)))
                 return "an id is taken: " + identity;
-        return ours.Count == theirs.Count
-            ? null
-            : "only here: " + ours.Keys.First(identity => !theirs.ContainsKey(identity));
+        return null;
     }
 
     internal static string Write(Dictionary<string, uint[]> ids) =>

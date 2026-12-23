@@ -903,7 +903,10 @@ internal static partial class ClusterSelfTest
         Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a state group less");
         ours["7"] = [21, 22];
         ours["7/d"] = [24];
-        Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a replicable more here");
+        Assert(
+            CarriedBody.Mismatch(ours, theirs, _ => false) == null,
+            "a part the client never had"
+        );
         theirs["7/e"] = [14];
         Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a replicable more there");
     }
