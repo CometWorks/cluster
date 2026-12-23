@@ -7,6 +7,7 @@ using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
 using VRageMath;
 
 namespace ClusterTestPlugin;
