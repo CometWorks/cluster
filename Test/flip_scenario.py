@@ -72,14 +72,33 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    in place
   drain-parking    SE-2944: node-1 is closed while it parks the unit, before the parked state is saved: it reports Empty
                    only after that save, so node-2 resumes from the state at the unload or newer
-  overlap-held     SE-3029, compiled only, not run: a second station simulated on node-2 sits inside the unit's blocks.
-                   node-2 holds every ack back, node-1 simulates on and gives the grant back, and neither station
-                   loses a block; with the unit moved clear, the next grant flips it
-  overlap-refused  SE-3029, compiled only, not run: the same with node-2 acking blind (/unit-fault blindAnnounce), so
-                   the overlap is found at the end marker: node-2 does not start, node-1 asks the Registry at once
-                   and resumes the unit at a new epoch, and neither station loses a block
-  touching-taken   SE-3029, compiled only, not run: the second station is one block and 3 cm beside the unit's
-                   (landing gear distance): the flip goes through with no hold, and neither station loses a block
+  overlap-held     SE-3029: a second station simulated on node-2 sits inside the unit's blocks. node-2 answers every
+                   announcement with "overlap", node-1 simulates on, announces again without counting those answers
+                   for flip.overlapWaitSeconds (3 s here) and then gives the grant back; neither station loses a
+                   block and the pilot stays seated; with the unit moved clear, the next grant flips it. Changed for
+                   the uncounted answers and the seat: compiled only, not run
+  overlap-refused  SE-3029: the same with node-2 acking blind (/unit-fault blindAnnounce), so the overlap is found at
+                   the end marker: node-2 does not start, node-1 asks the Registry at once and resumes the unit at a
+                   new epoch in the entity it had, with its pilot still seated, and neither station loses a block.
+                   Changed for the seat: compiled only, not run. Red arm: --red (flip.resumeInPlace off), the seat
+                   checks fail
+  touching-taken   SE-3029: the second station is one block and 3 cm beside the unit's (landing gear distance): the
+                   flip goes through with no hold, and neither station loses a block
+  inside-rest      SE-3029, compiled only, not run: the second station's armor row lies 1.5 m deep in the unit's
+                   upper row (battery, containers, cockpit), both at rest: no full cube is inside a full cube, and the
+                   blocks' shapes decide. node-2 holds the acks, node-1 keeps the unit. Red arm: --red
+                   (flip.overlapShapes off), node-2 takes the unit over inside the other station
+  shared-cells     SE-3029, compiled only, not run: two rows of catwalks half a cell apart on every axis, one a unit
+                   of node-1, one simulated on node-2. They share cells and touch nowhere: the shape test finds them
+                   clear and the flip goes through
+  wall-stop        SE-3029, compiled only, not run: the unit drifts at 3 m/s toward a station of node-2 that is 12 m
+                   ahead. node-1 stops it at the ghost's surface; taken over there with no hold, it pushes the other
+                   station on node-2. Red arm: --red (ghost.softWallMps 0), the unit drifts into the ghost
+  wall-eject       SE-3029, compiled only, not run: the unit enters the same station at 16 m/s, too fast for the wall,
+                   with a pilot seated. The flip asked for while it is inside is held by node-2; stopped inside, the
+                   unit is put back where it entered, the next announcement is acked and node-2 takes it over clear
+                   of the station, with every block and the pilot. Red arm: --red, the unit stays inside and node-2
+                   never takes it
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
@@ -140,6 +159,10 @@ CASES = [
     "overlap-held",
     "overlap-refused",
     "touching-taken",
+    "inside-rest",
+    "shared-cells",
+    "wall-stop",
+    "wall-eject",
     "placement-idle",
 ]
 CONFIG = {
@@ -1444,6 +1467,17 @@ def case_trash_debris(bench, case: Case) -> None:
 # SE-3029: the unit's station and the one on node-2 are dynamic and at rest. With the default join gap the unit pass
 # would merge the two into one unit as soon as they are on one node and touch.
 OVERLAP_CONFIG = {"unit.restJoinMeters": "0"}
+# --red: the switch that turns each case's fix off. The case then fails at the checks its description names.
+RED = False
+RED_CONFIG = {
+    "overlap-refused": {"flip.resumeInPlace": "false"},
+    "inside-rest": {"flip.overlapShapes": "false"},
+    "wall-stop": {"ghost.softWallMps": "0"},
+    "wall-eject": {"ghost.softWallMps": "0"},
+}
+# The unit's armor row is 16 blocks along +x from its origin, and so is the second station's: with the second one
+# this far along +x, their end faces are 12 m apart.
+AHEAD = 40.0 + 12.0
 
 
 def obstacle(bench, case: Case, dx: float, dy: float, dz: float) -> int:
@@ -1463,8 +1497,66 @@ def obstacle(bench, case: Case, dx: float, dy: float, dz: float) -> int:
     return grid
 
 
+def ghosted(bench, case: Case, other: int) -> None:
+    """node-1 shows the second station as a full ghost: what its wall stops the unit at."""
+    node(bench, N1, f"/ghost-watch?source={N2}&grid={other}&detail=full", "POST")
+    wait_until(
+        lambda: station(bench, N1, other).get("ghost"),
+        30,
+        f"{case.name}: node-1 has the ghost of the second station",
+    )
+
+
 def blocks(bench, name: str, grid: int) -> int:
     return station(bench, name, grid).get("blocks", 0)
+
+
+def entity(bench, name: str, grid: int) -> dict:
+    """Position and speed of a grid on a node."""
+    return node(bench, name, f"/lifecycle-test-state?ids={grid}")["entities"][0]
+
+
+def seat(bench, name: str, grid: int) -> dict:
+    return node(bench, name, f"/overlap-test-seat?grid={grid}")
+
+
+def take_seat(bench, case: Case) -> int:
+    """A cockpit on the unit's station with a body in it; returns the body's id."""
+    seated = node(bench, N1, f"/overlap-test-seat?grid={case.grid}", "POST")
+    case.check("a pilot sits in the unit", seated["seated"] == 1, json.dumps(seated))
+    # The unit's saves and its shadow stream carry the new block and its pilot from the next pass on.
+    time.sleep(3)
+    return seated["pilots"][0]
+
+
+def check_seat(bench, case: Case, name: str, pilot: int, when: str) -> None:
+    """One body in the seat and none beside it. On the node that had the unit it is the same body; a takeover builds
+    the pilot from the seat's builder."""
+    now = seat(bench, name, case.grid)
+    case.check(
+        f"the pilot is in its seat on {name} {when}",
+        now["seated"] == 1
+        and now["beside"] == 0
+        and (name != N1 or now["pilots"] == [pilot]),
+        json.dumps(now),
+    )
+
+
+def simulated_on(bench, label: str, name: str, grid: int, timeout: float = 60) -> None:
+    """Waits until ``name`` simulates the grid and the other node does not. Once two units rest box to box on one
+    node the unit pass makes them one unit, so the unit's own row is no measure there.
+    """
+    away = N1 if name == N2 else N2
+
+    def ready():
+        here, there = station(bench, name, grid), station(bench, away, grid)
+        return (
+            here.get("present")
+            and not here.get("ghost")
+            and not (there.get("present") and not there.get("ghost"))
+        )
+
+    wait_until(ready, timeout, f"{label}: {name} simulates grid {grid}")
 
 
 def check_whole(bench, case: Case, full: dict, owner: str, other: int) -> None:
@@ -1473,51 +1565,74 @@ def check_whole(bench, case: Case, full: dict, owner: str, other: int) -> None:
     case.check("no block lost on either station", now == full, json.dumps([full, now]))
 
 
-def with_overlap_config(bench, body) -> None:
-    bench.cluster.handover_config(OVERLAP_CONFIG)
+def with_overlap_config(bench, case: Case, body, **extra) -> None:
+    config = {
+        **OVERLAP_CONFIG,
+        **extra,
+        **(RED_CONFIG.get(case.name, {}) if RED else {}),
+    }
+    bench.cluster.handover_config(config)
     try:
         time.sleep(2)
         body()
     finally:
-        bench.cluster.handover_config({key: CONFIG.get(key) for key in OVERLAP_CONFIG})
+        bench.cluster.handover_config({key: CONFIG.get(key) for key in config})
 
 
-def case_overlap_held(bench, case: Case) -> None:
-    with_overlap_config(bench, lambda: overlap_held(bench, case))
-
-
-def overlap_held(bench, case: Case) -> None:
-    # The second station's armor row is 1 m, 0.6 m and 0.4 m off the unit's: cube inside cube on every axis.
-    other = obstacle(bench, case, 1.0, 0.6, 0.4)
-    full = {case.grid: blocks(bench, N1, case.grid), other: blocks(bench, N2, other)}
-    case.grant()
-    holds = flips(bench, N2)["overlapHolds"]
-    abandons = flips(bench, N1)["abandons"]
-    case.flip()
+def held_until_given_back(bench, case: Case, holds: int, abandons: int) -> dict:
+    """node-2 answers the announcements with "overlap" until node-1 gives the grant back; returns node-2's counters."""
     wait_until(
         lambda: flips(bench, N1)["abandons"] > abandons,
-        30,
-        "overlap-held: the owner gives the grant back",
+        40,
+        f"{case.name}: the owner gives the grant back",
     )
     wait_until(
         lambda: row(bench, case.grid)["Grant"] is None,
         30,
-        "overlap-held: the Registry clears the grant",
+        f"{case.name}: the Registry clears the grant",
     )
     wait_until(
         lambda: units(bench, N2, case.grid)["role"] == "ghost",
         30,
-        "overlap-held: node-2's shadow ends",
+        f"{case.name}: node-2's shadow ends",
     )
     status = flips(bench, N2)
     case.check(
-        "node-2 held the ack of every announcement",
-        status["overlapHolds"] - holds == int(CONFIG["flip.attempts"]),
+        "node-2 held more acks than flip.attempts: the wait does not count them",
+        status["overlapHolds"] - holds > int(CONFIG["flip.attempts"]),
         json.dumps(status),
     )
     r = row(bench, case.grid)
     case.check("node-1 keeps the unit", r["Owner"]["Node"] == N1, json.dumps(r))
     case.check("node-1 never stopped", units(bench, N1, case.grid)["role"] == "sim")
+    return status
+
+
+def case_overlap_held(bench, case: Case) -> None:
+    with_overlap_config(
+        bench,
+        case,
+        lambda: overlap_held(bench, case),
+        **{"flip.overlapWaitSeconds": "3"},
+    )
+
+
+def overlap_held(bench, case: Case) -> None:
+    # The second station's armor row is 1 m, 0.6 m and 0.4 m off the unit's: cube inside cube on every axis.
+    other = obstacle(bench, case, 1.0, 0.6, 0.4)
+    pilot = take_seat(bench, case)
+    full = {case.grid: blocks(bench, N1, case.grid), other: blocks(bench, N2, other)}
+    case.grant()
+    holds = flips(bench, N2)["overlapHolds"]
+    counted = flips(bench, N1)
+    case.flip()
+    held_until_given_back(bench, case, holds, counted["abandons"])
+    case.check(
+        "node-1 did not count the held announcements",
+        flips(bench, N1)["heldAnnouncements"] > counted["heldAnnouncements"],
+        json.dumps(flips(bench, N1)),
+    )
+    check_seat(bench, case, N1, pilot, "after the holds")
     check_whole(bench, case, full, N1, other)
     # Clear of the second station, the unit is taken over. The ghost on node-2 follows the move first.
     node(bench, N1, f"/lifecycle-test-move?grid={case.grid}&dx=0&dy=100&dz=0", "POST")
@@ -1532,19 +1647,22 @@ def overlap_held(bench, case: Case) -> None:
         flips(bench, N2)["overlapHolds"] == holds,
         json.dumps(flips(bench, N2)),
     )
+    check_seat(bench, case, N2, pilot, "after the flip")
     check_whole(bench, case, full, N2, other)
     case.finish(N2, before, "the state before the announcement")
 
 
 def case_overlap_refused(bench, case: Case) -> None:
-    with_overlap_config(bench, lambda: overlap_refused(bench, case))
+    with_overlap_config(bench, case, lambda: overlap_refused(bench, case))
 
 
 def overlap_refused(bench, case: Case) -> None:
     other = obstacle(bench, case, 1.0, 0.6, 0.4)
+    pilot = take_seat(bench, case)
     full = {case.grid: blocks(bench, N1, case.grid), other: blocks(bench, N2, other)}
     grant = case.grant()
     refusals = flips(bench, N2)["overlapRefusals"]
+    in_place = flips(bench, N1)["resumesInPlace"]
     fault(bench, N2, blindAnnounce=1)
     before = last_runs(bench, N1, case.grid)
     case.flip()
@@ -1575,12 +1693,18 @@ def overlap_refused(bench, case: Case) -> None:
         json.dumps(units(bench, N2, case.grid)["history"]),
     )
     bench.record("overlap-refused-resume-seconds", round(waited, 1))
+    case.check(
+        "node-1 resumed the unit in the entity it had",
+        flips(bench, N1)["resumesInPlace"] == in_place + 1,
+        json.dumps(flips(bench, N1)),
+    )
+    check_seat(bench, case, N1, pilot, "after the resume")
     check_whole(bench, case, full, N1, other)
     case.finish(N1, before, "the state before the announcement")
 
 
 def case_touching_taken(bench, case: Case) -> None:
-    with_overlap_config(bench, lambda: touching_taken(bench, case))
+    with_overlap_config(bench, case, lambda: touching_taken(bench, case))
 
 
 def touching_taken(bench, case: Case) -> None:
@@ -1603,6 +1727,195 @@ def touching_taken(bench, case: Case) -> None:
     time.sleep(2)
     check_whole(bench, case, full, N2, other)
     case.finish(N2, before, "the state before the announcement")
+
+
+def case_inside_rest(bench, case: Case) -> None:
+    with_overlap_config(
+        bench,
+        case,
+        lambda: inside_rest(bench, case),
+        **{"flip.overlapWaitSeconds": "3"},
+    )
+
+
+def inside_rest(bench, case: Case) -> None:
+    # The second station's armor row is one block up and 1 m further: 1.5 m deep in the unit's upper row, and clear
+    # of its armor row. No full cube is inside a full cube.
+    other = obstacle(bench, case, 0.6, 3.5, 0.4)
+    take_seat(bench, case)
+    full = {case.grid: blocks(bench, N1, case.grid), other: blocks(bench, N2, other)}
+    case.grant()
+    counted = flips(bench, N2)
+    abandons = flips(bench, N1)["abandons"]
+    stops = flips(bench, N1)["stops"]
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    status = held_until_given_back(bench, case, counted["overlapHolds"], abandons)
+    case.check(
+        "node-2 decided by the blocks' shapes",
+        status["overlapShapeTests"] > counted["overlapShapeTests"],
+        json.dumps(status),
+    )
+    case.check("node-1 did not stop the unit", flips(bench, N1)["stops"] == stops)
+    check_whole(bench, case, full, N1, other)
+    case.finish(N1, before, "the state before the announcement")
+
+
+def case_shared_cells(bench, case: Case) -> None:
+    with_overlap_config(bench, case, lambda: shared_cells(bench, case))
+
+
+def shared_cells(bench, case: Case) -> None:
+    # Two rows of catwalks, the second half a cell from the first on every axis: every cell of one is partly in a
+    # cell of the other, and the plates are a meter apart.
+    def spawn(name: str, x: float, y: float, z: float) -> int:
+        return node(
+            bench, name, f"/overlap-test-row?x={x}&y={y}&z={z}&name=overlap-row", "POST"
+        )["grid"]
+
+    unit = spawn(N1, case.x, 300.0, 0.0)
+    other = spawn(N2, case.x + 1.25, 301.25, 1.25)
+    try:
+        bench.cluster.post(f"/registry/units/create?unit={unit}&node={N1}")
+    except Exception as exception:  # noqa: BLE001 - only an existing row is expected
+        if "already has an owner row" not in str(exception):
+            raise
+    wait_until(
+        lambda: units(bench, N1, unit)["role"] == "sim",
+        30,
+        "shared-cells: node-1 owns the row",
+    )
+    wait_until(
+        lambda: station(bench, N2, other).get("present"),
+        30,
+        "shared-cells: node-2 simulates the second row",
+    )
+    full = {unit: blocks(bench, N1, unit), other: blocks(bench, N2, other)}
+    row_case = Case.__new__(Case)
+    row_case.__dict__.update(case.__dict__)
+    row_case.grid = unit
+    row_case.grant()
+    counted = flips(bench, N2)
+    row_case.flip()
+    simulated_on(bench, "shared-cells", N2, unit)
+    status = flips(bench, N2)
+    case.check(
+        "the rows share cells: node-2 looked at the blocks' shapes",
+        status["overlapShapeTests"] > counted["overlapShapeTests"],
+        json.dumps(status),
+    )
+    case.check(
+        "the shapes are clear: no hold, no refusal",
+        all(status[key] == counted[key] for key in ("overlapHolds", "overlapRefusals")),
+        json.dumps(status),
+    )
+    time.sleep(2)
+    now = {unit: blocks(bench, N2, unit), other: blocks(bench, N2, other)}
+    case.check("no block lost on either row", now == full, json.dumps([full, now]))
+
+
+def case_wall_stop(bench, case: Case) -> None:
+    with_overlap_config(bench, case, lambda: wall_stop(bench, case))
+
+
+def wall_stop(bench, case: Case) -> None:
+    other = obstacle(bench, case, AHEAD, 0.0, 0.0)
+    ghosted(bench, case, other)
+    full = {case.grid: blocks(bench, N1, case.grid), other: blocks(bench, N2, other)}
+    stops = flips(bench, N1)["softWall"]["stops"]
+    node(bench, N1, f"/shadow-test-push?grids={case.grid}&mps=3", "POST")
+    wait_until(
+        lambda: flips(bench, N1)["softWall"]["stops"] > stops,
+        20,
+        "wall-stop: node-1 stops the unit at the ghost",
+        0.2,
+    )
+    time.sleep(2)
+    at = entity(bench, N1, case.grid)
+    gap = case.x + 12.0 - at["position"][0]
+    bench.record("wall-stop-gap-meters", round(gap, 3))
+    case.check(
+        "the unit stands at the ghost's surface",
+        at["speed"] < 0.05 and -0.1 <= gap <= 0.5,
+        json.dumps(at),
+    )
+    check_whole(bench, case, full, N1, other)
+    case.grant()
+    counts = {key: flips(bench, N2)[key] for key in ("overlapHolds", "overlapRefusals")}
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    simulated_on(bench, "wall-stop", N2, case.grid)
+    status = flips(bench, N2)
+    case.check(
+        "taken over at the surface: no hold, no refusal",
+        all(status[key] == value for key, value in counts.items()),
+        json.dumps(status),
+    )
+    time.sleep(2)
+    check_whole(bench, case, full, N2, other)
+    # On one node the two are bodies: pushed on, the unit moves the second station.
+    node(bench, N2, f"/shadow-test-push?grids={case.grid}&mps=2", "POST")
+    wait_until(
+        lambda: entity(bench, N2, other)["speed"] > 0.05,
+        15,
+        "wall-stop: on node-2 the unit pushes the second station",
+        0.2,
+    )
+    case.runs_on(N2, before)
+
+
+def case_wall_eject(bench, case: Case) -> None:
+    with_overlap_config(bench, case, lambda: wall_eject(bench, case))
+
+
+def wall_eject(bench, case: Case) -> None:
+    other = obstacle(bench, case, AHEAD, 0.0, 0.0)
+    ghosted(bench, case, other)
+    pilot = take_seat(bench, case)
+    full = {case.grid: blocks(bench, N1, case.grid), other: blocks(bench, N2, other)}
+    case.grant()
+    holds = flips(bench, N2)["overlapHolds"]
+    ejects = flips(bench, N1)["softWall"]["ejects"]
+    before = last_runs(bench, N1, case.grid)
+    # Faster than ghost.softWallMps: the unit passes into the ghost. Its hull is inside for 80 m, 5 s.
+    node(bench, N1, f"/shadow-test-push?grids={case.grid}&mps=16", "POST")
+    wait_until(
+        lambda: entity(bench, N1, case.grid)["position"][0] > case.x + 14.0,
+        10,
+        "wall-eject: the unit is inside the ghost",
+        0.1,
+    )
+    case.flip()
+    wait_until(
+        lambda: flips(bench, N2)["overlapHolds"] > holds,
+        5,
+        "wall-eject: node-2 holds the ack while the unit is inside",
+        0.1,
+    )
+    # Stopped where it is: a zero move.
+    node(bench, N1, f"/lifecycle-test-move?grid={case.grid}&dx=0&dy=0&dz=0", "POST")
+    inside = entity(bench, N1, case.grid)["position"][0] - case.x - 12.0
+    bench.record("wall-eject-stopped-meters-inside", round(inside, 1))
+    case.check("the unit stopped inside the ghost", 0 < inside < 80, f"{inside:.1f} m")
+    wait_until(
+        lambda: flips(bench, N1)["softWall"]["ejects"] > ejects,
+        20,
+        "wall-eject: node-1 puts the unit back where it entered",
+        0.2,
+    )
+    simulated_on(bench, "wall-eject", N2, case.grid, timeout=30)
+    at = entity(bench, N2, case.grid)
+    gap = case.x + 12.0 - at["position"][0]
+    bench.record("wall-eject-gap-meters", round(gap, 3))
+    case.check(
+        "node-2 took the unit over clear of the second station",
+        -0.1 <= gap <= 1.0,
+        json.dumps(at),
+    )
+    time.sleep(2)
+    check_seat(bench, case, N2, pilot, "after the takeover")
+    check_whole(bench, case, full, N2, other)
+    case.runs_on(N2, before)
 
 
 def case_placement_idle(bench, case: Case) -> None:
@@ -2017,7 +2330,9 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
                 name,
                 index,
                 rotor=name in ("offline", "trash-arrival", "job-state-rotor"),
-                static=not name.startswith(("overlap-", "touching-")),
+                static=not name.startswith(
+                    ("overlap-", "touching-", "inside-", "shared-", "wall-")
+                ),
                 medbay=name == "lobby-move",
                 job=name.startswith("job-state"),
             )
@@ -2045,7 +2360,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cases", default=",".join(CASES))
     parser.add_argument("--credentials", action="store_true")
+    parser.add_argument(
+        "--red",
+        action="store_true",
+        help="SE-3029 red arms: run the overlap, wall and seat cases with their fix switched off",
+    )
     args = parser.parse_args()
+    global RED
+    RED = args.red
     selected = [name for name in args.cases.split(",") if name]
     unknown = [name for name in selected if name not in CASES]
     if unknown:

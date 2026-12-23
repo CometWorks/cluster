@@ -64,7 +64,13 @@ The empty placement hull fix (SE-2906) has a small one:
 applies `EmptyPlacementHullPatch` to the game's `MyCubeBlockCollector` and checks that only the static
 `AddConvexShape` (placement checks) is patched, not the instance overload that builds grid bodies,
 and the fix's log gate. It runs no Havok: the replacement of an empty hull is tested in a node, by the
-`shadow-storm` case of `flip_scenario.py`.
+`shadow-storm` case of `flip_scenario.py` and by `P2-PLACEMENT-HULL`. That scenario swaps an armor block's
+hull for an empty one in placement checks on an axis-aligned and a tilted station (test routes
+`/placement-hull-spawn`, `/placement-hull-test`, `/placement-hull-answers`): the fix catches each one,
+the check answers as it does without the empty hull, and the node logs `SE-2906: placement hull`.
+Run it once more with `CLUSTER_EMPTY_HULL_FIX=0` in the bench's environment for the crash the fix
+prevents: the first check on the tilted station kills the node at `Havok.dll+0x50a7c4`, the address of
+the live cores, and the scenario passes when the node's crash report shows it.
 
 Entity GPS bindings (SE-2387) have one too:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/GpsBinding/GpsBindingChecks.csproj`
@@ -98,9 +104,14 @@ T, the link cut before T, after the stop and before "started", each node killed,
 answers delayed. Its SE-2880 cases unload the station (offline, nobody simulates it, then loaded on node-2 with the
 offline interval credited), have the offer refused by a grant, and kill node-1 while it is parked. Its SE-2881 case
 turns placement on with no player connected and checks that the Gateway unloads the idle station. Its SE-3029 cases
-(`overlap-held`, `overlap-refused`, `touching-taken`; compiled only, not run yet) put a second station on node-2 inside
-the first one's blocks, or 3 cm beside it, and check that the takeover is held or refused in the first place and goes
-through in the second, with no block lost. Each case checks that the nodes' role histories never overlap in
+(`overlap-held`, `overlap-refused`, `touching-taken`) put a second station on node-2 inside the first one's blocks,
+or 3 cm beside it, and check that the takeover is held or refused in the first place and goes through in the second,
+with no block lost; the first two now also seat a body in the unit and check that it stays seated, and that held
+announcements are not counted. `inside-rest` puts the second station's armor into the unit's functional blocks (the
+shapes decide at rest), `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
+`wall-stop` lets the unit drift at a ghost at 3 m/s, and `wall-eject` flies it in at 16 m/s and stops it inside. The
+four new cases and the changed checks of the first two are compiled only, not run yet. `--red` runs the cases with
+their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`, `ghost.softWallMps`), where they have to fail. Each case checks that the nodes' role histories never overlap in
 `sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
 With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
 and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.
@@ -157,8 +168,11 @@ back. It checks that node-1 applies the hits, that the block damage is equal on 
 once each at a ghost wall and once at the same wall with the gun on the wall's node, and checks that the missile
 crossed, that both walls lost the same blocks and the same integrity within 2 %, and that the shooter's node got the
 explosion for its clients and that its ghost of the wall shows the damage. It detonates an armed warhead 15 m and
-5 m from the ghost wall with the same comparison, one explosion per node and no game loop exception, and one with a
-plate behind the wall, which the ghost wall has to shield as the wall does on one node. It sets off a warhead next to
+5 m from the ghost wall with the same comparison, one explosion per node and no game loop exception, one at 8 m, and
+two at 8 m with a plate behind the wall, which the ghost wall has to shield as the wall does on one node. For the
+wall in front of the plate the first of the two accepts both results the game has (the bare wall's, or fewer blocks
+when the node's pruning tree returns the plate first), and the second runs with `explosion.nearestGridFirst` on,
+where both walls have to lose the blocks of the walls without a plate. It sets off a warhead next to
 a ghost's armed warhead, which has to stay silent and unchanged, and then the real one, which explodes once on its
 node and by the relay. It fires a torpedo with a lock from the side, and checks that `missile.handover` and
 `explosion.relay` off leave the wall untouched and `ghost.damageFeed` off leaves the ghost as built. `python Test/near_field_bench.py [--parts area,flip,course,combat] [--quick]`
@@ -227,6 +241,7 @@ Nothing here names a host, a user or a path outside the repository: everything h
 | `scenarios_voxel_catchup.py` | SE-1946: a fresh node replays a voxel journal of large range entries (40 passes over 27 cubes of a 128^3 asteroid) in frames under 100 ms, dormant and awake, and ends identical to the WA, which ends identical to node-1's last writes (SE-1950); the frames and the `voxel_journal catch_up` line are recorded (P2-VOX-CATCHUP). Before SE-1946 the replay was 64 entries per 250 ms, 160-630 ms frames |
 | `scenarios_voxel_fence.py` | On node loss, the new owner waits for the last pending voxel edit before loading a unit (P2-VOX-RECOVERY) |
 | `scenarios_voxel_regions.py` | SE-2534: a client running OctahedronMod's `VoxelRegions` (as a Pulsar client mod) gets the Earth planet without content and only the edited 16^3 regions within `voxelRegions.range` (200 m here). A vanilla client gets the full planet; the mod client fetches the regions of node-1's pit and of a later cut, fetches nothing again after a handover to node-2, restores the regions to the generated terrain 1.5 km up, and after a reconnect takes them all from its disk cache with 0 fetched |
+| `scenarios_placement_hull.py` | SE-2906 / SE-3027: placement checks of an armor block with its hull swapped for an empty one, on an axis-aligned and a tilted station, beside the grid, in a built block's cell and in a safe zone sphere: caught, built again or boxed, same answer, reference counts, log line; with `CLUSTER_EMPTY_HULL_FIX=0` the node's crash at `Havok.dll+0x50a7c4` on the tilted station (P2-PLACEMENT-HULL) |
 | `scenarios_voxel_octant.py` | SE-1950: node-1 writes 32^3 cubes of uniform content into a WA-dispatched asteroid, all inside its storage; node-1 holds what it wrote and the WA holds what node-1 holds, voxel by voxel, with every journal entry recorded against both (P2-VOX-OCTANT). Before SE-1950 a 16^3 leaf left uniform at a value between 0 and 255 read back changed (114 as 121) and the WA's copy changed once more (124) |
 | `scenarios_voxel_reset.py` | P2-VOX-RESET compares complete 64 m cubes with their original content and materials after a cut and a stone fill over ore. The headless client's `VoxelResetProbe` hashes both the planet cube and the asteroid before and after the reset. On a second asteroid the client and servers check each corner reset while a third cube stays edited. The servers check all seven cubes after a partition reload and handover. |
 | `scenarios_voxel_compact.py` | SE-1893: the WA's scheduled voxel journal compaction (`voxel.compactEverySeconds`) waits for a fresh node that replays the journal, then cuts it, the node ends identical to the WA, and a later fresh node starts from the base with no replay (P2-VOX-COMPACT, with entries, bytes, save time and WA frames before and after); a voxel reset turns the entries it overwrote into stubs and a fresh node replays to the reset asteroid (P2-VOX-RESET-SUPERSEDE) |

@@ -21,6 +21,8 @@ CONSTANTS
     MaxTicks,       \* simulation steps that change the group's state
     MaxGrants,      \* handovers the Registry may grant
     MaxAttempts,    \* announcements of one flip before the source gives it up
+    MaxHolds,       \* announcements answered "held" that do not count among them (SE-3029): what
+                    \* fits into the time the source waits for the grid in the way to leave
     MaxLosses,      \* messages lost (a link drop loses whatever was on the wire)
     MaxCrashes,     \* node processes lost
     Arbiter,        \* how the Registry decides a frozen group while a grant is pending:
@@ -46,7 +48,7 @@ CONSTANTS
 
 ASSUME /\ First \in Nodes
        /\ Withdraw \in BOOLEAN
-       /\ {MaxTicks, MaxGrants, MaxAttempts, MaxLosses, MaxCrashes} \subseteq Nat
+       /\ {MaxTicks, MaxGrants, MaxAttempts, MaxHolds, MaxLosses, MaxCrashes} \subseteq Nat
        /\ Arbiter \in {"grantee", "row", "probe"}
        /\ ResumeNewest \in BOOLEAN /\ SaveAtStop \in BOOLEAN /\ PreferPrevious \in BOOLEAN
        /\ OfflineUnits \in BOOLEAN /\ MaxUnloads \in Nat
@@ -80,7 +82,7 @@ Reg == "registry"
 NoNode == "none"
 Offline == "offline"
 NoGrant == [to |-> NoNode, ep |-> 0]
-NoFlip == [to |-> NoNode, g |-> 0, att |-> 0, phase |-> "idle"]
+NoFlip == [to |-> NoNode, g |-> 0, att |-> 0, holds |-> 0, phase |-> "idle"]
 
 Max(a, b) == IF a >= b THEN a ELSE b
 
@@ -171,7 +173,8 @@ OnGrant(m) ==
     /\ m.type = "grant"
     /\ alive[n] /\ role[n] = "sim"
     /\ m.g > uep[n] /\ m.g > flip[n].g /\ m.g > seen[n]
-    /\ flip' = [flip EXCEPT ![n] = [to |-> m.node, g |-> m.g, att |-> 0, phase |-> "idle"]]
+    /\ flip' = [flip EXCEPT ![n] = [to |-> m.node, g |-> m.g, att |-> 0, holds |-> 0,
+                                     phase |-> "idle"]]
     /\ Send(Msg("delta", n, m.node, m.g, ver[n], 0, NoNode, FALSE))
     /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, save, hi, ticks, grantsUsed,
                    losses, crashes, unlSeen>>
@@ -194,9 +197,11 @@ OnDelta(m) ==
 (* The flip *)
 
 \* "I release at wall time T", at least one link delay ahead. The attempt number stands for T.
+\* An announcement the target answered "held" in time is not one of the MaxAttempts (OnHeld).
 Announce(n) ==
     /\ Simulating(n)
-    /\ flip[n].to # NoNode /\ flip[n].phase = "idle" /\ flip[n].att < MaxAttempts
+    /\ flip[n].to # NoNode /\ flip[n].phase = "idle"
+    /\ flip[n].att - flip[n].holds < MaxAttempts
     /\ flip' = [flip EXCEPT ![n].att = @ + 1, ![n].phase = "announced"]
     /\ Send(Msg("announce", n, flip[n].to, flip[n].g, 0, flip[n].att + 1, NoNode, FALSE))
     /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, save, hi, ticks, grantsUsed,
@@ -218,7 +223,7 @@ OnAnnounce(m) ==
 \* SE-3029: where the group will be at T it is inside a grid the target simulates. Started there,
 \* the two would tear each other apart. The shadow answers this announcement without the ack, so the
 \* source keeps the group at T (AtT) and announces again, or gives the grant back when it is out of
-\* attempts (Abandon). The source needs no handler for the answer: it only counts acks.
+\* attempts (Abandon).
 HoldAnnounce(m) ==
     LET t == m.to IN
     /\ Overlap
@@ -227,6 +232,20 @@ HoldAnnounce(m) ==
     /\ Ack(m) \notin msgs /\ Held(m) \notin msgs
     /\ Send(Held(m))
     /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks,
+                   grantsUsed, losses, crashes, unlSeen>>
+
+\* SE-3029: the source hears "held" for the T it waits for. The grid in the way may leave, so this
+\* announcement is not counted among the attempts: the source announces again for as long as it
+\* waits (MaxHolds answers fit into that time). A "held" that comes after T, or after the wait is
+\* used up, changes nothing, and its announcement counts like one that got no answer.
+OnHeld(m) ==
+    LET n == m.to IN
+    /\ m.type = "held"
+    /\ alive[n] /\ role[n] = "sim"
+    /\ flip[n].g = m.g /\ flip[n].att = m.att /\ flip[n].phase = "announced"
+    /\ flip[n].holds < MaxHolds
+    /\ flip' = [flip EXCEPT ![n].holds = @ + 1, ![n].phase = "held"]
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, msgs, save, hi, ticks,
                    grantsUsed, losses, crashes, unlSeen>>
 
 \* Only the ack of this T counts.
@@ -247,7 +266,7 @@ OnAck(m) ==
 \* Stayed for a local resume. A crash before capture may lose hints (the SDK allows this).
 AtT(n) ==
     /\ Simulating(n)
-    /\ flip[n].phase \in {"announced", "acked"}
+    /\ flip[n].phase \in {"announced", "held", "acked"}
     /\ IF flip[n].phase = "acked"
           THEN /\ role' = [role EXCEPT ![n] = "stopped"]
                /\ Send(Msg("end", n, flip[n].to, flip[n].g, ver[n], 0, NoNode, FALSE))
@@ -260,7 +279,8 @@ AtT(n) ==
 \* Out of attempts, the source keeps the group and gives the grant back. A grant is used once.
 Abandon(n) ==
     /\ Simulating(n)
-    /\ flip[n].to # NoNode /\ flip[n].phase = "idle" /\ flip[n].att = MaxAttempts
+    /\ flip[n].to # NoNode /\ flip[n].phase = "idle"
+    /\ flip[n].att - flip[n].holds = MaxAttempts
     /\ flip' = [flip EXCEPT ![n] = NoFlip]
     /\ seen' = [seen EXCEPT ![n] = Max(@, flip[n].g)]
     /\ Send(Msg("abandon", n, Reg, flip[n].g, 0, 0, NoNode, FALSE))
@@ -567,7 +587,8 @@ OnUnload(m) ==
     /\ m.type = "unload"
     /\ Simulating(n) /\ uep[n] = m.g /\ flip[n] = NoFlip /\ m.att > unlSeen[n]
     /\ role' = [role EXCEPT ![n] = "parked"]
-    /\ flip' = [flip EXCEPT ![n] = [to |-> NoNode, g |-> 0, att |-> m.att, phase |-> "parked"]]
+    /\ flip' = [flip EXCEPT ![n] = [to |-> NoNode, g |-> 0, att |-> m.att, holds |-> 0,
+                                     phase |-> "parked"]]
     /\ unlSeen' = [unlSeen EXCEPT ![n] = m.att]
     /\ UNCHANGED <<reg, alive, ver, uep, seen, refused, msgs, save, hi, ticks, grantsUsed,
                    losses, crashes>>
@@ -659,7 +680,7 @@ Init ==
 
 Deliver(m) ==
     \/ OnGrant(m) \/ OnDelta(m) \/ OnAnnounce(m) \/ OnAck(m) \/ OnEnd(m) \/ OnStarted(m)
-    \/ HoldAnnounce(m) \/ RefuseEnd(m)
+    \/ HoldAnnounce(m) \/ OnHeld(m) \/ RefuseEnd(m)
     \/ OnProbe(m) \/ OnDecision(m)
     \/ RegOnStarted(m) \/ RegOnQuery(m) \/ RegOnAnswer(m) \/ RegOnAbandon(m)
     \/ OnUnload(m) \/ OnRefuse(m) \/ RegOnOffer(m)
