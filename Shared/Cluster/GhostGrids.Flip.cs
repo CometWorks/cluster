@@ -1661,8 +1661,9 @@ internal static partial class GhostGrids
     /// together until they settled again (sim speed 0.12). As SE-1272 does for handovers: the unit's grids saved at rest
     /// are put to sleep now and, still at rest two frames later, once more (the first step after an add wakes them).
     /// Neighbors that slept before the add and are awake but still at rest two frames later are put back to sleep too.
-    /// Gravity alone can exceed the rest threshold on a flip. Other motion is left alone. Logs unit_keep_asleep
-    /// ten frames later, with the knob off too.
+    /// Gravity alone can exceed the rest threshold on a flip. Other motion is left alone, and so is every resting body in
+    /// touch with it (<see cref="WithMoving"/>): sleep takes a body's whole island. Logs unit_keep_asleep ten frames
+    /// later, with the knob off too.
     /// </summary>
     private static void KeepAsleep(
         long unit,
@@ -1689,9 +1690,18 @@ internal static partial class GhostGrids
             .ToList();
         if (own.Count == 0 && neighbors.Count == 0)
             return;
-        if (on)
+        // A grid of the unit that arrives at speed counts as moving, whatever its first contact makes of it.
+        HashSet<long> arriving = created
+            .Select(entity => entity.EntityId)
+            .Where(id => !resting.Contains(id) && steady?.Contains(id) != true)
+            .ToHashSet();
+        if (on && own.Count > 0)
+        {
+            HashSet<long> withMoving = WithMoving(own, arriving);
             foreach (MyCubeGrid grid in own)
-                ClusterControlServer.SleepIsland(grid);
+                if (!withMoving.Contains(grid.EntityId))
+                    ClusterControlServer.SleepIsland(grid);
+        }
         int neighborsAwakeNow = Awake(neighbors);
         const int wakeFrames = 2;
         ClusterControlServer.AfterFrames(
@@ -1701,15 +1711,22 @@ internal static partial class GhostGrids
                 int awake2 = Awake(own);
                 int neighborsAwake2 = Awake(neighbors);
                 int slept = 0;
-                if (on)
-                    foreach (
-                        MyCubeGrid grid in ClusterControlServer
-                            .LiveGrids(own)
-                            .Concat(ClusterControlServer.LiveGrids(neighbors))
-                            .Where(grid => grid.Physics.RigidBody.IsActive)
-                            .ToList()
-                    )
+                int leftAwake = 0;
+                List<MyCubeGrid> awake = ClusterControlServer
+                    .LiveGrids(own)
+                    .Concat(ClusterControlServer.LiveGrids(neighbors))
+                    .Where(grid => grid.Physics.RigidBody.IsActive)
+                    .ToList();
+                if (on && awake.Count > 0)
+                {
+                    HashSet<long> withMoving = WithMoving(awake, arriving);
+                    foreach (MyCubeGrid grid in awake)
                     {
+                        if (withMoving.Contains(grid.EntityId))
+                        {
+                            leftAwake++;
+                            continue;
+                        }
                         if (!ClusterControlServer.AtRest(grid))
                         {
                             // A pad simulated elsewhere cannot counter gravity while placement reunites the pair.
@@ -1730,6 +1747,7 @@ internal static partial class GhostGrids
                         ClusterControlServer.SleepIsland(grid);
                         slept++;
                     }
+                }
                 ClusterControlServer.AfterFrames(
                     8,
                     () =>
@@ -1752,6 +1770,8 @@ internal static partial class GhostGrids
                                 + neighborsAwake2
                                 + " slept2="
                                 + slept
+                                + " leftAwake2="
+                                + leftAwake
                                 + " awake10="
                                 + Awake(own)
                                 + " neighborsAwake10="
@@ -1761,6 +1781,60 @@ internal static partial class GhostGrids
                 );
             }
         );
+    }
+
+    /// <summary>
+    /// SE-3029, game thread: the ids of the bodies around <paramref name="grids"/> that move or are in touch with one that
+    /// does (<see cref="RestIslands"/>). <paramref name="arriving"/> move in any case. The one or two steps a resting body
+    /// falls after it was woken are no motion.
+    /// </summary>
+    private static HashSet<long> WithMoving(List<MyCubeGrid> grids, HashSet<long> arriving)
+    {
+        VRageMath.BoundingBoxD region = VRageMath.BoundingBoxD.CreateInvalid();
+        foreach (MyCubeGrid grid in grids)
+            region.Include(grid.PositionComp.WorldAABB);
+        region.Inflate(NeighborMeters);
+        List<MyEntity> near = new List<MyEntity>();
+        MyEntities.GetTopMostEntitiesInBox(ref region, near);
+        List<long> ids = new List<long>();
+        List<VRageMath.BoundingBoxD> boxes = new List<VRageMath.BoundingBoxD>();
+        List<bool> moving = new List<bool>();
+        foreach (MyEntity entity in near)
+        {
+            // Static bodies join no islands.
+            if (
+                entity.MarkedForClose
+                || entity.Physics is not { Enabled: true, IsStatic: false } physics
+            )
+                continue;
+            bool moves = arriving.Contains(entity.EntityId) || !OnlyFalls(physics);
+            VRageMath.BoundingBoxD box = entity.PositionComp.WorldAABB;
+            if (moves)
+                // Where it was up to three steps ago: what it touched then can still be in its island.
+                box.Include(
+                    box.Translate(
+                        (VRageMath.Vector3D)physics.LinearVelocity
+                            * (-3 * MyEngineConstants.UPDATE_STEP_SIZE_IN_SECONDS)
+                    )
+                );
+            ids.Add(entity.EntityId);
+            boxes.Add(box);
+            moving.Add(moves);
+        }
+        bool[] reached = RestIslands.WithMoving(boxes, moving);
+        return ids.Where((_, index) => reached[index]).ToHashSet();
+    }
+
+    /// <summary>The body is at rest but for what gravity gives it in up to two steps.</summary>
+    private static bool OnlyFalls(VRage.Game.Components.MyPhysicsComponentBase physics)
+    {
+        if (physics.AngularVelocity.LengthSquared() >= 0.0001f)
+            return false;
+        VRageMath.Vector3 step = physics.Gravity * MyEngineConstants.UPDATE_STEP_SIZE_IN_SECONDS;
+        for (int steps = 0; steps <= 2; steps++)
+            if ((physics.LinearVelocity - steps * step).LengthSquared() < 0.01f)
+                return true;
+        return false;
     }
 
     // SE-2898: neighbors still awake ten frames after a unit loaded beside them, summed over the loads.
