@@ -21,6 +21,7 @@ import random
 import sys
 import threading
 import time
+import traceback
 from datetime import datetime, timezone
 
 import bench as bench_module
@@ -38,6 +39,7 @@ from ghost_characters_scenario import (
     ghost,
     jetpack,
     land,
+    seen,
     node,
     source_row,
     status,
@@ -384,283 +386,352 @@ def run(bench) -> None:
             results.append(outcome(bench, victim))
         return results
 
-    # ---- by hand, both on node-1
-    b_on(SOURCE)
-    arm(bench)
-    rifle_control = by_hand(SOURCE, RIFLE, 4, (1.0, 1.7), 2)
-    grinder_control = by_hand(SOURCE, GRINDER, 1.6, (1.2,), 2)
+    controls = {}
+
+    def hand_controls() -> None:
+        """B's rifle and grinder at A, both on node-1."""
+        b_on(SOURCE)
+        arm(bench)
+        controls["rifle"] = by_hand(SOURCE, RIFLE, 4, (1.0, 1.7), 2)
+        controls["grinder"] = by_hand(SOURCE, GRINDER, 1.6, (1.2,), 2)
+
+    def rifle() -> None:
+        """Body and head, B on node-2."""
+        rifle_control = controls["rifle"]
+        rifle_across = by_hand(VIEWER, RIFLE, 4, (1.0, 1.7), 2)
+        bench.record("rifle", {"control": rifle_control, "across": rifle_across})
+        each = lambda results: sorted(  # noqa: E731
+            {value for result in results for value in result["each"]}
+        )
+        bench.check(
+            "B's rifle hurts A across nodes as on one, body and head",
+            len(each(rifle_control)) == 2 and each(rifle_across) == each(rifle_control),
+            json.dumps(
+                {
+                    "control": [r["types"] for r in rifle_control],
+                    "across": [r["types"] for r in rifle_across],
+                    "each": [each(rifle_control), each(rifle_across)],
+                    "refused": [r["receiver"]["refused"] for r in rifle_across],
+                }
+            ),
+        )
+
+    def kill() -> None:
+        """B's rifle until A is dead, then A's respawn."""
+        land(bench, api_a, site.at(0, -4, 0.5))
+        equip(bench, VIEWER, api_b, B, RIFLE)
+        victim = api_a.get_character()["entityId"]
+        arm(bench, heal=False)
+        feet = api_a.get_character()["position"]
+        hand(bench, api_b, add(feet, [0.0, 1.0, 0.0]), RIFLE, 3)
+        dead = _poll(lambda: (ghost(bench) or {}).get("dead"), 10, interval=0.2)
+        client = _try(api_a.get_character) or {}
+        shown_to_b = seen(api_b, api_b.get_character()["entityId"], feet)
+        bench.screenshot(B, "kill-as-b-sees-it")
+        killed = outcome(bench, victim)
+        bench.record("kill", killed | {"client": client, "shownToB": shown_to_b})
+        bench.check(
+            "B's rifle kills A across nodes: dead on node-1, on A's client and on the ghost B sees",
+            bool(dead) and client.get("state") == "dead",
+            json.dumps(
+                {
+                    "ghost": bool(dead),
+                    "client": client.get("state"),
+                    "shownToB": shown_to_b,
+                }
+            )[:600],
+        )
+        bench.check(
+            "the kill is B's: node-1's factions hear of a kill by B, once, and node-2 credits it",
+            killed["kills"] == [{"victim": a_identity, "killer": b_identity}]
+            and killed["sender"]["killsCredited"] == 1,
+            json.dumps(
+                {
+                    "kills": killed["kills"],
+                    "credited": killed["sender"]["killsCredited"],
+                    "types": killed["types"],
+                }
+            ),
+        )
+        bench.check(
+            "A respawns after it",
+            bool(_try(lambda: bench.wait_spawned(A, 120))),
+        )
+
+    def guns() -> None:
+        """Ship weapons, at the body and at the ghost."""
+        for kind, label in (
+            ("fixed", "a fixed gatling gun"),
+            ("turret", "a gatling turret"),
+            ("interior", "an interior turret"),
+        ):
+            control, across = both(
+                bench, kind, lambda name: lane.shoot(name, kind, b_identity)
+            )
+            bench.check(
+                f"{label} hurts A across nodes as on one: the same damage per bullet",
+                lost(control, "Bullet") > 0
+                and lost(across, "Bullet") > 0
+                and set(across["each"]) <= set(control["each"])
+                and across["ammo"] == control["ammo"]
+                and not across["receiver"]["refused"],
+                brief(control, across),
+            )
+
+    def forgeries() -> None:
+        """Records no honest node sends."""
+        arm(bench)
+        here = add(lane.hover(), [0.0, -1.0, 0.0])
+        victim = api_a.get_character()["entityId"]
+
+        def hit(**changes) -> dict:
+            return {
+                "Victim": victim,
+                "Type": "Bullet",
+                "Damage": 30,
+                "Count": 1,
+                "Attacker": 0,
+                "Grid": 0,
+                "Player": b_identity,
+                "Ammo": "SmallCaliber",
+                "From": add(here, [0.0, 0.0, 20.0]),
+                "Shown": here,
+                "WallTicks": ticks(),
+            } | changes
+
+        answers = {
+            "plain": forged(bench, hit()),
+            "wrong node": forged(bench, hit(), "node-3"),
+            "out of range": forged(bench, hit(From=add(here, [0.0, 0.0, 5000.0]))),
+            "too much damage": forged(bench, hit(Damage=3000)),
+            "shown elsewhere": forged(bench, hit(Shown=add(here, [0.0, 5.0, 0.0]))),
+            "explosion": forged(bench, hit(Type="Explosion")),
+            "suicide": forged(bench, hit(Type="Suicide")),
+            "no such character": forged(bench, hit(Victim=42)),
+            "too many": forged(bench, hit(Count=1001, Damage=1001)),
+        }
+        bench.record("forged", answers)
+        bench.check(
+            "node-1 takes a plain record and refuses the forged ones, each with its reason",
+            answers
+            == {
+                "plain": None,
+                "wrong node": "attacker not on the sender",
+                "out of range": "out of range",
+                "too much damage": "damage above the weapon's",
+                "shown elsewhere": "beyond the tolerance",
+                "explosion": "type not relayed",
+                "suicide": "type not relayed",
+                "no such character": "not simulated here",
+                "too many": "rate",
+            },
+            json.dumps(answers),
+        )
+
+    def relay_off() -> None:
+        """The off switch."""
+        bench.cluster.handover_config({"ghostCharacter.hitRelay": "false"})
+        time.sleep(1)
+        try:
+            off = lane.shoot(VIEWER, "fixed", b_identity)
+        finally:
+            bench.cluster.handover_config({"ghostCharacter.hitRelay": "true"})
+        bench.record("relay-off", off)
+        bench.check(
+            "ghostCharacter.hitRelay=false: the ghost is hit, A takes nothing and nothing is sent",
+            off["sender"]["calls"] > 0
+            and off["sender"]["recordsSent"] == 0
+            and not off["types"].get("Bullet"),
+            json.dumps({"sender": off["sender"], "types": off["types"]}),
+        )
+
+    def ram() -> None:
+        """A ship flies into A."""
+        control, across = both(bench, "ram", lambda name: lane.ram(name, b_identity))
+        bench.check(
+            "a ship that rams A at 10 m/s hurts it across nodes, once",
+            lost(control, "Environment") > 0
+            and 0.5
+            < lost(across, "Environment") / max(0.01, lost(control, "Environment"))
+            < 2,
+            brief(control, across),
+        )
+
+    def grinder() -> None:
+        """B's grinder, B on node-2."""
+        grinder_control = controls["grinder"]
+        grinder_across = by_hand(VIEWER, GRINDER, 1.6, (1.2,), 2)
+        bench.record("grinder", {"control": grinder_control, "across": grinder_across})
+        bench.check(
+            "B's grinder hurts A across nodes as on one",
+            calls(grinder_control[0], "Grind") > 0
+            and 0.5
+            < lost(grinder_across[0], "Grind")
+            / max(1, lost(grinder_control[0], "Grind"))
+            < 2,
+            brief(grinder_control[0], grinder_across[0]),
+        )
+
+    def rocket() -> None:
+        """Its contact with A."""
+        control, across = both(
+            bench, "rocket", lambda name: lane.shoot(name, "reload", b_identity)
+        )
+        bench.check(
+            "a rocket's contact damage is relayed as often as on one node",
+            calls(across, "Rocket") == calls(control, "Rocket")
+            and not across["receiver"]["refused"],
+            brief(control, across),
+        )
+
+    def weaving() -> None:
+        """A turret at a flying A."""
+        control, across = both(
+            bench,
+            "weaving",
+            lambda name: lane.shoot(name, "turret", b_identity, 6, moving=True),
+        )
+        refused = sum(across["receiver"]["refused"].values())
+        bench.check(
+            "a weaving A is hit across nodes, few hits are refused",
+            lost(across, "Bullet") > 0
+            and refused <= 0.1 * max(1, across["receiver"]["recordsReceived"]),
+            brief(control, across),
+        )
+
+    def factions() -> None:
+        """A neutral, a faction mate, and friendly fire off."""
+        faction = {}
+        for tag, founder in (("GHA", a_identity), ("GHB", b_identity)):
+            node(
+                bench,
+                SOURCE,
+                f"/faction-test-create?founderId={founder}&tag={tag}&name=Hits-{tag}",
+                "POST",
+            )
+            faction[tag] = wait_until(
+                lambda: all(
+                    (
+                        _try(lambda: node(bench, n, f"/faction-test-status?tag={tag}"))
+                        or {}
+                    ).get("exists")
+                    for n in (SOURCE, VIEWER)
+                )
+                and node(bench, SOURCE, f"/faction-test-status?tag={tag}")["factionId"],
+                30,
+                f"faction {tag} on both nodes",
+            )
+        node(
+            bench,
+            SOURCE,
+            f"/faction-test-relation?fromFactionId={faction['GHA']}&toFactionId={faction['GHB']}&reputation=0",
+            "POST",
+        )
+        relation = lambda name: node(  # noqa: E731
+            bench, name, "/faction-test-status?tag=GHA&otherTag=GHB"
+        ).get("relation")
+        _poll(lambda: {relation(SOURCE), relation(VIEWER)} == {"Neutral"}, 20)
+        bench.record("relation", [relation(SOURCE), relation(VIEWER)])
+
+        def spared(label: str) -> None:
+            for kind in ("turret", "interior"):
+                control, across = both(
+                    bench,
+                    f"{label}-{kind}",
+                    lambda name: lane.shoot(name, kind, b_identity, neutrals=False),
+                )
+                bench.check(
+                    f"an {kind} turret leaves a {label} alone on both nodes",
+                    not control["types"].get("Bullet")
+                    and across["sender"]["calls"] == 0
+                    and not across["types"].get("Bullet"),
+                    brief(control, across),
+                )
+
+        spared("neutral")
+        node(bench, SOURCE, f"/faction-test-remove?factionId={faction['GHA']}", "POST")
+        joined = node(
+            bench,
+            SOURCE,
+            f"/character-damage-test-join?factionId={faction['GHB']}&identityId={a_identity}",
+            "POST",
+        )
+        mates = lambda name: a_identity in node(  # noqa: E731
+            bench, name, "/faction-test-status?tag=GHB"
+        ).get("members")
+        bench.record("joined", joined)
+        bench.check(
+            "A joined B's faction on both nodes",
+            bool(_poll(lambda: mates(SOURCE) and mates(VIEWER), 20)),
+            json.dumps(joined),
+        )
+        spared("faction mate")
+
+        for name in (SOURCE, VIEWER):
+            node(
+                bench,
+                name,
+                f"/character-damage-test-friendly-fire?factionId={faction['GHB']}&on=false",
+                "POST",
+            )
+        mate = by_hand(VIEWER, RIFLE, 4, (1.0,), 1)[0]
+        bench.record("friendly-fire-off", mate)
+        bench.check(
+            "the faction's friendly fire off: B's shots reach node-1 and hurt nobody",
+            mate["receiver"]["friendlyFire"] > 0
+            and mate["receiver"]["applied"] == 0
+            and not mate["types"].get("Bullet"),
+            json.dumps(mate["receiver"]),
+        )
+        for name in (SOURCE, VIEWER):
+            node(
+                bench,
+                name,
+                f"/character-damage-test-friendly-fire?factionId={faction['GHB']}&on=true",
+                "POST",
+            )
+
+    def attempt(stage) -> None:
+        """A row that breaks is a failed check, and the rows after it still run."""
+        print(f"== {stage.__name__}", flush=True)
+        try:
+            stage()
+        except Exception as error:
+            bench.record(f"broken-{stage.__name__}", traceback.format_exc())
+            bench.check(f"{stage.__name__} ran to its end", False, repr(error)[:600])
+
+    attempt(hand_controls)
     b_on(VIEWER)
     entry = shown()
     bench.check("node-2 shows a ghost of A", bool(entry), json.dumps(entry)[:300])
     if not entry:
         bench.record("status", status(bench))
         return
-
-    # ---- ship weapons
+    attempt(rifle)
+    attempt(kill)
+    # The body A respawned in may be on either node; the rows below need it on node-1 with a ghost on node-2.
+    for _ in range(3):
+        if source_row(bench) and _poll(lambda: steers(bench), 15, interval=1):
+            break
+        api_a, _ = _join_first(bench)
+    bench.check(
+        "the new body has its ghost on node-2",
+        bool(shown()),
+        json.dumps({"row": source_row(bench), "status": status(bench)})[:600],
+    )
     lane = Range(bench, api_a, site)
-    for kind, label in (
-        ("fixed", "a fixed gatling gun"),
-        ("turret", "a gatling turret"),
-        ("interior", "an interior turret"),
+    for stage in (
+        guns,
+        forgeries,
+        relay_off,
+        ram,
+        grinder,
+        rocket,
+        weaving,
+        factions,
     ):
-        control, across = both(
-            bench, kind, lambda name: lane.shoot(name, kind, b_identity)
-        )
-        bench.check(
-            f"{label} hurts A across nodes as on one: the same damage per bullet",
-            lost(control, "Bullet") > 0
-            and lost(across, "Bullet") > 0
-            and set(across["each"]) <= set(control["each"])
-            and across["ammo"] == control["ammo"]
-            and not across["receiver"]["refused"],
-            brief(control, across),
-        )
-    control, across = both(
-        bench, "rocket", lambda name: lane.shoot(name, "reload", b_identity)
-    )
-    bench.check(
-        "a rocket's contact damage is relayed as often as on one node",
-        calls(across, "Rocket") == calls(control, "Rocket")
-        and not across["receiver"]["refused"],
-        brief(control, across),
-    )
-    control, across = both(bench, "ram", lambda name: lane.ram(name, b_identity))
-    bench.check(
-        "a ship that rams A at 10 m/s hurts it across nodes, once",
-        lost(control, "Environment") > 0
-        and 0.5
-        < lost(across, "Environment") / max(0.01, lost(control, "Environment"))
-        < 2,
-        brief(control, across),
-    )
-    control, across = both(
-        bench,
-        "weaving",
-        lambda name: lane.shoot(name, "turret", b_identity, 6, moving=True),
-    )
-    refused = sum(across["receiver"]["refused"].values())
-    bench.check(
-        "a weaving A is hit across nodes, few hits are refused",
-        lost(across, "Bullet") > 0
-        and refused <= 0.1 * max(1, across["receiver"]["recordsReceived"]),
-        brief(control, across),
-    )
-
-    # ---- the relay off
-    bench.cluster.handover_config({"ghostCharacter.hitRelay": "false"})
-    time.sleep(1)
-    off = lane.shoot(VIEWER, "fixed", b_identity)
-    bench.cluster.handover_config({"ghostCharacter.hitRelay": "true"})
-    bench.record("relay-off", off)
-    bench.check(
-        "ghostCharacter.hitRelay=false: the ghost is hit, A takes nothing and nothing is sent",
-        off["sender"]["calls"] > 0
-        and off["sender"]["recordsSent"] == 0
-        and not off["types"].get("Bullet"),
-        json.dumps({"sender": off["sender"], "types": off["types"]}),
-    )
-
-    # ---- forged records
-    arm(bench)
-    here = add(lane.hover(), [0.0, -1.0, 0.0])
-    victim = api_a.get_character()["entityId"]
-
-    def hit(**changes) -> dict:
-        return {
-            "Victim": victim,
-            "Type": "Bullet",
-            "Damage": 30,
-            "Count": 1,
-            "Attacker": 0,
-            "Grid": 0,
-            "Player": b_identity,
-            "Ammo": "SmallCaliber",
-            "From": add(here, [0.0, 0.0, 20.0]),
-            "Shown": here,
-            "WallTicks": ticks(),
-        } | changes
-
-    answers = {
-        "plain": forged(bench, hit()),
-        "wrong node": forged(bench, hit(), "node-3"),
-        "out of range": forged(bench, hit(From=add(here, [0.0, 0.0, 5000.0]))),
-        "too much damage": forged(bench, hit(Damage=3000)),
-        "shown elsewhere": forged(bench, hit(Shown=add(here, [0.0, 5.0, 0.0]))),
-        "explosion": forged(bench, hit(Type="Explosion")),
-        "suicide": forged(bench, hit(Type="Suicide")),
-        "no such character": forged(bench, hit(Victim=42)),
-        "too many": forged(bench, hit(Count=1001, Damage=1001)),
-    }
-    bench.record("forged", answers)
-    bench.check(
-        "node-1 takes a plain record and refuses the forged ones, each with its reason",
-        answers
-        == {
-            "plain": None,
-            "wrong node": "attacker not on the sender",
-            "out of range": "out of range",
-            "too much damage": "damage above the weapon's",
-            "shown elsewhere": "beyond the tolerance",
-            "explosion": "type not relayed",
-            "suicide": "type not relayed",
-            "no such character": "not simulated here",
-            "too many": "rate",
-        },
-        json.dumps(answers),
-    )
-
-    # ---- neutral and faction mate
-    faction = {}
-    for tag, founder in (("GHA", a_identity), ("GHB", b_identity)):
-        node(
-            bench,
-            SOURCE,
-            f"/faction-test-create?founderId={founder}&tag={tag}&name=Hits-{tag}",
-            "POST",
-        )
-        faction[tag] = wait_until(
-            lambda: all(
-                (
-                    _try(lambda: node(bench, n, f"/faction-test-status?tag={tag}"))
-                    or {}
-                ).get("exists")
-                for n in (SOURCE, VIEWER)
-            )
-            and node(bench, SOURCE, f"/faction-test-status?tag={tag}")["factionId"],
-            30,
-            f"faction {tag} on both nodes",
-        )
-    node(
-        bench,
-        SOURCE,
-        f"/faction-test-relation?fromFactionId={faction['GHA']}&toFactionId={faction['GHB']}&reputation=0",
-        "POST",
-    )
-    relation = lambda name: node(  # noqa: E731
-        bench, name, "/faction-test-status?tag=GHA&otherTag=GHB"
-    ).get("relation")
-    _poll(lambda: {relation(SOURCE), relation(VIEWER)} == {"Neutral"}, 20)
-    bench.record("relation", [relation(SOURCE), relation(VIEWER)])
-
-    def spared(label: str) -> None:
-        for kind in ("turret", "interior"):
-            control, across = both(
-                bench,
-                f"{label}-{kind}",
-                lambda name: lane.shoot(name, kind, b_identity, neutrals=False),
-            )
-            bench.check(
-                f"an {kind} turret leaves a {label} alone on both nodes",
-                not control["types"].get("Bullet")
-                and across["sender"]["calls"] == 0
-                and not across["types"].get("Bullet"),
-                brief(control, across),
-            )
-
-    spared("neutral")
-    node(bench, SOURCE, f"/faction-test-remove?factionId={faction['GHA']}", "POST")
-    joined = node(
-        bench,
-        SOURCE,
-        f"/character-damage-test-join?factionId={faction['GHB']}&identityId={a_identity}",
-        "POST",
-    )
-    mates = lambda name: a_identity in node(  # noqa: E731
-        bench, name, "/faction-test-status?tag=GHB"
-    ).get("members")
-    bench.record("joined", joined)
-    bench.check(
-        "A joined B's faction on both nodes",
-        bool(_poll(lambda: mates(SOURCE) and mates(VIEWER), 20)),
-        json.dumps(joined),
-    )
-    spared("faction mate")
-
-    # ---- by hand, B on node-2: an enemy no more, but friendly fire is on in this world
-    rifle_across = by_hand(VIEWER, RIFLE, 4, (1.0, 1.7), 2)
-    grinder_across = by_hand(VIEWER, GRINDER, 1.6, (1.2,), 2)
-    bench.record("rifle", {"control": rifle_control, "across": rifle_across})
-    bench.record("grinder", {"control": grinder_control, "across": grinder_across})
-    each = lambda results: sorted(  # noqa: E731
-        {value for result in results for value in result["each"]}
-    )
-    bench.check(
-        "B's rifle hurts A across nodes as on one, body and head",
-        len(each(rifle_control)) == 2 and each(rifle_across) == each(rifle_control),
-        json.dumps(
-            {
-                "control": [r["types"] for r in rifle_control],
-                "across": [r["types"] for r in rifle_across],
-                "each": [each(rifle_control), each(rifle_across)],
-                "refused": [r["receiver"]["refused"] for r in rifle_across],
-            }
-        ),
-    )
-    bench.check(
-        "B's grinder hurts A across nodes as on one",
-        calls(grinder_control[0], "Grind") > 0
-        and 0.5
-        < lost(grinder_across[0], "Grind") / max(1, lost(grinder_control[0], "Grind"))
-        < 2,
-        brief(grinder_control[0], grinder_across[0]),
-    )
-    for name in (SOURCE, VIEWER):
-        node(
-            bench,
-            name,
-            f"/character-damage-test-friendly-fire?factionId={faction['GHB']}&on=false",
-            "POST",
-        )
-    mate = by_hand(VIEWER, RIFLE, 4, (1.0,), 1)[0]
-    bench.record("friendly-fire-off", mate)
-    bench.check(
-        "the faction's friendly fire off: B's shots reach node-1 and hurt nobody",
-        mate["receiver"]["friendlyFire"] > 0
-        and mate["receiver"]["applied"] == 0
-        and not mate["types"].get("Bullet"),
-        json.dumps(mate["receiver"]),
-    )
-    for name in (SOURCE, VIEWER):
-        node(
-            bench,
-            name,
-            f"/character-damage-test-friendly-fire?factionId={faction['GHB']}&on=true",
-            "POST",
-        )
-
-    # ---- the kill
-    land(bench, api_a, site.at(0, -4, 0.5))
-    equip(bench, VIEWER, api_b, B, RIFLE)
-    victim = api_a.get_character()["entityId"]
-    arm(bench, heal=False)
-    feet = api_a.get_character()["position"]
-    hand(bench, api_b, add(feet, [0.0, 1.0, 0.0]), RIFLE, 3)
-    dead = _poll(lambda: (ghost(bench) or {}).get("dead"), 10, interval=0.2)
-    killed = outcome(bench, victim)
-    row, client = source_row(bench), _try(api_a.get_character) or {}
-    bench.record("kill", killed | {"row": row, "client": client})
-    bench.check(
-        "B's rifle kills A across nodes: dead on node-1, on A's client and on the ghost B sees",
-        bool(dead) and client.get("state") in ("dead", None),
-        json.dumps({"ghost": bool(dead), "client": client.get("state")}),
-    )
-    bench.check(
-        "the kill is B's: node-1's factions hear of a kill by B, once, and node-2 credits it",
-        killed["kills"] == [{"victim": a_identity, "killer": b_identity}]
-        and killed["sender"]["killsCredited"] == 1,
-        json.dumps(
-            {
-                "kills": killed["kills"],
-                "credited": killed["sender"]["killsCredited"],
-                "types": killed["types"],
-            }
-        ),
-    )
-    bench.check(
-        "A respawns after it",
-        bool(_try(lambda: bench.wait_spawned(A, 120))),
-    )
-    bench.exercised(victim=victim, a=a_identity, b=b_identity)
+        attempt(stage)
+    bench.exercised(a=a_identity, b=b_identity)
 
 
 def main() -> int:
