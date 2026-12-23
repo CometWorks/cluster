@@ -266,8 +266,8 @@ finding 7 (SE-2969) and were not run again. The CI `OfflineUnits` rows, the two 
 `RegKeep` on ai1 (Linux, 2026-12-22) with CI's 4 workers and 6 GB heap, three runs at a time.
 
 SE-2849 (`TellOver`, off only in `ShadowKept` and the five plan configurations that are expected to fail): on 2026-12-23 every configuration ran again with
-18 workers and a 30 GB heap (Linux), except the manual ones, `ValidatedOffline` and `ValidatedOfflineCrash`. Their
-rows still show the runs without it.
+18 workers and a 30 GB heap (Linux), except the manual ones other than `ValidatedTwoLosses`. Their rows still show the
+runs without it.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
@@ -278,11 +278,11 @@ rows still show the runs without it.
 | `ResumeOwnCopy` | 2, 1, 2, 2, 1; `ResumeNewest = FALSE` | S4 violated | 3,214,487, 700,320 | 4 s |
 | `DropAtStart` | 2, 1, 2, 2, 1; `SaveAtStop = FALSE` | S4 violated | 2,037,906, 456,114 | 3 s |
 | `AnyNodeOnLoss` | 2, 1, 2, 2, 1; `PreferPrevious = FALSE` | S4 violated | 4,230,442, 918,870 | 5 s |
-| `ValidatedTwoLosses` (manual) | 2, 1, 2, 2, 1 | S1 to S4 hold | 392,337,049, 71,159,632 | 434 s |
+| `ValidatedTwoLosses` (manual) | 2, 1, 2, 2, 1 | S1 to S4 hold | 868,735,441, 148,954,696 | 2153 s (10 workers, 18 GB) |
 | `ValidatedTwoGrantsNoLoss` (manual) | 1, 2, 1, 0, 1 | S1 to S4 hold | 551,365,347, 146,367,016 | 1140 s |
 | `ValidatedLiveTwoAttempts` (manual) | 1, 1, 2, 1, 1 | L1 to L3 hold | 28,796,649, 6,982,408 | 911 s |
-| `ValidatedOffline` | 1, 1, 1, 1, 0; `OfflineUnits`, 1 unload | S1 to S6 hold | 45,024,791, 9,055,588 | 211 s |
-| `ValidatedOfflineCrash` | 1, 1, 1, 0, 1; `OfflineUnits`, 1 unload | S1 to S6 hold | 44,151,917, 12,745,776 | 260 s |
+| `ValidatedOffline` | 1, 1, 1, 1, 0; `OfflineUnits`, 1 unload | S1 to S6 hold | 100,007,475, 19,059,244 | 171 s |
+| `ValidatedOfflineCrash` | 1, 1, 1, 0, 1; `OfflineUnits`, 1 unload | S1 to S6 hold | 97,558,913, 26,337,056 | 219 s |
 | `ValidatedOfflineLive` | 0, 1, 1, 0, 0; `OfflineUnits`, 1 unload | L1 to L4 hold | 1,711,199, 469,132 | 100 s |
 | `ValidatedOfflineKeep` | 1, 0, 1, 1, 1; `OfflineUnits`, 2 unloads | S1 to S6 hold | 18,779,531, 4,169,400 | 30 s |
 | `ValidatedOfflineKeepLive` | 0, 0, 1, 0, 0; `OfflineUnits`, 2 unloads | L1 to L4 hold | 39,855, 12,140 | 3 s |
