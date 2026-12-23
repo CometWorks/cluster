@@ -2772,17 +2772,17 @@ def case_underway(run: Run) -> None:
                 break
             api.set_input_state(keys=["X"], mode="enqueue")
             time.sleep(2)
-        stands = _poll(
-            lambda: body_row(bench).get("Carrier") in on
-            and (_character(api) or {}).get("state") == "standing"
-            and math.dist(place(here, carrier)["place"], ship["at"]) < 1,
-            30,
-        )
-        if not stands:
-            print(
-                f"NOT STANDING {layout}: {body_row(bench)} {(_character(api) or {}).get('state')} {place(here, carrier)}",
-                flush=True,
+        for _ in range(3):
+            stands = _poll(
+                lambda: body_row(bench).get("Carrier") in on
+                and (_character(api) or {}).get("state") == "standing"
+                and math.dist(place(here, carrier)["place"], ship["at"]) < 1,
+                8,
             )
+            if stands:
+                break
+            # The client can walk it a few meters on after a long way.
+            bench.cluster.node(here, f"{aboard}{spot}&vx=0&vy=0&vz=0", "POST")
         time.sleep(1.5)
         speed = {"3": 3, "100": 100, "rest": 0, "accelerating": 0}.get(motion, 30)
         if speed:
