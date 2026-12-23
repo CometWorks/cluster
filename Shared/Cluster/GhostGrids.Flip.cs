@@ -1467,7 +1467,7 @@ internal static partial class GhostGrids
         long parkedStamp = ParkedStamp(unit);
         long shadowStamp = Shadows.TryGetValue(unit, out ShadowUnit shadow) ? shadow.Stamp : 0;
         Resuming.Add(unit);
-        Task.Run(() =>
+        Task.Run(async () =>
         {
             (
                 MyObjectBuilder_CubeGrid[] Builders,
@@ -1491,21 +1491,42 @@ internal static partial class GhostGrids
                     while (wake != null && !OfflineCompensation.WakeReady(wake))
                         Thread.Sleep(50);
                 }
-                // SE-2939: a unit built from the Registry's save waits for the voxel edits around it, as a partition
-                // recovery does: built before them, its grids sat inside the old voxels (planet rescues, SE-2935).
-                if (
-                    saved.Builders is { Length: > 0 }
-                    && saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp)
-                )
-                    AwaitVoxelFence(unit, saved.Builders);
             }
             catch (Exception exception)
             {
                 Log("auto-save of unit " + unit + " unreadable: " + exception.Message);
             }
+            // SE-2939: a unit waits for the voxel edits around the copy it is built from, whatever copy that is. Built
+            // before them, its grids sat inside the old voxels (planet rescues, SE-2935).
+            try
+            {
+                bool fromSave =
+                    saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp);
+                await AwaitVoxelFence(
+                    unit,
+                    () =>
+                        fromSave ? (saved.Builders ?? []).Select(SphereOf).ToArray()
+                        : parkedStamp >= Math.Max(ownStamp, shadowStamp)
+                        && ParkedUnits.TryGetValue(unit, out ParkedUnit parked)
+                            ? parked.Builders.Select(SphereOf).ToArray()
+                        : ownStamp >= shadowStamp
+                        && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
+                            ? own.Builders.Select(SphereOf).ToArray()
+                        : Shadows.TryGetValue(unit, out ShadowUnit held)
+                            ? held.Grids.Values.Select(grid => SphereOf(Assemble(grid))).ToArray()
+                        : [],
+                    own: !fromSave && Math.Max(ownStamp, parkedStamp) >= shadowStamp,
+                    wanted: () =>
+                        UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch) && !Live(unit)
+                );
+            }
+            catch (Exception exception)
+            {
+                Log("voxel fence of unit " + unit + " failed: " + exception);
+            }
             // SE-2942 test fault: the load is held here, between the credit and the build.
             if (Volatile.Read(ref UnitFaults.ResumeHoldMs) is > 0 and int hold)
-                Thread.Sleep(hold);
+                await Task.Delay(hold);
             // SE-3016: the build waits its turn in Builds, a frame builds only unit.buildBudgetMs of them. The unit
             // stays in Resuming until then, which is what tells the rest of the node that it has no grids yet. The
             // queue builds static and bigger units first, the Gateway's rule for supports (UnitRestPlacement.Neighbors,

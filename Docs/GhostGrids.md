@@ -1959,12 +1959,19 @@ same rule as SE-2940's `CharacterUnits.CarrierOf`. A flip takes exactly those bo
 unit as their carrier. Any other body is a body alone with its own save
 ([SE-2940](https://tasks.cometworks.se/tasks/SE-2940)). A seated pilot is in its cockpit's builder already.
 
-A unit built from a copy (its auto-save, or the stopped or parked state) gets these clean-ups: it waits for the voxel fence around its saved grids (`voxel.fenceSeconds` at most); a pilot whose body is already on
-the node leaves the seat (a logged-off pilot has no live body and stays seated); a seat's stray character goes; and a grid that is now counted in another unit on the node
-is left out.
+A unit built from a copy (its auto-save, or the stopped or parked state) gets these clean-ups: a pilot whose body is
+already on the node leaves the seat (a logged-off pilot has no live body and stays seated); a seat's stray character
+goes; and a grid that is now counted in another unit on the node is left out.
 
 Placement reads the load of a node's units: the node's load report (`GET /cluster/partitions`, the name kept for
 older Registries) carries `unitsLoadUs`, and each unit grid gets its per-grid cost (`MemberCostUs`).
+
+Every resume waits until the node has applied the voxel edits near the copy it builds from: the auto-save, or the
+shadow when the source is gone. There is no time limit, because a unit built too early sits inside rock that is gone
+elsewhere. The wait blocks no other unit, and the node logs `ERROR: voxel_recovery_fence unit=...` every 10 s with the
+storages it lacks. So while the World Authority is silent, a unit near any voxel map does not resume from its auto-save
+or its shadow. A unit that ran on this node until its copy was taken (stopped for a flip, or parked) has the edits it
+ran with here and goes on at once, unless an asteroid around it has appeared since and is being replayed.
 
 ## Units only
 

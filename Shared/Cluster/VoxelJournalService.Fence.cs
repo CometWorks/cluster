@@ -11,9 +11,9 @@ using VRageMath;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-2263: the voxel fence of a unit load (<c>voxel.fenceSeconds</c>). Before the node builds a unit's saved grids, it
-/// waits for a new World Authority journal snapshot of the voxel storages around them with no pending append, and for
-/// its replica to apply the tails that snapshot reports. Without the wait the grids could land in rock whose newest
+/// SE-2263: the voxel fence of a unit load (<c>voxel.fenceSeconds</c>). Before the node builds a unit from a copy, it
+/// waits, however long it takes, for a new World Authority journal snapshot of the voxel storages around them with no
+/// pending append, and for its replica to apply the tails that snapshot reports. Without the wait the grids could land in rock whose newest
 /// cuts have not reached this node yet.
 /// <para>
 /// A flip has its own check. A ship that digs right up to T leaves its newest cuts in the source's dirty ranges and
@@ -70,63 +70,96 @@ internal sealed partial class VoxelJournalService
         string[] Pending
     );
 
-    /// <summary>Game thread. Cover the saved bounds before any entity has been created.</summary>
-    internal RecoveryFence BeginRecoveryFence(long unit, IEnumerable<BoundingSphereD> saves)
+    /// <summary>Game thread. Cover the saved bounds before any entity has been created. Null: nothing to wait for.</summary>
+    /// <param name="own">The unit ran on this node until this copy was taken, so the edits it ran with are here. Only a
+    /// voxel map that has appeared since can lack them.</param>
+    internal RecoveryFence BeginRecoveryFence(
+        long unit,
+        IEnumerable<BoundingSphereD> saves,
+        bool own
+    )
     {
-        int seconds = ClusterConfig.GetInt("voxel.fenceSeconds");
-        if (seconds <= 0 || ClusterRuntime.IsWorldAuthority || MySession.Static == null)
+        if (ClusterRuntime.IsWorldAuthority || !Checking)
             return null;
         BoundingBoxD[] boxes = saves
             .Select(s => BoundingBoxD.CreateFromSphere(s).GetInflated(FenceMarginMeters))
             .ToArray();
         HashSet<string> touched = TouchedStorages(boxes);
-        if (touched.Count == 0)
+        if (own ? touched.All(storage => Holds(storage, 0)) : touched.Count == 0)
             return null;
-        var wait = new RecoveryFence(this, unit, touched, seconds);
+        var wait = new RecoveryFence(this, unit, boxes);
         m_syncWake.Set();
         return wait;
     }
 
+    /// <summary>
+    /// The wait of one resume. Nothing but the edits ends it: a unit built before them sits inside rock that is gone
+    /// elsewhere. While it waits, the node logs an error with the unit's id every 10 s.
+    /// </summary>
     internal sealed class RecoveryFence(
         VoxelJournalService service,
         long unit,
-        HashSet<string> touched,
-        int seconds
+        BoundingBoxD[] boxes
     )
     {
+        private const int ReportMs = 10_000;
+
         private readonly long requestedAfter = Interlocked.Read(ref service.m_syncPass);
         private readonly Stopwatch waited = Stopwatch.StartNew();
-        private bool finished;
+        private long reportMs = ReportMs;
 
+        // The tail each storage has to reach: the one of the first snapshot without a pending append. Edits made after
+        // it are no reason to wait, or a planet somebody always digs on would hold the unit for good.
+        private readonly Dictionary<string, long> tails = new(StringComparer.Ordinal);
+        private long generation = -1;
+
+        /// <summary>Game thread: this node holds the edits of every storage around the unit. The storages are looked for
+        /// each time, because a voxel map can appear or leave during the wait.</summary>
         internal bool Ready()
         {
-            if (finished)
-                return true;
             RecoverySnapshot sample = service.m_recoverySnapshot;
-            // A fetch can be many entries ahead of Apply. Only the game thread's watermark counts.
-            bool met =
+            bool fresh =
                 sample != null
                 && sample.Pass > requestedAfter
-                && sample.Generation == ClusterRuntime.AuthorityGeneration
-                && touched.All(storage =>
-                    service.m_storages.ContainsKey(storage)
-                    && !sample.Pending.Contains(storage)
-                    && !service.Coalescing(storage, service.m_applied.GetValueOrDefault(storage))
-                    && !service.m_replaying.ContainsKey(storage)
-                    && !service.m_skippedStorages.ContainsKey(storage)
-                    && service.m_applied.GetValueOrDefault(storage)
-                        >= sample.Tails.GetValueOrDefault(storage)
-                );
-            if (!met && waited.Elapsed.TotalSeconds < seconds)
+                && sample.Generation == ClusterRuntime.AuthorityGeneration;
+            bool report = waited.ElapsedMilliseconds >= reportMs;
+            if (!fresh && !report)
                 return false;
-            finished = true;
-            Interlocked.Increment(ref service.m_fenceWaits);
-            if (!met)
+            HashSet<string> touched = TouchedStorages(boxes);
+            if (fresh)
+            {
+                if (generation != sample.Generation)
+                    tails.Clear();
+                generation = sample.Generation;
+                foreach (string storage in touched)
+                    if (!sample.Pending.Contains(storage))
+                        tails.TryAdd(storage, sample.Tails.GetValueOrDefault(storage));
+            }
+            // A fetch can be many entries ahead of Apply. Only the game thread's watermark counts.
+            string[] missing = touched
+                .Where(storage =>
+                    !fresh
+                    || !tails.TryGetValue(storage, out long tail)
+                    || !service.Holds(storage, tail)
+                )
+                .ToArray();
+            if (missing.Length == 0)
+            {
+                Interlocked.Increment(ref service.m_fenceWaits);
+                Console.WriteLine(
+                    $"[ClusterPlugin] voxel_recovery_fence unit={unit} storages={touched.Count} waited_ms={waited.ElapsedMilliseconds} met=True"
+                );
+                return true;
+            }
+            if (report)
+            {
+                reportMs += ReportMs;
                 Interlocked.Increment(ref service.m_fenceTimeouts);
-            Console.WriteLine(
-                $"[ClusterPlugin] voxel_recovery_fence unit={unit} storages={touched.Count} waited_ms={waited.ElapsedMilliseconds} met={met} limit_s={seconds}"
-            );
-            return true;
+                Console.WriteLine(
+                    $"[ClusterPlugin] ERROR: voxel_recovery_fence unit={unit} waited_ms={waited.ElapsedMilliseconds} met=False missing={string.Join(',', missing)} authority={(fresh ? "answers" : "silent")}: the unit is not built before this node has the voxel edits near it"
+                );
+            }
+            return false;
         }
     }
 
