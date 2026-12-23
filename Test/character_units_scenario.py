@@ -2833,7 +2833,8 @@ def case_underway(run: Run) -> None:
             elif stays:
                 run.flip("underway", target)
                 time.sleep(2)
-                moved, target = node_of(bench) == here, here
+                # Placement brings the second ship after the first within seconds, its player with it.
+                moved, target = body_row(bench).get("Carrier") == carrier, here
             elif change:
                 run.flip("underway", target)
                 moved = _poll(lambda: node_of(bench) == target, 30, interval=0.1)
