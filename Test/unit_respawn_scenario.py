@@ -89,8 +89,7 @@ RETIRING_CONFIG = {
 }
 RETIRING_ALIVE_SECONDS = 20
 # The neighbor case: the second station's center is this far from the first one's, clear of its 40 m box (units that touch
-# at rest are merged into one) but in reach of the summons. Both units are on node-2 this
-# long after the request.
+# at rest are merged into one) but in reach of the summons. Both units are on node-2 this long after the request.
 NEIGHBOR_OFFSET = 50
 NEIGHBOR_SECONDS = 15
 STEAM_BASE = int(os.environ.get("CLIENT_ID_BASE", "76561199500010300")) + 50
