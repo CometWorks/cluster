@@ -1,0 +1,224 @@
+using System;
+using System.Linq;
+using ClusterPlugin;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
+using Sandbox.Game.World;
+using VRage;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
+using VRageMath;
+
+namespace ClusterTestPlugin;
+
+/// <summary>
+/// SE-3032 rig (Test/ghost_pilot_scenario.py), the pilot in a ghost's seat.
+/// <c>POST /pilot-test-ship?x=&amp;y=&amp;z=&amp;owner=</c> spawns a ship with an open cockpit, a fighter cockpit, a
+/// passenger seat and a cryo chamber in a row along world -X, all facing +Z;
+/// <c>POST /pilot-test-seat?client=&amp;block=</c> seats a player's body as the game does;
+/// <c>POST /pilot-test-leave?block=</c> takes the pilot out, <c>POST /pilot-test-kill?block=</c> kills it in the seat;
+/// <c>GET /pilot-test-seats?grid=</c> shows who sits in the grid here.
+/// </summary>
+internal static class PilotTestRoutes
+{
+    private static readonly string[] SeatTypes =
+    {
+        "OpenCockpitLarge",
+        "LargeBlockCockpitSeat",
+        "PassengerSeatLarge",
+        "LargeBlockCryoChamber",
+    };
+
+    public static void Register()
+    {
+        TestRoutes.Add(
+            "POST",
+            "/pilot-test-ship",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                long owner = TestRoutes.Long(context, "owner");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Ship(at, owner)));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/pilot-test-seat",
+            context =>
+            {
+                ulong client = (ulong)TestRoutes.Long(context, "client");
+                long block = TestRoutes.Long(context, "block");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Seat(client, block)));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/pilot-test-leave",
+            context =>
+            {
+                long block = TestRoutes.Long(context, "block");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        Cockpit(block).RemovePilot();
+                        return Seats(Cockpit(block).CubeGrid.EntityId);
+                    })
+                );
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/pilot-test-kill",
+            context =>
+            {
+                long block = TestRoutes.Long(context, "block");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        Cockpit(block).Pilot.DoDamage(10000f, MyDamageType.Suicide, true, 0L);
+                        return Seats(Cockpit(block).CubeGrid.EntityId);
+                    })
+                );
+            }
+        );
+        TestRoutes.Add(
+            "GET",
+            "/pilot-test-seats",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Seats(grid)));
+            }
+        );
+    }
+
+    private static MyCockpit Cockpit(long id) =>
+        MyEntities.GetEntityById(id) as MyCockpit
+        ?? throw new InvalidOperationException("No seat " + id + " on this node");
+
+    private static object Ship(Vector3D at, long owner)
+    {
+        var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+        builder.GridSizeEnum = MyCubeSize.Large;
+        builder.IsStatic = false;
+        builder.CreatePhysics = true;
+        builder.PersistentFlags =
+            MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;
+        builder.PositionAndOrientation = new MyPositionAndOrientation(
+            at,
+            Vector3D.Backward,
+            Vector3D.Up
+        );
+        builder.DisplayName = "se3032-pilot-ship";
+        void Add(MyObjectBuilder_CubeBlock block, int x, int y)
+        {
+            block.Min = new SerializableVector3I(x, y, 0);
+            block.Owner = block.BuiltBy = owner;
+            block.ShareMode = MyOwnershipShareModeEnum.All;
+            builder.CubeBlocks.Add(block);
+        }
+        for (int x = 0; x < 2 * SeatTypes.Length; x++)
+            Add(
+                MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeBlock>(
+                    "LargeBlockArmorBlock"
+                ),
+                x,
+                0
+            );
+        for (int i = 0; i < SeatTypes.Length; i++)
+            Add(
+                SeatTypes[i] == "LargeBlockCryoChamber"
+                    ? MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CryoChamber>(
+                        SeatTypes[i]
+                    )
+                    : MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Cockpit>(
+                        SeatTypes[i]
+                    ),
+                2 * i,
+                1
+            );
+        var battery = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_BatteryBlock>(
+            "LargeBlockBatteryBlock"
+        );
+        battery.CurrentStoredPower = 3;
+        battery.Enabled = true;
+        // Behind and below the seats' row, out of the view from the front.
+        Add(battery, 2 * SeatTypes.Length - 1, -1);
+        if (MyEntities.CreateFromObjectBuilderAndAdd(builder, false) is not MyCubeGrid grid)
+            throw new InvalidOperationException("The ship was not created");
+        return Seats(grid.EntityId);
+    }
+
+    private static object Seat(ulong client, long block)
+    {
+        MyCockpit cockpit = Cockpit(block);
+        MyCharacter body = MySession
+            .Static.Players.GetOnlinePlayers()
+            .FirstOrDefault(p => p.Id.SteamId == client)
+            is { } player
+            ? player.Character
+            : null;
+        if (body == null)
+            throw new InvalidOperationException("Client " + client + " has no body here");
+        if (body.Parent is MyCockpit left)
+            left.RemovePilot();
+        cockpit.AttachPilot(body, 0);
+        return Seats(cockpit.CubeGrid.EntityId);
+    }
+
+    private static object Seats(long gridId)
+    {
+        if (MyEntities.GetEntityById(gridId) is not MyCubeGrid grid)
+            return new { grid = gridId, present = false };
+        Vector3D center = grid.PositionComp.WorldAABB.Center;
+        return new
+        {
+            grid = gridId,
+            present = true,
+            ghost = GhostGrids.IsGhost(grid),
+            seats = grid.GetFatBlocks<MyCockpit>()
+                .Select(seat =>
+                {
+                    Vector3D at = seat.PositionComp.GetPosition();
+                    return new
+                    {
+                        subtype = seat.BlockDefinition.Id.SubtypeName,
+                        block = seat.EntityId,
+                        position = new[] { at.X, at.Y, at.Z },
+                        pilot = seat.Pilot?.EntityId ?? 0,
+                        puppet = seat.Pilot != null && GhostCharacters.IsGhost(seat.Pilot),
+                        controller = seat.ControllerInfo?.ControllingIdentityId ?? 0,
+                        health = seat.Pilot?.StatComp?.HealthRatio ?? 0,
+                    };
+                })
+                .ToArray(),
+            // The bodies on their own (not in a seat) within 30 m, puppets that stand among them.
+            standing = MyEntities
+                .GetEntities()
+                .OfType<MyCharacter>()
+                .Where(body =>
+                    !body.MarkedForClose
+                    && Vector3D.Distance(body.PositionComp.GetPosition(), center) < 30
+                )
+                .Select(body => new
+                {
+                    entity = body.EntityId,
+                    identity = body.GetPlayerIdentityId(),
+                    ghost = GhostCharacters.IsGhost(body),
+                    dead = body.IsDead,
+                })
+                .ToArray(),
+        };
+    }
+}

@@ -179,6 +179,10 @@ which node-1 simulates. It checks that the stock client lists the ghost where th
 runs, sprints, crouches and flies at 10, 50, 200 and 500 m, that a fixed gun, a turret and a ramming ship reach the
 ghost's damage call while the body takes none of it, that the ghost keeps its height on a block node-2 only shows, and
 that it closes when its feed stops and when its character dies. It needs `PLANET_WORLD_ARCHIVE` and about 30 GB of RAM.
+`python Test/ghost_pilot_scenario.py` (P2-GHOST-PILOT, SE-3032) seats the first client in a ship of node-1 and reads
+from the second client who sits there, first with both on node-1 as the control, then from node-2: each kind of seat, an
+attempt to take the occupied seat, leaving it, a rebuild of the ghost, `ghostCharacter.pilots=false`, node-2 taking the
+ship over with its pilot and giving it back, a death in the seat and a gun fired at the pilot.
 
 The original ghost-grid upgrade and rollback rigs require a build that still serves partitions.
 [Their last integration revision](https://github.com/CometWorks/cluster/tree/fc4946f1/Test) keeps

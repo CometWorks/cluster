@@ -1,0 +1,624 @@
+"""SE-3032: the pilot of another node's ship is seen in the seat of the ship's ghost.
+
+    python Test/ghost_pilot_scenario.py   (Test/'s virtualenv, host.env done)
+
+WA + node-1 + node-2 in space, two stock clients. Client A sits in a ship node-1 simulates (a row of an open cockpit, a
+fighter cockpit, a passenger seat and a cryo chamber). Client B (rendering) looks at it from a station of its own 8 m
+in front. The station first is on node-1: the same steps there are the control, what one node shows. Then it moves to
+node-2, which shows B a ghost of the ship, with a puppet of A in the seat (Shared/Cluster/GhostCharacters.Seat.cs).
+
+What B's client has is read from the client itself: the cockpit's builder on the client names its pilot.
+
+Both arms: A in each seat; B tries to take the occupied seat; A leaves the seat; A dies in the seat; a gun fires at the
+pilot in the open cockpit (the damage calls on the pilot are counted).
+Across nodes also: the ghost is built again with A seated; ghostCharacter.pilots=false (red arm); node-2 takes the ship
+over with A aboard, and node-1 takes it back.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import time
+from datetime import datetime, timezone
+
+import bench as bench_module
+from cluster import wait_until
+from scenarios_core import _character_rows, _join, _lines, _move_unit, _unit_of
+from scenarios_planet import CLIENT2_ID, CLIENT_ID, _poll, _start_client, _try
+
+A, B = CLIENT_ID, CLIENT2_ID
+N1, N2 = "node-1", "node-2"
+SITE = (2_000_000.0, 50_000.0, 2_000_000.0)
+CONFIG = {
+    # The bodies and units stay where the scenario puts them: B stands beside another node's ship on purpose.
+    "character.hopMeters": "0",
+    "character.hopAtMeters": "0",
+    "unit.contactSeconds": "0",
+    "unit.idleSeconds": "3600",
+    "ghostCharacter.enabled": "true",
+    "ghostCharacter.pilots": "true",
+}
+GONE_SECONDS = 1.0
+
+
+def node(bench, name: str, path: str, method: str = "GET"):
+    return bench.cluster.node(name, path, method)
+
+
+def on_client(api, block: int) -> dict:
+    """Who sits in a seat on a client, by the client's own copy of the block. Empty for nobody; raises when the client
+    doesn't have the block."""
+    call = {"target": "fat_block", "entityId": block, "method": "GetObjectBuilder"}
+    xml = api.call([call]).call(0)["xml"]
+    pilot = re.search(r"<Pilot[ >].*?</Pilot>", xml, re.S)
+    if not pilot:
+        return {}
+    field = lambda name: (  # noqa: E731
+        m.group(1)
+        if (m := re.search(rf"<{name}>(.*?)</{name}>", pilot.group(0)))
+        else None
+    )
+    return {
+        "entity": int(field("EntityId") or 0),
+        "name": field("DisplayName"),
+        "state": field("MovementState"),
+        "model": field("CharacterModel"),
+    }
+
+
+class Rig:
+    def __init__(self, bench):
+        self.bench = bench
+        self.arm = ""
+        self.api_a = self.api_b = None
+        self.ship: dict = {}
+        self.station = 0
+        self.timings: dict = {}
+
+    def check(self, label: str, ok, detail="") -> bool:
+        text = detail if isinstance(detail, str) else json.dumps(detail)
+        return self.bench.check(f"{self.arm}: {label}", bool(ok), text[:500])
+
+    # ---- what each side has
+
+    def character(self) -> int:
+        return _character_rows(self.bench)[A]["Character"]
+
+    def identity(self) -> int:
+        return _character_rows(self.bench)[A].get("Identity") or 0
+
+    def seat(self, subtype: str) -> dict:
+        return next(s for s in self.ship["seats"] if s["subtype"] == subtype)
+
+    def seats(self, name: str) -> dict:
+        return node(self.bench, name, f"/pilot-test-seats?grid={self.ship['grid']}")
+
+    def row(self, name: str, block: int) -> dict:
+        return next(
+            (s for s in self.seats(name).get("seats") or [] if s["block"] == block), {}
+        )
+
+    def viewed(self, block: int) -> dict:
+        return _try(lambda: on_client(self.api_b, block)) or {}
+
+    def on_foot(self) -> list[dict]:
+        """The characters B's client has near the ship outside of a seat, its own aside."""
+        own = self.api_b.get_character().get("entityId")
+        x, y, z = self.seat("LargeBlockCockpitSeat")["position"]
+        return [
+            row
+            for row in self.api_b.get_entities(x, y, z, 40).get("entities") or []
+            if "Character" in str(row.get("type")) and row.get("entityId") != own
+        ]
+
+    def pilots(self) -> dict:
+        return node(self.bench, N2, "/ghost-characters")["pilots"]
+
+    # ---- the steps
+
+    def sit(self, block: int) -> float:
+        node(self.bench, N1, f"/pilot-test-seat?client={A}&block={block}", "POST")
+        return time.monotonic()
+
+    def seen_seated(self, block: int, since: float, timeout: float = 15) -> dict:
+        view = _poll(
+            lambda: (v := self.viewed(block)).get("entity") and v,
+            timeout,
+            interval=0.1,
+        )
+        return {**(view or {}), "seconds": round(time.monotonic() - since, 2)}
+
+    def seen_empty(self, block: int, since: float, timeout: float = 10) -> dict:
+        empty = _poll(
+            lambda: _try(lambda: not on_client(self.api_b, block)),
+            timeout,
+            interval=0.05,
+        )
+        return {"empty": bool(empty), "seconds": round(time.monotonic() - since, 2)}
+
+    def one_pilot(self, label: str, block: int) -> None:
+        """One picture of A and one body: on node-2 only the puppet, in this seat; on B's client nobody else."""
+        here = self.seats(N2)
+        taken = [s for s in here.get("seats") or [] if s["pilot"]]
+        self.check(
+            f"{label}: node-2 has one puppet, in the seat, and no second figure",
+            len(taken) == 1
+            and taken[0]["block"] == block
+            and taken[0]["puppet"]
+            and taken[0]["controller"] == 0
+            and not [s for s in here["standing"] if s["identity"] == self.identity()]
+            and not self.on_foot(),
+            {"node-2": here, "client": self.on_foot()},
+        )
+
+    def look(self, block: int) -> None:
+        x, y, z = next(s for s in self.ship["seats"] if s["block"] == block)["position"]
+        self.api_b.character_look_at(x, y + 0.3, z)
+
+    def move_station(self, target: str) -> None:
+        unit = _unit_of(self.bench, self.station_node(), self.station)
+        _move_unit(self.bench, unit, target)
+        wait_until(
+            lambda: _character_rows(self.bench)[B]["Node"] == target,
+            75,
+            f"B's body on {target}",
+        )
+        if target == N2:
+            wait_until(
+                lambda: self.seats(N2).get("ghost"),
+                60,
+                "node-2 has a ghost of the ship",
+            )
+
+    def station_node(self) -> str:
+        return _character_rows(self.bench)[B]["Node"]
+
+    def place_b(self, dx: float, dy: float, dz: float) -> None:
+        x, y, z = SITE
+        node(
+            self.bench,
+            self.station_node(),
+            f"/teleport?client={B}&x={x + dx}&y={y + dy}&z={z + dz}",
+            "POST",
+        )
+        time.sleep(1.5)
+
+
+def setup(bench) -> Rig:
+    rig = Rig(bench)
+    rig.api_a = _join(bench)
+    bench.record("config", bench.cluster.handover_config(CONFIG))
+    rig.api_b = _start_client(bench, B, 24159, render=True, resolution="1280x720")
+    bench.wait_spawned(B)
+    bench.ensure_gameplay_focus(B)
+    rows = wait_until(
+        lambda: (r := _character_rows(bench)).get(A) and r.get(B) and r, 60, "both rows"
+    )
+    x, y, z = SITE
+    if rows[A]["Node"] != N1:
+        raise RuntimeError("A's body is not on node-1: " + json.dumps(rows[A]))
+    node(bench, N1, f"/teleport?client={A}&x={x}&y={y + 8}&z={z}", "POST")
+    rig.ship = node(
+        bench,
+        N1,
+        f"/pilot-test-ship?x={x}&y={y}&z={z}&owner={rows[A].get('Identity') or 0}",
+        "POST",
+    )
+    unit = wait_until(
+        lambda: _unit_of(bench, N1, rig.ship["grid"]), 30, "the ship's unit"
+    )
+    bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N1}")
+    bench.record("ship", rig.ship)
+    # B's station, 8 m in front of the seats' row (it runs along -X and faces +Z), level with the seats.
+    b_node = rows[B]["Node"]
+    node(bench, b_node, f"/teleport?client={B}&x={x - 5}&y={y + 2}&z={z + 8}", "POST")
+    rig.station = int(
+        node(
+            bench,
+            b_node,
+            f"/trash-test-spawn?x={x - 5}&y={y}&z={z + 11}&static=true"
+            f"&owner={rows[B].get('Identity') or 0}",
+            "POST",
+        )["grid"]
+    )
+    wait_until(
+        lambda: (u := _unit_of(bench, b_node, rig.station))
+        and _character_rows(bench)[B].get("Carrier") == u,
+        75,
+        "B aboard its station",
+    )
+    # First person: B's own body covers what is in front of the camera behind it.
+    rig.api_b.set_input_state(keys=["V"], mode="enqueue")
+    time.sleep(1)
+    wait_until(
+        lambda: _try(lambda: on_client(rig.api_b, rig.ship["seats"][0]["block"]))
+        is not None,
+        60,
+        "B's client has the ship",
+    )
+    return rig
+
+
+def each_seat(rig: Rig, ghost: bool) -> None:
+    for seat in rig.ship["seats"]:
+        subtype, block = seat["subtype"], seat["block"]
+        rig.look(block)
+        view = rig.seen_seated(block, rig.sit(block))
+        rig.timings[f"{rig.arm}-{subtype}"] = view
+        expected = rig.row(N2 if ghost else N1, block)
+        rig.check(
+            f"{subtype}: B's client has A in the seat, seated and with its name",
+            view.get("entity")
+            and view["entity"] == expected.get("pilot")
+            and view["state"] == "Sitting"
+            and view["name"] == rig.name,
+            {"client": view, "node": expected},
+        )
+        rig.check(
+            (
+                f"{subtype}: the figure is A's own body"
+                if not ghost
+                else f"{subtype}: the figure is a puppet, not A's body"
+            ),
+            (view.get("entity") == rig.character()) != ghost,
+            view,
+        )
+        if ghost:
+            rig.one_pilot(subtype, block)
+        time.sleep(1)
+        rig.bench.screenshot(B, f"{rig.arm}-{subtype}")
+
+
+def taken_seat(rig: Rig, block: int) -> None:
+    """B stands before the occupied seat and uses it."""
+    before = rig.row(N1, block)
+    rig.place_b(0, 1.6, 2.6)
+    results = []
+    for _ in range(3):
+        rig.look(block)
+        _try(lambda: rig.api_b.character_use())
+        time.sleep(1)
+        results.append((rig.api_b.get_character() or {}).get("state"))
+    after = rig.row(N1, block)
+    rig.bench.screenshot(B, f"{rig.arm}-taken")
+    rig.check(
+        "B can't take the occupied seat, A keeps it and its control",
+        "sitting" not in results
+        and after.get("pilot") == before.get("pilot") == rig.character()
+        and after.get("controller") == before.get("controller") != 0,
+        {"b": results, "before": before, "after": after},
+    )
+    rig.place_b(-5, 2, 8)
+
+
+def leaves(rig: Rig, block: int, ghost: bool) -> None:
+    rig.sit(block)
+    rig.seen_seated(block, time.monotonic())
+    rig.look(block)
+    node(rig.bench, N1, f"/pilot-test-leave?block={block}", "POST")
+    left = time.monotonic()
+    empty = rig.seen_empty(block, left)
+    standing = _poll(lambda: rig.on_foot(), 10, interval=0.1)
+    seconds = round(time.monotonic() - left, 2)
+    rig.timings[f"{rig.arm}-leave"] = {**empty, "onFootSeconds": seconds}
+    rig.check(
+        f"A leaves the seat: it is empty on B's client within {GONE_SECONDS:.0f} s and A is there on foot",
+        empty["empty"]
+        and empty["seconds"] <= GONE_SECONDS
+        and len(standing or []) == 1,
+        {**empty, "onFootSeconds": seconds, "onFoot": standing},
+    )
+    if ghost:
+        here = rig.seats(N2)
+        rig.check(
+            "A left the seat: node-2 has one ghost of A on foot and no puppet",
+            not [s for s in here["seats"] if s["pilot"]]
+            and len([s for s in here["standing"] if s["ghost"]]) == 1,
+            here,
+        )
+
+
+def dies(rig: Rig, block: int, ghost: bool) -> None:
+    rig.sit(block)
+    rig.seen_seated(block, time.monotonic())
+    rig.look(block)
+    node(rig.bench, N1, f"/pilot-test-kill?block={block}", "POST")
+    empty = rig.seen_empty(block, time.monotonic())
+    time.sleep(1)
+    rig.bench.screenshot(B, f"{rig.arm}-died")
+    figures = rig.on_foot()
+    rig.timings[f"{rig.arm}-death"] = {**empty, "figures": figures}
+    rig.check(
+        "A dies in the seat: the seat is empty on B's client within 1.5 s, at most one figure is left",
+        empty["empty"] and empty["seconds"] <= 1.5 and len(figures) <= 1,
+        {**empty, "figures": figures},
+    )
+    if ghost:
+        here = rig.seats(N2)
+        rig.check(
+            "A died: no puppet is left on node-2",
+            not [s for s in here["seats"] if s["pilot"]],
+            here,
+        )
+    # A comes back for what follows.
+    rig.bench.wait_spawned(A)
+    rig.bench.ensure_gameplay_focus(A)
+    row = wait_until(
+        lambda: (r := _character_rows(rig.bench).get(A) or {}).get("Character")
+        and not r.get("Dead")
+        and r,
+        60,
+        "A's new body",
+    )
+    x, y, z = SITE
+    if row["Node"] != N1:
+        raise RuntimeError("A respawned away from node-1: " + json.dumps(row))
+    node(rig.bench, N1, f"/teleport?client={A}&x={x}&y={y + 8}&z={z}", "POST")
+    time.sleep(3)
+
+
+def shot(rig: Rig, block: int, viewer: str) -> None:
+    """A gun of B's node fires at the pilot's chest in the open cockpit, 20 m in front of it."""
+    bench = rig.bench
+    rig.sit(block)
+    rig.seen_seated(block, time.monotonic())
+    x, y, z = rig.seat("OpenCockpitLarge")["position"]
+    node(bench, N2, "/ghost-characters?reset=true")
+    before = rig.row(N1, block)
+    owner = _character_rows(bench)[B].get("Identity") or 0
+    gun = node(
+        bench,
+        viewer,
+        f"/ghost-hit-test-gun?x={x}&y={y + 0.4}&z={z + 20}&kind=fixed&owner={owner}",
+        "POST",
+    )["grid"]
+    time.sleep(1.5)
+    node(bench, viewer, f"/ghost-hit-test-fire?grid={gun}&on=true", "POST")
+    time.sleep(0.6)
+    node(bench, viewer, f"/ghost-hit-test-fire?grid={gun}&on=false", "POST")
+    time.sleep(1)
+    after = rig.row(N1, block)
+    calls = node(bench, N2, "/ghost-characters")
+    rig.timings[f"{rig.arm}-shot"] = result = {
+        "healthBefore": before.get("health"),
+        "healthAfter": after.get("health"),
+        "seatLeft": bool(after),
+        "puppetDamageCalls": calls["damage"],
+        "recent": calls["recentDamage"][-3:],
+    }
+    print(f"  {rig.arm} shot at the pilot: {json.dumps(result)}", flush=True)
+    bench.record(f"{rig.arm}-shot", result)
+
+
+def rebuilt(rig: Rig, block: int) -> None:
+    rig.sit(block)
+    rig.seen_seated(block, time.monotonic())
+    puppet = rig.row(N2, block).get("pilot")
+    built = rig.pilots()["built"]
+    started = time.monotonic()
+    node(
+        rig.bench,
+        N2,
+        f"/ghost-watch?source={N1}&grid={rig.ship['grid']}&detail=full",
+        "POST",
+    )
+    again = _poll(lambda: rig.pilots()["built"] > built, 15, interval=0.05)
+    view = _poll(
+        lambda: (v := rig.viewed(block)).get("entity") not in (None, 0, puppet) and v,
+        20,
+        interval=0.1,
+    )
+    seconds = round(time.monotonic() - started, 2)
+    rig.timings["rebuild"] = {"seconds": seconds, "view": view, "rebuilt": bool(again)}
+    rig.check(
+        "the ghost is built again with A seated: B's client has A in the seat of the new one",
+        again and view and view["state"] == "Sitting",
+        rig.timings["rebuild"],
+    )
+    rig.one_pilot("rebuilt", block)
+    rows = _character_rows(rig.bench)[A]
+    rig.check(
+        "the ghost was built again: A's body still sits on node-1",
+        rig.row(N1, block).get("pilot") == rig.character() and rows["Node"] == N1,
+        rows,
+    )
+
+
+def switched_off(rig: Rig, block: int) -> None:
+    rig.sit(block)
+    rig.seen_seated(block, time.monotonic())
+    rig.bench.cluster.handover_config({"ghostCharacter.pilots": "false"})
+    empty = rig.seen_empty(block, time.monotonic())
+    time.sleep(3)
+    still = rig.viewed(block)
+    rig.look(block)
+    rig.bench.screenshot(B, f"{rig.arm}-pilots-off")
+    rig.check(
+        "red arm, ghostCharacter.pilots=false: the seat is empty on B's client while A sits on node-1",
+        empty["empty"]
+        and not still
+        and not rig.on_foot()
+        and rig.row(N1, block).get("pilot") == rig.character(),
+        {**empty, "client": still, "onFoot": rig.on_foot()},
+    )
+    rig.bench.cluster.handover_config({"ghostCharacter.pilots": "true"})
+    view = rig.seen_seated(block, time.monotonic())
+    rig.check(
+        "switched on again: A is back in the seat",
+        view.get("state") == "Sitting",
+        view,
+    )
+
+
+def longest(rows: list[dict], missing) -> float:
+    """The longest stretch of samples that are all missing, up to the next sample that is not."""
+    most, start = 0.0, None
+    for row in rows:
+        if missing(row):
+            start = row["t"] if start is None else start
+        if start is not None:
+            most = max(most, row["t"] - start)
+        if not missing(row):
+            start = None
+    return round(most, 2)
+
+
+def takeover(rig: Rig, block: int, source: str, target: str) -> None:
+    """The ship and A go from source to target; B is on node-2 all along."""
+    bench = rig.bench
+    unit = _unit_of(bench, source, rig.ship["grid"])
+    character = rig.character()
+    controller = rig.row(source, block).get("controller")
+    bench.cluster.post(f"/registry/units/pin?unit={unit}&node={target}")
+    asked = time.monotonic()
+    rows, done = [], None
+    while time.monotonic() - asked < 60 and (
+        done is None or time.monotonic() - done < 6
+    ):
+        rows.append(
+            {
+                "t": round(time.monotonic() - asked, 2),
+                "seat": _try(lambda: on_client(rig.api_b, block)),
+                "onFoot": len(_try(rig.on_foot, None) or []),
+            }
+        )
+        here = _try(lambda: rig.seats(target), None) or {}
+        if done is None and here.get("present") and not here.get("ghost"):
+            done = time.monotonic()
+    bench.record(f"{rig.arm}-takeover-{target}", rows)
+    here, there = rig.row(target, block), rig.seats(source)
+    a = _character_rows(bench)[A]
+    rig.timings[f"takeover-{target}"] = {
+        # The client's ship was gone (None) or there with an empty seat ({}).
+        "longestWithoutShip": longest(rows, lambda row: row["seat"] is None),
+        "longestEmptySeat": longest(rows, lambda row: row["seat"] == {}),
+        "extraFigures": max(row["onFoot"] for row in rows),
+    }
+    print(f"  to {target}: {json.dumps(rig.timings[f'takeover-{target}'])}", flush=True)
+    rig.check(
+        f"{target} takes the ship over: A's own body is in the seat there and has the control",
+        done
+        and here.get("pilot") == character
+        and not here.get("puppet")
+        and here.get("controller") == controller != 0
+        and a["Node"] == target
+        and a["Character"] == character,
+        {"seat": here, "row": a, "controllerBefore": controller},
+    )
+    state = _poll(
+        lambda: (rig.api_a.get_character() or {}).get("state") == "sitting",
+        20,
+        interval=0.5,
+    )
+    rig.check(f"{target} took the ship: A's client still sits", state)
+    view = _poll(lambda: (v := rig.viewed(block)).get("state") == "Sitting" and v, 15)
+    if target == N2:
+        rig.check(
+            "node-2 took the ship: B's client has A's own body in the seat, nobody beside it",
+            view and view["entity"] == character and not rig.on_foot(),
+            {"client": view, "onFoot": rig.on_foot()},
+        )
+        rig.check(
+            "node-2 took the ship: no puppet is left there",
+            not [s for s in rig.pilots()["seats"] if s["entity"]],
+            rig.pilots(),
+        )
+    else:
+        rig.check(
+            "node-1 took the ship back: B's client has a puppet in the seat",
+            view and view["entity"] not in (0, character),
+            view,
+        )
+        rig.one_pilot("taken back", block)
+    copies = [
+        s
+        for s in [*(there.get("seats") or []), *(there.get("standing") or [])]
+        if (s.get("pilot") or s.get("entity")) == character
+    ]
+    rig.check(f"{source} kept no copy of A's body", not copies, copies)
+
+
+def run(bench) -> None:
+    rig = setup(bench)
+    rig.name = rig.api_a.get_character().get("displayName") or f"Bench-{A % 10000}"
+    open_seat = rig.seat("OpenCockpitLarge")["block"]
+    fighter = rig.seat("LargeBlockCockpitSeat")["block"]
+    try:
+        for arm, home in (("one node", N1), ("two nodes", N2)):
+            rig.arm = arm
+            rig.move_station(home)
+            ghost = home == N2
+            each_seat(rig, ghost)
+            rig.sit(open_seat)
+            rig.seen_seated(open_seat, time.monotonic())
+            taken_seat(rig, open_seat)
+            leaves(rig, open_seat, ghost)
+            if ghost:
+                rebuilt(rig, fighter)
+                switched_off(rig, fighter)
+                takeover(rig, fighter, N1, N2)
+                takeover(rig, fighter, N2, N1)
+            dies(rig, open_seat, ghost)
+            shot(rig, open_seat, home)
+            if ghost:
+                rig.check(
+                    "A's body was never taken for two",
+                    not [
+                        line
+                        for name in ("gateway", N1, N2)
+                        for line in _lines(
+                            bench,
+                            name,
+                            r"duplicate_character|two living copies|characters: .*failed",
+                        )
+                    ],
+                )
+                status = rig.pilots()
+                rig.check(
+                    "no attach of a puppet failed or timed out",
+                    status["attachFailures"] == status["attachTimeouts"] == 0,
+                    status,
+                )
+    finally:
+        bench.record("timings", rig.timings)
+        print("  timings: " + json.dumps(rig.timings), flush=True)
+        bench.record(
+            "final-status", _try(lambda: node(bench, N2, "/ghost-characters")) or {}
+        )
+    bench.exercised(ship=rig.ship["grid"], arms=["one node", "two nodes"])
+
+
+def main() -> int:
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-ghost-pilot")
+    results = bench_module.HOST.results / label
+    results.mkdir(parents=True, exist_ok=True)
+    run.regular_nodes = 2
+    outcome = bench_module.run_scenario(
+        run,
+        "P2-GHOST-PILOT",
+        "SE-3032: the pilot in a ghost's seat, seen from another node",
+        "2",
+        results,
+    )
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
+    for item in outcome.checks:
+        print(
+            ("ok     " if item.passed else "FAILED ")
+            + item.label
+            + (f" - {item.detail}" if item.detail and not item.passed else "")
+        )
+    print("PASS" if outcome.passed else "FAIL")
+    return 0 if outcome.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
