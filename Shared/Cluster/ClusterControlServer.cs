@@ -1481,6 +1481,7 @@ internal sealed partial class ClusterControlServer
                 && context.Request.HttpMethod == "GET"
             )
             {
+                NodeClock.Asked(context.Request.QueryString["source"]);
                 Write(
                     context,
                     200,
