@@ -185,7 +185,12 @@ node and by the relay. It fires a torpedo with a lock from the side, and checks 
 (P2-NEAR-FIELD, SE-2854) is a benchmark, run alone: one area of ships on one node against the same area split over two
 nodes with mutual ghosts, flips of a drifting ship at three link delays, a ship closing on the other node's station at
 several speeds and trigger distances, and a turret shooting at a moving ghost. It prints a table per part and the
-proposed option defaults. `python Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS, SE-3032) runs on the
+proposed option defaults.
+`python Test/ghost_seat_request_scenario.py` (P2-GHOST-SEAT-REQUEST, SE-3032) has one client press use at the seats of
+a ship that another node simulates. With the hop off, each seat is refused and the player stays free to move. With the
+hop on, the player ends up in the seat on the ship's node and flies the ship. A player beside their own parked ship
+gets the seat once the ship and the station are on one node. The times until then are printed.
+`python Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS, SE-3032) runs on the
 Earth fixture with two rendering clients: node-2 shows the second client a ghost of the first client's character,
 which node-1 simulates. It checks that the stock client lists the ghost where the character is and follows it while it
 runs, sprints, crouches and flies at 10, 50, 200 and 500 m, that a fixed gun, a turret and a ramming ship reach the
