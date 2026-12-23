@@ -234,17 +234,12 @@ internal static class GhostMoneyTestRoutes
             shop = Named<MyStoreBlock>(grid, "poster's store");
         long Item(StoreItemTypes type) =>
             shop.PlayerItems.First(item => item.StoreItemType == type).Id;
-        using (MyEventContext.Set(new EndpointId(client), null, isInvokedLocally: false))
-            switch (op)
+        if (op == "mod-post") // no player's request
+            return new
             {
-                case "give":
-                    body.GetInventory()
-                        .AddItems(30, MyObjectBuilderSerializerKeen.CreateNewObject(Plate));
-                    body.GetInventory()
-                        .AddItems(10, MyObjectBuilderSerializerKeen.CreateNewObject(Part));
-                    break;
-                case "mod-post":
-                    var result = MyAPIGateway.ContractSystem.AddContract(
+                op,
+                MyAPIGateway
+                    .ContractSystem.AddContract(
                         new Sandbox.ModAPI.Contracts.MyContractAcquisition(
                             own.EntityId,
                             Reward,
@@ -254,8 +249,18 @@ internal static class GhostMoneyTestRoutes
                             Plate,
                             3
                         )
-                    );
-                    return new { op, result.Success };
+                    )
+                    .Success,
+            };
+        using (MyEventContext.Set(new EndpointId(client), null, isInvokedLocally: false))
+            switch (op)
+            {
+                case "give":
+                    body.GetInventory()
+                        .AddItems(30, MyObjectBuilderSerializerKeen.CreateNewObject(Plate));
+                    body.GetInventory()
+                        .AddItems(10, MyObjectBuilderSerializerKeen.CreateNewObject(Part));
+                    break;
                 case "deliver":
                     own.CreateCustomContractDeliver(
                         new MyContractBlock.MyContractCreationDataWrapper_Deliver
