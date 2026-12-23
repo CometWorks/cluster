@@ -802,7 +802,7 @@ public static class ReplicationClientViewPatch
     /// <summary>The client whose view is being emptied here right now: it has to hear these destroys (KeptView).</summary>
     internal static MyClient Pruning { get; private set; }
 
-    private static string Describe(IMyReplicable replicable) =>
+    internal static string Describe(IMyReplicable replicable) =>
         replicable.GetType().Name
         + (replicable is IMyEntityReplicable entity ? "/" + entity.EntityId : "")
         + (

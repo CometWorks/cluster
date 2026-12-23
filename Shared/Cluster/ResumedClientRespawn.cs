@@ -23,7 +23,14 @@ public static class ResumedClientRespawn
 
     public static void Install() =>
         DirectTransportNodeLinkPatch.ClientResumed = client =>
-            MySandboxGame.Static?.Invoke(() => Resumed(client), "ClusterPlugin resumed respawn");
+            MySandboxGame.Static?.Invoke(
+                () =>
+                {
+                    Resumed(client);
+                    ResumedClientView.Resumed(client);
+                },
+                "ClusterPlugin resumed respawn"
+            );
 
     private static bool HasNoLiveCharacter(ulong client, out MyPlayer player)
     {
