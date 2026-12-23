@@ -26,7 +26,8 @@ client 2 is there (a pinned unit takes no partner, so the pin comes off before t
 ``--cases rider`` runs alone, on two clients as well: the station of the other node, with client 2 beside it, is 400 m
 from the ship client 1 sits in. The ship is granted to the station's node and back, over and over. Each grant back opens
 the seconds in which the ship runs on its new node and the pilot is still on the way. With unit.keepMoved=false client
-2's node wins the ship in them (rounds until the first time, at most 10); with the default it never does (10 rounds).
+2's node wins the ship in them (rounds until the first time, at most UNIT_RIDER_OFF_ROUNDS, 10); with the default it
+never does (10 rounds).
 
 A ship is stopped as soon as its case has its answer. Prints a line per check and PASS or FAIL. rest and dock have
 not been run yet: they assume a cockpit within 10 m of the spawn and a body that floats where it is put.
@@ -37,6 +38,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import time
 from datetime import datetime, timezone
 
@@ -48,6 +50,7 @@ N1, N2 = "node-1", "node-2"
 CASES = ["base", "headon", "flyby", "rest", "dock"]
 ALONE = ["rider"]  # places the two clients differently
 RIDER_ROUNDS = 10
+RIDER_OFF_ROUNDS = int(os.environ.get("UNIT_RIDER_OFF_ROUNDS", "10"))
 PILOT, DWELLER = 1, 2
 CONFIG = {
     "offline.enabled": "false",
@@ -411,7 +414,7 @@ def rider_check(bench, case: str, there: str, ship: int, send, rounds: int) -> N
     """The two arms of a case: unit.keepMoved false, then the default."""
     bench.cluster.handover_config({"unit.keepMoved": "false"})
     try:
-        red = rider_rounds(bench, f"{case}-off", there, ship, send, RIDER_ROUNDS)
+        red = rider_rounds(bench, f"{case}-off", there, ship, send, RIDER_OFF_ROUNDS)
     finally:
         bench.cluster.handover_config({"unit.keepMoved": None})
     bench.check(

@@ -1275,7 +1275,8 @@ station it docks at 600 s later, and the contact course would bring it back.
   together go home together or not at all.
 
 A carrier that is pinned or summoned to a node waits for the end of that hold (SE-3026): placement would take it back
-3 s after the move. A respawn holds the unit of its room for `unit.summonSeconds`. Logged once: `Region move: unit 9803
+3 s after the move. A respawn holds the unit of its room for `unit.summonSeconds`. An admin pin holds it until somebody removes the pin,
+so a pinned ship stays out of its pilot's region for that long. Logged once: `Region move: unit 9803
 stays on one, not to eu: it is pinned or summoned to one`.
 
 A player aboard goes with the unit (SE-3026, `GatewayRegistry.CharacterPlaces`). After a flip the unit runs
