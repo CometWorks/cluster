@@ -4,6 +4,7 @@ using System;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
+using Sandbox.Engine.Multiplayer;
 using Shared.Logging;
 using Shared.Plugin;
 using Shared.Tools;
@@ -108,6 +109,13 @@ public static class PatchHelpers
             log.Critical("{0} Harmony patch class(es) failed", failures);
             return false;
         }
+
+        // SE-2849: Harmony compiled this copy when it was patched, with the player lookup built in that a later class
+        // patches. It didn't know a player this node had not had since its start, and the world sent to them had no GPS
+        // markers and no reputations of theirs. Compiled once more, it calls the patched lookup.
+        harmony
+            .CreateProcessor(AccessTools.Method(typeof(MyMultiplayerServerBase), "OnWorldRequest"))
+            .Patch();
 
         return true;
     }
