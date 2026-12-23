@@ -250,6 +250,20 @@ def _retire_holding(bench, variant: str) -> None:
         _kill(bench, source)
         # Past the death countdown.
         time.sleep(10)
+    if variant == "selected":
+        # The player looks at the station's preview and has not pressed Respawn yet.
+        def previewed():
+            player.step(pick=False)
+            if player.samples[-1]["screen"] is None:
+                return False
+            if time.monotonic() - player.selected > 10:
+                player.selected = time.monotonic()
+                _try(player.api.control_click, text=player.row, screen=player.samples[-1]["screen"])
+                return False
+            return time.monotonic() - player.selected > 5 and player.samples[-1]["button"] is True
+
+        _require(bench, "SETUP: the screen previews the selected station", _poll(previewed, 60, 0.5) is not None)
+        player.samples.clear()
     clicked_first = variant.startswith("clicked")
     if clicked_first:
         _require(bench, "SETUP: the player picked the station", player.until(lambda: "clicked" in player.times, 60))
@@ -274,9 +288,21 @@ def _retire_holding(bench, variant: str) -> None:
         bench.record("kill", {"seconds": after, "answer": killed})
         _require(bench, "SETUP: the player died on the node within a second after the retire began",
                  killed.get("killed") is True and after <= 1, f"{after:.2f} s, {json.dumps(killed)}")
-    if variant == "dead":
+    if variant in ("dead", "selected"):
         # The player looks at the respawn screen until the session moved.
         player.until(lambda: "moved" in player.times, SWITCH_SECONDS, pick=False)
+    if variant == "selected" and not player.until(lambda: "clicked" in player.times, BODY_SECONDS):
+        # What a player tries next: another row, then the station again.
+        bench.check("the screen takes the station that was selected before the switch", False, f"{BODY_SECONDS} s")
+        screen = player.samples[-1]["screen"]
+        table = next((c["name"] for c in _try(player.api.get_controls, screen, depth=10) or []
+                      if isinstance(c, dict) and c.get("type") == "MyGuiControlTable"
+                      and c.get("properties", {}).get("rowsCount", 0) > 0), None)
+        for row in range(3):
+            _try(player.api.control_set, table, row, screen=screen)
+            time.sleep(1)
+        player.times["reselected"] = player.now()
+        player.selected = 0.0
     player.until(lambda: "body" in player.times and "moved" in player.times, PARK_SECONDS + 120)
     times, after = player.times, _session(bench) or {}
     bench.record("respawn", {"times": times, "held": player.held, "session": after, "samples": player.samples})
@@ -427,7 +453,12 @@ def p2_retire_rising(bench) -> None:
     bench.exercised(route=f"{len(RISE_LEADS)} retires of the node of a player who comes alive on its station")
 
 
-for _scenario in (p2_retire_rising, p2_retire_dead, p2_retire_killed, p2_retire_clicked, p2_retire_clicked_here):
+def p2_retire_selected(bench) -> None:
+    """The player looks at the station's preview when the node retires, and presses Respawn once the session moved."""
+    _retire_holding(bench, "selected")
+
+
+for _scenario in (p2_retire_rising, p2_retire_selected, p2_retire_dead, p2_retire_killed, p2_retire_clicked, p2_retire_clicked_here):
     _scenario.node_control = True
     _scenario.spare_nodes = 1
 p2_retire_bodyless.node_control = True
@@ -462,6 +493,11 @@ SCENARIOS_BODYLESS = {
     "P2-RETIRE-RISING": (
         p2_retire_rising,
         "SE-2947: a player comes alive on a station in the second in which its node retires",
+        "3",
+    ),
+    "P2-RETIRE-SELECTED": (
+        p2_retire_selected,
+        "SE-2947: as P2-RETIRE-DEAD for a client who looks at the station's preview meanwhile",
         "3",
     ),
 }
