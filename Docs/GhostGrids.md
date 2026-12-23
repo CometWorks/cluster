@@ -912,8 +912,8 @@ anything moves (`UnitContactCourse.Parked`):
   that can be for another player than the one aboard. Few players meet it: a respawn takes the units within
   `unit.respawnNeighborMeters` along, a station too, so the pair is on one node from the start. Left are a station that
   is pinned, a ship flown to another node's station within the hold, and a ship used from afar, whose hold is renewed
-  every 30 s. Until the hold ends the two are ghosts to each other: they can't dock, grind or weld, and neither takes
-  damage.
+  every 30 s. Until the hold ends the two are ghosts to each other: they pass through each other and can't dock,
+  grind or weld.
 - `unit.contactAtRest` = false turns this part off alone; the contact course goes on. `unit.contactSeconds` = 0
   turns it off with the whole rule.
 
