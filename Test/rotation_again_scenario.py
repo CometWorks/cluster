@@ -78,15 +78,18 @@ def retire_file(bench) -> Path:
 
 
 def until_closed(bench, node: str, began: float, seconds: float, interval: float) -> dict:
-    """Follows the retiring node until it is no longer active. The last sample before that tells what it still had."""
-    last: dict = {}
+    """Waits until the retiring node is no longer active, and tells what the Registry still has on it then."""
     while time.monotonic() - began < seconds:
         state = state_of(bench, node)
         if state not in ("Active", "0"):
-            return {"closedAfterS": round(time.monotonic() - began, 1), "state": state, **last}
-        last = {"units": owned(bench, node), "session": node_at(bench, session(bench).get("backend"))}
+            return {
+                "closedAfterS": round(time.monotonic() - began, 1),
+                "state": state,
+                "units": owned(bench, node),
+                "session": node_at(bench, session(bench).get("backend")),
+            }
         time.sleep(interval)
-    return {"closedAfterS": None, **last}
+    return {"closedAfterS": None}
 
 
 def seated_ship(bench, client: int, at) -> tuple[str, int]:
@@ -118,7 +121,8 @@ def scenario(bench) -> None:
     os.environ["CLUSTER_TEST_RETIRE_FILE"] = str(retire_file(bench))
     bench.start_cluster()
     # Placement loads the ship of a player who logged off less than unit.joinHoldSeconds (300 s) ago on another node, and
-    # A's body goes with it. On live such a player is long gone.
+    # A's body goes with it. On live such a player is long gone. It stays short for the whole run: raised after X closed, it
+    # takes A's body off X before X ended, and the Gateway then forgets the old wait.
     bench.record("config", bench.cluster.handover_config({**CONFIG, "unit.joinHoldSeconds": "5"}))
 
     # 1. The first rotation of X runs out of patience: A's body is aboard an unloaded ship and its row names X.
@@ -148,15 +152,15 @@ def scenario(bench) -> None:
         (first["closedAfterS"] or 0) >= PATIENCE_SECONDS - 3,
         json.dumps(first)[:300],
     )
-
-    bench.cluster.handover_config({"unit.joinHoldSeconds": "300"})
-
-    # 2. X comes back, serves again, and gets B with its ship and ten more units.
+    ended = _poll(lambda: _lines(bench, "gateway", rf"Scale: node {x_node} retired"), 120, 0.2)
     _require(
         bench,
-        f"SETUP: {x_node} ended",
-        _poll(lambda: _lines(bench, "gateway", rf"Scale: node {x_node} retired"), 120, 1) is not None,
+        f"SETUP: {x_node} ended with the row of A's body still naming it",
+        ended is not None and row(bench, A).get("Node") == x_node,
+        json.dumps(row(bench, A))[:300],
     )
+
+    # 2. X comes back, serves again, and gets B with its ship and ten more units.
     bench.launch_client(B)
     bench.cluster.restart_node(x_node)
     _require(bench, f"SETUP: {x_node} serves again", _poll(lambda: serving(bench, x_node), 300, 1) is not None)
