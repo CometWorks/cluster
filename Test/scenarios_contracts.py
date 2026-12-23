@@ -497,13 +497,23 @@ def p3_con_lost(bench) -> None:
         ledger.wait_balance(f"{label}: the poster's balance is {paid[poster]}", poster, paid[poster])
         ledger.wait_balance(f"{label}: the acceptor's balance is {paid[acceptor]}", acceptor, paid[acceptor])
 
-    def lost(label: str, contract: int, route: str) -> dict:
+    def lost(label: str, contract: int, kind: str, route: str, asynchronous: bool) -> dict:
         """Runs the settlement on node-1 with its next two contract answers dropped; the fault must have fired."""
         ledger.node("node-1", "/test-drop-command-responses?subsystem=contracts&count=2", "POST")
         answer = ledger.node("node-1", route, "POST")
         bench.record(f"{label}-{contract}", answer)
-        dropped = ledger.node("node-1", "/test-drop-command-responses")
+
+        def drops() -> dict:
+            return ledger.node("node-1", "/test-drop-command-responses")
+
+        # SE-2209: the outbox asks after the route has answered, 5 s per attempt, so its two answers are still to come.
+        if asynchronous:
+            _poll(lambda: drops().get("dropped") == 2 or None, 30)
+        dropped = drops()
         _require(bench, f"{label}: both answers to node-1's settlement were dropped", dropped.get("dropped") == 2, json.dumps(dropped))
+        if asynchronous:
+            line = _node_line(bench, "node-1", rf"contract_settle_answered id={contract} kind={kind} success=True async=true", 60)
+            bench.check(f"{label}: node-1 asked again and got the admission", line is not None, line or "")
         return answer
 
     def once(label: str) -> None:
@@ -513,37 +523,51 @@ def p3_con_lost(bench) -> None:
             bench.check(f"{label}: the {name} was paid once", ledger.balance(who) == paid[who],
                         f"balance {ledger.balance(who)}, expected {paid[who]}")
 
-    try:
-        grid, block, partition = _block_grid(bench, ledger, poster, 891000)
+    def settle(block: int, asynchronous: bool) -> list[int]:
+        mode = "async" if asynchronous else "blocking"
         finished = ledger.post("node-1", block)
         abandoned = ledger.post("node-1", block)
-        expect("posted", -2 * REWARD, 0)
+        expect(f"{mode}: posted", -2 * REWARD, 0)
         ledger.accept("node-1", finished, acceptor, block)
         ledger.accept("node-1", abandoned, acceptor, block)
-        expect("accepted", 0, -2 * COLLATERAL)
-        ledger.wait_listed("accept: every node and the World Authority list the contract", finished, acceptor, True)
-        ledger.wait_listed("accept: the second contract is listed everywhere too", abandoned, acceptor, True)
+        expect(f"{mode}: accepted", 0, -2 * COLLATERAL)
+        ledger.wait_listed(f"{mode} accept: every node and the World Authority list the contract", finished, acceptor, True)
+        ledger.wait_listed(f"{mode} accept: the second contract is listed everywhere too", abandoned, acceptor, True)
 
         # -- finish: admitted at the World Authority, both answers lost --
-        answer = lost("finish", finished, f"/contract-test-finish-custom?contract={finished}")
-        bench.check("finish: node-1 got no answer, so its finish did not complete there", answer.get("finished") is False,
-                    json.dumps(answer))
-        expect("finish with both answers lost", 0, REWARD + COLLATERAL)
-        ledger.wait_listed("finish: no node lists the finished contract any more", finished, acceptor, False)
-        ledger.wait_callbacks("finish: node-1, where the mod posted, got OnContractSucceeded once", "node-1", finished,
+        answer = lost(f"{mode} finish", finished, "Finish", f"/contract-test-finish-custom?contract={finished}", asynchronous)
+        # Blocking, a finish without an answer does not complete. Asynchronous (SE-2209), it completes here at once and
+        # only its payments wait for the admission.
+        bench.check(f"{mode} finish: " + ("node-1 completed it before any answer" if asynchronous
+                                          else "node-1 got no answer, so its finish did not complete there"),
+                    answer.get("finished") is asynchronous, json.dumps(answer))
+        expect(f"{mode} finish with both answers lost", 0, REWARD + COLLATERAL)
+        ledger.wait_listed(f"{mode} finish: no node lists the finished contract any more", finished, acceptor, False)
+        ledger.wait_callbacks(f"{mode} finish: node-1, where the mod posted, got OnContractSucceeded once", "node-1", finished,
                               [acceptor], 1, 0)
-        once("finish")
+        once(f"{mode} finish")
 
         # -- abandon: the refund of the block owner (on node-1, with the block) --
-        answer = lost("abandon", abandoned, f"/contract-test-abandon?contract={abandoned}&identity={acceptor}")
-        bench.record("abandon-answer", answer)
-        expect("abandon with both answers lost", REWARD + COLLATERAL, 0)
-        ledger.wait_listed("abandon: no node lists the abandoned contract any more", abandoned, acceptor, False)
-        ledger.wait_callbacks("abandon: node-1 got OnContractFailed once", "node-1", abandoned, [acceptor], 0, 1)
-        once("abandon")
+        lost(f"{mode} abandon", abandoned, "Fail", f"/contract-test-abandon?contract={abandoned}&identity={acceptor}", asynchronous)
+        expect(f"{mode} abandon with both answers lost", REWARD + COLLATERAL, 0)
+        ledger.wait_listed(f"{mode} abandon: no node lists the abandoned contract any more", abandoned, acceptor, False)
+        ledger.wait_callbacks(f"{mode} abandon: node-1 got OnContractFailed once", "node-1", abandoned, [acceptor], 0, 1)
+        once(f"{mode} abandon")
+        return [finished, abandoned]
+
+    try:
+        grid, block, partition = _block_grid(bench, ledger, poster, 891000)
+        contracts = []
+        for asynchronous in (True, False):
+            wanted = str(asynchronous).lower()
+            bench.record(f"config-{wanted}", bench.cluster.handover_config({"wa.asyncCommands": wanted}))
+            _require(bench, f"node-1 runs with wa.asyncCommands={wanted}",
+                     _poll(lambda: ((_try(lambda: ledger.node("node-1", "/config")) or {}).get("values") or {})
+                           .get("wa.asyncCommands") == wanted or None, 30) is not None)
+            contracts += settle(block, asynchronous)
     finally:
         _try(lambda: bench.cluster.post("/automatic/resume"))
-    bench.exercised(block=block, contracts=[finished, abandoned], legs="finish and abandon, both answers lost")
+    bench.exercised(block=block, contracts=contracts, legs="finish and abandon, both answers lost, async and blocking")
 
 
 def p3_con_owner(bench) -> None:

@@ -2150,7 +2150,11 @@ def case_parkitems(run: Run) -> None:
     # No placement and no hop: one would load the ship again next to the player, the other takes the body to the node of
     # a unit nearby.
     bench.cluster.handover_config(
-        {"unit.placement": "false", "character.hopSeconds": "600"}
+        {
+            "unit.placement": "false",
+            "character.hopSeconds": "600",
+            "character.hopAtMeters": "0",
+        }
     )
     try:
         _poll(lambda: not unit_row(bench, run.grid).get("Grant"), 30)
@@ -2193,7 +2197,11 @@ def case_parkitems(run: Run) -> None:
         )
     finally:
         bench.cluster.handover_config(
-            {"unit.placement": "true", "character.hopSeconds": None}
+            {
+                "unit.placement": "true",
+                "character.hopSeconds": None,
+                "character.hopAtMeters": None,
+            }
         )
     run.api = bench.start_client(CLIENT_ID)
     bench.wait_spawned(CLIENT_ID)
@@ -2274,6 +2282,8 @@ def case_cleanstop(run: Run) -> None:
         here = node_of(bench)
         _poll(lambda: marked(bench, here) is not None, 30)
         time.sleep(5)
+        # Placement may have taken the ship to the other node by now; a ghost of the body has no items.
+        here = node_of(bench)
         row, body = body_row(bench), marked(bench, here)
         copies = living(bench, character)
         run.snapshot(label.replace(" ", "-"))
