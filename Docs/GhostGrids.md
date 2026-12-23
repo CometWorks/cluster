@@ -880,9 +880,13 @@ like any other character.
   The source samples each subscribed character every `ghostCharacter.feedFrames` frames and sends the samples of a
   frame in one batch: position, rotation, velocity, the state a client animates a character from (movement state and
   flags, jetpack, head angles, speed), the weapon or tool in hand, whether the body is dead, its player's identity,
-  and for a seated character the seat's grid and block. A batch starts with a version byte and every record with its
-  length, so a field can be appended without breaking a node of the older version (`GhostCharacters.Api.cs` has the
-  record and the rule).
+  and for a seated character the seat's grid and block.
+- The feed can grow while nodes of two versions run side by side. A batch starts with the sender's version, and every
+  record has a kind and a length: a reader skips the kinds it does not know and the fields after the ones it knows,
+  and takes defaults for the fields an older sender lacks. Each node also names its version when it subscribes, so a
+  sender can ask what the other one understands (`FeedVersionOf`; `feedVersions` in the status). The rules for adding
+  a field or a kind are at the record in `GhostCharacters.Api.cs`; the node self-test `ghost-character-feed` reads a
+  newer and an older batch.
 - A pilot is announced by its node, whatever the Registry lists. The Registry knows players only, by the place of
   their body, so it misses an NPC and a pilot far from the part of the hull that is near the viewer. Four times a
   second a node sends every node it feeds a grid to a record of each character in a seat of that grid
@@ -900,6 +904,8 @@ like any other character.
 - A ghost without a sample for `ghostCharacter.lostMs` is closed, and so is one whose character is gone or sat down.
   The next sample of a watched character builds it again. A seated character has no ghost of its own: the viewer
   keeps its seat (`TrySeat`, the `Seated` and `LeftSeat` events) for the part that shows a pilot in a ghost grid.
+- A player never sees a ghost of itself: a node shows none of an identity one of its own clients plays (the session
+  is ahead of the body, or behind it, during a hop or a reconnect).
 - When the body itself comes to the viewer (a hop to a unit of that node, a flip of its carrier), the ghost closes
   before the body is built, and no ghost is built of a character whose body is on the node. On the node the body
   left, the Registry lists it from its new node, and that node gets a ghost in turn.
@@ -1758,10 +1764,10 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `POST /cluster/ghost-character-watch?source=node&character=id` | viewer, operator | show a character of another node as a ghost: `{character, source}`; refused while `ghostCharacter.enabled` is off |
 | `DELETE /cluster/ghost-character-watch[?character=id]` | viewer, operator | drop one ghost character, or all of them |
-| `GET /cluster/ghost-characters[?reset=true]` | both, operator | the ghost characters (`fed` and actual `position`, state, weapon, `dead`, `ageMs` of the last sample), the watches (`manual`: by the watch route, else by the Registry's list), the subscribers, the `seats` of watched characters, why the last ghosts closed (`recentClosed`), and counters: `samplesIn`, `samplesOut`, `feedErrors`, `built`, `closed`, `damage` with the last calls in `recentDamage` |
+| `GET /cluster/ghost-characters[?reset=true]` | both, operator | the ghost characters (`fed` and actual `position`, state, weapon, `dead`, `ageMs` of the last sample), the watches (`manual`: by the watch route, else by the Registry's list), the subscribers, the `seats` of watched characters, why the last ghosts closed (`recentClosed`), and counters: `samplesIn`, `samplesOut`, `feedErrors`, `built`, `closed`, `damage` with the last calls in `recentDamage`, and the work per frame of both roles since the last reset (`usPerFrame`, `usWorstFrame`) |
 | `GET /cluster/ghost-character-snapshot?character=` | source, peer | the character's builder (XML), on foot or seated |
-| `POST /cluster/ghost-character-subscribe?node=` | source, peer | body: comma-separated character ids this node shows; empty ends the subscription |
-| `POST /cluster/ghost-character-feed?source=` | viewer, peer | a batch of character samples (binary: a version byte, then each record with its length) |
+| `POST /cluster/ghost-character-subscribe?node=&feed=` | source, peer | body: comma-separated character ids that node shows; empty ends the subscription; `feed` is the feed version it reads |
+| `POST /cluster/ghost-character-feed?source=` | viewer, peer | a batch of character samples (binary: the version, then each record with its kind and length) |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
 | `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), the announcements held and end markers refused for a unit inside a grid (`overlapHolds`, `overlapRefusals`, SE-3029), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |

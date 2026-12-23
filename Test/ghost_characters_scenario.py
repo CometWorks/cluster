@@ -30,6 +30,10 @@ What it measures, from B's stock client (Remote API) and node-2's GET /cluster/g
    measurement with no ghost in between (the control for stage 1's gaps). A goes back onto node-1's block: the
    body hops back and node-2 shows a new ghost.
 8. death: A dies; what node-2 and B's client do with the ghost.
+9. node loss: node-1 is killed while node-2 shows its characters.
+
+Between 6 and 7: the off switch, and a crowd of 15 bodies per node, each shown on the other node, for the cost per
+frame.
 
 The numbers go to the results folder (one JSON per stage); the checks are the verdict.
 """
@@ -47,6 +51,7 @@ from datetime import datetime, timezone
 import bench as bench_module
 from character_units_scenario import commit_suicide
 from cluster import wait_until
+from flip_scenario import restart
 from scenarios_core import (
     _character_rows,
     _enter_nearest_cockpit,
@@ -370,10 +375,144 @@ def seat_stage(bench, api_a, site) -> None:
     )
 
 
+def busy(bench, seconds: float = 12) -> dict:
+    """What both nodes spend on their game threads per frame over a window, and the ghost characters' part."""
+    for name in (SOURCE, VIEWER):
+        node(bench, name, "/ghost-bench-sample?reset=true")
+        node(bench, name, "/ghost-characters?reset=true")
+    time.sleep(seconds)
+    result = {}
+    for name in (SOURCE, VIEWER):
+        sample = node(bench, name, "/ghost-bench-sample")
+        own = node(bench, name, "/ghost-characters")
+        frames = max(1, sample["frames"])
+        result[name] = {
+            "frames": frames,
+            "busyUs": round(sample["busyUs"] / frames, 1),
+            "replicationUs": round(sample["replicationUs"] / frames, 1),
+            "physicsUs": round(sample["physicsUs"] / frames, 1),
+            "ghosts": len(own["ghosts"]),
+            "ownUs": own["usPerFrame"],
+            "ownWorstUs": own["usWorstFrame"],
+            "samplesOutPerSecond": round(own["samplesOut"] / seconds),
+        }
+    return result
+
+
+def crowd_stage(bench, site, each: int = 15) -> None:
+    """30 characters in view of each other on two nodes: what they cost per frame, and that the ghosts go with the
+    bodies. The bodies are nobody's, so the test asks for the ghosts by the watch route.
+    """
+    before = busy(bench)
+    spots = {SOURCE: site.at(-15, -30, 1.0), VIEWER: site.at(-15, -34, 1.0)}
+    crowd = {
+        name: node(
+            bench,
+            name,
+            f"/ghost-character-test-crowd?x={at[0]}&y={at[1]}&z={at[2]}&count={each}",
+            "POST",
+        )["characters"]
+        for name, at in spots.items()
+    }
+    time.sleep(2)
+    bodies = busy(bench)
+    for shows, simulates in ((VIEWER, SOURCE), (SOURCE, VIEWER)):
+        for character in crowd[simulates]:
+            node(
+                bench,
+                shows,
+                f"/ghost-character-watch?source={simulates}&character={character}",
+                "POST",
+            )
+
+    def shown(name: str) -> int:
+        ids = set(crowd[SOURCE] + crowd[VIEWER])
+        return sum(
+            row["character"] in ids
+            for row in node(bench, name, "/ghost-characters")["ghosts"]
+        )
+
+    full = _poll(lambda: shown(SOURCE) == shown(VIEWER) == each, 30, interval=0.5)
+    after = busy(bench)
+    result = {"empty": before, "bodies": bodies, "bodiesAndGhosts": after}
+    bench.record("crowd", result)
+    print(f"  crowd: {json.dumps(result)}", flush=True)
+    worst = max(after[name]["ownUs"] for name in (SOURCE, VIEWER))
+    bench.check(
+        f"{each} ghosts on each of two nodes cost under 0.5 ms per frame",
+        bool(full) and worst < 500,
+        json.dumps({name: after[name] for name in (SOURCE, VIEWER)}),
+    )
+    for name in (SOURCE, VIEWER):
+        ids = ",".join(map(str, crowd[name]))
+        node(bench, name, f"/ghost-character-test-crowd?ids={ids}", "DELETE")
+    started = time.monotonic()
+    gone = _poll(lambda: shown(SOURCE) == shown(VIEWER) == 0, 15, interval=0.1)
+    bench.check(
+        "the bodies go, and their ghosts with them",
+        bool(gone),
+        f"{time.monotonic() - started:.1f} s; {json.dumps(closed(bench)[-3:])}",
+    )
+    for shows, simulates in ((VIEWER, SOURCE), (SOURCE, VIEWER)):
+        for character in crowd[simulates]:
+            node(
+                bench, shows, f"/ghost-character-watch?character={character}", "DELETE"
+            )
+
+
+def node_loss_stage(bench, site) -> None:
+    """Node-1 is killed while node-2 shows its characters: the ghosts close, and node-1 feeds again once it is back."""
+
+    def crowd() -> list[int]:
+        at = site.at(-15, -30, 1.0)
+        ids = node(
+            bench,
+            SOURCE,
+            f"/ghost-character-test-crowd?x={at[0]}&y={at[1]}&z={at[2]}&count=5",
+            "POST",
+        )["characters"]
+        for character in ids:
+            node(
+                bench,
+                VIEWER,
+                f"/ghost-character-watch?source={SOURCE}&character={character}",
+                "POST",
+            )
+        return ids
+
+    def shown(ids: list[int]) -> int:
+        return sum(row["character"] in ids for row in status(bench)["ghosts"])
+
+    first = crowd()
+    up = _poll(lambda: shown(first) == 5, 20, interval=0.2)
+    restarted = threading.Thread(target=restart, args=(bench, SOURCE), daemon=True)
+    started = time.monotonic()
+    restarted.start()
+    gone = _poll(lambda: shown(first) == 0, 40, interval=0.1)
+    took = time.monotonic() - started
+    restarted.join(timeout=400)
+    node(bench, VIEWER, "/ghost-character-watch", "DELETE")
+    second = crowd()
+    again = _poll(lambda: shown(second) == 5, 40, interval=0.2)
+    bench.check(
+        "node-1 is killed: its ghosts close on node-2; restarted, it feeds new ones",
+        bool(up) and bool(gone) and bool(again),
+        f"closed {took:.1f} s after the restart call; {json.dumps(closed(bench)[-3:])}; again {bool(again)}",
+    )
+
+
 def run(bench) -> None:
     planet_template(bench)
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
     bench.record("config", bench.cluster.handover_config(CONFIG))
+    for name in (SOURCE, VIEWER):
+        result = node(bench, name, "/self-test?section=ghost-character-feed")
+        bench.check(
+            f"{name}: a character feed of another version is read",
+            bool(result.get("ok"))
+            and "ghost-character-feed" in (result.get("ran") or []),
+            json.dumps(result)[:300],
+        )
     site = Site(bench)
     bench.record("site", {"center": site.center, "origin": site.origin})
 
@@ -778,6 +917,30 @@ def run(bench) -> None:
         f"closed {before['closed']} -> {status(bench)['closed']}, back {bool(back)}",
     )
 
+    # The off switch: nothing of it is left, and it comes back.
+    bench.cluster.handover_config({"ghostCharacter.enabled": "false"})
+    off = _poll(
+        lambda: not (now := status(bench))["ghosts"] and not now["watched"],
+        15,
+        interval=0.2,
+    )
+    reasons = closed(bench)
+    time.sleep(4)
+    status(bench, reset=True)
+    node(bench, SOURCE, "/ghost-characters?reset=true")
+    time.sleep(4)
+    fed = node(bench, SOURCE, "/ghost-characters")["samplesOut"]
+    taken = status(bench)["samplesIn"]
+    bench.cluster.handover_config({"ghostCharacter.enabled": "true"})
+    on = _poll(lambda: ghost(bench), 25, interval=0.2)
+    bench.check(
+        "ghostCharacter.enabled=false closes the ghost and ends the feed; true brings it back",
+        bool(off) and reasons[-1:] == ["Disabled"] and fed == taken == 0 and bool(on),
+        json.dumps({"closed": reasons[-1:], "samplesOut": fed, "samplesIn": taken}),
+    )
+
+    crowd_stage(bench, site)
+
     # ---- 7. hop: A's body moves to node-2 and back
     old = ghost(bench)
     deck = add(home, [3.0, 2.5, 0.0])
@@ -912,6 +1075,9 @@ def run(bench) -> None:
         and max((row["t"] for row in timeline if row["client"]), default=0) > 12,
         json.dumps(closed(bench)),
     )
+
+    # ---- 9. node loss
+    node_loss_stage(bench, site)
 
     # ---- the ghost was never taken for a body
     strays = [

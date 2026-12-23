@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
@@ -17,7 +18,8 @@ namespace ClusterTestPlugin;
 /// </summary>
 internal static class GhostCharacterTestRoutes
 {
-    public static void Register() =>
+    public static void Register()
+    {
         // POST /ghost-character-test-seat?x=&y=&z=[&npc=true] -> {grid, block, pilot (0: empty seat)}
         TestRoutes.Add(
             "POST",
@@ -32,6 +34,69 @@ internal static class GhostCharacterTestRoutes
                 bool npc = TestRoutes.Query(context, "npc", "false") == "true";
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(at, npc)));
             }
+        );
+        // POST /ghost-character-test-crowd?x=&y=&z=&count= -> {characters}: bodies nobody plays, 2 m apart along x.
+        TestRoutes.Add(
+            "POST",
+            "/ghost-character-test-crowd",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                int count = (int)TestRoutes.Long(context, "count");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        new
+                        {
+                            characters = Enumerable
+                                .Range(0, count)
+                                .Select(i => Body(at + new Vector3D(2 * i, 0, 0)).EntityId)
+                                .ToArray(),
+                        }
+                    )
+                );
+            }
+        );
+        // DELETE /ghost-character-test-crowd?ids=id,id: closes them.
+        TestRoutes.Add(
+            "DELETE",
+            "/ghost-character-test-crowd",
+            context =>
+            {
+                long[] ids = TestRoutes
+                    .Query(context, "ids")
+                    .Split(',')
+                    .Select(long.Parse)
+                    .ToArray();
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        foreach (long id in ids)
+                            MyEntities.GetEntityById(id)?.Close();
+                        return new { closed = ids.Length };
+                    })
+                );
+            }
+        );
+    }
+
+    private static MyCharacter Body(Vector3D at) =>
+        MyCharacter.CreateCharacter(
+            MatrixD.CreateTranslation(at),
+            Vector3.Zero,
+            "ghost-character-npc",
+            null,
+            null,
+            null,
+            findNearPos: false,
+            useInventory: false
         );
 
     private static object Spawn(Vector3D at, bool npc)
@@ -65,16 +130,7 @@ internal static class GhostCharacterTestRoutes
         MyCharacter pilot = null;
         if (npc)
         {
-            pilot = MyCharacter.CreateCharacter(
-                block.WorldMatrix,
-                Vector3.Zero,
-                "ghost-character-npc",
-                null,
-                null,
-                null,
-                findNearPos: false,
-                useInventory: false
-            );
+            pilot = Body(block.WorldMatrix.Translation);
             block.AttachPilot(pilot, 0, storeOriginalPilotWorld: false, calledFromInit: true);
         }
         return new
