@@ -180,7 +180,8 @@ then every 5 minutes: `ERROR: voxel_base_unusable storage=... units=...`. To end
 (`path` in `GET /registry/voxel-bases`, with the same checksum). `voxel.fenceSeconds` 0 starts the units without it, in
 uncut rock, which can destroy them. Meanwhile the unit keeps its row and its save, backups contain it, and nothing else
 waits: neither the node's start nor units elsewhere. A player whose body is aboard gets the respawn screen when they
-join. If they respawn, the old body is removed as a duplicate once the unit is there, with what it carries.
+join. If they respawn, two bodies of the player exist once the unit is there. The World Authority keeps the one the player
+controls and has the other removed, with what it carries (`CharacterElection`).
 
 An older target that acks without a look at the cuts is not used while there are cuts near the unit.
 

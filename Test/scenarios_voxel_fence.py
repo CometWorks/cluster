@@ -593,6 +593,16 @@ def p2_vox_fence_keep(bench) -> None:
         json.dumps(basis),
     )
     good = Path(basis["path"]).read_bytes()
+    # A node reads the list of bases when it starts. Until then it replays the journal, which still has the cuts.
+    bench.cluster.restart_node("node-2")
+    wait_until(
+        lambda: _try(lambda: _node(bench, "node-2", "/node-state")["state"])
+        == "Serving",
+        120,
+        "node-2 serves again",
+        interval=1,
+    )
+    leg.watch(nodes=["node-2"])
     time.sleep(5)
 
     def copies():

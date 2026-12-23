@@ -1631,6 +1631,7 @@ internal static partial class GhostGrids
             FinalSave Newest()
             {
                 var final = new FinalSave { Epoch = epoch, Wall = DateTime.UtcNow.Ticks };
+                SeenStamp(saved.Stamp);
                 if (saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp))
                     (final.Builders, final.Loose, final.PluginStates, final.Profiles) = (
                         saved.Builders,
@@ -1642,16 +1643,26 @@ internal static partial class GhostGrids
                     parkedStamp >= Math.Max(ownStamp, shadowStamp)
                     && ParkedUnits.TryGetValue(unit, out ParkedUnit parked)
                 )
-                    (final.Builders, final.Loose) = (parked.Builders, parked.Loose);
+                    (final.Builders, final.Loose, final.PluginStates, final.Wall) = (
+                        parked.Builders,
+                        parked.Loose,
+                        parked.PluginStates,
+                        parked.WallTicks
+                    );
                 else if (
                     ownStamp >= shadowStamp
                     && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
                 )
-                    final.Builders = own.Builders;
+                    (final.Builders, final.PluginStates, final.Wall) = (
+                        own.Builders,
+                        own.PluginStates,
+                        own.WallTicks
+                    );
                 else if (Shadows.TryGetValue(unit, out ShadowUnit held))
-                    (final.Builders, final.PluginStates) = (
+                    (final.Builders, final.PluginStates, final.Wall) = (
                         held.Grids.Values.Select(Assemble).ToArray(),
-                        held.PluginStates
+                        held.PluginStates,
+                        held.WallTicks
                     );
                 return final.Builders is { Length: > 0 } ? final : null;
             }
