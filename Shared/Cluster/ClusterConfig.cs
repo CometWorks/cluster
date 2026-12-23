@@ -79,6 +79,8 @@ public static class ClusterConfig
         // sampled every feedFrames frames for each node that shows it; a ghost with no sample for lostMs is closed, and
         // between samples it moves on by its velocity for at most maxExtrapolationMs.
         ["ghostCharacter.enabled"] = "true",
+        // The Registry lists a node the bodies of other nodes within this range of its players and units; 0: none.
+        ["ghostCharacter.rangeMeters"] = "3000",
         ["ghostCharacter.feedFrames"] = "4",
         ["ghostCharacter.lostMs"] = "2000",
         ["ghostCharacter.maxExtrapolationMs"] = "500",
