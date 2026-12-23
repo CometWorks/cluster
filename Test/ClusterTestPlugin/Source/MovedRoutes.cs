@@ -3423,6 +3423,22 @@ internal static class MovedRoutes
                 );
             }
         );
+        // SE-3032: POST ?on=true makes an arriving body get new network ids until ?on=false.
+        TestRoutes.Add(
+            "POST",
+            "/debug/refuse-body-ids",
+            (context, path) =>
+            {
+                bool on = context.Request.QueryString["on"] == "true";
+                ClusterSeams.RefuseBodyIds = on ? () => true : null;
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"on\":" + (on ? "true" : "false") + "}")
+                );
+            }
+        );
         // SE-1167: keep a failing import's entities in the world for N seconds before the discard, so a test sees
         // what plugins do with them. Acts only while /debug/corrupt-import is armed, inside its perturbation, so
         // a passing import is not delayed unless ?healthy=true asks for that too (SE-2237). POST ?seconds=N arms it (0 clears), GET reads it. The import answers

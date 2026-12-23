@@ -99,7 +99,7 @@ public static class ReplicationNetworkIdPatch
         return true;
     }
 
-    private static string Identity(
+    internal static string Identity(
         MyReplicationServer server,
         IMyReplicable replicable,
         bool failIfRootHasNoEntity

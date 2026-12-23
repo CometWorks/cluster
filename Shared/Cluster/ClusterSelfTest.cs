@@ -83,6 +83,7 @@ internal static partial class ClusterSelfTest
         ("network-id-prefetch", NetworkIdPrefetch),
         ("network-id-lockfree", NetworkIdLockFree),
         ("inventory-message-ids", InventoryMessageIds),
+        ("carried-body-ids", CarriedBodyIds),
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
         ("physical-groups", PhysicalGroupRules),
@@ -882,6 +883,35 @@ internal static partial class ClusterSelfTest
             "another client's hold is untouched by all of that"
         );
         ReplicationClientViewPatch.Finish(server, other);
+    }
+
+    private static void CarriedBodyIds()
+    {
+        Dictionary<string, uint[]> theirs = new() { ["7"] = [11, 12], ["7/a;b:c"] = [13] };
+        Dictionary<string, uint[]> read = CarriedBody.Read(CarriedBody.Write(theirs));
+        Assert(
+            read.Count == 2
+                && read["7"].SequenceEqual(theirs["7"])
+                && read["7/a;b:c"].SequenceEqual(theirs["7/a;b:c"]),
+            "a body's ids survive the wire"
+        );
+        Dictionary<string, uint[]> ours = new() { ["7"] = [21, 22], ["7/a;b:c"] = [23] };
+        Assert(CarriedBody.Mismatch(ours, theirs, _ => false) == null, "equal bodies line up");
+        Assert(CarriedBody.Mismatch(null, theirs, _ => false) != null, "no body here");
+        Assert(CarriedBody.Floats(true, 9.8f), "a jetpack holds the body up");
+        Assert(CarriedBody.Floats(false, 0f), "no natural gravity pulls it down");
+        Assert(!CarriedBody.Floats(false, 9.8f), "it would sink through the missing floor");
+        Assert(CarriedBody.Mismatch(ours, theirs, id => id == 13) != null, "a taken id");
+        ours["7"] = [21];
+        Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a state group less");
+        ours["7"] = [21, 22];
+        ours["7/d"] = [24];
+        Assert(
+            CarriedBody.Mismatch(ours, theirs, _ => false) == null,
+            "a part the client never had"
+        );
+        theirs["7/e"] = [14];
+        Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a replicable more there");
     }
 
     private static void InventoryMessageIds()
