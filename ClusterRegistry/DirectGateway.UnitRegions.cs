@@ -100,15 +100,7 @@ internal sealed partial class DirectGateway
             .Select(row => (Row: row, Place: placeOf(row.Unit)))
             .Where(x => x.Place != null)
             .ToArray();
-        CharacterPlace[] staying =
-        [
-            .. players.Where(player =>
-                player.Node == own.Owner.Node
-                && player.Carrier != carrier
-                && !IgnoredForRegion(player.Client, _costModel)
-                && !Leaves(player.Carrier != 0 ? (ulong)player.Carrier : BodyKey(player.Client))
-            ),
-        ];
+        CharacterPlace[] staying = [.. StayingPlayers(own.Owner.Node, carrier, preferred, players)];
         HashSet<long> seen = [];
         Queue<UnitPlace> open = new([start]);
         while (open.TryDequeue(out UnitPlace? at))
@@ -136,6 +128,28 @@ internal sealed partial class DirectGateway
             }
         return 0;
     }
+
+    /// <summary>SE-3026: the players of <paramref name="node"/> who stay when the unit <paramref name="leaving"/>
+    /// goes to <paramref name="region"/>: not aboard it, no bot, and the tier prefers that region neither for the
+    /// carrier they are aboard nor for their body alone.</summary>
+    private IEnumerable<CharacterPlace> StayingPlayers(
+        string node,
+        long leaving,
+        string region,
+        IEnumerable<CharacterPlace> players
+    ) =>
+        players.Where(player =>
+            player.Node == node
+            && player.Carrier != leaving
+            && !IgnoredForRegion(player.Client, _costModel)
+            && !(
+                _unitRegionState.Preferred.TryGetValue(
+                    player.Carrier != 0 ? (ulong)player.Carrier : BodyKey(player.Client),
+                    out var wants
+                )
+                && wants.Region == region
+            )
+        );
 
     /// <summary>A region move candidate: a carrier unit with its players aboard, or a body alone (Carrier 0).</summary>
     internal sealed record UnitRegionGroup(ulong Key, long Carrier, ulong[] Clients, string Node);

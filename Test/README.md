@@ -112,16 +112,19 @@ and shows the respawn screen again. Its `idle` case (SE-2970) requests the respa
 pending: the summons withdraws the unload, the owner never parks the unit and the player is alive within 35 s.
 `--cases retiring` (SE-2981) runs alone, with node control and a hot spare: it recycles the owner node first, so
 the pending unload is a retiring node's. The summons gets the unit by a grant and the player is alive within 20 s.
-`python Test/unit_contact_scenario.py [--cases base,headon,flyby]` (P2-UNIT-CONTACT, SE-3026) has no client either: a
-ship is the test station spawned as a dynamic grid and pushed at a set velocity. A ship of node-2 flies at a station
+`python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
+the test station spawned as a dynamic grid and pushed at a set velocity. The first three cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a
 contact course and one node simulates both while the gap between their spheres is still open. A ship that passes the
-station 600 m to the side, beyond a pilot's reach at that speed, stays on its node.
+station 600 m to the side, beyond a pilot's reach at that speed, stays on its node. `rest` and `dock` have two
+clients: one seated in its ship, the other on foot beside a station of the other node, 12 m from the ship. With
+`unit.contactAtRest=false` the two units stay on two nodes; with the default one of them is granted as parked before
+anything moves, and the ship pushed at the station at 3 m/s is stopped by it.
 `P2-UNIT-CONTACT-REGION` (`unit_contact_region_scenario.py`, SE-3026) runs the same flights between two regions on the
 multi-region rig: `CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py --bed netns --delay on
 P2-UNIT-CONTACT-REGION`. With `unit.contactRegionSeconds=0` the ship of the far node keeps its node; with the default
 it is granted to the home node's station as a region move, and the scenario prints the seconds from the grant to the
-takeover across the link. Its last case has two clients: a pilot who comes in through the far relay flies at a
+takeover across the link (up to 1 s long: the Gateway's log has whole seconds). Its last case has two clients: a pilot who comes in through the far relay flies at a
 station of the home region, stays seated through the takeover, stays on that node while parked beside the station, and
 is taken home by the region tier once the ship is 400 m away. `SE3026_CASES` picks the cases.
 `python Test/unit_services_scenario.py [--cases ...]` (P2-UNIT-SERVICES, SE-2941) checks that the cluster services
