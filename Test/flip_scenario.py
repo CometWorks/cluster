@@ -1923,11 +1923,25 @@ def inside_fly_out(bench, case: Case) -> None:
     simulated_on(bench, "inside-fly-out", N2, case.grid, timeout=40)
     at = entity(bench, N2, case.grid)
     case.check(
-        "node-2 took the unit over clear of the second station, flying on",
-        at["position"][0] < case.x + 12.3 and 4 < at["speed"] < 6,
+        "node-2 took the unit over clear of the second station",
+        at["position"][0] < case.x + 12.3,
         json.dumps(at),
     )
     time.sleep(2)
+    later = entity(bench, N2, case.grid)
+    case.check(
+        "it keeps its speed on node-2",
+        4 < later["speed"] < 6,
+        json.dumps([at, later]),
+    )
+    node(bench, N2, f"/shadow-test-push?grids={case.grid}&mps=-5", "POST")
+    time.sleep(2)
+    pushed = entity(bench, N2, case.grid)
+    case.check(
+        "it is not stuck: pushed on, it flies away",
+        later["position"][0] - pushed["position"][0] > 5,
+        json.dumps([later, pushed]),
+    )
     check_seat(bench, case, N2, pilot, "after the takeover")
     check_whole(bench, case, full, N2, other)
     now = flips(bench, N1)["softWall"]
