@@ -4,10 +4,13 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using HarmonyLib;
 using Havok;
+using Sandbox.Common.ObjectBuilders;
 using Sandbox.Definitions;
 using Sandbox.Engine.Physics;
 using Sandbox.Game.Entities;
+using VRage;
 using VRage.Game;
+using VRage.Game.Entity;
 using VRage.Game.ObjectBuilders.Definitions.SessionComponents;
 using VRageMath;
 
@@ -87,7 +90,7 @@ internal static class PenetrationProbeRoutes
             "/model-shapes-inject",
             context => TestRoutes.Json(context, 200, TestRoutes.OnGameThread(InjectEmptyHull))
         );
-        // POST /placement-hull-test?grid=&empty=[&block=] - see PlacementHullTest.
+        // POST /placement-hull-test?grid=&empty=[&block=][&overlap=1][&zone=RADIUS][&bounds=valid] - see PlacementHullTest.
         TestRoutes.Add(
             "POST",
             "/placement-hull-test",
@@ -95,11 +98,19 @@ internal static class PenetrationProbeRoutes
             {
                 long grid = TestRoutes.Long(context, "grid");
                 int empty = int.Parse(TestRoutes.Query(context, "empty", "1"));
-                string block = TestRoutes.Query(context, "block");
+                string block = TestRoutes.Query(context, "block", "");
+                bool overlap = TestRoutes.Query(context, "overlap", "0") == "1";
+                float zone = float.Parse(
+                    TestRoutes.Query(context, "zone", "0"),
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
+                bool validBounds = TestRoutes.Query(context, "bounds", "") == "valid";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => PlacementHullTest(grid, empty, block))
+                    TestRoutes.OnGameThread(() =>
+                        PlacementHullTest(grid, empty, block, overlap, zone, validBounds)
+                    )
                 );
             }
         );
@@ -143,18 +154,35 @@ internal static class PenetrationProbeRoutes
     /// <summary>A convex hull as in the crashed nodes' cores: hkpConvexVerticesShape, no vertices, no planes, AABB
     /// center 0 and half extents -inf at +0x30, which made the query's list shape AABB NaN. A hull built from no
     /// points here may get other bounds, so it is given the cores' ones.</summary>
-    private static HkShape CrashLikeEmptyHull(out string before, out IntPtr native)
+    /// <remarks>With boundsHalfExtent above zero the half extents are that cube's instead of -inf: still no
+    /// vertices and a null vertex pointer, but a query AABB Havok's broadphase can use, as the live queries'
+    /// must have been, since Havok got as far as comparing the hull with another shape.</remarks>
+    private static HkShape CrashLikeEmptyHull(
+        out string before,
+        out IntPtr native,
+        float boundsHalfExtent = 0f
+    )
     {
         HkShape empty = new HkConvexVerticesShape(Array.Empty<Vector3>(), 0, false, 0.05f);
         native = (IntPtr)
             AccessTools.PropertyGetter(typeof(HkShape), "NativeObject").Invoke(empty, null);
         before = NativeHex(native);
+        int extent =
+            boundsHalfExtent > 0f
+                ? BitConverter.SingleToInt32Bits(boundsHalfExtent)
+                : unchecked((int)0xff800000);
         for (int offset = 0x30; offset < 0x40; offset += 4)
-            Marshal.WriteInt32(native, offset, unchecked((int)0xff800000));
+            Marshal.WriteInt32(
+                native,
+                offset,
+                boundsHalfExtent > 0f && offset == 0x3c ? 0 : extent
+            );
         return empty;
     }
 
     private static int m_emptyBudget;
+    private static float m_boundsHalfExtent;
+    private static string m_injectedBounds;
     private static readonly System.Collections.Generic.List<HkShape> InjectedHulls = new();
     private static readonly System.Collections.Generic.List<object> BuiltShapes = new();
     private static bool m_hullPatches;
@@ -164,8 +192,21 @@ internal static class PenetrationProbeRoutes
     /// one they built (1: the fix's second build is fine; 2: that one is empty too, so the fix falls back to a box),
     /// then an armor block's placement is checked next to the grid, and once more without injection for comparison.
     /// This plugin keeps a reference of its own on every injected hull: when the fix has dropped the creator's
-    /// reference exactly once the count reads 1 afterwards, with or without Bugfixes' PlacementTestShapeLeakPatch.</summary>
-    private static object PlacementHullTest(long gridId, int empty, string subtype)
+    /// reference exactly once the count reads 1 afterwards, with or without Bugfixes' PlacementTestShapeLeakPatch.
+    /// The cell is the one beside the grid's corner, or with overlap the cell of one of its blocks, as when a welder
+    /// checks a projected block that touches built ones. hits is the number of bodies Havok's query returned: above
+    /// zero the query got past the broadphase and tested the hull against a body. With zone the grid sits in a
+    /// spherical safe zone of that radius for the test: in five of the live cores Havok was comparing the empty hull
+    /// with a sphere of 0.14 to 300 m, and a safe zone's static phantom body is such a sphere that the placement
+    /// test's collision layer does not filter out.</summary>
+    private static object PlacementHullTest(
+        long gridId,
+        int empty,
+        string subtype,
+        bool overlap,
+        float zoneRadius,
+        bool validBounds
+    )
     {
         if (!m_hullPatches)
         {
@@ -198,13 +239,45 @@ internal static class PenetrationProbeRoutes
                     priority = Priority.Last,
                 }
             );
+            // The check reads Havok's answer in TestPlacementAreaInternal2 and clears it afterwards
+            foreach (
+                System.Reflection.MethodInfo method in AccessTools
+                    .GetDeclaredMethods(typeof(MyCubeGrid))
+                    .Where(method => method.Name == "TestPlacementAreaInternal2")
+            )
+                new Harmony("ClusterTestPlugin.placement-hull").Patch(
+                    method,
+                    prefix: new HarmonyMethod(typeof(PenetrationProbeRoutes), nameof(SeeHits))
+                );
         }
         var grid = (MyCubeGrid)MyEntities.GetEntityById(gridId);
-        subtype ??=
-            grid.GridSizeEnum == MyCubeSize.Large ? "LargeBlockArmorBlock" : "SmallBlockArmorBlock";
+        if (string.IsNullOrEmpty(subtype))
+            subtype =
+                grid.GridSizeEnum == MyCubeSize.Large
+                    ? "LargeBlockArmorBlock"
+                    : "SmallBlockArmorBlock";
+        Vector3I at = overlap ? grid.GetBlocks().First().Position : grid.Max + Vector3I.Right;
         MyCubeBlockDefinition definition = MyDefinitionManager.Static.GetCubeBlockDefinition(
             new MyDefinitionId(typeof(MyObjectBuilder_CubeBlock), subtype)
         );
+        MyEntity zone =
+            zoneRadius > 0
+                ? MyEntities.CreateFromObjectBuilderAndAdd(
+                    new MyObjectBuilder_SafeZone
+                    {
+                        Enabled = true,
+                        Radius = zoneRadius,
+                        Shape = MySafeZoneShape.Sphere,
+                        // Building stays allowed, or the check ends before it builds the hull
+                        AllowedActions = VRage.Game.ObjectBuilders.Components.MySafeZoneAction.All,
+                        PersistentFlags = VRage.ObjectBuilders.MyPersistentEntityFlags2.InScene,
+                        PositionAndOrientation = new MyPositionAndOrientation(
+                            MatrixD.CreateTranslation(grid.PositionComp.WorldAABB.Center)
+                        ),
+                    },
+                    false
+                )
+                : null;
         long seen = Shared.Patches.EmptyPlacementHullPatch.Seen;
         long rebuilt = Shared.Patches.EmptyPlacementHullPatch.Rebuilt;
         long boxed = Shared.Patches.EmptyPlacementHullPatch.Boxed;
@@ -212,8 +285,11 @@ internal static class PenetrationProbeRoutes
 
         InjectedHulls.Clear();
         m_emptyBudget = empty;
-        bool free = ArmorPlacement(grid, definition);
+        m_boundsHalfExtent = validBounds ? grid.GridSize / 2f : 0f;
+        m_injectedBounds = null;
+        bool free = ArmorPlacement(grid, definition, at);
         m_emptyBudget = 0;
+        int hits = m_placementHits;
         object[] shapes = BuiltShapes.ToArray();
         int[] injectedReferences = InjectedHulls.Select(hull => hull.ReferenceCount).ToArray();
         // Drop this plugin's own reference. Where nothing released the creator's one (the fix off and no Bugfixes)
@@ -221,14 +297,21 @@ internal static class PenetrationProbeRoutes
         foreach (HkShape hull in InjectedHulls)
             hull.RemoveReference();
         InjectedHulls.Clear();
-        bool control = ArmorPlacement(grid, definition);
+        bool control = ArmorPlacement(grid, definition, at);
+        zone?.Close();
 
         return new
         {
             block = definition.Id.ToString(),
             topology = definition.CubeDefinition.CubeTopology.ToString(),
+            cell = at.ToString(),
+            cellBlock = grid.GetCubeBlock(at)?.BlockDefinition.Id.SubtypeName,
+            zone = zone != null,
             free,
             control,
+            hits,
+            injectedBounds = m_injectedBounds,
+            controlHits = m_placementHits,
             injected = injectedReferences.Length,
             injectedReferences,
             shapes,
@@ -240,9 +323,17 @@ internal static class PenetrationProbeRoutes
         };
     }
 
-    private static bool ArmorPlacement(MyCubeGrid grid, MyCubeBlockDefinition definition)
+    private static int m_placementHits;
+
+    private static void SeeHits() => m_placementHits = MyCubeGrid.m_physicsBoxQueryList.Count;
+
+    private static bool ArmorPlacement(
+        MyCubeGrid grid,
+        MyCubeBlockDefinition definition,
+        Vector3I at
+    )
     {
-        Vector3I at = grid.Max + Vector3I.Right;
+        m_placementHits = -1;
         var settings = new MyGridPlacementSettings { SnapMode = SnapMode.OneFreeAxis };
         return MyCubeGrid.TestPlacementAreaCube(
             grid,
@@ -265,8 +356,16 @@ internal static class PenetrationProbeRoutes
             return;
         m_emptyBudget--;
         shapes[^1].RemoveReference();
-        HkShape empty = CrashLikeEmptyHull(out _, out _);
+        HkShape empty = CrashLikeEmptyHull(out _, out IntPtr native, m_boundsHalfExtent);
         empty.AddReference();
+        // The bounds Havok reports for the hull, and for a list shape of it as the placement check builds
+        // (policy None: the list's reference on the hull goes with the list)
+        empty.GetLocalAABB(0f, out Vector4 min, out Vector4 max);
+        var list = new HkListShape(new[] { empty }, 1, HkReferencePolicy.None);
+        list.Base.GetLocalAABB(0f, out Vector4 listMin, out Vector4 listMax);
+        list.Base.RemoveReference();
+        m_injectedBounds =
+            $"hull {min} .. {max}; list {listMin} .. {listMax}; vertices {((HkConvexVerticesShape)empty).VertexCount}; vertex pointer {Marshal.ReadInt64(native, 0x50):x}";
         InjectedHulls.Add(empty);
         shapes[^1] = empty;
     }
