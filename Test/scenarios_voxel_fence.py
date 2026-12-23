@@ -160,6 +160,8 @@ FLIP_LEGS = {
     **{name: (0, 30, {}) for name in DIGS},
     "off": (4000, 0, {"voxel.fenceSeconds": "0"}),
 }
+# Ships on ground nobody has ever cut: the ordinary flip, which must cost what it did before.
+UNTOUCHED_LEGS = {f"untouched-{n}": (0, 0, {}) for n in range(1, 11)}
 REFUSE_LEGS = {
     "refused": (9000, 0, LONG_LEAD),
     "refused-aboard": (9000, 0, LONG_LEAD),
@@ -169,7 +171,8 @@ REFUSE_LEGS = {
 }
 DEATH_LEGS = {
     "target-dies": (9000, 0, LONG_LEAD),
-    "source-dies": (14000, 0, LONG_LEAD),
+    "source-dies": (16000, 0, LONG_LEAD),
+    "source-dies-switch": (60000, 0, LONG_LEAD),
     "source-closes": (1200, 0, LONG_LEAD),
     "source-closes-slow": (9000, 0, LONG_LEAD),
 }
@@ -208,12 +211,14 @@ class _Leg:
         )
         # The shaft: air above the surface included, its floor PIT_LAYERS under the surface.
         self.top = self.site["min"][1] + SIDE + SIDE - 1
-        _cut(bench, storage, self.site, self.top, SIDE + PIT_LAYERS)
+        untouched = name.startswith("untouched")
+        if not untouched:
+            _cut(bench, storage, self.site, self.top, SIDE + PIT_LAYERS)
         self.floor = self.top - SIDE - PIT_LAYERS
         x, _, z = self.site["min"]
         self.hashed = _query(storage, x - 2, self.floor - 24, z - 2, 32)
         self.same_rock(NODES)
-        x, y, z = self.site["pitCenter"]
+        x, y, z = self.site["surface" if untouched else "pitCenter"]
         self.started_ms = int(time.time() * 1000)
         self.ship = int(
             _node(
@@ -256,7 +261,7 @@ class _Leg:
             "POST",
         )
 
-    def grant(self) -> None:
+    def grant(self, seconds: int = 30) -> None:
         grant = self.bench.cluster.post(
             f"/registry/units/grant?unit={self.unit}&target=node-2"
         )["grant"]
@@ -264,7 +269,7 @@ class _Leg:
             lambda: (row := self.bench.node_units("node-2").get(self.unit))
             and row["role"] == "shadow"
             and row["epoch"] == grant,
-            30,
+            seconds,
             f"{self.name}: node-2 holds the shadow",
         )
 
@@ -281,9 +286,14 @@ class _Leg:
     def state(self, node: str) -> dict:
         return _node(self.bench, node, WATCH)
 
-    def event(self, node: str, kind: str, first: bool = False) -> dict | None:
-        found = [e for e in self.state(node)["events"] if e["kind"] == kind]
-        return (found[0] if first else found[-1]) if found else None
+    def event(self, node: str, kind: str, after: int = 0) -> dict | None:
+        """The last such event. The watch starts with a "start" on the node that has the ship: ``after`` skips it."""
+        found = [
+            e
+            for e in self.state(node)["events"]
+            if e["kind"] == kind and e["ms"] > after
+        ]
+        return found[-1] if found else None
 
     def delay(self, ms: int) -> None:
         _node(self.bench, "wa-1", f"{DELAY}?ms={ms}", "POST")
@@ -316,7 +326,7 @@ class _Leg:
                 return state
             row = self.bench.node_units("node-2").get(self.unit) or {}
             if row.get("role") != "shadow":
-                _try(self.grant)
+                _try(lambda: self.grant(8))
             _try(self.flip)
             time.sleep(1)
         raise TimeoutError(f"{self.name}: node-2 never simulated the ship")
@@ -376,7 +386,7 @@ def _healthy_leg(leg: _Leg) -> dict:
             f"/voxel-fence-test-site?storage={leg.storage}&depth=0&size={SIDE}&dx=0&dy=1&dz=0.1",
         )
         _cut(bench, leg.storage, far, far["min"][1] + SIDE - 1, SIDE)
-    elif not leg.drill and not name.startswith("plain"):
+    elif not leg.drill and not name.startswith(("plain", "untouched")):
         leg.deepen()
     leg.push()
     time.sleep(2.5 if leg.drill else 1.3)  # the ship falls to the new floor
@@ -401,12 +411,11 @@ def _refuse_leg(leg: _Leg) -> dict:
     if name.startswith("refused"):
         stop = leg.flip_and_cut_late()
         back = wait_until(
-            lambda: leg.event("node-1", "start"),
+            lambda: leg.event("node-1", "start", stop["ms"]),
             30,
             f"{name}: node-1 simulates the ship again",
             interval=0.1,
         )
-        back = leg.event("node-1", "start")
         first = {
             "backMs": back["ms"] - stop["ms"],
             "backBlocks": back["blocks"],
@@ -461,7 +470,7 @@ def _death_leg(leg: _Leg) -> dict:
     if name == "target-dies":
         bench.cluster.kill(slot="node-2")
         back = wait_until(
-            lambda: leg.event("node-1", "start"),
+            lambda: leg.event("node-1", "start", stop["ms"]),
             90,
             f"{name}: node-1 simulates the ship again",
             interval=0.2,
@@ -477,7 +486,7 @@ def _death_leg(leg: _Leg) -> dict:
         bench.cluster.restart_node("node-2")
         _wait_serving(bench, "node-2")
         return result
-    if name == "source-dies":
+    if name.startswith("source-dies"):
         time.sleep(0.3)  # the cut is with the World Authority, which holds it back
         bench.cluster.kill(slot="node-1")
     else:
@@ -491,10 +500,22 @@ def _death_leg(leg: _Leg) -> dict:
         )
 
     def started():
-        if name == "source-dies":
+        if name.startswith("source-dies"):
             bench.cluster.post("/registry/leases/expire")
         return leg.event("node-2", "start")
 
+    switched = 0
+    if name == "source-dies-switch":
+        wait_until(
+            lambda: started()
+            or leg.line("node-2", rf"ERROR: voxel_recovery_fence unit={leg.unit} "),
+            60,
+            f"{name}: node-2 reports the resume that waits",
+            interval=0.5,
+        )
+        _require(bench, f"{name}: the ship is not built yet", not started())
+        switched = int(time.time() * 1000)
+        bench.cluster.handover_config({"voxel.fenceSeconds": "0"})
     start = wait_until(started, 90, f"{name}: node-2 simulates the ship", interval=0.2)
     result = {
         **leg.result(stop, start, holders=("wa-1", "node-2")),
@@ -505,6 +526,8 @@ def _death_leg(leg: _Leg) -> dict:
             "node-2", rf"ERROR: voxel_recovery_fence unit={leg.unit} "
         ),
     }
+    if switched:
+        result["builtAfterSwitchMs"] = start["ms"] - switched
     bench.cluster.restart_node("node-1")
     _wait_serving(bench, "node-1")
     return result
@@ -558,6 +581,21 @@ def p2_vox_flip(bench) -> None:
         )
 
 
+def p2_vox_flip_untouched(bench) -> None:
+    """The standstill of ten flips without a cut anywhere near."""
+    results = _flip_legs(bench, UNTOUCHED_LEGS, _healthy_leg)
+    gaps = sorted(result["gapMs"] for result in results.values())
+    if gaps:
+        bench.exercised(
+            standstillMs={
+                "all": gaps,
+                "median": gaps[len(gaps) // 2],
+                "worst": gaps[-1],
+            }
+        )
+        print(f"  [INFO] untouched gaps: {gaps}", flush=True)
+
+
 def p2_vox_flip_refuse(bench) -> None:
     """The World Authority owes the cuts for longer than a ship may stand still."""
     _flip_legs(bench, REFUSE_LEGS, _refuse_leg)
@@ -588,6 +626,12 @@ def _judge(bench, name: str, result: dict) -> None:
         result["owner"] == "node-2" and result["liveOn"] == ["node-2"],
     )
     check("every node ends with the same rock", result["converged"])
+    if name == "source-dies-switch":
+        check(
+            "the switch releases a unit that already waits",
+            0 < result["builtAfterSwitchMs"] < 10000 and bool(result["reported"]),
+        )
+        return
     if name == "off":
         check(
             "no wait, the ship starts in uncut rock",
@@ -596,6 +640,10 @@ def _judge(bench, name: str, result: dict) -> None:
         return
     check("the target held every cut at the start", result["uncut"] == 0)
     check("the ship kept its blocks", result["blocks"] == [blocks, blocks])
+    if name.startswith("untouched"):
+        check("no wait", not result["wait"])
+        check("it starts at once", result["gapMs"] < 200)
+        return
     if name in ("plain-1", "plain-2", "quiet", "pit", "aboard"):
         check("nothing cut since the ack, no wait", not result["wait"])
         check("it starts at once", result["gapMs"] < 200)
@@ -611,10 +659,10 @@ def _judge(bench, name: str, result: dict) -> None:
             bool(result["refusal"]) and not result["startedOnTarget"],
         )
         check(
-            "the source goes on in the entity it kept, within 3.5 s",
+            "the source goes on in the entity it kept, within 3.2 s",
             bool(result["inPlace"])
             and result["backBlocks"] == blocks
-            and result["backMs"] < 3500,
+            and result["backMs"] < 3200,
         )
         if "aboard" in name:
             check("the pilot kept the seat", result["seatedBack"] == 1)
@@ -639,6 +687,11 @@ SCENARIOS_VOXEL_FENCE = {
     "P2-VOX-FLIP": (
         p2_vox_flip,
         "A ship standing on fresh cuts or digging changes node: the target starts it once it holds the cuts",
+        "2",
+    ),
+    "P2-VOX-FLIP-UNTOUCHED": (
+        p2_vox_flip_untouched,
+        "The standstill of a flip on a planet without cuts near the ship",
         "2",
     ),
     "P2-VOX-FLIP-REFUSE": (
