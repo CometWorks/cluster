@@ -57,6 +57,57 @@ internal static class DockHandoverRoutes
             "/dock-handover-test-cold-relock",
             context => TestRoutes.Json(context, 200, TestRoutes.OnGameThread(ColdRelock))
         );
+        // POST /gear-test-spawn?x=&y=&z=&name= - a ship of three armor blocks with a landing gear under them, the gear's
+        // lock face 6.25 m below (x,y,z).
+        TestRoutes.Add(
+            "POST",
+            "/gear-test-spawn",
+            context =>
+            {
+                var ship = new RichTestHarness.GridBuilder(
+                    TestRoutes.Query(context, "name", "gear-ship"),
+                    new Vector3D(
+                        TestRoutes.Double(context, "x"),
+                        TestRoutes.Double(context, "y"),
+                        TestRoutes.Double(context, "z")
+                    ),
+                    0
+                );
+                for (int z = 0; z <= 2; z++)
+                    ship.Armor(0, 0, z);
+                ship.Add<MyObjectBuilder_LandingGear>("LargeBlockLandingGear", 0, -2, 0).AutoLock =
+                    false;
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => new { grid = ship.Build().EntityId })
+                );
+            }
+        );
+        // POST /gear-test-lock?grid=&on=true|false - locks or unlocks the grid's gears as a player does.
+        TestRoutes.Add(
+            "POST",
+            "/gear-test-lock",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                bool on = TestRoutes.Query(context, "on", "true") == "true";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        foreach (var gear in grid.GetFatBlocks().OfType<IMyLandingGear>())
+                            if (on)
+                                gear.Lock();
+                            else
+                                gear.Unlock();
+                        return State(new[] { id }, 0);
+                    })
+                );
+            }
+        );
         // GET /dock-handover-test-state?grids=a,b,..&base= - each grid's pose, motion, connectors and gears, and its
         // pose in the base grid's frame.
         TestRoutes.Add(

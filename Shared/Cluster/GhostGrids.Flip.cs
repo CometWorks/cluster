@@ -34,7 +34,8 @@ namespace ClusterPlugin;
 /// will be inside one at T it answers "overlap" in place of the ack, so the owner simulates on, the unit passes through
 /// as a ghost and is announced again at once (<see cref="HeldAnnouncement"/>); a final state that is inside one all
 /// the same is not started, and the frozen unit goes back to its owner, in place where it can
-/// (<see cref="ResumeInPlace"/>).
+/// (<see cref="ResumeInPlace"/>). In the same two places the target answers "voxels" while it lacks rock cut near the
+/// unit (<see cref="HoldsCuts"/>).
 /// </summary>
 internal static partial class GhostGrids
 {
@@ -60,6 +61,16 @@ internal static partial class GhostGrids
         /// <c>flip.attempts</c>, and when the first of them was answered.</summary>
         public int Holds;
         public long HoldSinceMs;
+
+        /// <summary>The cuts near the unit before the first announcement, null when there are none. The announcement
+        /// names their position, and it stays the same until the target has applied it: a ship that digs all the time
+        /// makes new ones faster than that. The ones since then are the end marker's (<see cref="StoppedUnit.Cuts"/>).</summary>
+        public VoxelCuts.Near Cuts;
+
+        /// <summary>The attempt that was held because the target lacks these cuts, and the attempt whose ack says that
+        /// it looked; written by the announcement's answer.</summary>
+        public int HeldForCuts;
+        public int Looked;
     }
 
     /// <summary>A stopped owner's final state, held until the target started and the state is saved.</summary>
@@ -95,6 +106,21 @@ internal static partial class GhostGrids
         public List<(MyCubeGrid Grid, int Revision)> Kept;
         public int Sending;
         public long NextEndMs;
+
+        /// <summary>The cuts near the unit at the stop until the end marker may go, and where they are looked for; null
+        /// when there are none since the ones the target confirmed with its ack.</summary>
+        public VoxelCuts.Near Cuts;
+        public BoundingBoxD[] CutsAt;
+        public bool CutsClosed;
+        public int CutsAsking;
+        public long NextCutsMs;
+
+        /// <summary>The position the target said it has applied.</summary>
+        public string CutsThere;
+
+        /// <summary>The position the end marker names: the target does not start the unit before it applied it. Null
+        /// when there are no cuts near the unit.</summary>
+        public string Position;
     }
 
     private static readonly Dictionary<long, FlipState> Flips = new();
@@ -377,29 +403,63 @@ internal static partial class GhostGrids
                 // which gives the grant back and merges them. A pilot aboard no longer holds the flip (SE-2940).
                 if (NeedsRegroup(flip.Unit))
                     continue;
+                // The rock cut near the unit goes first: it is announced once the World Authority has these cuts, and
+                // acked once the target has them (HeldAnnouncement).
+                flip.Cuts ??= CutsNear(flip.Unit, BoxesOf(flip.Unit));
+                string position = flip.Cuts?.Position();
+                if (flip.Cuts != null && position == null)
+                {
+                    flip.Attempt++;
+                    Raise(ref flip.HeldForCuts, flip.Attempt);
+                    HeldAnnouncement(flip, nowMs);
+                    continue;
+                }
                 flip.Attempt++;
                 flip.Announced = true;
                 flip.TWallMs = wallMs + lead;
                 Interlocked.Increment(ref m_flipAttempts);
-                SendAnnounce(flip, flip.Attempt, flip.TWallMs);
+                SendAnnounce(flip, flip.Attempt, flip.TWallMs, position);
             }
             else if (Volatile.Read(ref flip.Held) == flip.Attempt)
                 HeldAnnouncement(flip, nowMs);
             else if (wallMs >= flip.TWallMs)
             {
-                if (Volatile.Read(ref flip.Acked) == flip.Attempt)
+                bool acked = Volatile.Read(ref flip.Acked) == flip.Attempt;
+                VoxelCuts.Near cuts = acked ? CutsNear(flip.Unit, BoxesOf(flip.Unit)) : null;
+                // The World Authority is slow or silent: the unit would stand still, only to come back. It isn't stopped,
+                // and is announced again once these cuts are answered.
+                if (
+                    cuts == VoxelCuts.Near.Unknown
+                    || cuts?.UnansweredSince is { } since && nowMs - since > SlowAuthorityMs
+                )
+                {
+                    Raise(ref flip.HeldForCuts, flip.Attempt);
+                    flip.Cuts = cuts;
+                    HeldAnnouncement(flip, nowMs);
+                    continue;
+                }
+                // An older target acks without a look at the cuts, and would start in uncut rock.
+                bool blind = cuts != null && Volatile.Read(ref flip.Looked) != flip.Attempt;
+                if (acked && !blind)
                 {
                     Flips.Remove(flip.Unit);
-                    StopUnit(flip, nowMs);
+                    StopUnit(flip, nowMs, cuts);
                 }
                 else
                 {
                     flip.Announced = false;
                     flip.NotBeforeMs = nowMs + lead;
+                    flip.Cuts = null;
                     Log(
                         "flip of unit "
                             + flip.Unit
-                            + ": no ack for T of attempt "
+                            + ": "
+                            + (
+                                blind
+                                    ? flip.Target
+                                        + " can't tell whether it has the rock cut near it, attempt "
+                                    : "no ack for T of attempt "
+                            )
                             + flip.Attempt
                             + ", it simulates on"
                     );
@@ -438,6 +498,7 @@ internal static partial class GhostGrids
                 Volatile.Read(ref stopped.EndAnswered) == 0
                 && Volatile.Read(ref stopped.Sending) == 0
                 && nowMs >= stopped.NextEndMs
+                && !AwaitsCuts(stopped, nowMs)
             )
             {
                 stopped.NextEndMs = nowMs + interval;
@@ -446,8 +507,10 @@ internal static partial class GhostGrids
             if (
                 Volatile.Read(ref stopped.Started) == 0
                 && (Volatile.Read(ref stopped.Refused) == 1 || nowMs - stopped.StoppedMs > queryMs)
+                && UnitService.SetQuery(stopped.Unit)
+                && stopped.Refused == 1
             )
-                UnitService.SetQuery(stopped.Unit);
+                ClusterRuntime.HastenHeartbeats();
         }
         foreach (ShadowUnit shadow in Shadows.Values)
         {
@@ -461,6 +524,143 @@ internal static partial class GhostGrids
         }
     }
 
+    /// <summary>A drill's cut lands some frames after the frame that drilled: the cuts are looked for once more this
+    /// long after the stop.</summary>
+    private const int LateCutsMs = 50;
+
+    /// <summary>A cut near the unit the World Authority has not answered for this long: a healthy one takes some hundred
+    /// ms.</summary>
+    private const int SlowAuthorityMs = 1000;
+
+    private static long m_cutWaits;
+    private static long m_cutTimeouts;
+    private static long m_cutWaitMsMax;
+
+    private static BoundingBoxD[] BoxesOf(long unit) =>
+        UnitGrids(unit).Select(grid => grid.PositionComp.WorldAABB).ToArray();
+
+    /// <summary>
+    /// Game thread: the end marker of this unit waits until the target has applied the rock cut near it since the ack
+    /// (<see cref="VoxelJournalService.CutsNear"/>). After <c>voxel.fenceSeconds</c>, and always before
+    /// <c>flip.queryMs</c>, it goes all the same: a target that still lacks the cuts refuses to start the unit
+    /// (<see cref="ApplyShadow"/>), and the unit comes back as after an overlap. No unit starts because time ran out.
+    /// </summary>
+    private static bool AwaitsCuts(StoppedUnit stopped, long nowMs)
+    {
+        if (stopped.Cuts == null)
+            return false;
+        long waited = nowMs - stopped.StoppedMs;
+        // Room for one more end marker before both nodes ask the Registry about a frozen unit.
+        int limit = Math.Min(
+            ClusterConfig.GetInt("voxel.fenceSeconds") * 1000,
+            ClusterConfig.GetInt("flip.queryMs") - 1500
+        );
+        string there = Volatile.Read(ref stopped.CutsThere);
+        if (waited < LateCutsMs)
+            return true;
+        if (!stopped.CutsClosed)
+        {
+            stopped.CutsClosed = true;
+            stopped.Cuts = CutsNear(stopped.Unit, stopped.CutsAt) ?? stopped.Cuts;
+        }
+        if (there == null && waited < limit)
+        {
+            if (
+                Volatile.Read(ref stopped.CutsAsking) == 0
+                && nowMs >= stopped.NextCutsMs
+                && stopped.Cuts.Position() is { } position
+            )
+            {
+                stopped.NextCutsMs = nowMs + 30;
+                AskCuts(stopped, position);
+            }
+            return true;
+        }
+        stopped.Position = there ?? stopped.Cuts.Position() ?? "?";
+        Interlocked.Increment(ref m_cutWaits);
+        if (there == null)
+            Interlocked.Increment(ref m_cutTimeouts);
+        m_cutWaitMsMax = Math.Max(m_cutWaitMsMax, waited);
+        Log(
+            "voxel_flip_fence unit="
+                + stopped.Unit
+                + " target="
+                + stopped.Target
+                + " cuts="
+                + stopped.Cuts.Count
+                + " waited_ms="
+                + waited
+                + " met="
+                + (there != null)
+                + " limit_ms="
+                + limit
+        );
+        stopped.Cuts = null;
+        return false;
+    }
+
+    private static VoxelCuts.Near CutsNear(long unit, BoundingBoxD[] boxes)
+    {
+        if (VoxelJournalService.Instance is not { Checking: true } voxels)
+            return null;
+        try
+        {
+            return voxels.CutsNear(boxes);
+        }
+        catch (Exception exception)
+        {
+            Log("the cuts near unit " + unit + " are not known: " + exception.Message);
+            return VoxelCuts.Near.Unknown;
+        }
+    }
+
+    private static LogGate m_askGate = new(2000);
+
+    /// <summary>Asks the target whether it applied the cuts up to this position.</summary>
+    private static void AskCuts(StoppedUnit stopped, string position)
+    {
+        Interlocked.Exchange(ref stopped.CutsAsking, 1);
+        Task.Run(() =>
+        {
+            try
+            {
+                if (Volatile.Read(ref UnitFaults.Cut) == 1)
+                    throw new HttpRequestException(
+                        "test: the link to " + stopped.Target + " is cut"
+                    );
+                UnitFaults.LinkDelay();
+                string control = SpawnDirectorService.ResolveNodeControl(stopped.Target).Control;
+                using HttpResponseMessage response = Http.PostAsync(
+                        control.TrimEnd('/') + "/cluster/voxel-applied",
+                        new StringContent(position)
+                    )
+                    .GetAwaiter()
+                    .GetResult();
+                UnitFaults.LinkDelay();
+                response.EnsureSuccessStatusCode();
+                if (response.Content.ReadAsStringAsync().GetAwaiter().GetResult() == "true")
+                    Volatile.Write(ref stopped.CutsThere, position);
+            }
+            catch (Exception exception)
+            {
+                if (m_askGate.Pass(Environment.TickCount64, out int unlogged))
+                    Log(
+                        "voxel question about unit "
+                            + stopped.Unit
+                            + " to "
+                            + stopped.Target
+                            + " failed: "
+                            + exception.Message
+                            + (unlogged > 0 ? " (" + unlogged + " lines like this not logged)" : "")
+                    );
+            }
+            finally
+            {
+                Interlocked.Exchange(ref stopped.CutsAsking, 0);
+            }
+        });
+    }
+
     private static void OnStopSaved(StoppedUnit stopped, bool kept)
     {
         if (!kept)
@@ -471,7 +671,14 @@ internal static partial class GhostGrids
 
     // ------------------------------------------------------------------ the owner
 
-    private static void SendAnnounce(FlipState flip, int attempt, long tWallMs)
+    /// <summary>What a target that looked at the cuts adds to its ack.</summary>
+    private const string LookedField = "\"voxels\":true";
+
+    /// <summary>The query parameter that names the cuts the target has to have, or nothing.</summary>
+    private static string PositionQuery(string position) =>
+        position == null ? "" : "&voxels=" + Uri.EscapeDataString(position);
+
+    private static void SendAnnounce(FlipState flip, int attempt, long tWallMs, string position)
     {
         if (UnitFaults.Take(ref UnitFaults.DropAnnounce))
         {
@@ -497,25 +704,28 @@ internal static partial class GhostGrids
                             + "&attempt="
                             + attempt.ToString(CultureInfo.InvariantCulture)
                             + "&t="
-                            + tWallMs.ToString(CultureInfo.InvariantCulture),
+                            + tWallMs.ToString(CultureInfo.InvariantCulture)
+                            + PositionQuery(position),
                         null
                     )
                     .GetAwaiter()
                     .GetResult();
                 UnitFaults.LinkDelay();
+                string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 // Only the ack of this T counts (OnAck): a late one for an earlier attempt changes nothing.
                 if (response.IsSuccessStatusCode)
+                {
+                    if (answer.Contains(LookedField, StringComparison.Ordinal))
+                        Raise(ref flip.Looked, attempt);
                     Raise(ref flip.Acked, attempt);
-                // SE-3029: "overlap" is an answer for this T too (OnHeld).
-                else if (
-                    (int)response.StatusCode == 409
-                    && response
-                        .Content.ReadAsStringAsync()
-                        .GetAwaiter()
-                        .GetResult()
-                        .Contains("\"overlap\"", StringComparison.Ordinal)
-                )
+                }
+                // SE-3029: "overlap" is an answer for this T too (OnHeld), and so is "voxels".
+                else if ((int)response.StatusCode == 409 && Unready(answer))
+                {
+                    if (answer.Contains("\"voxels\"", StringComparison.Ordinal))
+                        Raise(ref flip.HeldForCuts, attempt);
                     Raise(ref flip.Held, attempt);
+                }
             }
             catch (Exception exception)
             {
@@ -530,6 +740,12 @@ internal static partial class GhostGrids
             }
         });
     }
+
+    /// <summary>The target can't start the unit now: it would be inside a grid there (SE-3029), or in rock that is cut
+    /// here and not there yet.</summary>
+    private static bool Unready(string answer) =>
+        answer.Contains("\"overlap\"", StringComparison.Ordinal)
+        || answer.Contains("\"voxels\"", StringComparison.Ordinal);
 
     private static void Raise(ref int field, int attempt)
     {
@@ -548,7 +764,7 @@ internal static partial class GhostGrids
     private static LogGate m_holdGate = new(2000);
 
     /// <summary>
-    /// Game thread, SE-3029 (the model's OnHeld): the target answered this announcement with "overlap". The unit
+    /// Game thread, SE-3029 (the model's OnHeld): the target answered this announcement with "overlap" or "voxels". The unit
     /// simulates on and is announced again at once, so the takeover comes with the first T at which it is clear of
     /// the target's grids. For <c>flip.overlapWaitSeconds</c> from the first such answer these announcements are not
     /// counted among <c>flip.attempts</c>; after that they are, and the grant goes back.
@@ -557,6 +773,10 @@ internal static partial class GhostGrids
     {
         flip.Announced = false;
         flip.NotBeforeMs = nowMs + HoldRetryMs;
+        bool forCuts = Volatile.Read(ref flip.HeldForCuts) == flip.Attempt;
+        // Held for an overlap the next T can be long after: the cuts are looked for again.
+        if (!forCuts || flip.Cuts == VoxelCuts.Near.Unknown)
+            flip.Cuts = null;
         if (flip.HoldSinceMs == 0)
             flip.HoldSinceMs = nowMs;
         bool free =
@@ -574,7 +794,12 @@ internal static partial class GhostGrids
                     + flip.Target
                     + " holds the ack of attempt "
                     + flip.Attempt
-                    + " (the unit would start inside a grid there), it simulates on"
+                    + (
+                        forCuts
+                            ? " (the rock cut near the unit is not there yet)"
+                            : " (the unit would start inside a grid there)"
+                    )
+                    + ", it simulates on"
                     + (
                         free
                             ? ", "
@@ -582,7 +807,7 @@ internal static partial class GhostGrids
                                 + " such answers not counted in "
                                 + (nowMs - flip.HoldSinceMs) / 1000
                                 + " s"
-                            : ", counted: the wait for the overlap is over"
+                            : ", counted: the wait is over"
                     )
                     + (unlogged > 0 ? " (" + unlogged + " lines like this not logged)" : "")
             );
@@ -590,12 +815,12 @@ internal static partial class GhostGrids
 
     /// <summary>Game thread: AtT with the ack. The owner takes the final state, closes its grids, and from then on holds
     /// the state until the target started and the state is saved.</summary>
-    private static void StopUnit(FlipState flip, long nowMs)
+    private static void StopUnit(FlipState flip, long nowMs, VoxelCuts.Near cuts)
     {
         long started = Stopwatch.GetTimestamp();
         try
         {
-            StopUnitNow(flip, nowMs);
+            StopUnitNow(flip, nowMs, cuts);
         }
         finally
         {
@@ -603,7 +828,7 @@ internal static partial class GhostGrids
         }
     }
 
-    private static void StopUnitNow(FlipState flip, long nowMs)
+    private static void StopUnitNow(FlipState flip, long nowMs, VoxelCuts.Near cuts)
     {
         MyObjectBuilder_CubeGrid[] builders = CaptureUnit(flip.Unit, save: true);
         if (builders.Length == 0 || !UnitService.Stop(flip.Unit, flip.Grant))
@@ -622,6 +847,10 @@ internal static partial class GhostGrids
                 }
         StopShadow(flip.Unit);
         List<MyCubeGrid> grids = UnitGrids(flip.Unit);
+        BoundingBoxD[] cutsAt = grids.Select(grid => grid.PositionComp.WorldAABB).ToArray();
+        // Nothing cut since the position the target acked: the end marker goes at once.
+        string confirmed = flip.Cuts?.Position();
+        bool there = cuts?.Within(confirmed) == true;
         string pluginStates =
             PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)) ?? "{}";
         // SE-2861: the bodies aboard go with the final state, and their clients follow once the target started.
@@ -659,6 +888,9 @@ internal static partial class GhostGrids
             Baseline = baseline,
             BaseStamp = baseStamp,
             Kept = kept,
+            Cuts = there ? null : cuts,
+            CutsAt = cutsAt,
+            Position = there ? confirmed : null,
         };
         HoldStopped(stopped);
         Interlocked.Increment(ref m_flipStops);
@@ -726,7 +958,8 @@ internal static partial class GhostGrids
                 using HttpResponseMessage response = Http.PostAsync(
                         control.TrimEnd('/')
                             + "/cluster/ghost-shadow?source="
-                            + Uri.EscapeDataString(NodeId),
+                            + Uri.EscapeDataString(NodeId)
+                            + PositionQuery(stopped.Position),
                         new ByteArrayContent(body)
                     )
                     .GetAwaiter()
@@ -755,8 +988,9 @@ internal static partial class GhostGrids
                     else
                     {
                         // Refused: the target promised the Registry not to start, or the unit would start inside a
-                        // grid the target simulates (SE-3029), which is no reason to wait. The query decides.
-                        if (answer.Contains("\"overlap\"", StringComparison.Ordinal))
+                        // grid the target simulates (SE-3029) or in rock it lacks the cuts of, which is no reason to
+                        // wait. The query decides.
+                        if (Unready(answer))
                             Volatile.Write(ref stopped.Refused, 1);
                         Volatile.Write(ref stopped.EndAnswered, 1);
                     }
@@ -820,7 +1054,8 @@ internal static partial class GhostGrids
         long unit,
         long grant,
         int attempt,
-        long tWallMs
+        long tWallMs,
+        string position
     )
     {
         if (Volatile.Read(ref UnitFaults.Cut) == 1)
@@ -832,6 +1067,11 @@ internal static partial class GhostGrids
                 || !Shadows.TryGetValue(unit, out ShadowUnit shadow)
             )
                 return "no shadow of grant " + grant;
+            if (Volatile.Read(ref UnitFaults.BlindAnnounce) == 0 && !HoldsCuts(position))
+            {
+                Interlocked.Increment(ref m_cutHolds);
+                return "voxels";
+            }
             if (OverlapAtT(shadow, tWallMs, out string measured) is { } inside)
             {
                 Interlocked.Increment(ref m_overlapHolds);
@@ -865,7 +1105,34 @@ internal static partial class GhostGrids
             Thread.Sleep(delay);
         if (UnitFaults.Take(ref UnitFaults.DropAck))
             return (503, new { ack = false, reason = "test: ack dropped" });
-        return (200, new { ack = true, attempt });
+        return (
+            200,
+            new
+            {
+                ack = true,
+                attempt,
+                voxels = true,
+            }
+        );
+    }
+
+    private static long m_cutHolds;
+    private static long m_cutRefusals;
+
+    /// <summary>Target, game thread: this node has the rock cut near the unit up to the position its owner named.</summary>
+    internal static bool HoldsCuts(string position)
+    {
+        if (position == null)
+            return true;
+        try
+        {
+            return VoxelJournalService.Instance?.Holds(position) == true;
+        }
+        catch (JsonException)
+        {
+            // The owner does not know the position either: the World Authority has not answered it.
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------ the target: no start inside a grid (SE-3029)
@@ -1205,7 +1472,7 @@ internal static partial class GhostGrids
         long parkedStamp = ParkedStamp(unit);
         long shadowStamp = Shadows.TryGetValue(unit, out ShadowUnit shadow) ? shadow.Stamp : 0;
         Resuming.Add(unit);
-        Task.Run(() =>
+        Task.Run(async () =>
         {
             (
                 MyObjectBuilder_CubeGrid[] Builders,
@@ -1229,21 +1496,41 @@ internal static partial class GhostGrids
                     while (wake != null && !OfflineCompensation.WakeReady(wake))
                         Thread.Sleep(50);
                 }
-                // SE-2939: a unit built from the Registry's save waits for the voxel edits around it, as a partition
-                // recovery does: built before them, its grids sat inside the old voxels (planet rescues, SE-2935).
-                if (
-                    saved.Builders is { Length: > 0 }
-                    && saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp)
-                )
-                    AwaitVoxelFence(unit, saved.Builders);
             }
             catch (Exception exception)
             {
                 Log("auto-save of unit " + unit + " unreadable: " + exception.Message);
             }
+            // SE-2939: a unit waits for the voxel edits around the copy it is built from, whatever copy that is. Built
+            // before them, its grids sat inside the old voxels (planet rescues, SE-2935).
+            try
+            {
+                bool fromSave =
+                    saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp);
+                await AwaitVoxelFence(
+                    unit,
+                    () =>
+                        fromSave ? (saved.Builders ?? []).Select(SphereOf).ToArray()
+                        : parkedStamp >= Math.Max(ownStamp, shadowStamp)
+                        && ParkedUnits.TryGetValue(unit, out ParkedUnit parked)
+                            ? parked.Builders.Select(SphereOf).ToArray()
+                        : ownStamp >= shadowStamp
+                        && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
+                            ? own.Builders.Select(SphereOf).ToArray()
+                        : Shadows.TryGetValue(unit, out ShadowUnit held) ? ShadowSpheres(held)
+                        : [],
+                    own: !fromSave && Math.Max(ownStamp, parkedStamp) >= shadowStamp,
+                    wanted: () =>
+                        UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch) && !Live(unit)
+                );
+            }
+            catch (Exception exception)
+            {
+                Log("voxel fence of unit " + unit + " failed: " + exception);
+            }
             // SE-2942 test fault: the load is held here, between the credit and the build.
             if (Volatile.Read(ref UnitFaults.ResumeHoldMs) is > 0 and int hold)
-                Thread.Sleep(hold);
+                await Task.Delay(hold);
             // SE-3016: the build waits its turn in Builds, a frame builds only unit.buildBudgetMs of them. The unit
             // stays in Resuming until then, which is what tells the rest of the node that it has no grids yet. The
             // queue builds static and bigger units first, the Gateway's rule for supports (UnitRestPlacement.Neighbors,
@@ -1385,6 +1672,18 @@ internal static partial class GhostGrids
             }
         });
     }
+
+    /// <summary>Game thread: where a shadow's grids are. A ghost has its bounds at hand; only a grid without one is
+    /// assembled for them.</summary>
+    private static BoundingSphereD[] ShadowSpheres(ShadowUnit shadow) =>
+        shadow
+            .Grids.Select(grid =>
+                Ghosts.TryGetValue(grid.Key, out Ghost ghost)
+                && ghost.Entity is { MarkedForClose: false } entity
+                    ? entity.PositionComp.WorldVolume
+                    : SphereOf(Assemble(grid.Value))
+            )
+            .ToArray();
 
     /// <summary>SE-3016: the resumed units read and not built yet.</summary>
     private static readonly UnitBuildQueue Builds = new();
@@ -1616,6 +1915,9 @@ internal static partial class GhostGrids
             }
             return true;
         });
+        // SE-2432, SE-2572: every grid of the unit is in the world now: a gear that came locked is locked again before
+        // vanilla's own retry, which unlocks it for good when the ground under it has no physics yet.
+        RelockGears(unit, created);
         KeepAsleep(unit, builders, created, neighbors, steady);
         UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
         Held[unit] = UnitService.StateOf(unit).Epoch;
@@ -1650,6 +1952,28 @@ internal static partial class GhostGrids
                 )
                 + ")"
         );
+    }
+
+    private static void RelockGears(long unit, List<MyEntity> created)
+    {
+        try
+        {
+            (int relocked, int left) = LandingGearRelock.Relock(created);
+            if (relocked + left > 0)
+                Log(
+                    "unit "
+                        + unit
+                        + ": "
+                        + relocked
+                        + " landing gears locked again, "
+                        + left
+                        + " left to the game's retry"
+                );
+        }
+        catch (Exception exception)
+        {
+            Log("unit " + unit + ": its landing gears are left to the game's retry: " + exception);
+        }
     }
 
     /// <summary>SE-2898: how far around a loading unit's grids <see cref="KeepAsleep"/> looks for sleeping bodies.</summary>
@@ -1948,6 +2272,11 @@ internal static partial class GhostGrids
             heldAnnouncements = Interlocked.Read(ref m_flipHolds),
             overlapRefusals = Interlocked.Read(ref m_overlapRefusals),
             stoppedRequests = Interlocked.Read(ref m_stoppedRequests),
+            voxelWaits = Interlocked.Read(ref m_cutWaits),
+            voxelHolds = Interlocked.Read(ref m_cutHolds),
+            voxelRefusals = Interlocked.Read(ref m_cutRefusals),
+            voxelWaitTimeouts = Interlocked.Read(ref m_cutTimeouts),
+            voxelWaitMsMax = m_cutWaitMsMax,
             deletesRefused = Interlocked.Read(ref m_deletesRefused),
             seatsRefused = Interlocked.Read(ref m_seatsRefused),
             stopUs = Us(Interlocked.Read(ref m_stopTicks)),

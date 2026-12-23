@@ -136,6 +136,7 @@ public static class ClusterNet
                     or "ghost-subscribe"
                     or "ghost-shadow"
                     or "ghost-shadow-sent"
+                    or "voxel-applied"
                     or "ghost-announce"
                     or "ghost-hit"
                     or "ghost-weapons"

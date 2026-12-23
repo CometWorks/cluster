@@ -965,33 +965,29 @@ internal static partial class GhostGrids
         return kept.ToArray();
     }
 
-    /// <summary>Off the game thread: waits for the voxel edits around a unit's saved grids before they are built
-    /// (<c>voxel.fenceSeconds</c> at most).</summary>
-    private static void AwaitVoxelFence(long unit, MyObjectBuilder_CubeGrid[] builders)
+    /// <summary>
+    /// Off the game thread: waits for the voxel edits around the copy the unit will be built from, for as long as
+    /// <paramref name="wanted"/> (the unit is still this node's to build). It holds no thread, and other units resume
+    /// meanwhile.
+    /// </summary>
+    private static async Task AwaitVoxelFence(
+        long unit,
+        Func<IReadOnlyCollection<BoundingSphereD>> spheres,
+        bool own,
+        Func<bool> wanted
+    )
     {
         if (!LifecycleOn || VoxelJournalService.Instance is not { } voxels)
             return;
-        BoundingSphereD[] spheres = builders.Select(SphereOf).ToArray();
-        VoxelJournalService.RecoveryFence fence = null;
-        var begun = new ManualResetEventSlim();
-        Post(() =>
-        {
-            try
-            {
-                fence = voxels.BeginRecoveryFence(unit, spheres);
-            }
-            finally
-            {
-                begun.Set();
-            }
-        });
-        if (!begun.Wait(TimeSpan.FromSeconds(30)))
-            return;
+        VoxelJournalService.RecoveryFence fence = await OnGameThread(() =>
+            voxels.BeginRecoveryFence(unit, spheres(), own)
+        );
         if (fence == null)
             return;
         long started = Environment.TickCount64;
-        while (!fence.Ready())
-            Thread.Sleep(50);
+        // Setting voxel.fenceSeconds to 0 also ends the waits that are running. Edits are applied every 250 ms.
+        while (!await OnGameThread(() => !wanted() || !voxels.Checking || fence.Ready()))
+            await Task.Delay(250);
         Log(
             "unit "
                 + unit
@@ -999,6 +995,24 @@ internal static partial class GhostGrids
                 + (Environment.TickCount64 - started)
                 + " ms for the voxel fence"
         );
+    }
+
+    /// <summary>Off the game thread: what <paramref name="read"/> returns there, its exception included.</summary>
+    private static Task<T> OnGameThread<T>(Func<T> read)
+    {
+        var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Post(() =>
+        {
+            try
+            {
+                done.SetResult(read());
+            }
+            catch (Exception exception)
+            {
+                done.SetException(exception);
+            }
+        });
+        return done.Task;
     }
 
     /// <summary>A grid builder's bounds: its position and the farthest block from it.</summary>
