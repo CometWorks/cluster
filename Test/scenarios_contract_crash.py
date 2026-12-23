@@ -44,6 +44,7 @@ from scenarios_contracts import (
     _restart,
 )
 from scenarios_core import _lines, _move_unit
+from scenarios_ext import node_self_test
 from scenarios_recovery import RECOVERY_TIMEOUT, _epoch, _wait_exit
 from scenarios import _all_partitions
 from scenarios_saves import unit_stamp
@@ -234,6 +235,14 @@ def _courier(bench, leave=None, blocking: bool = True, put_away: bool = False) -
         bench.record(
             "config-sync-deposit",
             bench.cluster.handover_config({"store.asyncPayments": "false"}),
+        )
+    if put_away:
+        selftest = node_self_test(bench, "contract-package-time")
+        bench.check(
+            "node self-test contract-package-time (which saves lost the package)",
+            selftest.get("ok") is True
+            and selftest.get("ran") == ["contract-package-time"],
+            json.dumps(selftest)[:400],
         )
     ledger = _Ledger(bench)
     poster = _identity(bench, f"se1923-poster-{random.randrange(10**6)}")
