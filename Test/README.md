@@ -188,7 +188,8 @@ position gaps. An NPC in a seat 1,500 m out checks that a pilot is known without
 from the second client who sits there, first with both on node-1 as the control, then from node-2: each kind of seat, an
 attempt to take the occupied seat, leaving it, a rebuild of the ghost, `ghostCharacter.pilots=false`, node-2 taking the
 ship over with its pilot and giving it back, the pilot moving to node-2 and back, a logout in the seat, an NPC pilot,
-a death in the seat and a gun fired at the pilot. `--off` runs it with the key off from the start.
+a death in the seat and a gun fired at the pilot. `--off` runs it with the key off from the start,
+`--crowd` measures 30 seated NPCs on the viewer.
 
 The original ghost-grid upgrade and rollback rigs require a build that still serves partitions.
 [Their last integration revision](https://github.com/CometWorks/cluster/tree/fc4946f1/Test) keeps

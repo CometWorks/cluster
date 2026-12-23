@@ -1,6 +1,6 @@
 """SE-3032: the pilot of another node's ship is seen in the seat of the ship's ghost.
 
-    python Test/ghost_pilot_scenario.py [--off]   (Test/'s virtualenv, host.env done)
+    python Test/ghost_pilot_scenario.py [--off | --crowd]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2 in space, two stock clients. Client A sits in a ship node-1 simulates (a row of an open cockpit, a
 fighter cockpit, a passenger seat and a cryo chamber). Client B (rendering) looks at it from a station of its own 8 m
@@ -13,6 +13,7 @@ Both arms: A in each seat; B tries to take the occupied seat; A leaves the seat;
 pilot in the open cockpit (the damage calls on the pilot are counted).
 Across nodes also: the ghost is built again with A seated; ghostCharacter.pilots=false (red arm); node-2 takes the ship
 over with A aboard, and node-1 takes it back; A gets up and moves to node-2 and back; A logs off in the seat and joins.
+--crowd measures 30 seated NPCs: node-2's frame cost and log lines, with the key off and on, over time and rebuilds.
 --off runs with ghostCharacter.pilots=false from the start: empty seats, and the seat part never does anything.
 """
 
@@ -756,6 +757,120 @@ def npc(rig: Rig) -> None:
     )
 
 
+def crowd(bench) -> None:
+    """30 NPCs in the seats of a platform of node-1: what they cost node-2, which shows it to B, against empty seats."""
+    count, seconds = 30, 30
+    rig = setup(bench)
+    rig.arm = "crowd"
+    rig.move_station(N2)
+    x, y, z = SITE
+    made = node(
+        bench,
+        N1,
+        f"/pilot-test-crowd?x={x}&y={y}&z={z - 30}&count={count}",
+        "POST",
+    )
+    grid = made["grid"]
+    unit = wait_until(lambda: _unit_of(bench, N1, grid), 30, "the platform's unit")
+    bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N1}")
+
+    def here() -> dict:
+        return node(bench, N2, f"/pilot-test-seats?grid={grid}")
+
+    def seated() -> int:
+        return len([s for s in here().get("seats") or [] if s["pilot"]])
+
+    def switch(on: bool) -> bool:
+        bench.cluster.handover_config({"ghostCharacter.pilots": str(on).lower()})
+        done = _poll(lambda: seated() == (count if on else 0), 40, 0.25)
+        time.sleep(8)
+        return bool(done)
+
+    def window(label: str) -> dict:
+        lines = len(_lines(bench, N2, r"."))
+        ours = len(_lines(bench, N2, r"ghost: characters"))
+        for name in (N1, N2):
+            node(bench, name, "/ghost-bench-sample?grids=&reset=true")
+        time.sleep(seconds)
+        row = {
+            "label": label,
+            "logLines": len(_lines(bench, N2, r".")) - lines,
+            "characterLines": len(_lines(bench, N2, r"ghost: characters")) - ours,
+        }
+        for name in (N1, N2):
+            sample = node(bench, name, "/ghost-bench-sample?grids=")
+            row[name] = {
+                "busyUsPerFrame": round(sample["busyUs"] / max(1, sample["frames"]), 1),
+                "simSpeed": round(sample["frames"] / sample["seconds"] / 60, 3),
+                "heapMB": sample["heapBytes"] // 1_000_000,
+            }
+        print(f"  {json.dumps(row)}", flush=True)
+        return row
+
+    wait_until(lambda: here().get("ghost"), 60, "node-2 has a ghost of the platform")
+    all_seated = _poll(lambda: seated() == count, 40, 0.25)
+    rig.check(f"node-2 has {count} puppets in the seats", all_seated, str(seated()))
+    rows = []
+    for label, on in (("off", False), ("on", True), ("off", False), ("on", True)):
+        rig.check(f"the seats follow the switch: {label}", switch(on), str(seated()))
+        rows.append(window(label))
+    # The same state later on: what grows with time shows here.
+    for _ in range(3):
+        time.sleep(30)
+        rows.append(window("on, later"))
+    status = rig.pilots()
+    ours = len(_lines(bench, N2, r"ghost: characters"))
+    for _ in range(10):
+        built = rig.pilots()["built"]
+        node(bench, N2, f"/ghost-watch?source={N1}&grid={grid}&detail=full", "POST")
+        _poll(lambda: rig.pilots()["built"] >= built + count, 20, 0.1)
+    back = _poll(lambda: seated() == count, 20, 0.25)
+    rebuilt = {
+        "characterLines": len(_lines(bench, N2, r"ghost: characters")) - ours,
+        "before": {k: v for k, v in status.items() if k != "seats"},
+        "after": {k: v for k, v in rig.pilots().items() if k != "seats"},
+    }
+    rows.append(window("on, after 10 rebuilds"))
+    bench.record("crowd", {"windows": rows, "rebuilt": rebuilt})
+    print("  rebuilt: " + json.dumps(rebuilt), flush=True)
+
+    def busy(label: str) -> list[float]:
+        return [r[N2]["busyUsPerFrame"] for r in rows if r["label"].startswith(label)]
+
+    off, on = busy("off"), busy("on")
+    rig.check(
+        f"{count} puppets cost node-2 at most 500 us a frame",
+        sum(on) / len(on) - sum(off) / len(off) <= 500,
+        {"off": off, "on": on},
+    )
+    rig.check(
+        "the frame cost does not grow: the last windows are within 20% or 200 us of the first",
+        max(on[-2:]) <= max(on[0] * 1.2, on[0] + 200),
+        {"on": on},
+    )
+    rig.check(
+        "no log flood: at most 5 lines of the ghost characters in a window, 20 for 10 rebuilds",
+        max(r["characterLines"] for r in rows) <= 5 and rebuilt["characterLines"] <= 20,
+        {"windows": [r["characterLines"] for r in rows], "rebuilt": rebuilt},
+    )
+    after = rebuilt["after"]
+    rig.check(
+        "after 10 rebuilds every seat has one puppet, nothing failed, nobody stands around",
+        back
+        and after["built"] - after["closed"] == count
+        and not any(
+            after[key] for key in ("attachFailures", "attachTimeouts", "errors")
+        )
+        and not [
+            s
+            for s in node(bench, N2, f"/pilot-test-seats?grid={grid}")["standing"]
+            if s["ghost"] and s["identity"] != rig.identity()
+        ],
+        after,
+    )
+    bench.exercised(ship=grid, arms=["crowd"])
+
+
 def off_from_the_start(bench) -> None:
     """ghostCharacter.pilots=false before anybody sat down: the seat part does nothing at all."""
     CONFIG["ghostCharacter.pilots"] = "false"
@@ -849,7 +964,11 @@ def main() -> int:
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-ghost-pilot")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
-    scenario = off_from_the_start if "--off" in sys.argv[1:] else run
+    scenario = run
+    if "--off" in sys.argv[1:]:
+        scenario = off_from_the_start
+    elif "--crowd" in sys.argv[1:]:
+        scenario = crowd
     scenario.regular_nodes = 2
     outcome = bench_module.run_scenario(
         scenario,

@@ -56,7 +56,8 @@ internal static partial class GhostCharacters
         m_pilotAttachTimeouts,
         m_pilotAttachFailures,
         m_pilotFetchErrors,
-        m_pilotErrors;
+        m_pilotErrors,
+        m_nextPilotLogMs;
     private const long ErrorRetryMs = 30_000;
 
     private static bool PilotsEnabled => Enabled && ClusterConfig.GetBool("ghostCharacter.pilots");
@@ -109,7 +110,7 @@ internal static partial class GhostCharacters
         catch (Exception exception)
         {
             Interlocked.Increment(ref m_pilotErrors);
-            Log("pilot of character " + pilot.Seat.Character + " failed: " + exception);
+            LogPilotError("pilot of character " + pilot.Seat.Character + " failed: " + exception);
             pilot.Builder = null;
             pilot.NextFetchMs = Environment.TickCount64 + ErrorRetryMs;
             MyCharacter puppet = pilot.Puppet?.Entity;
@@ -126,9 +127,25 @@ internal static partial class GhostCharacters
             }
             catch (Exception closing)
             {
-                Log("puppet of character " + pilot.Seat.Character + " did not close: " + closing);
+                LogPilotError(
+                    "puppet of character " + pilot.Seat.Character + " did not close: " + closing
+                );
             }
         }
+    }
+
+    /// <summary>Any thread: at most one line in 10 s for all seats together; the counters of
+    /// <see cref="PilotStatus"/> have them all. A seat that is filled writes none: a ship with many pilots is built
+    /// again often.</summary>
+    private static void LogPilotError(string text)
+    {
+        long now = Environment.TickCount64;
+        long next = Interlocked.Read(ref m_nextPilotLogMs);
+        if (
+            now >= next
+            && Interlocked.CompareExchange(ref m_nextPilotLogMs, now + 10_000, next) == next
+        )
+            Log(text);
     }
 
     /// <summary>One step for a seat. True when another step may follow in the same frame.</summary>
@@ -246,8 +263,8 @@ internal static partial class GhostCharacters
             }
             catch (Exception exception)
             {
-                if (Interlocked.Increment(ref m_pilotFetchErrors) % 20 == 1)
-                    Log("no builder of pilot " + seat.Character + ": " + exception.Message);
+                Interlocked.Increment(ref m_pilotFetchErrors);
+                LogPilotError("no builder of pilot " + seat.Character + ": " + exception.Message);
             }
             ClusterControlServer.Invoke(() =>
             {
@@ -357,16 +374,6 @@ internal static partial class GhostCharacters
             return;
         }
         pilot.Cockpit = cockpit;
-        Log(
-            "pilot "
-                + puppet.EntityId
-                + " of character "
-                + pilot.Seat.Character
-                + " of "
-                + pilot.Seat.Node
-                + " sits in "
-                + pilot.Seat.Block
-        );
     }
 
     /// <summary>Game thread: a grid entity is about to close, before its blocks do. A cockpit that closes with a

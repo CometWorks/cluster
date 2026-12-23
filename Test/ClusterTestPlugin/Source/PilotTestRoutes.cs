@@ -48,6 +48,21 @@ internal static class PilotTestRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Ship(at, owner)));
             }
         );
+        // POST /pilot-test-crowd?x=&y=&z=&count=: a platform with that many passenger seats, an NPC in each.
+        TestRoutes.Add(
+            "POST",
+            "/pilot-test-crowd",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                int count = (int)TestRoutes.Long(context, "count");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Crowd(at, count)));
+            }
+        );
         TestRoutes.Add(
             "POST",
             "/pilot-test-seat",
@@ -157,6 +172,55 @@ internal static class PilotTestRoutes
         Add(battery, 2 * SeatTypes.Length - 1, -1);
         if (MyEntities.CreateFromObjectBuilderAndAdd(builder, false) is not MyCubeGrid grid)
             throw new InvalidOperationException("The ship was not created");
+        return Seats(grid.EntityId);
+    }
+
+    private static object Crowd(Vector3D at, int count)
+    {
+        var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+        builder.GridSizeEnum = MyCubeSize.Large;
+        builder.IsStatic = true;
+        builder.CreatePhysics = true;
+        builder.PersistentFlags =
+            MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;
+        builder.PositionAndOrientation = new MyPositionAndOrientation(
+            at,
+            Vector3D.Backward,
+            Vector3D.Up
+        );
+        builder.DisplayName = "se3032-pilot-crowd";
+        for (int i = 0; i < count; i++)
+        {
+            var armor = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeBlock>(
+                "LargeBlockArmorBlock"
+            );
+            armor.Min = new SerializableVector3I(i % 6, 0, i / 6);
+            var seat = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Cockpit>(
+                "PassengerSeatLarge"
+            );
+            seat.Min = new SerializableVector3I(i % 6, 1, i / 6);
+            builder.CubeBlocks.Add(armor);
+            builder.CubeBlocks.Add(seat);
+        }
+        if (MyEntities.CreateFromObjectBuilderAndAdd(builder, false) is not MyCubeGrid grid)
+            throw new InvalidOperationException("The platform was not created");
+        int number = 0;
+        foreach (MyCockpit seat in grid.GetFatBlocks<MyCockpit>().ToArray())
+            seat.AttachPilot(
+                MyCharacter.CreateCharacter(
+                    seat.WorldMatrix,
+                    Vector3.Zero,
+                    "crowd-" + ++number,
+                    null,
+                    null,
+                    null,
+                    findNearPos: false,
+                    useInventory: false
+                ),
+                0,
+                storeOriginalPilotWorld: false,
+                calledFromInit: true
+            );
         return Seats(grid.EntityId);
     }
 
