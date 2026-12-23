@@ -274,6 +274,48 @@ internal static partial class GhostGrids
             );
     }
 
+    /// <summary>Game thread: tells the online players of these units why they are missing (their resume waits for an
+    /// asteroid whose base can't be installed): whoever has a body aboard, else the owner of most blocks. Only players on
+    /// this node hear it.</summary>
+    internal static void WarnWaiting(IEnumerable<long> units)
+    {
+        foreach (long unit in units)
+        {
+            if (!FenceWaits.TryGetValue(unit, out var wait) || wait.Final() is not { } copy)
+                continue;
+            MyObjectBuilder_CubeBlock[] blocks = copy
+                .Builders.SelectMany(grid => grid.CubeBlocks)
+                .ToArray();
+            string name = copy.Builders.MaxBy(grid => grid.CubeBlocks.Count).DisplayName;
+            HashSet<long> aboard = blocks
+                .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
+                .Select(seat => seat.Pilot)
+                .Concat((copy.Loose ?? []).OfType<MyObjectBuilder_Character>())
+                .Select(body => body?.OwningPlayerIdentityId ?? 0)
+                .Where(identity => identity != 0)
+                .ToHashSet();
+            long owner =
+                blocks
+                    .Where(block => block.Owner != 0)
+                    .GroupBy(block => block.Owner)
+                    .MaxBy(owned => owned.Count())
+                    ?.Key
+                ?? 0;
+            foreach (long identity in aboard.Append(owner).Where(id => id != 0).Distinct())
+                Sandbox.Game.MyVisualScriptLogicProvider.ShowNotification(
+                    $"Your ship {name} is safe but can't be loaded yet, because the asteroid next to it failed to load. An admin has to look at it."
+                        + (
+                            aboard.Contains(identity)
+                                ? " Your character is aboard. Don't respawn, or you lose what it carries."
+                                : ""
+                        ),
+                    20000,
+                    "Red",
+                    identity
+                );
+        }
+    }
+
     private static long m_seatsRefused;
 
     /// <summary>Game thread, SE-3032: a client's request to sit down in a ghost was refused.</summary>

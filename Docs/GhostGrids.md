@@ -172,10 +172,15 @@ A storage that still has no voxel map then is not waited for: a planet's boulder
 was deleted on the target. Their edits are journaled too, but the target has no rock there. A boulder that the planet
 makes later appears whole for the moment until its journal is replayed.
 
-An asteroid whose saved base can't be installed holds a flip for good: the unit stays on its owner, where the rock is
-right. A resume has no such owner. There the node logs `ERROR: voxel_journal base_unusable=true`, and units no longer
-wait for the asteroid: at once when the base has another size than the asteroid generated there, otherwise after 6
-tries that found it missing, broken or out of reach (1 to 5.5 minutes).
+An asteroid whose saved base can't be installed (missing, broken, out of reach, or of another size than the asteroid
+generated there) holds a flip: the unit stays on its owner, where the rock is right. A resume near it waits too, for as
+long as it takes. The node tries the base again 10 s after a failure and, from the sixth failure on, once a minute, and
+the units start as soon as it is installed. The log names the storage and the waiting units at the first failure and
+then every 5 minutes: `ERROR: voxel_base_unusable storage=... units=...`. To end the wait, bring the base file back
+(`path` in `GET /registry/voxel-bases`, with the same checksum). `voxel.fenceSeconds` 0 starts the units without it, in
+uncut rock, which can destroy them. Meanwhile the unit keeps its row and its save, backups contain it, and nothing else
+waits: neither the node's start nor units elsewhere. A player whose body is aboard gets the respawn screen when they
+join. If they respawn, the old body is removed as a duplicate once the unit is there, with what it carries.
 
 An older target that acks without a look at the cuts is not used while there are cuts near the unit.
 
@@ -1983,13 +1988,13 @@ Placement reads the load of a node's units: the node's load report (`GET /cluste
 older Registries) carries `unitsLoadUs`, and each unit grid gets its per-grid cost (`MemberCostUs`).
 
 Every resume waits until the node has applied the voxel edits near the copy it builds from: the auto-save, or the
-shadow when the source is gone. The asteroids around a grid that isn't static are made first, as at a flip. There is
-no time limit, because a unit built too early sits inside rock that is gone
-elsewhere. The wait blocks no other unit, and the node logs `ERROR: voxel_recovery_fence unit=...` every 10 s with the
-storages it lacks. Setting `voxel.fenceSeconds` to 0 also releases units that already wait. So while the World Authority is silent, a unit near any voxel map does not resume from its auto-save
-or its shadow: the units of a node that dies meanwhile stay away until it answers. If the node that waits with a unit's
-shadow is closed too, its final pass gives up after its patience, and the unit then comes from its last auto-save, up
-to `unit.saveMaxSeconds` older. A unit that ran on this node until its copy was taken (stopped for a flip, or parked) has the edits it
+shadow when the source is gone. The asteroids around it are made first, as at a flip, except for a static grid with no
+body or loose item in its save: the game makes none around that. There is no time limit, because a unit built too early
+sits inside rock that is gone elsewhere. The wait blocks no other unit, and the node logs `ERROR: voxel_recovery_fence
+unit=...` with the storages it lacks, every 10 s in the first minute and then every 5 minutes. Setting `voxel.fenceSeconds` to 0 also releases units that already wait. So while the World Authority is silent, a unit near any voxel map does not resume from its auto-save
+or its shadow: the units of a node that dies meanwhile stay away until it answers. A node that closes while a unit
+still waits saves the copy the unit was to be built from as its final state and doesn't wait for it.
+A unit that ran on this node until its copy was taken (stopped for a flip, or parked) has the edits it
 ran with here and goes on at once, unless an asteroid around it has appeared since and is being replayed.
 
 ## Units only

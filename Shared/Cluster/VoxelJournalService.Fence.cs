@@ -325,6 +325,7 @@ internal sealed partial class VoxelJournalService
         Console.WriteLine(
             $"[ClusterPlugin] ERROR: voxel_base_unusable storage={storage} units={string.Join(',', units)} failures={unusable.Failures} since_s={(now - unusable.SinceMs) / 1000} error={SecretRedactor.Redact(exception.Message)}: these units wait until the asteroid's saved base can be installed (voxel.fenceSeconds 0 starts them in uncut rock)"
         );
+        GhostGrids.WarnWaiting(units);
     }
 
     private object FenceStatus() =>
