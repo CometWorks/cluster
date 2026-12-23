@@ -2707,11 +2707,11 @@ def case_underway(run: Run) -> None:
             ship["at"] = (27.5, 3.9, 0)
             crate = bench.cluster.node(
                 here,
-                f"/trash-test-spawn?x={x + 27.5}&y={y + 4000 * (1 + len(ships)) + 2.6}&z={z}",
+                f"/trash-test-spawn?x={x + 27.5}&y={y + 4000 * (1 + len(ships)) + 2.6}&z={z}&batteries=1&charge=1",
                 "POST",
             )["grid"]
             ship |= {"loose": crate, "other": crate}
-            # This route builds the grid in the background.
+            # The wreckage cleaner takes a grid without power. This route builds the grid in the background.
             _poll(lambda: place(here, crate).get("found"), 10, interval=0.1)
             make_unit(bench, crate, here)
         elif layout in pair_layouts:
@@ -2833,7 +2833,8 @@ def case_underway(run: Run) -> None:
             elif stays:
                 run.flip("underway", target)
                 time.sleep(2)
-                moved, target = node_of(bench) == here, here
+                # Placement brings the second ship after the first within seconds, its player with it.
+                moved, target = body_row(bench).get("Carrier") == carrier, here
             elif change:
                 run.flip("underway", target)
                 moved = _poll(lambda: node_of(bench) == target, 30, interval=0.1)
@@ -2978,6 +2979,8 @@ def case_underway(run: Run) -> None:
                 rows(layout, axis, motion, times, keep_place=keep_place)
 
     part = os.environ.get("CLUSTER_TEST_UNDERWAY_PART", "12345")
+    if "5" in part:
+        pairs(("crate", "x", "30"), times=2)
     if "1" in part:
         pairs(("deck", "x", "30"))
     if "2" in part:
@@ -2990,8 +2993,6 @@ def case_underway(run: Run) -> None:
             ("room", "x", "turning"),
             ("deck", "x", "rest"),
         )
-    if "5" in part:
-        pairs(("crate", "x", "30"), times=2)
     if "4" in part:
         pairs(("rotor", "x", "30"))
         rows("deck", "x", "resumes", 2)
