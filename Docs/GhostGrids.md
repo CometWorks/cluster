@@ -798,7 +798,13 @@ The cluster services see units (SE-2941):
   owner node.
 - Remote pull and remote use. A pull of a unit grid summons the unit to the puller's node
   (`POST /registry/units/summon`). While a client uses a unit from afar (a remote control, a pinned terminal or
-  camera, its body elsewhere), the node summons the unit to itself again, so placement doesn't unload or move it. No unit is summoned to a retiring
+  camera, its body elsewhere), the node summons the unit to itself again, so placement doesn't unload or move it. The
+  unit the body sits in or stands on is no remote use (SE-3034): the respawn screen's preview pins the station the
+  player spawns at, and that station counted as one. A summons for a unit the node owns or is being granted changes
+  nothing. Once the pulled grid is simulated here, the node sends it to the client pinned in its first update layer
+  (`MyReplicationServerSeams.ReplayRequest`). Sent without a layer (SE-3034), a grid far from the client was removed by
+  the next state sync and created again, and a remote control taken on the first copy had no controller on the second:
+  the player held the block and could not steer it. Rig: `P2-WA-04`. No unit is summoned to a retiring
   node or one that isn't Active (SE-2943): the Registry refuses such a summons (`until` is null), and a summons made
   before its node began retiring counts as none. A rotation once stalled for the drain's whole patience because a
   remote use renewed the summons of a station to the retiring node every 30 s; placement kept the station there
@@ -845,6 +851,12 @@ The medical rooms and survival kits of units are listed through the Registry (SE
   it is under way, when it is pinned, or when it is summoned to another node. A remote use or pull summons its one
   unit only. After `unit.summonSeconds` the neighbor stays on its new node: its players are there, and placement
   keeps a unit with the nearest player's node.
+- A respawn request of a player who already controls its living body, or the seat it sits in, is ignored (SE-3034,
+  `respawn request ignored client=... character=...` in the node's log). The screen stays open while the unit is
+  summoned, loaded and streamed, so a second click on Respawn can arrive after the body exists. Vanilla then assigns
+  the same body again: the client drops it from its own control map, doesn't take it back because its controller holds
+  it already, and reports from then on that it controls nothing. The node drops its inputs, and on a live world
+  `control.clientSilentSeconds` reconnects the player. Rig: `P2-RESPAWN-LATE`.
 - A pending respawn ends with the respawn screen shown again and a chat line, so the player can pick another point,
   when the unit hasn't come for `respawns.unitWaitSeconds`, or when the World Authority has refused it ("Respawn point
   is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual
