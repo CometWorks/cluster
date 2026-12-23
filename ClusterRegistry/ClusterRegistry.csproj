@@ -41,6 +41,7 @@
     <Compile Include="../Shared/Cluster/VoxelEpochFence.cs" Link="Protocol/VoxelEpochFence.cs" />
     <!-- T-0396: what a client-view adopt destroys before it re-delivers a replicable still on its way. -->
     <Compile Include="../Shared/Cluster/RedeliverPolicy.cs" Link="Protocol/RedeliverPolicy.cs" />
+    <Compile Include="../Shared/Cluster/ResendWait.cs" Link="Protocol/ResendWait.cs" />
     <!-- SE-2422: the warm standby World Authority gives up when no Gateway answers. -->
     <Compile Include="../Shared/Cluster/StandbyWait.cs" Link="Protocol/StandbyWait.cs" />
     <!-- SE-2340: when a node holds its simulation for want of an answered heartbeat, run in the registry self-test. -->
