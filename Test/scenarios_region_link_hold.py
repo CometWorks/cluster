@@ -26,7 +26,7 @@ or it is out of the game and rejoins; dead in the world with no respawn coming f
 Then the same loss without luck (SE-2849): the test plugin drops the stream of one grid to client 3, as a dead link does,
 and the link is cut for 60 s. The grid is pending before the cut and still pending at the return; within 60 s of it the
 node has sent it again and the client has it. ``SE2849_RESEND_SECONDS`` = 0 (``control.resumeResendSeconds``) turns this
-red. Before it, a 20 s and a 60 s cut with a stream that is only held back: it arrives and nothing is sent twice.
+red. Before it, a 6 s and a 60 s cut with a stream that is only held back: it arrives and nothing is sent twice.
 ``SE2849_ONLY_RESEND`` = 1 runs this part alone.
 
 Before SE-2330 the 60 s cut ended both region sessions at 45 s and the relay dropped them on its return.
@@ -62,8 +62,8 @@ FROZEN = r"stays frozen on"
 THAW_S = 45
 DECLARED_DEAD = r"Declaring node-\S+ epoch \d+ dead"
 RESHOWN = r"resumed client \d+ has no live character|still has no character .* reconnecting"
-# A node takes its link to a relay for lost after this long without a packet.
-LINK_TIMEOUT_S = 30
+# A relay takes a node link for lost when a reliable packet waited this long for its acknowledgment.
+LINK_TIMEOUT_S = 10
 RESUMED = r"Resumed client 3 through cluster node link"
 RESENT = r"pending replicable\(s\) again"
 RECONCILED = r"Region relay \S+ reconciled: (\d+) session\(s\) kept, (\d+) ended on the relay, (\d+) removed"
@@ -103,7 +103,7 @@ def _resend_part(bench, config) -> None:
     row = _put_client_on(bench, 3, "node-1", timeout=300)
     cases = (
         # The link does not drop: nothing resumes.
-        ("20 s cut with a grid still streaming", 20, False),
+        ("6 s cut with a grid still streaming", 6, False),
         # Pending at the resume, but it goes on arriving.
         ("60 s cut with a grid still streaming", 60, False),
         ("60 s cut with a grid half sent", 60, True),

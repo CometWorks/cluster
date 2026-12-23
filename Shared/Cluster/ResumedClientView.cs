@@ -12,7 +12,7 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// SE-2849 (P2-REGION-LINK-HOLD): re-sends what a client had not finished receiving when its node link was lost. The game
-/// sends each part of a grid once and relies on the link to deliver it. A link loss is noticed after 30 s, and what the
+/// sends each part of a grid once and relies on the link to deliver it. A link loss is noticed after 10 to 30 s, and what the
 /// node sent in that time is gone. A grid half sent at the cut then stays pending on both sides for as long as it is in
 /// range: the client never gets it, and a player who respawns keeps the respawn screen, which waits for a client without
 /// pending grids. A handover re-sends pending replicables for the same reason (ReplicationClientViewPatch.Adopt).
