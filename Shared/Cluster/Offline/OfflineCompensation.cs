@@ -49,8 +49,9 @@ internal static class OfflineCompensation
                 ["nativeFrame"] = (Func<long>)(() => AccountingClock.NativeFrame),
                 ["nativeEpoch"] = (Func<string>)(() => AccountingClock.NativeEpoch),
                 ["authorityClock"] =
-                    (Func<(string Epoch, long Frame, long Generation, long SunTicks)>)
-                        AccountingClock.ReadFresh,
+                    (Func<(string Epoch, long Frame, long Generation, long SunTicks)>)(
+                        () => s_final ? AccountingClock.Read() : AccountingClock.ReadFresh()
+                    ),
                 ["sunPath"] = (Func<string, string, long, long, byte[]>)AccountingClock.SunPath,
                 ["sunClock"] = (Func<long>)(() => AccountingClock.SunTicks(MySession.Static)),
                 ["setting"] = (Func<string, string>)ClusterConfig.Get,
@@ -122,6 +123,35 @@ internal static class OfflineCompensation
             return null;
         (MyCubeGrid[][] groups, MyCubeGrid[] occluders) = UnitGroups(grids);
         return (byte[])Call("Capture", (ulong)unit, groups, occluders, quick);
+    }
+
+    // Game thread: a capture for the final save uses the last sample that came in. A read for each unit would be a round
+    // trip to the World Authority on the game thread, for hundreds of units, while the node stops.
+    private static bool s_final;
+
+    /// <summary>SE-2849: the profiles of a unit in its final save, so that what it produces over a restart or a change of
+    /// node is credited at its next load. Null without a profile: the unit then only misses that. Game thread.</summary>
+    internal static byte[] CaptureForFinal(long unit, List<MyCubeGrid> grids)
+    {
+        s_final = true;
+        try
+        {
+            return AccountingClock.Ready ? CaptureForUnit(unit, grids, quick: true) : null;
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine(
+                "[ClusterPlugin] offline profiles of unit "
+                    + unit
+                    + " not captured for its final save: "
+                    + exception.Message
+            );
+            return null;
+        }
+        finally
+        {
+            s_final = false;
+        }
     }
 
     /// <summary>SE-2880: one profiling step of a unit about to park; true once every group's profile is complete. Game
