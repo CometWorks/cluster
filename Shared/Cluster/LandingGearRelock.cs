@@ -12,26 +12,26 @@ using VRageMath;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-2432: a landing gear or magnetic plate that arrives locked (a handover import, a staged recovery load) is locked
+/// SE-2432: a landing gear or magnetic plate that arrives locked (a unit started from a save, a parked copy or another node's state) is locked
 /// again to the partner and the pivots it carried in, the way a client re-forms a lock (<c>RetryLockClient</c>).
 /// <para>
 /// Vanilla re-forms it on the server with <c>RetryLockServer</c>: a penetration query under the gear
 /// (<c>FindBody</c>) in each of its first frames, and after four empty ones <c>ResetLockConstraint(false)</c>, which
 /// turns the lock off for good. A gear on rock whose voxel physics cells this node had not built yet came back
 /// <c>Unlocked</c> after an offline wake (P2-OFF-DOCKED on main). The saved partner and pivots need no query, so the
-/// thaw uses them; anything it cannot attach (partner missing, no body) is left to the vanilla retry as before.
+/// start uses them; anything it cannot attach (partner missing, no body) is left to the vanilla retry as before.
 /// </para>
 /// <para>
 /// SE-2572: a gear on a planet is locked to a physics sector (<c>MyVoxelPhysics</c>), which the planet creates only near
 /// moving entities, every tenth frame, and closes when they leave. Its id is derived from the planet and the sector, so
 /// the saved id holds on every node, but a node that the grids left earlier has closed it, and a sector it creates
 /// gets its rigid body only on its next tenth frame. Vanilla's four retries can all come before that and unlock the
-/// gear. The thaw creates the sector and builds its body first.
+/// gear. The start creates the sector and builds its body first.
 /// </para>
 /// </summary>
 internal static class LandingGearRelock
 {
-    /// <summary>Game thread, after a thaw enabled the bodies of <paramref name="entities"/>: (relocked, left to vanilla).</summary>
+    /// <summary>Game thread, after <paramref name="entities"/> were added to the world: (relocked, left to vanilla).</summary>
     internal static (int Relocked, int Left) Relock(IEnumerable<MyEntity> entities)
     {
         int relocked = 0,

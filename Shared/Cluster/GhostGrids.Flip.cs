@@ -1616,6 +1616,19 @@ internal static partial class GhostGrids
             }
             return true;
         });
+        // SE-2432, SE-2572: every grid of the unit is in the world now: a gear that came locked is locked again before
+        // vanilla's own retry, which unlocks it for good when the ground under it has no physics yet.
+        (int relocked, int left) = LandingGearRelock.Relock(created);
+        if (relocked + left > 0)
+            Log(
+                "unit "
+                    + unit
+                    + ": "
+                    + relocked
+                    + " landing gears locked again, "
+                    + left
+                    + " left to the game's retry"
+            );
         KeepAsleep(unit, builders, created, neighbors, steady);
         UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
         Held[unit] = UnitService.StateOf(unit).Epoch;
