@@ -299,7 +299,9 @@ def case_parked(run: Run) -> None:
     after = run.offline()
     run.check(
         "parked: the offer was refused and the owner thawed the station",
-        after["thaws"] == counts["thaws"] + 1 and after["offline"] == counts["offline"],
+        # The counters are of the whole node, where other units may park and go offline meanwhile.
+        after["thaws"] == counts["thaws"] + 1
+        and after["parks"] - after["offline"] == counts["parks"] - counts["offline"] + 1,
         json.dumps({"before": counts, "after": after})[:300],
     )
     run.check(

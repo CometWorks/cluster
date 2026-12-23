@@ -459,6 +459,12 @@ LOBBY_BLUEPRINT = """<?xml version="1.0"?>
 
 
 def case_lobby(bench, case: Case) -> None:
+    # The Registry refuses a site while a unit has no place yet, like the ship the storage case has just taken.
+    wait_until(
+        lambda: (admin(bench, "/lobby/site") or {}).get("position"),
+        30,
+        "lobby: every unit has reported its place",
+    )
     revision = int((admin(bench, "/lobby") or {}).get("revision") or 0)
     started = admin(
         bench,
