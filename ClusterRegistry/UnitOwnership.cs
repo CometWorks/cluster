@@ -415,6 +415,10 @@ internal sealed partial class GatewayRegistry
 
     private readonly Dictionary<long, DateTimeOffset> _gridsMissing = [];
 
+    /// <summary>SE-2849: the grids of units a node simulates and the Registry has no row of (a crash lost it), as of the
+    /// node's last heartbeat: they are not missing.</summary>
+    private readonly Dictionary<UnitNode, long[]> _gridsWithoutRow = [];
+
     /// <summary>
     /// SE-2849: the grids of <paramref name="asked"/> that no unit has, under the lock: deleted from a unit that lives on,
     /// or ended with it unseen. None until every loaded unit has told its grids, so not right after a Gateway restart or
@@ -427,7 +431,10 @@ internal sealed partial class GatewayRegistry
         List<long> missing = [];
         if (asked.Count == 0)
             return missing;
-        HashSet<long> known = [];
+        HashSet<long> known =
+        [
+            .. _gridsWithoutRow.Where(x => !UnitNodeLost(x.Key)).SelectMany(x => x.Value),
+        ];
         foreach (UnitRow row in _state.Units.Values)
             if (
                 _unitPlaces.TryGetValue(row.Unit, out var last)
@@ -789,10 +796,17 @@ internal sealed partial class GatewayRegistry
             var from = new UnitNode(node, epoch);
             bool changed = false;
             var replies = new List<UnitMessage>();
+            _gridsWithoutRow.Remove(from);
             foreach (UnitReport report in reports ?? [])
             {
                 if (_state.Units.TryGetValue(report.Unit, out UnitRow? row))
                     changed |= OnUnitReport(row, from, report, replies);
+                else if (report.Place?.ViewGrids is { Length: > 0 } alive)
+                    _gridsWithoutRow[from] =
+                    [
+                        .. _gridsWithoutRow.GetValueOrDefault(from, []),
+                        .. alive,
+                    ];
                 // RegGrantOver (SE-2849): the grant was given back or decided, or the unit ended. A target that has seen
                 // the row's epoch ignores a decision at it, and an ended unit has nobody to name.
                 if (

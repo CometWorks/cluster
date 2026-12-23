@@ -1233,6 +1233,8 @@ internal static partial class GhostGrids
             node = NodeId,
             shadow,
             seconds = Math.Round(seconds, 3),
+            // SE-2849: ghosts without a feed the Registry was asked about, since the node started.
+            silentAsked = Interlocked.Read(ref m_silentAsked),
             ghosts,
             subscribers = Subscribers
                 .Values.Select(sub => new { node = sub.Node, grids = sub.Grids.Length })

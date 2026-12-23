@@ -367,12 +367,11 @@ internal static partial class SelfTest
             bed.Registry.GridsGone().Order().SequenceEqual([77L, 9005L]),
             "the ended unit's grids are named gone, the merged unit's are not"
         );
-        TestMissingGrids();
     }
 
     /// <summary>SE-2849: a node asks about grids whose ghosts get no feed. Only one that no unit has is named, and only
     /// when it is still in none 2 s later.</summary>
-    private static void TestMissingGrids()
+    private static void TestUnitMissingGrids()
     {
         using var bed = new UnitBed();
         void Tell(long unit, params long[] grids) =>
@@ -409,6 +408,9 @@ internal static partial class SelfTest
         // One of its grids is deleted; the unit lives on.
         Tell(9101, 9101, 91);
         UnitAssert(Ask(9101, 91, 9102).SequenceEqual([9102L]), "a deleted grid of a unit is gone");
+        // A node simulates a unit whose row the Registry lost.
+        Tell(9109, 9109, 99);
+        UnitAssert(Ask(99, 9109).Length == 0, "a grid some node simulates is not gone");
         // An ended unit's shadow hears that it is over; the row is gone.
         UnitAssert(
             bed.Beat("two", new UnitReport(9102, UnitReport.Shadow, 5))

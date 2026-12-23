@@ -77,8 +77,13 @@ internal static partial class SelfTest
                 }
             );
 
-        /// <summary>Time passes; no lease is checked.</summary>
-        public void Wait(double seconds) => m_now += TimeSpan.FromSeconds(seconds);
+        /// <summary>Time passes, less than a lease; every node heartbeats after it.</summary>
+        public void Wait(double seconds)
+        {
+            m_now += TimeSpan.FromSeconds(seconds);
+            foreach (NodeRegistration row in Nodes.Values)
+                Registry.Heartbeat(row.Node, row.Epoch);
+        }
 
         public long NowMs => m_now.ToUnixTimeMilliseconds();
 

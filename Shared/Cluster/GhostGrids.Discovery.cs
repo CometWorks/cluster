@@ -63,6 +63,7 @@ internal static partial class GhostGrids
     }
 
     private static long[] m_silent;
+    private static long m_silentAsked;
 
     /// <summary>Heartbeat thread: the grids to ask the Registry about, once each; null with none.</summary>
     internal static long[] TakeSilent() => Interlocked.Exchange(ref m_silent, null);
@@ -91,6 +92,7 @@ internal static partial class GhostGrids
             return;
         foreach (Ghost ghost in silent)
             ghost.Asked = now;
+        Interlocked.Add(ref m_silentAsked, silent.Length);
         Volatile.Write(ref m_silent, silent.Select(ghost => ghost.SourceGrid).ToArray());
     }
 
