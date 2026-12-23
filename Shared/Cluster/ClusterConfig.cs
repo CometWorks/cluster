@@ -204,6 +204,9 @@ public static class ClusterConfig
         // the change and gets it streamed again by the new node. The node the body leaves reads it at each change. Turn
         // it on once every node runs a build with this key.
         ["character.keepBody"] = "false",
+        // SE-3032: a body standing on a ship, or slow against it, that changes nodes with the ship arrives at its place on
+        // the ship. false: at the place in the world the ship had when it stopped on the old node.
+        ["character.keepPlaceOnGrid"] = "true",
         // SE-2940: a body sent with a unit's flip and not taken over within this is asked for again, and again after it.
         ["character.followRetrySeconds"] = "15",
         // SE-2913: placement's grants in flight to one node, and its loads on one node per pass, at most.

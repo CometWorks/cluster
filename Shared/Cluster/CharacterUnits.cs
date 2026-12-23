@@ -65,10 +65,13 @@ internal static class CharacterUnits
         // A standing body of a player who is offline: taken at T and closed then (nobody keeps it on its feet here).
         public string Builder;
 
-        // Where an online player's standing body was at T (AtStop): it is held there until it goes, and the release
-        // hands over the live body at this pose.
+        // Where an online player's standing body was at T (AtStop), or on its ship's ghost since (HoldSent): it is held
+        // there until it goes, and the release hands over the live body at this pose.
         public MatrixD? Pose;
         public Vector3 Velocity;
+
+        // SE-3032: the same on its ship, which flies on meanwhile. Null: only the place in the world counts.
+        public GridPlace Place;
         public long SentMs;
 
         // When this node last asked the Gateway for the follow of a body sent with a unit.
@@ -562,9 +565,11 @@ internal static class CharacterUnits
                 SentMs = WallMs,
                 Death = Dying.Remove(client, out var due) ? due.Damage : null,
             };
+            if (!seated)
+                entry.Place = GridPlace.Of(body, grids, StandMeters);
             if (!seated && !online)
             {
-                entry.Builder = Serialize(body);
+                entry.Builder = Serialize(body, entry);
                 body.Close();
             }
             // SE-2947: an online player's standing body stays live here until the release, but its unit turns into a
@@ -622,8 +627,9 @@ internal static class CharacterUnits
         }
     }
 
-    /// <summary>Game thread, every frame: holds the standing bodies sent with a unit where they were at T, so none
-    /// falls through the ghost's floor and is hurt by the landing. One that sat down meanwhile is left alone.</summary>
+    /// <summary>Game thread, every frame: holds the standing bodies sent with a unit where they were at T, on the ship's
+    /// ghost as it flies on (SE-3032) or in the world, so none falls through the ghost's floor and is hurt by the
+    /// landing. One that sat down meanwhile is left alone.</summary>
     internal static void HoldSent()
     {
         if (Sent.IsEmpty)
@@ -636,9 +642,18 @@ internal static class CharacterUnits
                     is not MyCharacter { IsDead: false, Parent: null, MarkedForClose: false } body
             )
                 continue;
+            Vector3 velocity = Vector3.Zero;
+            if (sent.Place != null && sent.Place.TryNow(out MatrixD aboard, out Vector3 along))
+            {
+                // Kept, so that a body whose ghost goes away stays where the ship was last.
+                sent.Pose = pose = aboard;
+                // A ghost's own physics is at rest, and the client gets the difference. A unit that resumed here moves.
+                if (!GhostGrids.IsGhostGrid(sent.Place.Grid))
+                    velocity = along;
+            }
             body.PositionComp.SetWorldMatrix(ref pose);
             if (body.Physics != null)
-                body.Physics.LinearVelocity = Vector3.Zero;
+                body.Physics.LinearVelocity = velocity;
         }
     }
 
@@ -856,6 +871,8 @@ internal static class CharacterUnits
         using MemoryStream stream = new MemoryStream();
         if (!MyObjectBuilderSerializerKeen.SerializeXML(stream, builder))
             throw new InvalidDataException("the character did not serialize");
+        if (at?.Place != null)
+            stream.Write(Encoding.UTF8.GetBytes(at.Place.Comment()));
         if (carried != null)
             stream.Write(Encoding.UTF8.GetBytes(CarriedBody.IdComment(carried)));
         return Convert.ToBase64String(stream.ToArray());
@@ -902,6 +919,23 @@ internal static class CharacterUnits
                 builder.PositionAndOrientation = seat;
             }
         }
+        // SE-3032: on its ship as it is now. No search for a free place: it stood right there, and a search can end behind
+        // a wall.
+        string xml = Encoding.UTF8.GetString(stream.ToArray());
+        if (
+            GridPlace.Read(xml) is GridPlace place
+            && place.TryNow(out MatrixD pose, out Vector3 velocity)
+        )
+        {
+            double moved = builder.PositionAndOrientation is MyPositionAndOrientation before
+                ? Vector3D.Distance((Vector3D)before.Position, pose.Translation)
+                : 0;
+            builder.PositionAndOrientation = new MyPositionAndOrientation(pose);
+            builder.LinearVelocity = velocity;
+            Log(
+                $"character body {builder.EntityId} put on grid {place.Grid} as it is now: {moved:F1} m from where the old node had it, {velocity.Length():F1} m/s"
+            );
+        }
         // SE-1976 on units: the body keeps the helmet it had on the source, not the Registry's record, which may be a
         // report or more behind (an open helmet of record in vacuum killed the player).
         CharacterRegistryService.NoteHandedOver([builder]);
@@ -911,7 +945,7 @@ internal static class CharacterUnits
             ?? throw new InvalidOperationException("the character was not created");
         // SE-3032: now, before a client here gets the body.
         if (created is MyCharacter body)
-            CarriedBody.TakeIds(body, Encoding.UTF8.GetString(stream.ToArray()));
+            CarriedBody.TakeIds(body, xml);
         return created.EntityId;
     }
 
