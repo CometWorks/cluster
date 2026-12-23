@@ -2177,10 +2177,16 @@ def p2_drop_cap(bench) -> None:
     _require(bench, "a drop moved away to a partition of its own", moved.get("moved") is True, json.dumps(moved))
     bench.cluster.node(holder, f"/drop-test-deadline?grid={parked}&seconds=150", "POST")
     deadline = time.time() + 150
+    # Some drop prefabs carry a timer block, a programmable block or a connector. The node observes those for
+    # offline.observeSeconds (180 by default) before it parks the unit, longer than the wait below.
     bench.record(
         "config-offline",
         bench.cluster.handover_config(
-            {"offline.enabled": "true", "unit.idleSeconds": "5"}
+            {
+                "offline.enabled": "true",
+                "unit.idleSeconds": "5",
+                "offline.observeSeconds": "5",
+            }
         ),
     )
     arm()
