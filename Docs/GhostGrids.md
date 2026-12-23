@@ -1060,7 +1060,14 @@ on an ally while the world's friendly fire is off; it decides that on the viewer
 ghost's, which is the victim's.
 
 The calls of one cause on one victim (victim, attacker, type, ammunition) become one record with their sum and count.
-A ram or a grinder calls every frame, so a record of those covers a few frames. Records travel in the weapons batch
+A grinder calls every few frames, so a record of it covers a few frames.
+
+A ram is counted differently. On one node the ship throws the body off after a few contacts. A ghost stays where its
+body is, so the ship hits it in every frame it takes to pass. So one unbroken contact of a ship with a player does the
+strongest single damage call of its first `ghostCharacter.feedFrames` frames, once; it is over after a second
+without a call. That is at most what the ram does on one node, and usually less.
+
+Records travel in the weapons batch
 (`POST /cluster/ghost-weapons`, see "The batch"), never as a request of their own. A record carries the victim's id
 on its node, the type, the damage as `DoDamage` got it, the attacker (the character for a hand weapon or tool, else
 the block, grid or bot), the attacker's grid, the identity of the player the game would take for the attacker on one
@@ -1103,7 +1110,7 @@ don't depend on the server's `DoDamage`.
 `GET /cluster/ghost-character-hits` has the counters of both sides.
 
 Not covered: a missile that hits a ghost always explodes there (the game lets it fly on through a character it
-killed, by the health of the hit character); a ship that rams a player damages and does not push; the push of a
+killed, by the health of the hit character); a ship that rams a player does at most the damage of one contact call and does not push; the push of a
 bullet; a player who flies into a resting hull of another node is not hurt; the loot bag stays on the victim's
 node; damage types of mods. A blast's call on a pilot shown in a ghost's seat is dropped like that on any ghost
 character, so the pilot takes the blast once, on their own node. `Test/ghost_character_hits_scenario.py` (P2-GHOST-CHARACTER-HITS)

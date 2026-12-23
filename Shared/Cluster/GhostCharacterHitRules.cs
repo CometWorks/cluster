@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -121,6 +122,29 @@ internal static class GhostCharacterHitRules
                     (old ??= new List<string>()).Add(key);
             foreach (string key in old ?? (IEnumerable<string>)Array.Empty<string>())
                 m_windows.Remove(key);
+        }
+    }
+
+    /// <summary>
+    /// Which contact calls of a ram count. On one node the ship throws the body off, and the contact is over after a few
+    /// calls. A ghost stays where its body is, so the ship hits it again in every frame it takes to pass. So only the
+    /// calls of a contact's first <c>holdMs</c> count, and the contact lasts until <c>quietMs</c> passed without a call.
+    /// </summary>
+    internal sealed class Contacts<TKey>(long quietMs)
+    {
+        private readonly Dictionary<TKey, (long StartMs, long LastMs)> m_open = new();
+
+        internal bool Counts(TKey key, long nowMs, long holdMs)
+        {
+            bool known = m_open.TryGetValue(key, out (long StartMs, long LastMs) contact);
+            if (!known)
+                foreach (TKey old in m_open.Keys.ToArray())
+                    if (nowMs - m_open[old].LastMs >= quietMs)
+                        m_open.Remove(old);
+            bool same = known && nowMs - contact.LastMs < quietMs;
+            long start = same ? contact.StartMs : nowMs;
+            m_open[key] = (start, nowMs);
+            return nowMs - start < holdMs;
         }
     }
 
