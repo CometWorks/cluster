@@ -9,8 +9,8 @@ where both end, so the rows compare what the game got: the damage type, the ammu
 health it cost. The recorder fills A's health up before each call and lets one call take 90 at most, so nothing kills.
 
 Rows: a fixed gatling gun, a gatling and an interior turret that find A by themselves, the same turrets with A a
-neutral and a faction mate, a rocket (its contact damage; the blast is the explosion relay's), a ship that rams A at
-10 m/s, a turret at a running A (refusals by the tolerance), client B's rifle and grinder, a faction with friendly fire
+neutral and a faction mate, an assault cannon's shell (its contact damage; the blast is the explosion relay's), a ship that rams A at
+25 m/s, a turret at a running A (refusals by the tolerance), client B's rifle and grinder, a faction with friendly fire
 off, forged records, the relay off, and a kill by B's rifle with its credit.
 """
 
@@ -50,6 +50,8 @@ from scenarios_core import _character_rows, _move_unit, _unit_of
 from scenarios_planet import _join_first, _poll, _start_client, _try, planet_template
 
 GRINDER = "AngleGrinderItem"
+# What the game calls them in hand (HandItems.sbc).
+IN_HAND = {RIFLE: "/RifleGun", GRINDER: "/AngleGrinder"}
 RELAY = "/ghost-character-hits"
 
 
@@ -196,7 +198,8 @@ class Range:
             victim = self.api.get_character()["entityId"]
             if moving:
                 self.weave(lambda: self.fire(name, grid, seconds))
-            elif kind == "reload":
+                self.bench.record(f"path-{name}-{time.monotonic():.0f}", self.path)
+            elif kind == "assault":
                 node(self.bench, name, f"/ghost-hit-test-shoot?grid={grid}", "POST")
                 time.sleep(seconds)
             else:
@@ -206,8 +209,17 @@ class Range:
             self.close(name, grid)
 
     def weave(self, act) -> None:
-        """A flies left and right on its own keys while `act` runs."""
+        """A flies left and right on its own keys while `act` runs; the ghost's path is kept in `path`."""
         stop = threading.Event()
+        self.path = []
+
+        def watch():
+            while not stop.is_set():
+                shown, row = ghost(self.bench) or {}, source_row(self.bench)
+                self.path.append(
+                    [shown.get("position"), shown.get("speed"), row.get("position")]
+                )
+                time.sleep(0.1)
 
         def fly():
             while not stop.is_set():
@@ -218,14 +230,17 @@ class Range:
 
         pilot = threading.Thread(target=fly, daemon=True)
         pilot.start()
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
         try:
             act()
         finally:
             stop.set()
             pilot.join(timeout=10)
+            watcher.join(timeout=10)
 
-    def ram(self, name: str, owner: int, speed: float = 10) -> dict:
-        """A ship flies into A."""
+    def ram(self, name: str, owner: int, speed: float = 25) -> dict:
+        """A ship flies into A. The game hurts nobody below 17 m/s of relative speed."""
         chest = self.hover()
         victim = self.api.get_character()["entityId"]
         arm(self.bench)
@@ -233,7 +248,7 @@ class Range:
             node(
                 self.bench,
                 name,
-                f"/ghost-hit-test-wall?x={chest[0]}&y={chest[1]}&z={chest[2] + 6}&owner={owner}&static=false",
+                f"/ghost-hit-test-wall?x={chest[0]}&y={chest[1]}&z={chest[2] + 15}&owner={owner}&static=false",
                 "POST",
             )["grid"]
         )
@@ -269,7 +284,7 @@ def hand(bench, api_b, target, tool: str, seconds: float) -> None:
 
 
 def equip(bench, name: str, api, client: int, subtype: str) -> None:
-    held = lambda: subtype in str(  # noqa: E731
+    held = lambda: IN_HAND[subtype] in str(  # noqa: E731
         (api.get_character().get("weapon") or {}).get("definition")
     )
     if held():
@@ -394,6 +409,7 @@ def run(bench) -> None:
         arm(bench)
         controls["rifle"] = by_hand(SOURCE, RIFLE, 4, (1.0, 1.7), 2)
         controls["grinder"] = by_hand(SOURCE, GRINDER, 1.6, (1.2,), 2)
+        print(json.dumps({k: [r["types"] for r in v] for k, v in controls.items()}))
 
     def rifle() -> None:
         """Body and head, B on node-2."""
@@ -549,7 +565,7 @@ def run(bench) -> None:
         """A ship flies into A."""
         control, across = both(bench, "ram", lambda name: lane.ram(name, b_identity))
         bench.check(
-            "a ship that rams A at 10 m/s hurts it across nodes, once",
+            "a ship that rams A at 25 m/s hurts it across nodes, once",
             lost(control, "Environment") > 0
             and 0.5
             < lost(across, "Environment") / max(0.01, lost(control, "Environment"))
@@ -575,11 +591,12 @@ def run(bench) -> None:
     def rocket() -> None:
         """Its contact with A."""
         control, across = both(
-            bench, "rocket", lambda name: lane.shoot(name, "reload", b_identity)
+            bench, "rocket", lambda name: lane.shoot(name, "assault", b_identity)
         )
         bench.check(
-            "a rocket's contact damage is relayed as often as on one node",
-            calls(across, "Rocket") == calls(control, "Rocket")
+            "a shell's contact damage is relayed as often as on one node",
+            calls(control, "Rocket") > 0
+            and calls(across, "Rocket") == calls(control, "Rocket")
             and not across["receiver"]["refused"],
             brief(control, across),
         )
@@ -701,6 +718,10 @@ def run(bench) -> None:
             bench.check(f"{stage.__name__} ran to its end", False, repr(error)[:600])
 
     attempt(hand_controls)
+    bench.record("hand-controls", controls)
+    # Off B's station, which takes the bodies beside it along to node-2.
+    land(bench, api_a, site.at(0, -40, 1.0))
+    time.sleep(2)
     b_on(VIEWER)
     entry = shown()
     bench.check("node-2 shows a ghost of A", bool(entry), json.dumps(entry)[:300])
