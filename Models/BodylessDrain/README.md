@@ -1,6 +1,6 @@
 # A dead player on a retiring node
 
-[SE-2947](https://tasks.cometworks.se/tasks/SE-2947). This is the interval between a player's death or relog and respawn in CharacterUnits. The session stays connected and the target has the player's identity binding. Both nodes stay reachable. P2-RETIRE-BODYLESS exercises the client and the respawn screen; P2-RETIRE-DEAD, -KILLED and -CLICKED do it while the source still simulates a unit.
+[SE-2947](https://tasks.cometworks.se/tasks/SE-2947). This is the interval between a player's death or relog and respawn in CharacterUnits. The session stays connected and the target has the player's identity binding. Both nodes stay reachable. P2-RETIRE-BODYLESS exercises the client and the respawn screen; P2-RETIRE-DEAD, -KILLED, -CLICKED and -CLICKED-HERE do it while the source still simulates a unit.
 
 | Action | Implementation |
 | --- | --- |
