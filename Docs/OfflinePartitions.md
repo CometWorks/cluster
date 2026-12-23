@@ -140,8 +140,9 @@ Before loading a claim, the node waits for a new World Authority journal snapsho
 voxel storages around the saved bounds. The snapshot must have no pending append for those storages,
 and the node must have applied the reported tail. The claim stays in the queue while the game thread
 applies edits. An operator restore or quarantine repair waits on the control thread instead. The wait
-has no time limit: every 10 s the node logs `ERROR: voxel_recovery_fence` with `met=False` and the
-storages it lacks. `voxel.fenceSeconds` 0 disables the wait. An edit still in the dead node's outbox is beyond this fence.
+has no time limit: the node logs `ERROR: voxel_recovery_fence` with `met=False` and the storages it
+lacks, every 10 s in the first minute and then every 5 minutes. `voxel.fenceSeconds` 0 disables the wait, and the grids can then
+start in uncut rock, which can destroy them. An edit still in the dead node's outbox is beyond this fence.
 
 The model runs on detached profile state. Builder writes are prepared and validated as a transaction
 per group, including inventory stock identity, mass/volume bounds and retained item metadata/IDs. An

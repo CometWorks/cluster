@@ -177,12 +177,8 @@ internal static class UnitService
         {
             if (!States.TryGetValue(unit, out UnitNodeState state) || state.Query)
                 return false;
-            {
-                state.Query = true;
-                GhostGrids.Log(
-                    "unit " + unit + " asks the Registry who owns it (" + state.Role + ")"
-                );
-            }
+            state.Query = true;
+            GhostGrids.Log("unit " + unit + " asks the Registry who owns it (" + state.Role + ")");
             return true;
         }
     }

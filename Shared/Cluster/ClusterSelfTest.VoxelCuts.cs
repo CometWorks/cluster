@@ -57,6 +57,11 @@ internal static partial class ClusterSelfTest
             cuts.Meeting(At("Earth", 300, 300)).Position() == "{}",
             "a refused edit asks for nothing"
         );
+        cuts.AddBase("Rock", 40);
+        Check(
+            cuts.Meeting(At("Rock", 7, 9)).Position() == "{\"Rock\":40}",
+            "every edit of an asteroid that came as a base"
+        );
         Check(VoxelCuts.Near.Unknown.Position() == null, "unknown cuts have no position");
 
         VoxelJournalCodec.Entry waiting = Edit("Earth", 100);
@@ -72,28 +77,25 @@ internal static partial class ClusterSelfTest
         near = cuts.Meeting(At("Earth", 300, 300));
         Check(near.Position() is not (null or "{}"), "older edits become one that spans them");
 
-        Check(VoxelReplayPolicy.Holds(true, false, false, 9, 9), "applied up to the position");
-        Check(!VoxelReplayPolicy.Holds(true, false, false, 8, 9), "one entry short");
-        Check(!VoxelReplayPolicy.Holds(true, false, true, 9, 9), "an asteroid being replayed");
-        Check(VoxelReplayPolicy.Holds(false, false, true, 0, 9), "no voxel map, no rock");
-        Check(VoxelReplayPolicy.Holds(true, true, true, 0, 9), "a base that never fits");
+        Check(Holds(9), "applied up to the position");
+        Check(!Holds(8), "one entry short");
+        Check(!Holds(9, unsettled: true), "an asteroid being replayed");
+        Check(Holds(0, map: false), "no voxel map, no rock");
+        Check(
+            VoxelJournalService.AsteroidModule?.FieldType.IsSubclassOf(
+                typeof(Sandbox.Game.World.Generator.MyProceduralWorldModule)
+            ) == true
+                && VoxelJournalService.RemovedSeeds?.FieldType
+                    == typeof(HashSet<VRage.Game.MyObjectSeedParams>),
+            "the game's asteroid generator is where it is looked for"
+        );
 
-        System.IO.InvalidDataException broken = new("Asteroid base unavailable");
-        Check(!VoxelReplayPolicy.NeverInstalls(broken, 1), "one failed install is tried again");
+        static bool Holds(long applied, bool map = true, bool unsettled = false) =>
+            VoxelReplayPolicy.Holds(map, unsettled, applied, 9);
+
         Check(
-            VoxelReplayPolicy.NeverInstalls(broken, VoxelReplayPolicy.UnusableTries),
-            "a base that stays unusable keeps no unit away for good"
-        );
-        Check(
-            VoxelReplayPolicy.NeverInstalls(new VoxelReplayPolicy.BaseSizeException(), 1),
-            "a base of another size never fits"
-        );
-        Check(
-            !VoxelReplayPolicy.NeverInstalls(
-                new System.Net.Http.HttpRequestException("refused"),
-                100
-            ),
-            "a Registry that does not answer says nothing about the base"
+            VoxelReplayPolicy.RetryMs(1) == 10_000 && VoxelReplayPolicy.RetryMs(1000) == 60_000,
+            "a base that can't be installed is tried for good, soon at first and then once a minute"
         );
     }
 }

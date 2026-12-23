@@ -482,7 +482,10 @@ internal sealed partial class VoxelJournalService
             return;
         m_applied[storageName] = tailSequence;
         if (asteroid != null)
+        {
             m_appliedInstance[storageName] = new WeakReference<MyVoxelBase>(asteroid);
+            m_cuts.AddBase(storageName, tailSequence);
+        }
         BaseState basis = m_bases[storageName];
         Console.WriteLine(
             string.Format(
@@ -1068,7 +1071,10 @@ internal sealed partial class VoxelJournalService
                 }
                 if (
                     !m_baseFetchFailed.TryGetValue(storage, out long failed)
-                    || Environment.TickCount64 - failed >= 10_000
+                    || Environment.TickCount64 - failed
+                        >= VoxelReplayPolicy.RetryMs(
+                            m_unusableBases.GetValueOrDefault(storage)?.Failures ?? 0
+                        )
                 )
                     m_installing[storage] = Task.Run(() => PrepareReplay(storage));
                 continue;
@@ -1095,7 +1101,9 @@ internal sealed partial class VoxelJournalService
                 {
                     IMyStorage previous = voxel.Storage;
                     if (previous.Size != loaded.Size)
-                        throw new VoxelReplayPolicy.BaseSizeException();
+                        throw new InvalidDataException(
+                            "Regenerated asteroid and base have different sizes"
+                        );
                     m_applying = true;
                     try
                     {
@@ -1111,11 +1119,11 @@ internal sealed partial class VoxelJournalService
                     if (!previous.Shared)
                         previous.Close();
                     m_bases[storage] = result.Basis;
+                    m_cuts.AddBase(storage, from);
                 }
                 if (ClusterRuntime.IsWorldAuthority)
                     m_replaying[storage] = QueueAuthorityReplay(storage, from, was);
                 m_unusableBases.Remove(storage);
-                m_unreplayable.TryRemove(storage, out _);
                 bool skipped = m_skippedStorages.TryRemove(storage, out _);
                 m_appliedInstance[storage] = new WeakReference<MyVoxelBase>(voxel);
                 m_applied[storage] = from;

@@ -16,30 +16,14 @@ internal static class VoxelReplayPolicy
         skipped || sameInstance == false;
 
     /// <summary>A unit may start in this storage's rock: every entry up to <paramref name="wanted"/> is in it, or there
-    /// is no rock here, or its base can never be installed. A storage that is <paramref name="unsettled"/> (skipped
-    /// entries, a replay, entries held for a covering one) isn't there yet, whatever its watermark says.</summary>
-    internal static bool Holds(
-        bool hasMap,
-        bool unreplayable,
-        bool unsettled,
-        long applied,
-        long wanted
-    ) => !hasMap || unreplayable || !unsettled && applied >= wanted;
+    /// is no rock here. A storage that is <paramref name="unsettled"/> (skipped entries, a replay, entries held for a
+    /// covering one) isn't there yet, whatever its watermark says.</summary>
+    internal static bool Holds(bool hasMap, bool unsettled, long applied, long wanted) =>
+        !hasMap || !unsettled && applied >= wanted;
 
-    /// <summary>Installs are tried every 10 s: a base that is unusable this often in a row is not one that is just being
-    /// written or fetched.</summary>
-    internal const int UnusableTries = 6;
-
-    /// <summary>The base of an asteroid can't be installed on this node: it has another size than the map generated
-    /// here, or the Registry answered <see cref="UnusableTries"/> times in a row and the base was missing or broken. A
-    /// Registry that does not answer says nothing about the base.</summary>
-    internal static bool NeverInstalls(System.Exception failure, int failures) =>
-        failure is BaseSizeException
-        || failure is InvalidDataException && failures >= UnusableTries;
-
-    /// <summary>The saved base and the asteroid generated here have different sizes.</summary>
-    internal sealed class BaseSizeException()
-        : System.Exception("Regenerated asteroid and base have different sizes");
+    /// <summary>How long after its last failure an asteroid's base is tried again: soon at first, as a node that holds
+    /// the base may just be restarting, then once a minute for as long as it takes.</summary>
+    internal static int RetryMs(int failures) => failures < 6 ? 10_000 : 60_000;
 
     /// <summary>A catalogued base already contains every entry up to its tail; without one the replay starts at the first entry.</summary>
     public static long ReplayFrom(long? baseTail) => baseTail ?? 0;
