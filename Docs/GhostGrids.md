@@ -139,6 +139,18 @@ the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings")
 5. The owner drops its final state once the target started and the state is saved (decision 2). The ghosts it made at
    T follow the new owner's feed from then on.
 
+**Rock cut near the unit.** A ship that digs until T leaves its last cuts in the owner's dirty voxel ranges and outbox,
+and the target has them some hundred milliseconds later, or as late as the World Authority lags. Started before that,
+the ship is inside rock the owner had cut away. In the test that was the last 2 m of a shaft with a healthy World
+Authority, and with a slow one the ship was pushed 5 m up, back to the old floor. So at T the owner publishes the dirty
+ranges within 50 m of the unit, settled or not, and once more 50 ms later for a drill's late cut. It sends the end
+marker once the World Authority has answered these cuts and the target says it has applied them
+(`POST /cluster/voxel-applied`, asked every 30 ms). Other nodes' cuts that the owner applied in the last 10 s count too.
+The wait ends after `voxel.fenceSeconds`, and always 0.5 s before `flip.queryMs`. The unit then starts anyway, and the
+owner logs `voxel_flip_fence ... met=False`. To the target it is an end marker that comes late. A unit with no recent
+cut near it waits for nothing, and a target without the route gets the end marker at once
+(`GhostGrids.AwaitsCuts`, `VoxelCuts`).
+
 **Frozen units.** A stopped owner that hasn't heard "started" within `flip.queryMs`, and a shadow with no state or end
 marker for that long (after an acked T, or since its last state), ask the Registry who owns the unit. While the grant is
 pending the Registry probes the target, and the answer binds it. "Started" commits the grant. "Not started" is a promise
@@ -2130,6 +2142,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.leadMs` | 500 | the owner announces T this far ahead; at least the ack's round trip with jitter (see "Near-field bench") |
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
+| `voxel.fenceSeconds` | 5 | a flip waits this long at most, and always 0.5 s less than `flip.queryMs`, until the target has the rock cut near the unit; the build of a unit from its save waits this long at most for the voxel edits around it. `0` = no wait |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
 | `flip.overlapGuard` | true | a flip's target holds the ack back while the unit will be inside a grid it simulates at T, and does not start a final state that is inside one (SE-3029, see "The flip"); `false` = every takeover starts where it lands |
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
@@ -2209,6 +2222,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
 | `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
+| `POST /cluster/voxel-applied` | target, peer | body `{storage: sequence}`: `true` once this node has applied the voxel journal up to there |
 | `GET /cluster/ghost-shadow-sent?unit=` | owner, peer | the builders of the state the target acknowledged last, stamp in `X-Shadow-Stamp` |
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `POST /cluster/ghost-character-watch?source=node&character=id` | viewer, operator | show a character of another node as a ghost: `{character, source}`; refused while `ghostCharacter.enabled` is off |

@@ -537,11 +537,10 @@ public static class ClusterConfig
         // tunnel in all); 12-27 MB/s lost 10-35%. A late-day live journal (3.4 GB, about 300 MB compressed) takes a lone
         // starter about a minute. Read per fetch.
         ["voxel.regionFetchBytesPerSecond"] = "5242880",
-        // SE-2263: a handover target waits up to this many seconds after the import, before the commit thaws the grids,
-        // until its voxel journal holds every edit the source had made or applied in the storages the grids are in
-        // (planets whose sphere and asteroids whose box come within 50 m of a member). Then it commits anyway and logs
-        // what it lacked. Keep it under the Gateway's import deadline (DirectGateway.NodeCallTimeout, 10 s, plus the
-        // body's allowance), or a long wait aborts the handover instead. 0 = no wait, as before. Read per handover.
+        // SE-2263: how long a unit waits at most for the voxel edits around it. At a flip the source holds the end marker
+        // back until the target has applied the cuts within 50 m of the unit, and always less than flip.queryMs
+        // (GhostGrids.AwaitsCuts); a unit built from its save waits for the journal of the storages it is in
+        // (BeginRecoveryFence). Then it starts anyway and the node logs it. 0 = no wait. Read per flip and per load.
         ["voxel.fenceSeconds"] = "5",
         // SE-1893, WORLD AUTHORITY: the voxel journal compaction. Every day at compactAt (HH:mm, empty = no daily run) on
         // the wall clock of compactTimeZone (an IANA id such as Europe/Stockholm, or UTC) the WA saves each storage that
