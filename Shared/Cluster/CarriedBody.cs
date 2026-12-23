@@ -27,33 +27,43 @@ internal static class CarriedBody
     /// <summary>The body and what hangs below it, when the client may keep them; null: it is streamed again.</summary>
     internal static List<IMyReplicable> Of(ulong client, MyCharacter body)
     {
+        if (!ClusterConfig.GetBool("character.keepBody") || body == null)
+            return null;
+        string refused = Refusal(client, body, out List<IMyReplicable> all);
+        if (refused == null)
+            return all;
+        Console.WriteLine(
+            $"[ClusterPlugin] character body {body.EntityId} leaves client={client}: {refused}"
+        );
+        return null;
+    }
+
+    private static string Refusal(ulong client, MyCharacter body, out List<IMyReplicable> all)
+    {
+        all = null;
+        if (body.IsDead || body.Parent != null || body.IsOnLadder)
+            return "dead, seated or on a ladder";
+        MyReplicationServer server = Server();
         if (
-            !ClusterConfig.GetBool("character.keepBody")
-            || body == null
-            || body.IsDead
-            || body.Parent != null
-            || body.IsOnLadder
-            || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
-            || !server.m_clientStates.TryGetValue(
+            !server.m_clientStates.TryGetValue(
                 new Endpoint(new EndpointId(client), 0),
                 out MyClient view
-            )
-            || MyExternalReplicable.FindByObject(body) is not IMyReplicable root
-            // Using a remote control, turret or camera: the client has to be given its body back.
-            || view.State.ControlledReplicable != root
-            || view.State.CharacterReplicable != root
+            ) || MyExternalReplicable.FindByObject(body) is not IMyReplicable root
         )
-            return null;
-        List<IMyReplicable> all = Tree(server, root);
-        return
-            all.All(x =>
-                view.Replicables.TryGetValue(x, out MyReplicableClientData data)
-                && !data.IsPending
-                && !data.IsStreaming
+            return "no view or no replicable";
+        // Using a remote control, turret or camera: the client has to be given its body back.
+        if (view.State.ControlledReplicable != root || view.State.CharacterReplicable != root)
+            return "the player controls something else: "
+                + (view.State.ControlledReplicable?.InstanceName ?? "nothing");
+        all = Tree(server, root);
+        foreach (IMyReplicable each in all)
+            if (
+                !view.Replicables.TryGetValue(each, out MyReplicableClientData data)
+                || data.IsPending
+                || data.IsStreaming
             )
-            && Ids(server, all) != null
-            ? all
-            : null;
+                return "not all of it reached the client: " + each.GetType().Name;
+        return Ids(server, all) == null ? "a part of it has no id of its own" : null;
     }
 
     /// <summary>The network ids of <paramref name="carried"/> as the comment behind the body's builder.</summary>

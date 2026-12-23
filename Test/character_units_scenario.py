@@ -2319,20 +2319,17 @@ class BodyWatch:
 
     def _grid(self) -> None:
         while not self._stop.is_set():
-            found = _try(
-                self.api.find_nearby_blocks,
-                block_type="Cockpit",
-                max_distance=60,
-                limit=5,
-            )
-            self.ships.append(
-                (
-                    time.monotonic(),
-                    isinstance(found, list)
-                    and any(b["gridId"] == self.ship for b in found),
+            try:
+                answer = self.api._client.request(
+                    "POST",
+                    f"{self.api.base_url}/v1/grids/ops",
+                    json={"gets": [{"type": "grid_list"}]},
+                    timeout=20,
                 )
-            )
-            time.sleep(0.02)
+                there = answer.status_code == 200 and str(self.ship) in answer.text
+            except Exception:  # noqa: BLE001 - as for the body
+                there = False
+            self.ships.append((time.monotonic(), there))
 
     @staticmethod
     def _gap(samples: list) -> int:
