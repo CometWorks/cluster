@@ -208,6 +208,10 @@ at 10 m. It checks that node-1 has one explosion each time and that the health l
 also checks the friendly fire rules, that `explosion.relay` off costs no health, who gets a kill, and that a shell
 flies on through a ghost.
 
+`python Test/ghost_money_scenario.py` (P2-GHOST-MONEY, SE-2849) runs the requests that move money or items (contracts,
+store, cash, safe zone, building, hand tools) once at a station of the player's node, where each must work, and once at
+the ghost of another node's station, where nothing may change. `--expect-old` prints what an older build loses.
+
 `python Test/ghost_character_peers_scenario.py` (P2-GHOST-CHARACTER-PEERS, SE-3032) needs no client and a third node.
 It checks that a plugin's `LocateEntity` answers Local for a body and Unowned for its ghost, that node-1's control
 listener answers while 60 bodies come into view at once, and that node-1's ghosts stay on node-2 while node-3 hangs
