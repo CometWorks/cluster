@@ -1,6 +1,6 @@
 """SE-3032: the pilot of another node's ship is seen in the seat of the ship's ghost.
 
-    python Test/ghost_pilot_scenario.py [--off | --crowd]   (Test/'s virtualenv, host.env done)
+    python Test/ghost_pilot_scenario.py [--off | --crowd | --guns]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2 in space, two stock clients. Client A sits in a ship node-1 simulates (a row of an open cockpit, a
 fighter cockpit, a passenger seat and a cryo chamber). Client B (rendering) looks at it from a station of its own 8 m
@@ -14,6 +14,7 @@ pilot in the open cockpit (the damage calls on the pilot are counted).
 Across nodes also: the ghost is built again with A seated; ghostCharacter.pilots=false (red arm); node-2 takes the ship
 over with A aboard, and node-1 takes it back; A gets up and moves to node-2 and back; A logs off in the seat and joins.
 --crowd measures 30 seated NPCs: node-2's frame cost and log lines, with the key off and on, over time and rebuilds.
+--guns shows where the shots of the two guns go, by the counters of the hits on ghosts.
 --off runs with ghostCharacter.pilots=false from the start: empty seats, and the seat part never does anything.
 """
 
@@ -398,6 +399,85 @@ def dies(rig: Rig, block: int, ghost: bool) -> None:
     time.sleep(3)
 
 
+def block_hits(bench, name: str) -> dict:
+    """What a node counted of the hits on ghosts' blocks since the last reset: sent on by the shooter's node, applied
+    on the ship's node, and why any was refused."""
+    status = node(bench, name, "/ghost-hits")
+    row = {k: status[k] for k in ("sent", "accepted", "rejected", "failed", "applied")}
+    refused = [r["rejected"] for r in status["recent"] if r.get("rejected")]
+    return {**row, "refused": refused[-3:]} if refused else row
+
+
+def gun_lines(bench) -> None:
+    """Where the seat gun's shots go, with the other gun in front of it and aside: the hits node-2 sends on, those
+    node-1 applies, the damage of the seat's block and of the gun in front."""
+    rig = setup(bench)
+    rig.arm = "gun lines"
+    rig.move_station(N2)
+    block = rig.seat("OpenCockpitLarge")["block"]
+    rig.sit(block)
+    rig.seen_seated(block, time.monotonic())
+    x, y, z = rig.seat("OpenCockpitLarge")["position"]
+    owner = _character_rows(bench)[B].get("Identity") or 0
+    front, gun = (
+        node(
+            bench,
+            N2,
+            f"/ghost-hit-test-gun?x={x}&y={y + dy}&z={z + dz}&kind=fixed&owner={owner}",
+            "POST",
+        )["grid"]
+        for dy, dz in ((0.4, 20), (-0.8, 26))
+    )
+    time.sleep(3)
+
+    def front_integrity() -> float:
+        state = node(bench, N2, f"/ghost-hit-test-state?grid={front}")
+        return round(sum(state["blocks"].values())) if state["present"] else -1
+
+    for place in ("in line", "aside"):
+        if place == "aside":
+            node(bench, N2, f"/ghost-hit-test-move?grid={front}&dy=60", "POST")
+            time.sleep(2)
+        rows = []
+        for _ in range(5):
+            node(bench, N1, f"/pilot-test-repair?block={block}", "POST")
+            time.sleep(0.5)
+            for name in (N1, N2):
+                node(bench, name, "/ghost-hits?reset=true")
+            seat, other = rig.row(N1, block)["integrity"], front_integrity()
+            fire = f"/ghost-hit-test-fire?grid={gun}"
+            node(bench, N2, f"{fire}&on=true", "POST")
+            time.sleep(0.4)
+            node(bench, N2, f"{fire}&on=false", "POST")
+            time.sleep(1.5)
+            rows.append(
+                {
+                    "seatDamage": round(seat - rig.row(N1, block)["integrity"]),
+                    "frontGunDamage": other - front_integrity(),
+                    "node-2": block_hits(bench, N2),
+                    "node-1": block_hits(bench, N1),
+                }
+            )
+            print(f"  gun {place}: {json.dumps(rows[-1])}", flush=True)
+        bench.record(f"gun-{place.replace(' ', '-')}", rows)
+        rig.check(
+            f"front gun {place}: every hit node-2 saw on the ghost was applied on node-1 and cost the seat's block",
+            all(
+                r["node-2"]["sent"] == r["node-2"]["accepted"] == r["node-1"]["applied"]
+                and (r["node-2"]["sent"] > 0) == (r["seatDamage"] > 0)
+                for r in rows
+            ),
+            rows,
+        )
+        if place == "aside":
+            rig.check(
+                "front gun aside: every burst hits the seat",
+                all(r["seatDamage"] > 0 for r in rows),
+                rows,
+            )
+    bench.exercised(ship=rig.ship["grid"], arms=["gun lines"])
+
+
 def shot(rig: Rig, block: int, viewer: str) -> None:
     """Guns of B's node fire at the pilot's chest in the open cockpit, then at the seat's block below it until the
     block no longer works. Then the game puts the pilot out of the seat, alive, wherever the gun stands.
@@ -407,6 +487,8 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
     rig.seen_seated(block, time.monotonic())
     x, y, z = rig.seat("OpenCockpitLarge")["position"]
     node(bench, N2, "/ghost-characters?reset=true")
+    for name in (N1, N2):
+        node(bench, name, "/ghost-hits?reset=true")
     owner = _character_rows(bench)[B].get("Identity") or 0
     before = rig.row(N1, block)
     # On one node A's body from the death before still lies there; across nodes it is missing.
@@ -453,6 +535,7 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
         "bursts": bursts,
         "aliveSameBody": row["Character"] == before["pilot"] and not row.get("Dead"),
         "health": (rig.api_a.get_character() or {}).get("health"),
+        "blockHits": {name: block_hits(bench, name) for name in (N1, N2)},
         "puppetDamageCalls": node(bench, N2, "/ghost-characters")["damage"],
         "node-2": [s["pilot"] for s in rig.seats(N2).get("seats") or [] if s["puppet"]],
         "onFoot": len([f for f in rig.on_foot() if f["entityId"] not in lying]),
@@ -1055,6 +1138,8 @@ def main() -> int:
         scenario = off_from_the_start
     elif "--crowd" in sys.argv[1:]:
         scenario = crowd
+    elif "--guns" in sys.argv[1:]:
+        scenario = gun_lines
     scenario.regular_nodes = 2
     outcome = bench_module.run_scenario(
         scenario,
