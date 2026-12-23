@@ -415,8 +415,18 @@ def run(bench) -> None:
 
     def by_hand(name: str, tool: str, distance: float, heights, seconds) -> list[dict]:
         """B's hand weapon at A standing in front of it, one result per height aimed at."""
-        land(bench, api_a, site.at(0, -distance, 0.5))
         equip(bench, name, api_b, B, tool)
+        spot = site.at(0, -distance, 0.5)
+        for _ in range(3):
+            land(bench, api_a, spot)
+            time.sleep(1.5)
+            place = source_row(bench).get("position")
+            if place and gap(place, spot) < 6:
+                break
+            # Seen after the weaving row: A fell through the terrain, and B's tool had nothing in reach.
+            falls.append({"node": name, "tool": tool, "spot": spot, "body": place})
+            bench.record("falls", falls)
+            print(f"  A fell: {falls[-1]}", flush=True)
         victim, results = api_a.get_character()["entityId"], []
         for height in heights:
             arm(bench)
@@ -430,7 +440,7 @@ def run(bench) -> None:
             }
         return results
 
-    controls = {}
+    controls, falls = {}, []
     lane = Range(bench, api_a, site)
     # Rows by name on the command line, all without.
     wanted = lambda stage: (  # noqa: E731
