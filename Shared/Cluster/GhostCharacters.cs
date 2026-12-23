@@ -176,6 +176,7 @@ internal static partial class GhostCharacters
             && Incoming.IsEmpty
             && Watched.IsEmpty
             && Subscribers.IsEmpty
+            && !GhostGrids.Feeds
         )
             return;
         m_frame++;
@@ -201,6 +202,8 @@ internal static partial class GhostCharacters
                     Unseat(seat.Character);
         if (!Watched.IsEmpty || m_sources.Length > 0)
             Subscribe(nowMs);
+        if (GhostGrids.Feeds && enabled && m_frame % 15 == 0)
+            AnnouncePilots(nowMs, wall);
         if (!Subscribers.IsEmpty)
             TickSource(nowMs, wall);
     }
@@ -356,6 +359,17 @@ internal static partial class GhostCharacters
     /// <summary>Game thread: one sample. The first one of a watched character starts the build of its ghost.</summary>
     private static void Take(string source, Sample sample, long nowMs)
     {
+        // A record from a seat of a ghost grid shown here is a listing in itself (AnnouncePilots).
+        if (
+            sample.Is(SampleFlags.InSeat)
+            && GhostGrids.ShowsGridOf(sample.SeatGrid, source)
+            && !(Watched.TryGetValue(sample.Character, out Watching listed) && listed.Manual)
+        )
+        {
+            Watched[sample.Character] = new Watching(source, false, nowMs);
+            if (listed?.Source != source)
+                Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        }
         // Only from the node the character is watched on: after a hop its old node still says "gone" for a while.
         if (!Watched.TryGetValue(sample.Character, out Watching watch) || watch.Source != source)
             return;
@@ -390,7 +404,12 @@ internal static partial class GhostCharacters
         // The clients keep the last living state: one that reads "Died" as plain state before the kill event skips
         // the death animation and leaves the body standing (DieInternal returns at once in that state).
         if (dead)
+        {
             sample = sample with { State = ghost.Last.State };
+            // The Registry lists the living only: the body lies here for as long as it does at its node.
+            if (!watch.Manual)
+                Watched[sample.Character] = watch with { ListedMs = nowMs };
+        }
         ghost.Last = sample;
         ghost.SeenMs = nowMs;
         MyCharacter entity = ghost.Entity;
@@ -481,6 +500,8 @@ internal static partial class GhostCharacters
         catch (Exception exception)
         {
             Log("no ghost of character " + character + " of " + node + ": " + exception.Message);
+            // Every record starts a build while there is no ghost: not at the feed's rate when builds fail.
+            Thread.Sleep(1000);
         }
         finally
         {
@@ -633,6 +654,27 @@ internal static partial class GhostCharacters
             foreach (long character in subscriber.Characters)
                 subscriber.Out.Enqueue(Remember(Measure(character, wall)));
             if (Interlocked.Exchange(ref subscriber.Sending, 1) == 0)
+                Task.Run(() => Send(subscriber));
+        }
+    }
+
+    /// <summary>
+    /// Game thread: a pilot is told to every node that is fed the grid of its seat, whether the Registry lists it for
+    /// that node or not: the Registry knows only players, by the place of their body, and a pilot can also be an NPC,
+    /// or sit far from the hull that is near the viewer. The first record makes the node watch the character
+    /// (<see cref="Take"/>), and from then on it is fed like any other.
+    /// </summary>
+    private static void AnnouncePilots(long nowMs, long wall)
+    {
+        foreach ((string node, long[] pilots) in GhostGrids.PilotsByViewer())
+        {
+            Subscriber subscriber = Subscribers.GetOrAdd(node, _ => new Subscriber { Node = node });
+            long[] fed =
+                nowMs <= subscriber.ExpiresMs ? subscriber.Characters : Array.Empty<long>();
+            foreach (long character in pilots)
+                if (Array.IndexOf(fed, character) < 0)
+                    subscriber.Out.Enqueue(Measure(character, wall));
+            if (!subscriber.Out.IsEmpty && Interlocked.Exchange(ref subscriber.Sending, 1) == 0)
                 Task.Run(() => Send(subscriber));
         }
     }
