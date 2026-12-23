@@ -47,6 +47,10 @@ NODES = ("node-1", "node-2")
 # What sends the ship offline soon after its pilot left; the second is 0.3.88's.
 SOON_OFFLINE = (
     {"unit.idleSeconds": "10"},
+    # The ship of a player who left is held for a rejoin (300 s by default), then its
+    # owner may observe it before it parks it (180 s, and a minute more at most).
+    {"unit.joinHoldSeconds": "20"},
+    {"offline.observeSeconds": "10"},
     {
         "offline.enabled": "true",
         "offline.minOnlineSeconds": "0",
@@ -54,6 +58,13 @@ SOON_OFFLINE = (
         "offline.quietMeters": "0",
     },
 )
+
+
+def _config(bench, config: dict[str, str]) -> None:
+    try:
+        bench.cluster.handover_config(config)
+    except Exception:  # noqa: BLE001 - the keys of the other version
+        pass
 
 
 class Login:
@@ -305,10 +316,7 @@ class Login:
 
     def unload(self) -> None:
         for config in SOON_OFFLINE:
-            try:
-                self.bench.cluster.handover_config(config)
-            except Exception:  # noqa: BLE001 - the keys of the other version
-                pass
+            _config(self.bench, config)
         started = time.monotonic()
         gone = _poll(self.offline, 300)
         self.bench.check(
@@ -316,6 +324,8 @@ class Login:
             bool(gone),
             f"{time.monotonic() - started:.0f} s",
         )
+        # The join gets the default hold back: the client may load longer than 20 s.
+        _config(self.bench, {"unit.joinHoldSeconds": "300"})
 
     def join(self) -> None:
         self.api = self.bench.start_client(CLIENT_ID)
