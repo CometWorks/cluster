@@ -169,6 +169,8 @@ Where the code differs from the model:
 - A node's role changes the grids it holds: `sim` simulates them, `stopped` holds the final state with the grids closed,
   `shadow` and `ghost` hold copies that are never simulated. Since SE-2946 every grid is in a unit; before, a unit's
   grids left the partitions (`UnitService.IsUnitGrid`), so no partition save or recovery held a second copy.
+- `OnGrantOver` ends the shadow of one unit. In the code a merge can have moved a grid of it into the shadow of
+  another unit by then; `GhostGrids.Downgrade` leaves that grid alone. The model has one group and no grids.
 - A node resumes a unit it owns only while it serves: the node's startup clean-up drops grids built before that, and
   `TickFlips` resumes the unit afterwards. A unit whose grids this node held live at its epoch and that are gone since
   (a player deleted them) is not brought back from a copy; the model has no deletion.
