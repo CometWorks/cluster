@@ -1947,6 +1947,7 @@ def case_waiting(run: Run) -> None:
     give_mark(bench, here)
     time.sleep(6)  # a unit save with the body and its gold
     body, gold = body_row(bench)["Character"], marked(bench, here)
+    at = _character(run.api)["position"]
     bench.kill_client(CLIENT_ID)
     wait_until(
         lambda: _session_of(bench, CLIENT_ID) is None, 60, "the session has ended"
@@ -1987,6 +1988,7 @@ def case_waiting(run: Run) -> None:
             "character": (player or {}).get("character"),
             "gold": marked(bench, there),
             "row": body_row(bench),
+            "puppets": len(puppets()),
         }
 
     legs = {"body": body, "gold": gold, "puppets": puppets()}
@@ -2006,6 +2008,10 @@ def case_waiting(run: Run) -> None:
     )
     if not screen:
         return
+    run.check(
+        "waiting: the puppet still sits in the ghost at the respawn screen",
+        legs["waiting"]["puppets"],
+    )
     variant = os.environ.get("CLUSTER_TEST_WAITING", "stay")
     if variant == "early":
         bench.wait_spawned(CLIENT_ID)
@@ -2036,7 +2042,18 @@ def case_waiting(run: Run) -> None:
         for name, entity in (("old", body), ("end", legs["end"]["character"]))
         if entity
     }
-    legs["despawned"] = _lines(bench, there, "duplicate_character_despawned")[-3:]
+    # A bag with the old body's items, anywhere near the seat it sat in.
+    x, y, z = at
+    legs["bags"] = {
+        node: _try(
+            bench.cluster.node, node, f"/bag-test-near?x={x}&y={y}&z={z}&radius=500"
+        )
+        for node in (N1, N2)
+    }
+    legs["despawned"] = {
+        name: _lines(bench, name, "duplicate_character_despawned")[-3:]
+        for name in (here, there, "wa-1")
+    }
     legs["thrownOut"] = _lines(bench, there, "ALARM control_liveness_failed")
     bench.record("waiting", legs)
     detail = json.dumps(legs)
