@@ -201,7 +201,8 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
 - At the end marker it checks the final state's pose, since the prediction can miss a ship that turned or braked.
   A unit that is inside a grid is not started. The target answers 409 `overlap`, the owner asks the Registry at
   once, and the frozen unit goes back to it as under "Frozen units": the probe binds the target, the owner resumes
-  at a new epoch, and the players sent at T stay with it. The unit stands still for two or three heartbeats.
+  at a new epoch, and the players sent at T stay with it. The unit stands still for two or three heartbeats,
+  which both nodes send every 150 ms for 3 s after the refusal (`ClusterRuntime.HastenHeartbeats`).
   The owner resumes such a unit in the entity it had (`GhostGrids.ResumeInPlace`): the stop kept the grid as a
   ghost with its pilot seated, the target said that it built nothing from the final state, so the entity is that
   state. Its bodies go back into Havok, its blocks update again and its scripts restart. A rebuild would close the
