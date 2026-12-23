@@ -493,7 +493,7 @@ public static class ReplicationClientViewPatch
         (now - since) * 1000 / Stopwatch.Frequency;
 
     /// <summary>The id is the source's and need not resolve on this node, so the packet is written by hand; it is what RemoveForClient sends.</summary>
-    private static void SendDestroy(MyReplicationServer server, Endpoint endpoint, uint networkId)
+    internal static void SendDestroy(MyReplicationServer server, Endpoint endpoint, uint networkId)
     {
         var packet = server.m_callback.GetBitStreamPacketData();
         packet.Stream.WriteNetworkId(new NetworkId(networkId));
@@ -683,7 +683,7 @@ public static class ReplicationClientViewPatch
         }
     }
 
-    private static string Describe(IMyReplicable replicable) =>
+    internal static string Describe(IMyReplicable replicable) =>
         replicable.GetType().Name
         + (replicable is IMyEntityReplicable entity ? "/" + entity.EntityId : "")
         + (

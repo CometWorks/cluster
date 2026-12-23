@@ -6,6 +6,8 @@ using HarmonyLib;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Replication;
+using Sandbox.Game.Replication.StateGroups;
 using VRage.Network;
 using VRage.Replication;
 
@@ -31,10 +33,13 @@ internal static class StreamHoldRoutes
     private static long m_grid;
     private static long m_heldSends;
     private static bool m_patched;
+    private static bool m_lose;
 
     public static void Register()
     {
         // POST /stream-test-hold?client=&entity= - arm: the stream of grid `entity` to client `client` is held.
+        // With &lose=1 the next stream is lost instead, once: the node takes it for sent, as for a stream that went out
+        // on a dead link, and the client keeps the grid pending (P2-REGION-LINK-HOLD). It then disarms itself.
         TestRoutes.Add(
             "POST",
             "/stream-test-hold",
@@ -45,6 +50,7 @@ internal static class StreamHoldRoutes
                     System.Globalization.CultureInfo.InvariantCulture
                 );
                 long grid = TestRoutes.Long(context, "entity");
+                bool lose = TestRoutes.Query(context, "lose", "0") == "1";
                 TestRoutes.Json(
                     context,
                     200,
@@ -52,6 +58,7 @@ internal static class StreamHoldRoutes
                     {
                         EnsurePatched();
                         m_client = client;
+                        m_lose = lose;
                         Interlocked.Exchange(ref m_heldSends, 0);
                         Interlocked.Exchange(ref m_grid, grid);
                         Plugin.Log($"stream-test-hold armed client={client} grid={grid} (T-0396)");
@@ -148,6 +155,24 @@ internal static class StreamHoldRoutes
             return true;
         if (entry?.Owner is not IMyEntityReplicable owner || owner.EntityId != grid)
             return true;
+        if (m_lose)
+        {
+            // What the group holds once the client's acknowledgment covers every part (OnAck).
+            if (
+                entry.Group is not MyStreamingEntityStateGroup<MyCubeGridReplicable> stream
+                || !stream.m_clientStreamData.TryGetValue(client.State.EndpointId, out var data)
+                || data.CreatingData
+            )
+                return true;
+            data.ObjectData = Array.Empty<byte>();
+            data.RemainingBits = 0;
+            data.Incomplete = false;
+            data.Dirty = false;
+            Interlocked.Increment(ref m_heldSends);
+            Interlocked.Exchange(ref m_grid, 0);
+            Plugin.Log($"stream-test-hold lost the stream client={m_client} grid={grid}");
+            return false;
+        }
         // Not sent: keep it scheduled, as the dirty group would be after a send that wrote nothing.
         Interlocked.Increment(ref m_heldSends);
         __instance.ScheduleStateGroupSync(client, entry, __instance.SyncFrameCounter);

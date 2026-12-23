@@ -23,6 +23,10 @@ Last, client 3 (back on node-1) dies and the link is cut 0.2 s later, so its res
 link drops (the rehearsal's client that sat dead after the cut). Within 90 s of the return it has respawned and moves,
 or it is out of the game and rejoins; dead in the world with no respawn coming fails.
 
+Then the same loss without luck (SE-2849): the test plugin drops the stream of one grid to client 3, as a dead link does,
+and the link is cut for 60 s. The grid is pending before the cut and still pending at the return; within 60 s of it the
+node has sent it again and the client has it. ``control.resumeResendSeconds`` = 0 turns this red.
+
 Before SE-2330 the 60 s cut ended both region sessions at 45 s and the relay dropped them on its return.
 Knob: ``SE2330_CUTS`` (default ``60,150``).
 """
@@ -36,7 +40,7 @@ import time
 
 from cluster import wait_until
 from scenarios_bodyless import _suicide
-from scenarios_core import _character_rows, _move_unit, _lines, _put_client_on
+from scenarios_core import _character_rows, _move_unit, _lines, _put_client_on, _unit_of
 from scenarios_region_link_loss import in_game
 
 import netem
@@ -56,6 +60,8 @@ FROZEN = r"stays frozen on"
 THAW_S = 45
 DECLARED_DEAD = r"Declaring node-\S+ epoch \d+ dead"
 RESHOWN = r"resumed client \d+ has no live character|still has no character .* reconnecting"
+STREAM_LOST = r"stream-test-hold lost the stream"
+RESENT = r"pending replicable\(s\) again"
 RECONCILED = r"Region relay \S+ reconciled: (\d+) session\(s\) kept, (\d+) ended on the relay, (\d+) removed"
 
 
@@ -358,6 +364,40 @@ def p2_region_link_hold(bench) -> None:
         bench.kill_client(3)
         bench.start_client(3, remote_port=24157 + 3, gateway=region_gateway)
         bench.check(f"{label}: client 3 rejoins through the region relay", bool(bench.wait_spawned(3)))
+
+    # 5. A grid whose stream was lost with the link arrives after the return.
+    label = "60 s cut with a grid half sent"
+    _quietly(lambda: wait_until(lambda: in_game(bench, 3) or None, 120, "client 3 in the game"))
+    row = _put_client_on(bench, 3, "node-1", timeout=300)
+    x, z = 2_500_000.0, 2_000_000.0
+    grid = int(
+        bench.cluster.node(
+            "node-1", f"/trash-test-spawn?x={x}&y=0&z={z}&static=true&owner={row.get('Identity') or 0}", "POST"
+        )["grid"]
+    )
+    # Pinned, or placement unloads a station with no player near.
+    _move_unit(bench, wait_until(lambda: _unit_of(bench, "node-1", grid), 60, "the station's unit"), "node-1")
+    view = f"/stream-test-hold?client=3&entity={grid}"
+    bench.cluster.node("node-1", f"{view}&lose=1", "POST")
+    bench.cluster.node("node-1", f"/teleport?client=3&x={x + 5}&y=0&z={z}", "POST")
+
+    def pending():
+        entry = bench.cluster.node("node-1", view).get("grid") or {}
+        return entry.get("pending") if entry.get("inView") else None
+
+    lost = _quietly(lambda: wait_until(lambda: _lines(bench, "node-1", STREAM_LOST) or None, 60, "the lost stream"))
+    time.sleep(5)
+    before = pending()
+    netem.cut(config, True)
+    time.sleep(60)
+    netem.cut(config, False)
+    at_return = pending()
+    arrived = _quietly(lambda: wait_until(lambda: pending() is False or None, 60, "the grid at client 3"))
+    detail = json.dumps(
+        {"lost": lost, "pending": [before, at_return, pending()], "resent": _lines(bench, "node-1", RESENT)[-3:]}
+    )
+    bench.check(f"{label}: the grid is pending before the cut and at the return", before and at_return, detail)
+    bench.check(f"{label}: client 3 has the grid within 60 s of the return", bool(arrived), detail)
 
     bench.record("link-hold", results)
     bench.exercised(holdSeconds=hold, cuts=CUTS)

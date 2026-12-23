@@ -254,6 +254,9 @@ public static class ClusterConfig
         // SE-3034: a respawn request of a player who already controls its living body is ignored, and the unit that body
         // stands on is no remote use. false: vanilla assigns the body again, and the client can lose its controls.
         ["control.ignoreLateRespawn"] = "true",
+        // SE-2849: a client back after a link loss gets the replicables again that were pending then and of which none
+        // arrived for this long (ResumedClientView). 0: never, a grid half sent at the cut stays missing.
+        ["control.resumeResendSeconds"] = "10",
         // SE-3034: a pulled grid goes to the client in its first update layer. false: sent without a layer, it can be
         // removed from the client and created again, and a remote control taken in between is lost.
         ["control.pullInLayer"] = "true",

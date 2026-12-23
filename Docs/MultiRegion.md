@@ -272,7 +272,15 @@ window has declared dead ([SE-2364](https://tasks.cometworks.se/tasks/SE-2364)).
 hold may also have ended before the return, or never started when the window opened because the
 region's nodes restarted together, so while the link is up the Gateway tells the region relay when
 the window it would continue ends; a cut in the quiet ends the relay's hold 5 s before that
-([SE-2417](https://tasks.cometworks.se/tasks/SE-2417)). Nothing is lost.
+([SE-2417](https://tasks.cometworks.se/tasks/SE-2417)). No unit or save is lost.
+
+A node notices a lost link after 30 s, and what it sent to a held client until then is gone; later packets wait for
+the link. The game sends each part of a grid once, so a grid half sent at the cut used to stay missing for that
+client while in range, and a player who respawned kept the respawn screen. After the return the node now sends what
+was pending again once none of it arrived for `control.resumeResendSeconds` (`ResumedClientView`). What it logs:
+`resumed client ID: sent N pending replicable(s) again`. An object deleted in those 30 s can still stay visible to
+that client until it leaves its range.
+
 The window is kept with the Registry state, so a Gateway restart during a cut neither ends nor
 restarts it ([SE-2367](https://tasks.cometworks.se/tasks/SE-2367)). The Registry writes the window
 to disk at once when it opens, resumes or runs out, so this holds after a Gateway crash as well
