@@ -865,6 +865,11 @@ The cluster services see units (SE-2941):
   (`MyReplicationServerSeams.ReplayRequest`). Sent without a layer (SE-3034), a grid far from the client was removed by
   the next state sync and created again, and a remote control taken on the first copy had no controller on the second:
   the player held the block and could not steer it. `control.pullInLayer` = false turns that off. Rig: `P2-WA-04`.
+  The client sends its take once, when the grid arrives, and that can be some frames before the grid's antenna link to
+  the player is up. The game refuses such a take without a word to the player, who had to click again. The node now
+  keeps it for `control.takeWaitSeconds` and makes the game's full check again every frame (`RemoteTakes`); the log line
+  is `remote control take ... granted|refused|dropped afterMs=...`. Rig: `P2-WA-04`, red with
+  `CLUSTER_TEST_TAKE_WAIT=0`.
   No unit is summoned to a retiring node or one that isn't Active (SE-2943): the Registry refuses such a summons (`until` is null), and a summons made
   before its node began retiring counts as none. A rotation once stalled for the drain's whole patience because a
   remote use renewed the summons of a station to the retiring node every 30 s; placement kept the station there
@@ -1963,6 +1968,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | --- | --- | --- |
 | `control.ignoreLateRespawn` | true | a respawn request of a player who already controls its living body is ignored, and the unit that body stands on is no remote use (SE-3034); false: vanilla assigns the body again |
 | `control.pullInLayer` | true | a pulled grid goes to the client in its first update layer (SE-3034); false: without a layer, as before |
+| `control.takeWaitSeconds` | 3 | a client's remote control take that the block can't grant yet waits this long for it (SE-3034); 0: refused at once, as the game does |
 | `ghost.feedErrorCm` | 20 | a record goes out once the viewer's prediction is this far off |
 | `ghost.feedErrorMilliradians` | 5 | the same for the rotation |
 | `ghost.feedAccelDeltaCm` | 50 | a record goes out when the acceleration changes by this much (cm/s²) |
