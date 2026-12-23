@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Shared.Tools;
 using VRage.Game.Entity;
@@ -15,17 +17,21 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-3029: a ghost is solid for a slow unit simulated here. A ghost has no body in Havok, so a ship flown slowly at a
 /// station of another node went into it, and no takeover could start it there: it was refused for as long as it stayed
-/// inside, on two nodes. With the wall the owner of the moving unit keeps it out:
+/// inside, on two nodes. With the wall the owner of the moving unit keeps it out. <see cref="WallTrack"/> decides:
 ///
-/// - A grid moving slower than <c>ghost.softWallMps</c> against a ghost is stopped (the ghost's velocity, no spin) in
-///   the frame before its blocks would enter the ghost's cells (<see cref="UnitOverlap"/>, 5 cm of tolerance, two frames
-///   ahead). It stands at the ghost's surface until the Registry brings the two onto one node (rest join, the contact
-///   rule at rest), where the takeover finds it clear and Havok lets it touch.
-/// - A grid found inside a ghost and slower than that, after it entered fast or was resumed from a refused takeover,
-///   is put back where it last was clear of the ghost, on its own track, with the ghost's velocity. A grid that this
-///   node never saw clear of the ghost (parked there before the two were split) is left where it is.
+/// - A grid that comes from outside, slower than <c>ghost.softWallMps</c> against a ghost, loses the speed it brings
+///   itself in the frame before its blocks would enter the ghost's cells (<see cref="UnitOverlap"/>, 5 cm of
+///   tolerance, two frames ahead). It stands at the ghost's surface until the Registry brings the two onto one node
+///   (rest join, the contact rule at rest), where the takeover finds it clear and Havok lets it touch.
+/// - A grid that went in too fast for that and has come to rest inside a ghost at rest is put back where it last was
+///   clear, on its own track, position and turn, at most once in 10 s.
 /// - A faster grid passes through, as before: that pair is the contact rule's, and the target's guard holds its
 ///   takeover while it is inside.
+///
+/// Whatever is in doubt is left alone, since it can fly out: a grid that a ghost flies into, one that was near the ghost
+/// before the wall knew it (parked in another node's hangar), one held by a station or by rock, one much heavier than
+/// the ghost. Doors are no wall: an open hangar door keeps its cells. A grid is put back only when nothing else is
+/// attached to it, stands in it or is where it goes.
 ///
 /// Cost: a tenth of the ghosts per frame ask the game's entity tree for the grids near them (one box query each). A
 /// pair found costs a few reads per frame while its boxes are apart, and one cell test (two for a slow grid) while
@@ -34,16 +40,11 @@ namespace ClusterPlugin;
 /// </summary>
 internal static partial class GhostGrids
 {
-    private sealed class WallTrack
+    private sealed class WallPair
     {
-        /// <summary>The grid's pose in the ghost's frame when it was last clear of the ghost.</summary>
-        public MatrixD Free;
-        public bool HasFree;
+        public readonly WallTrack Track = new();
 
-        /// <summary>Found inside with no clear pose known: said once.</summary>
-        public bool Inside;
-
-        /// <summary>The grid was looked at while it stood still against the ghost, and has not moved since.</summary>
+        /// <summary>The grid was looked at while it stood still against the ghost, and neither has moved since.</summary>
         public bool Settled;
         public long SeenFrame;
     }
@@ -52,16 +53,22 @@ internal static partial class GhostGrids
     /// <c>flip.overlapToleranceCm</c>, so a unit the wall stopped passes the guard.</summary>
     private const float WallTolerance = 0.05f;
     private const int WallScanFrames = 10;
-    private const float WallAheadSeconds = 2 / 60f;
+
+    /// <summary>A grid this many times heavier than the ghost would push it aside and not stop at it.</summary>
+    private const float WallMassRatio = 2;
+
+    /// <summary>The farthest a grid is put back, meters.</summary>
+    private const double WallPutBackMeters = 200;
 
     /// <summary>A pair no scan found near for this long is forgotten: longer than a refused takeover takes to come
     /// back, so the unit still has its clear pose then.</summary>
     private const int WallKeepFrames = 15 * 60;
 
-    private static readonly Dictionary<(long Grid, long Ghost), WallTrack> WallTracks = new();
+    private static readonly Dictionary<(long Grid, long Ghost), WallPair> WallTracks = new();
     private static readonly List<MyEntity> WallNear = new();
     private static readonly List<(long, long)> WallGone = new();
     private static LogGate m_wallGate = new(2000);
+    private static LogGate m_putBackGate = new(2000);
     private static long m_wallStops;
     private static long m_wallEjects;
     private static long m_wallTests;
@@ -107,7 +114,7 @@ internal static partial class GhostGrids
                 continue;
             // Far enough for a grid at full speed to be found before it arrives.
             BoundingBoxD reach = entity.PositionComp.WorldAABB.GetInflated(
-                (fastest + ghost.MaxSpeed) * (WallScanFrames / 60f + WallAheadSeconds) + 2
+                (fastest + ghost.MaxSpeed) * (WallScanFrames / 60f + WallTrack.AheadSeconds) + 2
             );
             WallNear.Clear();
             MyEntities.GetTopMostEntitiesInBox(ref reach, WallNear);
@@ -122,14 +129,14 @@ internal static partial class GhostGrids
                 )
                     continue;
                 (long, long) key = (grid.EntityId, ghost.SourceGrid);
-                if (!WallTracks.TryGetValue(key, out WallTrack track))
-                    WallTracks[key] = track = new WallTrack();
-                track.SeenFrame = m_frame;
+                if (!WallTracks.TryGetValue(key, out WallPair pair))
+                    WallTracks[key] = pair = new WallPair();
+                pair.SeenFrame = m_frame;
             }
         }
         WallGone.Clear();
-        foreach (((long Grid, long Ghost) key, WallTrack track) in WallTracks)
-            if (m_frame - track.SeenFrame > WallKeepFrames)
+        foreach (((long Grid, long Ghost) key, WallPair pair) in WallTracks)
+            if (m_frame - pair.SeenFrame > WallKeepFrames)
                 WallGone.Add(key);
             else if (
                 Ghosts.TryGetValue(key.Ghost, out Ghost ghost)
@@ -139,141 +146,212 @@ internal static partial class GhostGrids
                 && grid.Physics is { Enabled: true }
                 && !IsGhost(grid)
             )
-                WallStep(track, grid, ghost, entity, limit);
+                WallStep(pair, grid, ghost, entity, limit);
         foreach ((long, long) key in WallGone)
             WallTracks.Remove(key);
         Interlocked.Add(ref m_wallTicks, Stopwatch.GetTimestamp() - started);
     }
 
     private static void WallStep(
-        WallTrack track,
+        WallPair pair,
         MyCubeGrid grid,
         Ghost ghost,
         MyCubeGrid entity,
         float limit
     )
     {
-        Vector3 ghostVelocity = Vector3.Zero;
+        WallTrack track = pair.Track;
+        MatrixD ghostWorld = entity.WorldMatrix;
+        Vector3 ghostLinear = Vector3.Zero;
+        Vector3 ghostAngular = Vector3.Zero;
         Motion motion = ghost.Motion;
         if (motion.Moving)
-            motion.Predict(out ghostVelocity, out _);
-        Vector3 relative = grid.Physics.LinearVelocity - ghostVelocity;
-        float speed = relative.Length();
-        Vector3 spin = grid.Physics.AngularVelocity;
-        bool still = speed < 0.01f && spin.LengthSquared() < 1e-6f;
+            motion.Predict(out ghostLinear, out ghostAngular);
+        // The body of a ghost is out of the Havok world and its position there is not kept: the record has the center.
+        WallTrack.Body ghostBody = new(
+            ghostWorld,
+            Vector3D.Transform((Vector3D)motion.Pose.ComLocal, ghostWorld),
+            ghostLinear,
+            ghostAngular
+        );
+        MyGridPhysics physics = grid.Physics;
+        WallTrack.Body body = new(
+            grid.WorldMatrix,
+            physics.CenterOfMassWorld,
+            physics.LinearVelocity,
+            physics.AngularVelocity
+        );
         // Nothing changes for a grid at rest against the ghost once it was looked at there.
-        if (still && track.Settled)
+        bool still =
+            (body.Linear - ghostLinear).LengthSquared() < 1e-4f
+            && body.Angular.LengthSquared() < 1e-6f
+            && ghostAngular.LengthSquared() < 1e-6f;
+        if (still && (track.WentIn ? m_frame < track.NextLook : pair.Settled))
             return;
-        track.Settled = still;
-        MatrixD world = grid.WorldMatrix;
-        MatrixD ghostWorld = entity.WorldMatrix;
-        UnitOverlap.Body ghostBody = null;
-        bool Clear(MatrixD at)
+        pair.Settled = still;
+
+        UnitOverlap.Body ghostCells = null;
+        bool Clear(MatrixD at, MatrixD ghostAt)
         {
             Interlocked.Increment(ref m_wallTests);
+            ghostCells ??= WallBody(entity);
+            ghostCells.World = ghostAt;
             return UnitOverlap
-                    .Test(
-                        OverlapBody(grid, at),
-                        ghostBody ??= OverlapBody(entity, ghostWorld),
-                        WallTolerance,
-                        cubesOnly: false
-                    )
+                    .Test(OverlapBody(grid, at), ghostCells, WallTolerance, cubesOnly: false)
                     .Cells == 0;
         }
-        bool apart = !entity
-            .PositionComp.WorldAABB.GetInflated(speed * WallAheadSeconds + 0.5)
-            .Intersects(grid.PositionComp.WorldAABB);
-        if (!apart && !Clear(world))
+
+        BoundingBoxD box = grid.PositionComp.WorldAABB;
+        BoundingBoxD ghostBox = entity.PositionComp.WorldAABB;
+        // The middle of what the boxes share, or of the gap between them.
+        Vector3D point =
+            (Vector3D.Max(box.Min, ghostBox.Min) + Vector3D.Min(box.Max, ghostBox.Max)) / 2;
+        float speed = (body.VelocityAt(point) - ghostBody.VelocityAt(point)).Length();
+        bool apart = !ghostBox.GetInflated(speed * WallTrack.AheadSeconds + 0.5).Intersects(box);
+        switch (track.Look(m_frame, apart, body, ghostBody, point, limit, Clear))
         {
-            // A fast grid passes through: the contact rule's pair.
-            if (speed >= limit)
-                return;
-            if (!track.HasFree)
-            {
-                if (!track.Inside)
+            case WallTrack.Act.Stop when WallCanStop(grid, entity):
+                SetVelocity(grid, track.Linear, track.Angular);
+                Interlocked.Increment(ref m_wallStops);
+                if (m_wallGate.Pass(Environment.TickCount64, out int unlogged))
                     Log(
                         "grid "
                             + grid.EntityId
-                            + " is inside ghost "
+                            + " stopped at ghost "
                             + ghost.SourceGrid
-                            + " and was never seen clear of it here: left where it is"
+                            + ", it came at "
+                            + speed.ToString("F1", CultureInfo.InvariantCulture)
+                            + " m/s"
+                            + (unlogged > 0 ? " (" + unlogged + " lines like this not logged)" : "")
                     );
-                track.Inside = true;
-                return;
-            }
-            grid.Teleport(track.Free * ghostWorld);
-            SetVelocity(grid, ghostVelocity);
-            // Still inside there: the ghost's blocks changed, and the pose is no use.
-            track.HasFree = Clear(grid.WorldMatrix);
-            track.Settled = false;
-            Interlocked.Increment(ref m_wallEjects);
-            Log(
-                "grid "
-                    + grid.EntityId
-                    + " was inside ghost "
-                    + ghost.SourceGrid
-                    + " at "
-                    + speed.ToString("F1", CultureInfo.InvariantCulture)
-                    + " m/s: put back where it last was clear of it, "
-                    + Vector3D
-                        .Distance(world.Translation, grid.WorldMatrix.Translation)
-                        .ToString("F1", CultureInfo.InvariantCulture)
-                    + " m away"
-                    + (track.HasFree ? "" : " (not clear there either)")
-            );
-            return;
+                break;
+            case WallTrack.Act.Stop:
+                track.NotStopped(body);
+                break;
+            case WallTrack.Act.PutBack:
+                double meters = Vector3D.Distance(body.World.Translation, track.Free.Translation);
+                string refused = WallCanStop(grid, entity)
+                    ? WallPutBackRefusal(grid, entity, track.Free, meters)
+                    : "held or too heavy";
+                if (refused == null && !Clear(track.Free, ghostWorld))
+                    refused = "not clear of the ghost there any more";
+                if (refused == null)
+                {
+                    // Teleport moves the grid and wakes it, and keeps its turn.
+                    grid.Teleport(track.Free);
+                    MatrixD free = track.Free;
+                    grid.PositionComp.SetWorldMatrix(ref free);
+                    SetVelocity(grid, Vector3.Zero, Vector3.Zero);
+                    track.PutBackDone(m_frame);
+                    Interlocked.Increment(ref m_wallEjects);
+                }
+                else
+                    track.PutBackRefused(m_frame);
+                if (m_putBackGate.Pass(Environment.TickCount64, out int skipped))
+                    Log(
+                        "grid "
+                            + grid.EntityId
+                            + " rests inside ghost "
+                            + ghost.SourceGrid
+                            + ": "
+                            + (
+                                refused == null
+                                    ? "put back where it last was clear of it, "
+                                    : "left there (" + refused + "), it last was clear of it "
+                            )
+                            + meters.ToString("F1", CultureInfo.InvariantCulture)
+                            + " m away"
+                            + (skipped > 0 ? " (" + skipped + " lines like this not logged)" : "")
+                    );
+                break;
         }
-        track.Free = world * MatrixD.Invert(ghostWorld);
-        track.HasFree = true;
-        track.Inside = false;
-        if (apart || still || speed >= limit)
-            return;
-        // Where the grid will be two frames on, against the ghost.
-        MatrixD ahead = world;
-        if (spin.LengthSquared() > 1e-6f)
-        {
-            Vector3D center = grid.Physics.CenterOfMassWorld;
-            ahead.Translation -= center;
-            ahead *= MatrixD.CreateFromAxisAngle(
-                Vector3D.Normalize(spin),
-                spin.Length() * WallAheadSeconds
-            );
-            ahead.Translation += center;
-        }
-        ahead.Translation += (Vector3D)relative * WallAheadSeconds;
-        if (Clear(ahead))
-            return;
-        SetVelocity(grid, ghostVelocity);
-        Interlocked.Increment(ref m_wallStops);
-        if (m_wallGate.Pass(Environment.TickCount64, out int unlogged))
-            Log(
-                "grid "
-                    + grid.EntityId
-                    + " stopped at ghost "
-                    + ghost.SourceGrid
-                    + ", it came at "
-                    + speed.ToString("F1", CultureInfo.InvariantCulture)
-                    + " m/s"
-                    + (unlogged > 0 ? " (" + unlogged + " lines like this not logged)" : "")
-            );
     }
 
-    /// <summary>The grid and everything attached to it move with <paramref name="velocity"/> and do not turn.</summary>
-    private static void SetVelocity(MyCubeGrid grid, Vector3 velocity)
-    {
-        MyGroups<MyCubeGrid, MyGridPhysicalGroupData>.Group group =
-            MyCubeGridGroups.Static.Physical.GetGroup(grid);
-        if (group == null)
+    /// <summary>The ghost's cells without its doors: an open hangar door keeps its cells, and a ship may be on its way
+    /// through.</summary>
+    private static UnitOverlap.Body WallBody(MyCubeGrid ghost) =>
+        new()
         {
-            grid.Physics.LinearVelocity = velocity;
-            grid.Physics.AngularVelocity = Vector3.Zero;
-            return;
+            CellSize = ghost.GridSize,
+            Min = ghost.Min,
+            Max = ghost.Max,
+            Count = ghost.BlocksCount,
+            Blocks = ghost
+                .GetBlocks()
+                .Where(block => block.FatBlock is not MyDoorBase)
+                .Select(block => (block.Min, block.Max, false)),
+            At = cell =>
+                ghost.GetCubeBlock(cell) is { FatBlock: not MyDoorBase }
+                    ? UnitOverlap.Block
+                    : UnitOverlap.Empty,
+        };
+
+    /// <summary>Not for a grid held by a station or by rock (the game's own rule for a jump), whose joints would take
+    /// the force, nor for one much heavier than the ghost.</summary>
+    private static bool WallCanStop(MyCubeGrid grid, MyCubeGrid ghost)
+    {
+        if (!grid.CanBeTeleported(null, out _))
+            return false;
+        if (ghost.IsStatic)
+            return true;
+        float mass = 0;
+        foreach (
+            MyGroups<MyCubeGrid, MyGridPhysicalGroupData>.Node node in MyCubeGridGroups
+                .Static.Physical.GetGroup(grid)
+                .Nodes
+        )
+            mass += node.NodeData.Physics?.Mass ?? 0;
+        return mass <= WallMassRatio * (ghost.Physics?.Mass ?? 0);
+    }
+
+    /// <summary>Why a grid is not put back to <paramref name="free"/>, or null. A put-back moves one grid and what is
+    /// attached to it: nothing may be left behind in the air, or be in the way.</summary>
+    private static string WallPutBackRefusal(
+        MyCubeGrid grid,
+        MyCubeGrid ghost,
+        MatrixD free,
+        double meters
+    )
+    {
+        if (MyCubeGridGroups.Static.Physical.GetGroup(grid).Nodes.Count > 1)
+            return "other grids are attached to it";
+        if (meters > WallPutBackMeters)
+            return "too far";
+        foreach (
+            BoundingBoxD box in new[]
+            {
+                grid.PositionComp.WorldAABB,
+                ((BoundingBoxD)grid.PositionComp.LocalAABB).TransformFast(free),
+            }
+        )
+        {
+            BoundingBoxD searched = box;
+            WallNear.Clear();
+            MyEntities.GetTopMostEntitiesInBox(ref searched, WallNear);
+            foreach (MyEntity near in WallNear)
+                if (
+                    near != grid
+                    && near != ghost
+                    && near is MyCubeGrid or MyCharacter or MyFloatingObject or MyInventoryBagEntity
+                )
+                    return near.GetType().Name + " " + near.EntityId + " is in its way or in it";
         }
-        foreach (MyGroups<MyCubeGrid, MyGridPhysicalGroupData>.Node node in group.Nodes)
+        return null;
+    }
+
+    /// <summary>The grid and everything attached to it move with <paramref name="linear"/> and turn with
+    /// <paramref name="angular"/>.</summary>
+    private static void SetVelocity(MyCubeGrid grid, Vector3 linear, Vector3 angular)
+    {
+        foreach (
+            MyGroups<MyCubeGrid, MyGridPhysicalGroupData>.Node node in MyCubeGridGroups
+                .Static.Physical.GetGroup(grid)
+                .Nodes
+        )
             if (node.NodeData is { IsStatic: false, Physics: { Enabled: true } physics })
             {
-                physics.LinearVelocity = velocity;
-                physics.AngularVelocity = Vector3.Zero;
+                physics.LinearVelocity = linear;
+                physics.AngularVelocity = angular;
             }
     }
 }
