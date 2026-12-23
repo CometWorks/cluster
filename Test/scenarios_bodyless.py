@@ -332,7 +332,100 @@ def p2_retire_clicked_here(bench) -> None:
     _retire_holding(bench, "clicked-here")
 
 
-for _scenario in (p2_retire_dead, p2_retire_killed, p2_retire_clicked, p2_retire_clicked_here):
+#: P2-RETIRE-RISING: how long before the recycle request the player presses Respawn, one retire each. The unload of the
+#: station and the player's new body on it then fall into the same second.
+RISE_LEADS = (0.5, 0.2, 0.0, 0.8)
+#: How long the player may not see the station it stands on: a flip takes a second or two.
+STATION_GAP_SECONDS = 3
+
+
+def _node_of_session(bench) -> str:
+    return _node_by_backend(bench, (_session(bench) or {}).get("backend") or "")
+
+
+def p2_retire_rising(bench) -> None:
+    """The player comes alive on a station in the second in which its node retires and the station is asked to unload."""
+    bench.start_cluster()
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
+    bench.launch_client(CLIENT_ID)
+    bench.attach_api(CLIENT_ID)
+    bench.wait_spawned(CLIENT_ID)
+    api = bench.apis[CLIENT_ID]
+    _require(bench, "SETUP: the client is world-ready", _poll(lambda: (_session(bench) or {}).get("worldReady"), 120) is not None)
+    connected = (_session(bench) or {}).get("connectedAt")
+    source = _node_of_session(bench)
+    spawned = bench.cluster.node(source, f"/shadow-test-spawn?x=0&y=0&z=60000&owner=0&medbay=1&name={STATION}", "POST")
+    station = spawned["grid"]
+    make_unit(bench, station, source)
+    point = _poll(lambda: next((p for p in _points(bench, "wa-1").get("points") or []
+                                if p.get("RespawnEntityId") == spawned["medbay"] and p.get("Working")), None), 60)
+    _require(bench, "SETUP: the World Authority lists the station's room", point is not None)
+    time.sleep(12)
+    for number, lead in enumerate(RISE_LEADS, 1):
+        source = _node_of_session(bench)
+        _require(bench, f"{number}: SETUP: the station is on the player's node {source}", _poll(
+            lambda: (unit_row(bench, station).get("Owner") or {}).get("Node") == source, 60) is not None)
+        _kill(bench, source)
+        time.sleep(10)
+        state: dict = {}
+
+        def offered():
+            screen = next((s["index"] for s in api.list_screens() if s.get("type") == "MyGuiScreenMedicals"), None)
+            if screen is None:
+                return None
+            api.control_click(text=point["Name"], screen=screen)
+            time.sleep(2)
+            state.update(screen=screen, respawn=api.get_respawn_state())
+            return state["respawn"].get("respawnButtonEnabled") is True
+
+        _require(bench, f"{number}: SETUP: the screen offers the station", _poll(offered, 60) is not None, json.dumps(state)[:300])
+        api.control_click(text="Respawn", screen=state["screen"])
+        time.sleep(lead)
+        bench.cluster.nodes_stop("recycle", source, reason=f"SE-2947: a player comes alive meanwhile ({lead} s)")
+        began = time.monotonic()
+        samples = []
+        while time.monotonic() - began < 60:
+            grids = _try(api.list_grids)
+            body = body_row(bench)
+            row = unit_row(bench, station)
+            samples.append({
+                "t": round(time.monotonic() - began, 1),
+                "seen": isinstance(grids, list) and any(g.get("entityId") == station for g in grids),
+                "body": body.get("Character"), "dead": body.get("Dead"), "node": body.get("Node"), "aboard": body.get("Carrier"),
+                "owner": (row.get("Owner") or {}).get("Node"), "offline": row.get("Offline"), "unload": row.get("Unload"),
+                "grant": row.get("Grant"), "session": _node_of_session(bench),
+                "role": (bench.node_units(source).get(station) or {}).get("role"),
+            })
+            time.sleep(0.3)
+        gap, last = 0.0, None
+        for sample in samples:
+            if sample["seen"]:
+                last = None
+            elif last is None:
+                last = sample["t"]
+            else:
+                gap = max(gap, sample["t"] - last)
+        character = _try(api.get_character)
+        parked = _lines(bench, source, rf"unit {station} parked for unload")
+        asked = _lines(bench, "gateway", rf"unit {station} unloaded .*{source} retires")
+        bench.record(f"rising-{number}", {"lead": lead, "source": source, "samples": samples, "character": character,
+                                          "parked": parked, "asked": asked})
+        print(f"  {number}: lead {lead} s, asked to unload {bool(asked)}, parked {bool(parked)}, station unseen {gap:.1f} s, "
+              f"on {samples[-1]['session']} after "
+              f"{next((s['t'] for s in samples if s['session'] not in ('', source)), None)} s")
+        bench.check(f"{number}: the player is alive aboard the station on another node",
+                    samples[-1]["dead"] is False and samples[-1]["aboard"] == station
+                    and samples[-1]["session"] == samples[-1]["owner"] != source, json.dumps(samples[-1]))
+        bench.check(f"{number}: the client sees the station all the time but {STATION_GAP_SECONDS} s",
+                    gap <= STATION_GAP_SECONDS, f"{gap:.1f} s")
+        bench.check(f"{number}: the client kept its session", (_session(bench) or {}).get("connectedAt") == connected)
+        _require(bench, f"{number}: the node closed and a spare is warm again", isinstance(_try(
+            bench.cluster.nodes_wait, lambda v: not any(n.get("node") == source for n in v.get("nodes") or [])
+            and all(((h.get("spares") or {}).get("actual") or 0) >= 1 for h in v.get("hosts") or []), 420), dict))
+    bench.exercised(route=f"{len(RISE_LEADS)} retires of the node of a player who comes alive on its station")
+
+
+for _scenario in (p2_retire_rising, p2_retire_dead, p2_retire_killed, p2_retire_clicked, p2_retire_clicked_here):
     _scenario.node_control = True
     _scenario.spare_nodes = 1
 p2_retire_bodyless.node_control = True
@@ -362,6 +455,11 @@ SCENARIOS_BODYLESS = {
     "P2-RETIRE-CLICKED-HERE": (
         p2_retire_clicked_here,
         "SE-2947: the same when the picked station is already granted to the retiring node",
+        "3",
+    ),
+    "P2-RETIRE-RISING": (
+        p2_retire_rising,
+        "SE-2947: a player comes alive on a station in the second in which its node retires",
         "3",
     ),
 }
