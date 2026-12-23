@@ -51,7 +51,10 @@ public static class MyReplicationServerSeams
         )
             return false;
         client.PermanentReplicables[replicable] = flags;
-        self.RefreshReplicable(replicable, clientEndpoint, client, force: true);
+        if (ClusterConfig.GetBool("control.pullInLayer"))
+            self.RefreshReplicable(replicable, clientEndpoint, client, force: true);
+        else
+            self.ForceReplicable(replicable, clientEndpoint);
         return true;
     }
 }

@@ -42,7 +42,11 @@ internal static class RemoteUse
             MySession.Static.Players.TryGetPlayerBySteamId(pair.Key.Id.Value, out MyPlayer player);
             // SE-3034: a body on foot is at home on the unit it stands on. Its top parent is the body itself, so
             // the respawn screen's preview pin of the station a player had just spawned on read as a remote use.
-            long home = player?.Character is { } body ? CharacterUnits.CarrierOf(body) : 0;
+            long home =
+                player?.Character is not { } body ? 0
+                : ClusterConfig.GetBool("control.ignoreLateRespawn")
+                    ? CharacterUnits.CarrierOf(body)
+                : UnitService.UnitOf(body.GetTopMostParent()?.EntityId ?? 0);
             void Add(long grid)
             {
                 long unit = UnitService.UnitOf(grid);

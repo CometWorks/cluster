@@ -79,7 +79,11 @@ public static class MySpaceRespawnComponentLateRequestPatch
     [HarmonyPrefix]
     private static bool HandleRespawnRequestPrefix(MyPlayer.PlayerId playerId, ref bool __result)
     {
-        if (!Sync.IsServer || !ClusterRuntime.IsClustered)
+        if (
+            !Sync.IsServer
+            || !ClusterRuntime.IsClustered
+            || !ClusterConfig.GetBool("control.ignoreLateRespawn")
+        )
             return true;
         MyPlayer player = Sync.Players.GetPlayerById(playerId);
         if (!MySpaceRespawnComponentSeams.ClusterHoldsLivingBody(player))

@@ -32,6 +32,7 @@ The two chaos scenarios share ``_wa_failover``: WA kill -> lease fence -> replac
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import shutil
@@ -393,8 +394,10 @@ def p2_wa_04(bench) -> None:
 
     A local remote-control take works through the antenna chain. After a flip, the absent-replicable
     demand summons the station back to the player's node for the take or terminal request.
+    CLUSTER_TEST_KEEP_CONTROL=false is the red run of SE-3034: its fixes switched off.
     """
     api, identity, client_partition, grid, block, rc_partition = _rc_ready(bench)
+    _keep_control_switch(bench)
 
     def status() -> dict:
         return bench.cluster.node("node-1", f"/rc-test-status?block={block}")
@@ -662,14 +665,24 @@ def p2_wa_04(bench) -> None:
     bench.exercised(grid=grid, block=block, unit=rc_partition, pulls=accepted_pulls())
 
 
+def _keep_control_switch(bench) -> None:
+    """SE-3034: CLUSTER_TEST_KEEP_CONTROL=false switches the fixes off, for a red run."""
+    value = os.environ.get("CLUSTER_TEST_KEEP_CONTROL")
+    if value is not None:
+        config = {"control.ignoreLateRespawn": value, "control.pullInLayer": value}
+        bench.record("keep-control-switch", bench.cluster.handover_config(config))
+        time.sleep(10)  # every node applies the document with a heartbeat
+
+
 def p2_respawn_late(bench) -> None:
     """SE-3034: a respawn request that arrives when the player already controls its new body costs no control.
 
     The respawn screen stays open while the room's unit is summoned, loaded and streamed, so a second click on Respawn
     can reach the node after the body exists. Vanilla assigned the body once more, and the client, which held it
     already, reported from then on that it controls nothing. The request goes in through the node's route here, at a
-    time when the client surely holds its body."""
+    time when the client surely holds its body. CLUSTER_TEST_KEEP_CONTROL=false is the red run."""
     api = _join(bench)
+    _keep_control_switch(bench)
     node = "node-1"
 
     def row() -> dict:

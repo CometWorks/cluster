@@ -804,8 +804,8 @@ The cluster services see units (SE-2941):
   nothing. Once the pulled grid is simulated here, the node sends it to the client pinned in its first update layer
   (`MyReplicationServerSeams.ReplayRequest`). Sent without a layer (SE-3034), a grid far from the client was removed by
   the next state sync and created again, and a remote control taken on the first copy had no controller on the second:
-  the player held the block and could not steer it. Rig: `P2-WA-04`. No unit is summoned to a retiring
-  node or one that isn't Active (SE-2943): the Registry refuses such a summons (`until` is null), and a summons made
+  the player held the block and could not steer it. `control.pullInLayer` = false turns that off. Rig: `P2-WA-04`.
+  No unit is summoned to a retiring node or one that isn't Active (SE-2943): the Registry refuses such a summons (`until` is null), and a summons made
   before its node began retiring counts as none. A rotation once stalled for the drain's whole patience because a
   remote use renewed the summons of a station to the retiring node every 30 s; placement kept the station there
   instead of granting it to the drain's receiver with the player standing on it, and the node closed with the body.
@@ -852,8 +852,8 @@ The medical rooms and survival kits of units are listed through the Registry (SE
   unit only. After `unit.summonSeconds` the neighbor stays on its new node: its players are there, and placement
   keeps a unit with the nearest player's node.
 - A respawn request of a player who already controls its living body, or the seat it sits in, is ignored (SE-3034,
-  `respawn request ignored client=... character=...` in the node's log). The screen stays open while the unit is
-  summoned, loaded and streamed, so a second click on Respawn can arrive after the body exists. Vanilla then assigns
+  `respawn request ignored client=... character=...` in the node's log; `control.ignoreLateRespawn` = false turns it
+  off). The screen stays open while the unit is summoned, loaded and streamed, so a second click on Respawn can arrive after the body exists. Vanilla then assigns
   the same body again: the client drops it from its own control map, doesn't take it back because its controller holds
   it already, and reports from then on that it controls nothing. The node drops its inputs, and on a live world
   `control.clientSilentSeconds` reconnects the player. Rig: `P2-RESPAWN-LATE`.
@@ -1702,6 +1702,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `control.ignoreLateRespawn` | true | a respawn request of a player who already controls its living body is ignored, and the unit that body stands on is no remote use (SE-3034); false: vanilla assigns the body again |
+| `control.pullInLayer` | true | a pulled grid goes to the client in its first update layer (SE-3034); false: without a layer, as before |
 | `ghost.feedErrorCm` | 20 | a record goes out once the viewer's prediction is this far off |
 | `ghost.feedErrorMilliradians` | 5 | the same for the rotation |
 | `ghost.feedAccelDeltaCm` | 50 | a record goes out when the acceleration changes by this much (cm/s²) |
