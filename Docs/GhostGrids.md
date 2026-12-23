@@ -1254,7 +1254,8 @@ How it orders with the other rules:
   ships passing through each other are worse than a slow node.
 - Grants are paced as for every rule (`unit.maxPendingMoves` in flight per node). The 10 s between two decisions on
   a unit are 2 s for this rule: 10 s is longer than the horizon.
-- A pinned or summoned unit never moves for a contact course, and a station does not come to a pinned ship. A free
+- A pinned or summoned unit never moves for a contact course. A station does not come to a pinned ship, but it comes to
+  a summoned one that docks (see "A held ship docks"). A free
   unit still comes to a summoned unit and to the lobby unit. A unit an administrator pinned
   (`POST /registry/units/pin`) takes no partner at all, so a test can keep a target on another node than the ship
   flying at it. A ship summoned for a respawn stays where it is until its summons ends (`unit.summonSeconds`).
@@ -1294,8 +1295,9 @@ anything moves (`UnitContactCourse.Parked`):
   not 2 s: a takeover the node refuses (see below) would be ordered every 2 s otherwise.
 - The grant's log line: `unit 9902 granted to one at 2: parked 12 m from unit 9901 on one: a ship in their contact
   range has a player aboard or beside it`.
-- A summoned ship waits for the end of its hold (`unit.summonSeconds`, 90 s after the last summons) before it comes to
-  a unit of another node. The hold keeps a respawn's room, or a unit used from afar, on the node that needs it, and
+- A summoned ship at rest waits for the end of its hold (`unit.summonSeconds`, 90 s after the last summons) before it
+  comes to a unit of another node; when it moves at the unit, the unit comes to it (see "A held ship docks"). The hold
+  keeps a respawn's room, or a unit used from afar, on the node that needs it, and
   that can be for another player than the one aboard. Few players meet it: a respawn takes the units within
   `unit.respawnNeighborMeters` along, a station too, so the pair is on one node from the start. Left are a station that
   is pinned, a ship flown to another node's station within the hold, and a ship used from afar, whose hold is renewed
@@ -1303,6 +1305,27 @@ anything moves (`UnitContactCourse.Parked`):
   grind or weld.
 - `unit.contactAtRest` = false turns this part off alone; the contact course goes on. `unit.contactSeconds` = 0
   turns it off with the whole rule.
+
+**A held ship docks.** A player who steers a ship by remote control has it on their own node: the pull summons it there,
+and the node renews the hold every 30 s until the control ends. The same happens to a ship whose terminal or camera
+somebody else has open while its pilot docks. Such a ship can't come to a station of another node, and the player on
+the station keeps that one where it is, so the two stayed ghosts to each other. Now the station, or whatever unit it is,
+comes to the held ship (`unit.contactHeld`; false turns it off):
+
+- The held ship has to approach it: spheres within `unit.contactMeters`, closing in, slower than
+  `unit.contactWaitMps`. A ship that flies past fast, leaves or rests brings nothing over. A held ship at rest within
+  `unit.restJoinMeters` does, by the rest join.
+- The other unit stays when it is pinned or summoned itself, when another held unit on its own node is on a contact
+  course with it, when the two nodes are in two regions, and when its load would take the held ship's node over
+  `unit.nodeLoadUs`. The ship then passes through a ghost until its hold ends.
+- It stays with the held ship while the two are within `unit.contactMeters` of each other, moving or not, and for
+  `unit.contactQuietSeconds` after that.
+- It comes to a held ship at most once in `unit.contactHeldSeconds` (120 s), whoever holds the ship. A drone that hovers
+  at a base moves it once. Without the limit two drones from two nodes, taking turns, could move it every few seconds.
+- Players aboard and beside the unit go with it, as in any other move. The ship can't go to the station's node instead:
+  the control ends when the ship leaves the node of the player who steers it, and the next take pulls it back.
+
+Self-test `contact-course-held`. Rig: `Test/unit_contact_scenario.py --cases remote`.
 
 What it does to load. Units come to the keeper's node that would come there anyway at their first movement inside
 the contact range (the contact course ignores the load budget), only sooner: a busy station gets its crewed
@@ -1845,6 +1868,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactWaitMps` | 15 | the closing speed from which a takeover that ends inside the other unit breaks ships: a slower pair is brought onto one node at once (Registry, SE-3029) |
 | `unit.contactSteerMps2` | 10 | the steering margin of a contact course: a ship that could reach the other unit with this sideways acceleration (m/s2) before its closest approach is on one; 0: straight courses only (Registry) |
 | `lookahead.maxSpeed` | unset | the world's top speed in m/s (360 with Relative Top Speed at 360 m/s): the closing speed of a contact course counts up to twice this; unset: no bound but the nodes' fast limit (Registry; the nodes skip the key) |
+| `unit.contactHeld` | true | a unit comes to a ship that a summons holds on its node (remote control, a terminal or camera used from afar, a respawn) when that ship approaches it to dock; false: such a ship passes through a unit of another node until the hold ends (Registry, SE-3026) |
+| `unit.contactHeldSeconds` | 120 | a unit comes to a held ship at most once in this time (Registry, SE-3026) |
 | `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
