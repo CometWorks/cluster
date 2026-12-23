@@ -1499,7 +1499,12 @@ def obstacle(bench, case: Case, dx: float, dy: float, dz: float) -> int:
 
 def ghosted(bench, case: Case, other: int) -> None:
     """node-1 shows the second station as a full ghost: what its wall stops the unit at."""
-    node(bench, N1, f"/ghost-watch?source={N2}&grid={other}&detail=full", "POST")
+    node(
+        bench,
+        N1,
+        f"/ghost-watch?source={N2}&grid={other}&detail=full&keepIds=true",
+        "POST",
+    )
     wait_until(
         lambda: station(bench, N1, other).get("ghost"),
         30,
@@ -1892,9 +1897,10 @@ def wall_eject(bench, case: Case) -> None:
         "wall-eject: node-2 holds the ack while the unit is inside",
         0.1,
     )
+    # Read before the stop: node-1 puts the unit back within a frame or two of it.
+    inside = entity(bench, N1, case.grid)["position"][0] - case.x - 12.0
     # Stopped where it is: a zero move.
     node(bench, N1, f"/lifecycle-test-move?grid={case.grid}&dx=0&dy=0&dz=0", "POST")
-    inside = entity(bench, N1, case.grid)["position"][0] - case.x - 12.0
     bench.record("wall-eject-stopped-meters-inside", round(inside, 1))
     case.check("the unit stopped inside the ghost", 0 < inside < 80, f"{inside:.1f} m")
     wait_until(
