@@ -128,6 +128,8 @@ internal static partial class SelfTest
         );
         Check(registry.CharacterUnitOf(501) is { Dead: true }, "the player is dead");
         bed.OneRegion();
+        // SE-2947: the node still simulates a unit, so the switch starts during the drain, not with the close.
+        registry.CreateUnit(9502, "two");
         registry.BeginRetiring(["two"], "rotation");
         MethodInfo pass = typeof(DirectGateway).GetMethod("ScaleInPass", flags)!;
         Array reports = bed.Served("one");
@@ -141,8 +143,11 @@ internal static partial class SelfTest
         double seconds = Pass();
         Check(
             SpinWait.SpinUntil(() => Volatile.Read(ref views) == 1, 5000),
-            "the pass starts the switch of the dead player's session"
+            "the pass starts the switch of the dead player's session while the node holds a unit"
         );
+        typeof(GatewayRegistry)
+            .GetMethod("EndUnit", flags)!
+            .Invoke(registry, [registry.UnitOwner(9502), "self-test"]);
         Check(seconds < 5, $"the pass doesn't wait for the node's answer, it took {seconds:f1} s");
         Pass();
         Check(State() == NodeState.Active, $"two stays open meanwhile, not {State()}");

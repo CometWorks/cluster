@@ -347,6 +347,46 @@ internal sealed partial class DirectGateway
     private readonly Dictionary<string, DateTime> _retiringUnitsSince = [];
 
     /// <summary>
+    /// Starts the switch of the world-ready clients on retiring <paramref name="node"/>, or only of its dead players, to
+    /// the receiver its units and bodies go to (SE-2943). A client with a living body there stays with it
+    /// (<see cref="StaysWithBody"/>). The task ends with the switches.
+    /// </summary>
+    private Task SwitchToReceiver(
+        GatewayRegistry registry,
+        string node,
+        (ServedNode Node, PartitionReport Report)[] reports,
+        ISet<string> retiring,
+        bool deadOnly
+    )
+    {
+        NodeRegistration[] nodes = registry.Nodes().ToArray();
+        if (
+            nodes.FirstOrDefault(x => x.Node == node) is not { Endpoint: not null } row
+            || DrainReceiver(registry, node, reports.Select(x => x.Node.Node).ToHashSet(), retiring)
+                is not { } receiver
+            || nodes.FirstOrDefault(x => x.Node == receiver) is not { Endpoint: not null } target
+        )
+            return Task.CompletedTask;
+        IPEndPoint backend = BackendOf(row);
+        return SwitchClientsOff(
+            row,
+            [
+                .. _clients.Values.Where(x =>
+                    x.WorldReady
+                    && x.BackendEndpoint.Equals(backend)
+                    && (
+                        !deadOnly
+                        || DateTimeOffset.UtcNow - x.WorldReadyAt >= PostReadySettle
+                            && registry.CharacterUnitOf(x.ClientId) is { Dead: true }
+                    )
+                ),
+            ],
+            target.Node,
+            BackendOf(target)
+        );
+    }
+
+    /// <summary>
     /// T-0312 scale-in, once per unit pass: a retiring node closes once no client is loading on it and it simulates no
     /// unit and holds no body alone, or after <see cref="UnitDrainPatience"/>. Which nodes retire is node control's
     /// decision (NodeControl.cs). Returns the retiring set.
@@ -401,6 +441,9 @@ internal sealed partial class DirectGateway
                 _retiringUnitsSince.Remove(node);
                 continue;
             }
+            // SE-2947: a dead player leaves at once, not when the node closes: a respawn summons its station to the
+            // player's node, and a retiring one gets none, so the player was stuck for the whole drain.
+            _ = SwitchToReceiver(registry, node, reports, retiring, deadOnly: true);
             DateTime since = _retiringUnitsSince.TryGetValue(node, out DateTime first)
                 ? first
                 : _retiringUnitsSince[node] = DateTime.UtcNow;
@@ -418,27 +461,14 @@ internal sealed partial class DirectGateway
             {
                 NodeRegistration row = registry.Nodes().First(x => x.Node == node);
                 // SE-1448: a world-ready client still on the node switches to the node's receiver instead of letting the
-                // kill disconnect it. SE-2943: the receiver its units and bodies went to; a client with a living body
-                // there stays with it (StaysWithBody).
+                // kill disconnect it.
                 if (
-                    DrainReceiver(
+                    !SwitchToReceiver(
                         registry,
                         node,
-                        reports.Select(x => x.Node.Node).ToHashSet(),
-                        retiring
-                    )
-                        is { } receiver
-                    && registry.Nodes().FirstOrDefault(x => x.Node == receiver)
-                        is { Endpoint: not null } target
-                    && !SwitchClientsOff(
-                        row,
-                        [
-                            .. _clients.Values.Where(x =>
-                                x.WorldReady && x.BackendEndpoint.Equals(BackendOf(row))
-                            ),
-                        ],
-                        target.Node,
-                        BackendOf(target)
+                        reports,
+                        retiring,
+                        deadOnly: false
                     ).IsCompleted
                 )
                     // The next pass closes it.

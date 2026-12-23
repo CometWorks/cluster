@@ -22,7 +22,8 @@ internal sealed partial class GatewayRegistry
         ClientRoute? route;
         try
         {
-            ResolveCharacterRoute(client, out route);
+            // A guest is online: its access grace is shorter than a join's wait for its ship.
+            ResolveCharacterRoute(client, out route, connected: true);
         }
         catch (Exception error) when (error is RegistryBusyException or RegistryConflictException)
         {

@@ -2019,6 +2019,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             TimeSpan.FromSeconds(1),
             () => session.DisconnectReason != null
         );
+        if (gaveUp)
+        {
+            // The ship's node, built there or not, rather than the default one.
+            try
+            {
+                route = _registry?.ResolveClientRoute(session.ClientId, connected: true);
+            }
+            catch (Exception e) when (e is RegistryBusyException or RegistryConflictException)
+            {
+                last = e.Message;
+            }
+        }
         lock (_relayAdmissionLock)
         {
             if (
@@ -3639,8 +3651,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 WriteJson(
                     context,
                     200,
-                    _registry.ResolveClientRoute(ulong.Parse(Required(context, "client")))
-                        ?? throw new ArgumentException("Client route is unavailable")
+                    // Nodes ask for players who are online.
+                    _registry.ResolveClientRoute(
+                        ulong.Parse(Required(context, "client")),
+                        connected: true
+                    ) ?? throw new ArgumentException("Client route is unavailable")
                 );
                 return;
             }

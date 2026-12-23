@@ -7,7 +7,7 @@
 | FinishDeath | FinishPendingDeath ends a pending death countdown on the source while the client is still attached. A relog starts past that countdown. |
 | RespawnAtSource | A living character disqualifies the client from a bodyless move even if its Registry row still says dead. |
 | Detach | CharacterUnits checks the player on the game thread and exports the replication view with no character. |
-| Switch | The Gateway switches the backend in MoveSessionToBody. A scale-in or a close starts it for each dead player's session with SwitchClientsOff, which runs SwitchBodyless off the unit control thread. |
+| Switch | The Gateway switches the backend in MoveSessionToBody. The first scale-in pass over the retiring node, while it still drains, or a close starts it for each dead player's session with SwitchClientsOff, which runs SwitchBodyless off the unit control thread. |
 | CloseSource | ScaleInPass closes the node in the first pass that finds no such switch running, CloseNode waits for them, both 30 s at most (BodylessSwitchPatience). |
 | AdoptReady | The destination runs adopt-ready. ReplicationServerPatch.CreateBodylessPlayer uses the binding to restore the player. |
 | Respawn | The client can respawn with its existing player. |

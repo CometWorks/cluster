@@ -1384,6 +1384,9 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   and a load. For a player of the retiring node itself the grant goes to the drain's receiver (SE-3019). A unit
   nobody wants unloads as before, so the drain does not stall.
   Rig: `Test/unit_respawn_scenario.py --cases retiring`.
+- A dead player's session leaves a retiring node in the first scale-in pass, for the node's receiver (SE-2947). A
+  respawn summons its station to the player's node and a retiring node gets none, so a player who stayed until the
+  node was empty could not respawn for the whole drain. Self-test `retiring-bodyless`, rig P2-RETIRE-BODYLESS.
 - A unit with the living body of a connected player aboard is in use, whatever the players' places say (SE-3019).
   Connected means a session at the Gateway, loading or world-ready; the body's row names the unit as its carrier. A
   node reports a player's place only once the client controls the body, seconds after it is world-ready, so a pilot
