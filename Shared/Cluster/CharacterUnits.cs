@@ -485,8 +485,10 @@ internal static class CharacterUnits
         {
             if (entity is MyCharacter standing)
             {
-                // SE-3032: a ghost character is another node's body.
-                if (!GhostCharacters.IsGhost(standing))
+                // SE-3032: a ghost character is another node's body. A ghost that closes is off the ghost list at once and
+                // in the world until the frame ends: reported as a body of this node, it took its player's row away from
+                // the node that has the body.
+                if (!standing.MarkedForClose && !GhostCharacters.IsGhost(standing))
                     yield return standing;
             }
             else if (entity is MyCubeGrid grid && !GhostGrids.IsGhost(grid))
