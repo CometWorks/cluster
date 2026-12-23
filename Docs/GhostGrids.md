@@ -1583,11 +1583,17 @@ body wakes every sleeping body it touches, so each load near a field of resting 
 node puts the unit's grids that were saved at rest to sleep right after the add, and once more two frames later if they
 are still at rest. It does the same for neighbors within 100 m that slept before the add and are awake but at rest two
 frames after it. A body that moves by then was woken by something real and stays awake. So does every resting body in touch with a
-moving one (SE-3029, `Shared/Cluster/RestIslands.cs`): Havok puts a body's whole island to sleep, and a ship that was
+moving one (SE-3029, `Shared/Cluster/RestIslands.cs`): Havok puts to sleep all that is connected to a body, and a ship that was
 taken over at speed 0.2 m from a resting station stood still. Bodies count as in touch when their boxes are within
 0.5 m, from one to the next. Each load logs
 `unit_keep_asleep` ten frames later (`leftAwake2`: resting bodies left awake for that), with the knob off too. `GET /cluster/ghosts` counts the neighbors still awake then
 as `unitNeighborsWoken`. Rig: `Test/keep_asleep_scenario.py`.
+
+A Havok island can hold two bodies that have nothing to do with each other (the game's `MinDesiredIslandSize` is 2), and
+`HkWorld.DeactivateSimulationIslandRigidBodies` stops the first of them, whichever body it was called for. So a takeover of a
+parked ship stopped a ship flying 500 m away. `ClusterControlServer.SleepIsland` calls Havok's sleep of a single body,
+which splits the island first. A body that moved and fell asleep all the same gets its speed back in the same frame.
+Rig: `Test/far_sleep_scenario.py`.
 
 A test can pin a unit to a node (SE-2913): `POST /registry/units/pin?unit=&node=`, or `?x=&y=&z=&node=` for the unit
 nearest to a point (a GPS of the target). Placement then loads or grants the unit to that node and never moves or

@@ -303,7 +303,8 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
-        // GET /shadow-test-awake?grids= -> {live, awake, positions} (SE-2898): how many of the grids have an awake body.
+        // GET /shadow-test-awake?grids= -> {live, awake, positions, speeds, islands} (SE-2898): how many of the grids have an
+        // awake body; islands: how many bodies share the grid's Havok island (SE-3029).
         TestRoutes.Add(
             "GET",
             "/shadow-test-awake",
@@ -327,6 +328,15 @@ public void Main(string argument, UpdateType updateSource) {
                                         grid.PositionComp.GetPosition().Y,
                                         grid.PositionComp.GetPosition().Z,
                                     }
+                                )
+                                .ToArray(),
+                            speeds = live.Select(grid => grid.Physics.LinearVelocity.Length())
+                                .ToArray(),
+                            islands = live.Select(grid =>
+                                    grid.Physics.RigidBody.GetSimulationIsland()
+                                        is { IsValid: true } island
+                                        ? island.GetEntityCount()
+                                        : 0
                                 )
                                 .ToArray(),
                         };
