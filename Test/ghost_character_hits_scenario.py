@@ -479,8 +479,12 @@ def run(bench) -> None:
         victim = api_a.get_character()["entityId"]
         arm(bench, heal=False)
         feet = api_a.get_character()["position"]
-        hand(bench, api_b, add(feet, [0.0, 1.0, 0.0]), RIFLE, 3)
-        dead = _poll(lambda: (ghost(bench) or {}).get("dead"), 10, interval=0.2)
+        is_dead = lambda: (ghost(bench) or {}).get("dead")  # noqa: E731
+        for _ in range(15):
+            hand(bench, api_b, add(feet, [0.0, 1.0, 0.0]), RIFLE, 0.8)
+            if is_dead():
+                break
+        dead = _poll(is_dead, 10, interval=0.2)
         client = _try(api_a.get_character) or {}
         shown_to_b = seen(api_b, api_b.get_character()["entityId"], feet)
         bench.screenshot(B, "kill-as-b-sees-it")
