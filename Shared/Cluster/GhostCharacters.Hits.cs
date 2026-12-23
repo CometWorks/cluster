@@ -89,6 +89,9 @@ internal static partial class GhostCharacters
     private static readonly Rules.Sums<(long, long, string, string), Outgoing> Pending = new();
     private static int m_pending;
 
+    /// <summary>Under the lock of <see cref="Pending"/>: (victim, attacker) -> the contact between them.</summary>
+    private static readonly Rules.Contacts<(long, long)> Rams = new(quietMs: 1000);
+
     // ------------------------------------------------------------------ receiver state (game thread)
 
     private static readonly Rules.Rate BySender = new();
@@ -207,15 +210,22 @@ internal static partial class GhostCharacters
             BoundingBoxD box = body.PositionComp.WorldAABB;
             from = Raw(Vector3D.Clamp(shown, box.Min, box.Max));
         }
+        long hold = Rules.IsSteady(type)
+            ? Math.Max(1, ClusterConfig.GetInt("ghostCharacter.feedFrames")) * 16L
+            : 0;
+        bool ram = type == Rules.Environment;
         bool first;
         lock (Pending)
         {
+            if (ram && !Rams.Counts((info.Character, attackerSent), now, hold))
+            {
+                NotRelayed("the same contact");
+                return;
+            }
             first = Pending.Add(
                 (info.Character, attackerSent, type, ammo),
                 now,
-                Rules.IsSteady(type)
-                    ? Math.Max(1, ClusterConfig.GetInt("ghostCharacter.feedFrames")) * 16L
-                    : 0,
+                hold,
                 () =>
                     new Outgoing(
                         info.Node,
@@ -238,6 +248,12 @@ internal static partial class GhostCharacters
                 waiting =>
                 {
                     HitMessage message = waiting.Message;
+                    if (ram)
+                    {
+                        // The strongest call, never more than the same ram does on one node.
+                        message.Damage = Math.Max(message.Damage, damage);
+                        return;
+                    }
                     message.Damage += damage;
                     message.Count++;
                     message.From = from;

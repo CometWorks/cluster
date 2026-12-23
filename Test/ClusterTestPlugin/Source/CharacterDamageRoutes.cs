@@ -164,9 +164,14 @@ internal static class CharacterDamageRoutes
             Kills.Add(new { victim, killer = 0L });
     }
 
-    private static void Before(MyCharacter __instance, float damage, out float __state)
+    private static void Before(
+        MyCharacter __instance,
+        float damage,
+        out (float Health, float Damage) __state
+    )
     {
-        __state = -1;
+        // The game changes its damage argument, so what it was called with is kept here.
+        __state = (-1, damage);
         if (GhostCharacters.IsGhost(__instance) || __instance.StatComp?.Health is not { } health)
             return;
         if (m_heal && !__instance.IsDead)
@@ -174,20 +179,19 @@ internal static class CharacterDamageRoutes
             health.Value = health.MaxValue;
             __instance.CharacterGeneralDamageModifier = damage > 90 ? 90 / damage : 1;
         }
-        __state = health.Value;
+        __state.Health = health.Value;
     }
 
     private static void After(
         MyCharacter __instance,
-        float __state,
+        (float Health, float Damage) __state,
         bool __result,
-        float damage,
         MyStringHash damageType,
         long attackerId,
         MyStringHash? extraInfo
     )
     {
-        if (__state < 0)
+        if (__state.Health < 0)
             return;
         __instance.CharacterGeneralDamageModifier = 1;
         if (Hits.Count >= 2000)
@@ -198,12 +202,12 @@ internal static class CharacterDamageRoutes
             {
                 victim = __instance.EntityId,
                 type = damageType.String,
-                damage,
+                damage = __state.Damage,
                 attacker = attackerId,
                 by = attacker?.GetType().Name,
                 ammo = extraInfo?.String,
                 applied = __result,
-                before = __state,
+                before = __state.Health,
                 after = __instance.StatComp.Health.Value,
                 ms = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             }

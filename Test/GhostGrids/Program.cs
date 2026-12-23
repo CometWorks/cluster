@@ -1342,6 +1342,171 @@ foreach (
     );
 }
 
+// SE-3032: the damage relay of ghost characters (GhostCharacterHitRules)
+{
+    Check(
+        "hits: what a weapon, a tool, a ram or a bite of this node does is relayed",
+        new[]
+        {
+            "Bullet",
+            "Bolt",
+            "Rocket",
+            "Grind",
+            "Weld",
+            "Drill",
+            "Thruster",
+            "Environment",
+            "Wolf",
+        }.All(GhostCharacterHitRules.Relayed)
+    );
+    Check(
+        "hits: a blast and what a body does to itself are not relayed",
+        !new[]
+        {
+            "Explosion",
+            "Suicide",
+            "Asphyxia",
+            "LowPressure",
+            "Temperature",
+            "Fall",
+            "Hunger",
+            "",
+        }.Any(GhostCharacterHitRules.Relayed)
+    );
+    Check(
+        "hits: bullets go at once, a ram and a grinder are summed",
+        !GhostCharacterHitRules.IsSteady("Bullet")
+            && GhostCharacterHitRules.IsSteady("Environment")
+            && GhostCharacterHitRules.IsSteady("Grind")
+    );
+
+    Vector3D victim = new(1000, 0, 0);
+    string Refusal(
+        float damage = 10,
+        int count = 1,
+        float cap = 30,
+        Vector3D? from = null,
+        Vector3D? shown = null,
+        double reach = 800,
+        double tolerance = 1
+    ) =>
+        GhostCharacterHitRules.Refusal(
+            damage,
+            count,
+            cap,
+            from ?? new Vector3D(500, 0, 0),
+            shown ?? victim,
+            victim,
+            reach,
+            tolerance
+        );
+    Check("hits: a plain hit is applied", Refusal() == null);
+    Check("hits: the head shot figure is the cap", Refusal(30) == null && Refusal(30.5f) != null);
+    Check(
+        "hits: a sum of calls is capped by its count",
+        Refusal(90, 3) == null && Refusal(91, 3) == "damage above the weapon's"
+    );
+    Check("hits: no figure, no cap", Refusal(5000, cap: 0) == null);
+    Check(
+        "hits: nothing, negative, not a number and no count are malformed",
+        new[]
+        {
+            Refusal(0),
+            Refusal(-1),
+            Refusal(float.NaN),
+            Refusal(float.PositiveInfinity),
+            Refusal(count: 0),
+        }.All(reason => reason == "malformed")
+    );
+    Check(
+        "hits: beyond the weapon's reach",
+        Refusal(from: new Vector3D(100, 0, 0)) == "out of range"
+            && Refusal(from: new Vector3D(200, 0, 0)) == null
+    );
+    Check(
+        "hits: an unknown attacker has no place to check",
+        GhostCharacterHitRules.Refusal(10, 1, 30, null, victim, victim, 800, 1) == null
+    );
+    Check(
+        "hits: shown within the tolerance of where the victim was",
+        Refusal(shown: victim + new Vector3D(0, 0.9, 0)) == null
+            && Refusal(shown: victim + new Vector3D(0, 1.1, 0)) == "beyond the tolerance"
+            && Refusal(shown: victim + new Vector3D(0, 50, 0), tolerance: 0) == null
+    );
+    // A rifle round: 800 m at 400 m/s is 2 s of flight, in which both ends move up to 100 m/s.
+    Check(
+        "hits: reach of a projectile, a tool and a flame",
+        GhostCharacterHitRules.Reach("Bullet", 800, 400, 100) == 1200
+            && double.IsInfinity(GhostCharacterHitRules.Reach("Rocket", 0, 0, 100))
+            && GhostCharacterHitRules.Reach("Grind", 0, 0, 100) == 25
+            && GhostCharacterHitRules.Reach("Thruster", 0, 0, 100) == 50
+    );
+    Check(
+        "hits: a tool's figure",
+        GhostCharacterHitRules.ToolCap("Weld") == 20
+            && GhostCharacterHitRules.ToolCap("Environment") == 0
+    );
+
+    GhostCharacterHitRules.Rate rate = new();
+    bool first = rate.Take("node-2", 600, 0, 1000);
+    bool second = rate.Take("node-2", 400, 500, 1000);
+    bool over = rate.Take("node-2", 1, 900, 1000);
+    bool other = rate.Take("node-3", 1000, 900, 1000);
+    bool next = rate.Take("node-2", 1000, 1000, 1000);
+    Check(
+        "hits: the rate cap counts hits per key and second",
+        first && second && !over && other && next,
+        $"{first} {second} {over} {other} {next}"
+    );
+    Check("hits: a cap of 0 admits everything", rate.Take("node-2", 1_000_000, 1000, 0));
+    rate.Trim(5000);
+    Check("hits: an ended window is dropped", rate.Take("node-2", 1000, 5000, 1000));
+
+    // A ram calls every frame: 4 frames become one record; a bullet's record is due at once.
+    GhostCharacterHitRules.Sums<(long, long, string), float[]> sums = new();
+    int records = 0;
+    for (int frame = 0; frame < 4; frame++)
+        if (
+            sums.Add(
+                (1, 2, "Environment"),
+                frame * 16,
+                64,
+                () => new[] { 5f, 1 },
+                sum =>
+                {
+                    sum[0] += 5;
+                    sum[1]++;
+                }
+            )
+        )
+            records++;
+    sums.Add((1, 3, "Bullet"), 48, 0, () => new[] { 12f, 1 }, _ => { });
+    List<float[]> early = sums.Due(48);
+    List<float[]> late = sums.Due(64);
+    Check(
+        "hits: calls of one cause on one victim are summed into one record",
+        records == 1
+            && early.Count == 1
+            && early[0][0] == 12
+            && late.Count == 1
+            && late[0][0] == 20
+            && late[0][1] == 4
+            && sums.Count == 0,
+        $"{records} {early.Count} {late.Count}"
+    );
+
+    // A ship passes through a ghost for 20 frames, comes back 2 s later, and a second ship hits meanwhile.
+    GhostCharacterHitRules.Contacts<string> rams = new(quietMs: 1000);
+    int counted = Enumerable.Range(0, 20).Count(frame => rams.Counts("ship", frame * 16, 48));
+    Check("hits: a ram counts in its first frames only", counted == 3, $"{counted}");
+    Check(
+        "hits: a ram that lasts longer than the pause stays one contact",
+        !Enumerable.Range(1, 5).Any(step => rams.Counts("ship", 304 + step * 900, 48))
+    );
+    Check("hits: another ship's ram counts by itself", rams.Counts("other", 4900, 48));
+    Check("hits: a ram after a pause counts again", rams.Counts("ship", 304 + 4500 + 1000, 48));
+}
+
 // SE-2860: weapon batches. A node that stands still (SIGSTOP, a long frame) answers late or not at all.
 {
     HttpRequestException refused = new(HttpRequestError.ConnectionError, "connection refused");
@@ -1520,160 +1685,6 @@ foreach (
     Check(
         "a NaN or an infinity costs its own part only",
         throws && sendable.SequenceEqual([parts[0], parts[3]])
-    );
-}
-
-// SE-3032: the damage relay of ghost characters (GhostCharacterHitRules)
-{
-    Check(
-        "hits: what a weapon, a tool, a ram or a bite of this node does is relayed",
-        new[]
-        {
-            "Bullet",
-            "Bolt",
-            "Rocket",
-            "Grind",
-            "Weld",
-            "Drill",
-            "Thruster",
-            "Environment",
-            "Wolf",
-        }.All(GhostCharacterHitRules.Relayed)
-    );
-    Check(
-        "hits: a blast and what a body does to itself are not relayed",
-        !new[]
-        {
-            "Explosion",
-            "Suicide",
-            "Asphyxia",
-            "LowPressure",
-            "Temperature",
-            "Fall",
-            "Hunger",
-            "",
-        }.Any(GhostCharacterHitRules.Relayed)
-    );
-    Check(
-        "hits: bullets go at once, a ram and a grinder are summed",
-        !GhostCharacterHitRules.IsSteady("Bullet")
-            && GhostCharacterHitRules.IsSteady("Environment")
-            && GhostCharacterHitRules.IsSteady("Grind")
-    );
-
-    Vector3D victim = new(1000, 0, 0);
-    string Refusal(
-        float damage = 10,
-        int count = 1,
-        float cap = 30,
-        Vector3D? from = null,
-        Vector3D? shown = null,
-        double reach = 800,
-        double tolerance = 1
-    ) =>
-        GhostCharacterHitRules.Refusal(
-            damage,
-            count,
-            cap,
-            from ?? new Vector3D(500, 0, 0),
-            shown ?? victim,
-            victim,
-            reach,
-            tolerance
-        );
-    Check("hits: a plain hit is applied", Refusal() == null);
-    Check("hits: the head shot figure is the cap", Refusal(30) == null && Refusal(30.5f) != null);
-    Check(
-        "hits: a sum of calls is capped by its count",
-        Refusal(90, 3) == null && Refusal(91, 3) == "damage above the weapon's"
-    );
-    Check("hits: no figure, no cap", Refusal(5000, cap: 0) == null);
-    Check(
-        "hits: nothing, negative, not a number and no count are malformed",
-        new[]
-        {
-            Refusal(0),
-            Refusal(-1),
-            Refusal(float.NaN),
-            Refusal(float.PositiveInfinity),
-            Refusal(count: 0),
-        }.All(reason => reason == "malformed")
-    );
-    Check(
-        "hits: beyond the weapon's reach",
-        Refusal(from: new Vector3D(100, 0, 0)) == "out of range"
-            && Refusal(from: new Vector3D(200, 0, 0)) == null
-    );
-    Check(
-        "hits: an unknown attacker has no place to check",
-        GhostCharacterHitRules.Refusal(10, 1, 30, null, victim, victim, 800, 1) == null
-    );
-    Check(
-        "hits: shown within the tolerance of where the victim was",
-        Refusal(shown: victim + new Vector3D(0, 0.9, 0)) == null
-            && Refusal(shown: victim + new Vector3D(0, 1.1, 0)) == "beyond the tolerance"
-            && Refusal(shown: victim + new Vector3D(0, 50, 0), tolerance: 0) == null
-    );
-    // A rifle round: 800 m at 400 m/s is 2 s of flight, in which both ends move up to 100 m/s.
-    Check(
-        "hits: reach of a projectile, a tool and a flame",
-        GhostCharacterHitRules.Reach("Bullet", 800, 400, 100) == 1200
-            && double.IsInfinity(GhostCharacterHitRules.Reach("Rocket", 0, 0, 100))
-            && GhostCharacterHitRules.Reach("Grind", 0, 0, 100) == 25
-            && GhostCharacterHitRules.Reach("Thruster", 0, 0, 100) == 50
-    );
-    Check(
-        "hits: a tool's figure",
-        GhostCharacterHitRules.ToolCap("Weld") == 20
-            && GhostCharacterHitRules.ToolCap("Environment") == 0
-    );
-
-    GhostCharacterHitRules.Rate rate = new();
-    bool first = rate.Take("node-2", 600, 0, 1000);
-    bool second = rate.Take("node-2", 400, 500, 1000);
-    bool over = rate.Take("node-2", 1, 900, 1000);
-    bool other = rate.Take("node-3", 1000, 900, 1000);
-    bool next = rate.Take("node-2", 1000, 1000, 1000);
-    Check(
-        "hits: the rate cap counts hits per key and second",
-        first && second && !over && other && next,
-        $"{first} {second} {over} {other} {next}"
-    );
-    Check("hits: a cap of 0 admits everything", rate.Take("node-2", 1_000_000, 1000, 0));
-    rate.Trim(5000);
-    Check("hits: an ended window is dropped", rate.Take("node-2", 1000, 5000, 1000));
-
-    // A ram calls every frame: 4 frames become one record; a bullet's record is due at once.
-    GhostCharacterHitRules.Sums<(long, long, string), float[]> sums = new();
-    int records = 0;
-    for (int frame = 0; frame < 4; frame++)
-        if (
-            sums.Add(
-                (1, 2, "Environment"),
-                frame * 16,
-                64,
-                () => new[] { 5f, 1 },
-                sum =>
-                {
-                    sum[0] += 5;
-                    sum[1]++;
-                }
-            )
-        )
-            records++;
-    sums.Add((1, 3, "Bullet"), 48, 0, () => new[] { 12f, 1 }, _ => { });
-    List<float[]> early = sums.Due(48);
-    List<float[]> late = sums.Due(64);
-    Check(
-        "hits: calls of one cause on one victim are summed into one record",
-        records == 1
-            && early.Count == 1
-            && early[0][0] == 12
-            && late.Count == 1
-            && late[0][0] == 20
-            && late[0][1] == 4
-            && sums.Count == 0,
-        $"{records} {early.Count} {late.Count}"
     );
 }
 
