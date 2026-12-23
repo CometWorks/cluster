@@ -642,13 +642,18 @@ internal static class CharacterUnits
                     is not MyCharacter { IsDead: false, Parent: null, MarkedForClose: false } body
             )
                 continue;
-            // Kept, so that a body whose ghost goes away stays where the ship was last.
-            if (sent.Place != null && sent.Place.TryNow(out MatrixD aboard, out _))
+            Vector3 velocity = Vector3.Zero;
+            if (sent.Place != null && sent.Place.TryNow(out MatrixD aboard, out Vector3 along))
+            {
+                // Kept, so that a body whose ghost goes away stays where the ship was last.
                 sent.Pose = pose = aboard;
+                // A ghost's own physics is at rest, and the client gets the difference. A unit that resumed here moves.
+                if (!GhostGrids.IsGhostGrid(sent.Place.Grid))
+                    velocity = along;
+            }
             body.PositionComp.SetWorldMatrix(ref pose);
-            // Its speed against the ghost, whose own physics is at rest: the client gets both.
             if (body.Physics != null)
-                body.Physics.LinearVelocity = Vector3.Zero;
+                body.Physics.LinearVelocity = velocity;
         }
     }
 

@@ -35,15 +35,20 @@ internal sealed record GridPlace(long Grid, MatrixD Pose, Vector3 Velocity)
         List<MyEntity> floors = new();
         if (!body.JetpackRunning)
             body.Physics.CharacterProxy?.GetSupportingEntities(floors);
-        MyCubeGrid under =
-            floors.OfType<MyCubeGrid>().FirstOrDefault(grids.Contains)
-            ?? grids
-                .Where(grid =>
-                    grid.PositionComp.WorldAABB.GetInflated(reach).Contains(at)
-                        == ContainmentType.Contains
-                    && Speed(grid) < AlongMps
-                )
-                .MinBy(Speed);
+        MyCubeGrid under = floors.OfType<MyCubeGrid>().FirstOrDefault(grids.Contains);
+        // On the ground or on a station next to the ship: it stays there when the ship leaves.
+        if (
+            under == null
+            && floors.Any(floor => floor is MyVoxelBase or MyCubeGrid { IsStatic: true })
+        )
+            return null;
+        under ??= grids
+            .Where(grid =>
+                grid.PositionComp.WorldAABB.GetInflated(reach).Contains(at)
+                    == ContainmentType.Contains
+                && Speed(grid) < AlongMps
+            )
+            .MinBy(Speed);
         if (under == null)
             return null;
         MatrixD inverse = under.PositionComp.WorldMatrixNormalizedInv;
