@@ -14,6 +14,9 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   repeat     A sits, ten times there and back
   rotate     A sits in the ship and B stands on the ship at rest, both on one node, which is recycled (run it alone or
              last: the nodes of the other legs are gone afterwards)
+  coast      A flies the ship forward, and the target isn't ready for 12 s: who steers, how far does the ship go
+  giveup     as coast, and the target doesn't get ready at all: what the player gets when the Gateway gives up
+  gateway    the Gateway is killed while the target isn't ready, and started again (coast, giveup, gateway: ask for them)
   pace       A sits, once there and back, while blocks and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
@@ -38,6 +41,7 @@ import bench as bench_module
 from cluster import wait_until
 from scenarios_core import CLIENT_ID, _character, _enter_nearest_cockpit
 from scenarios_wa import _session as _session_of
+from scenarios_region_window_crash import _kill_gateway
 from scenarios_wa_ops import _poll, _try
 from character_units_scenario import CONFIG, unit_owner
 from rotation_aboard_scenario import node_at
@@ -45,7 +49,8 @@ from rotation_aboard_scenario import node_at
 N1, N2 = "node-1", "node-2"
 A, B = CLIENT_ID, CLIENT_ID + 1
 PROBE = Path(__file__).parent / "KeepViewProbe/KeepViewProbe.xml"
-LEGS = ("seated", "standing", "station", "aboard", "slow", "pace", "repeat", "rotate")
+LEGS = ("seated", "standing", "station", "aboard", "slow", "pace", "repeat")
+ON_REQUEST = ("coast", "giveup", "gateway", "rotate")
 
 
 class Probe:
@@ -484,6 +489,86 @@ class Rig:
                 json.dumps(status)[:300],
             )
 
+    def held(self, name: str, seconds: float, midway=None) -> dict:
+        """The ship flies forward under the player's key and changes its node, and the target isn't ready for the player
+        for so long. Samples the ship on its node and on the player's screen until the player steers again.
+        """
+        bench, api, ship = self.bench, self.bench.apis[A], self.ship["grid"]
+        self.sit()
+        source = self.owner(ship)
+        target = N2 if source == N1 else N1
+        begun = (_session_of(bench, A) or {}).get("connectedAt")
+        self.node(target, "/debug/hold-adopt?on=true", "POST")
+        api.set_input_state(keys=["W"], mode="override")
+        time.sleep(4)
+        start, rows, arrived = time.time(), [], None
+        bench.cluster.post(f"/registry/units/pin?unit={ship}&node={target}")
+        held = True
+        try:
+            while time.time() - start < seconds + 150:
+                now = round(time.time() - start, 1)
+                if midway and now > 4:
+                    midway()
+                    midway = None
+                    now = round(time.time() - start, 1)
+                if held and now >= seconds:
+                    self.node(target, "/debug/hold-adopt?on=false", "POST")
+                    held = False
+                owner = _try(self.owner, ship)
+                there = _try(self.node, owner, f"/keep-view-state?grid={ship}") or {}
+                session = _try(_session_of, bench, A) or {}
+                row = {
+                    "t": now,
+                    "owner": owner,
+                    "speed": round(there.get("speed") or -1, 1),
+                    "session": _try(self.session, A),
+                    "again": session.get("connectedAt") not in (None, begun),
+                    "seen": (_try(_character, api) or {}).get("position"),
+                }
+                rows.append(row)
+                if row["session"] == target and not held:
+                    # On its screen the player keeps the key down all the time.
+                    if arrived is None:
+                        arrived = now
+                        api.clear_input_state()
+                    if _try(self.steers, A) is True:
+                        break
+                time.sleep(0.4)
+        finally:
+            _try(api.clear_input_state)
+            if held:
+                _try(self.node, target, "/debug/hold-adopt?on=false", "POST")
+        sent = (_try(self.node, source, "/character-units") or {}).get("sent")
+        result = {
+            "leg": name,
+            "steersAgain": round(time.time() - start, 1),
+            "session": arrived,
+            "reconnected": rows[-1]["again"],
+            "sent": sent,
+            "alarms": (_try(self.node, source, "/control-liveness") or {}).get(
+                "alarms"
+            ),
+            "rows": rows[:: max(1, len(rows) // 40)],
+        }
+        bench.record(name, result)
+        print("HELD " + json.dumps(result), flush=True)
+        bench.check(
+            f"{name}: the player steers again and the source holds no mark",
+            arrived is not None and not sent,
+            json.dumps(result)[:300],
+        )
+        return result
+
+    def coast(self) -> None:
+        result = self.held("coast", 12)
+        self.bench.check("coast: no reconnect", not result["reconnected"])
+
+    def giveup(self) -> None:
+        self.held("giveup", 45)
+
+    def gateway(self) -> None:
+        self.held("gateway", 20, lambda: _kill_gateway(self.bench))
+
     def pace(self) -> None:
         self.sit()
         grids = [m["grid"] for m in (self.ship, self.station, self.rest, self.drift)]
@@ -633,7 +718,7 @@ def p2_keep_view(bench) -> None:
     run(
         bench,
         os.environ.get("CLUSTER_TEST_KEEP_VIEW", "default"),
-        os.environ.get("CLUSTER_TEST_KEEP_LEGS", ",".join(LEGS[:-1])).split(","),
+        os.environ.get("CLUSTER_TEST_KEEP_LEGS", ",".join(LEGS)).split(","),
     )
 
 
@@ -691,10 +776,10 @@ def main() -> int:
     parser.add_argument(
         "--keep", default="default", choices=("true", "false", "default")
     )
-    parser.add_argument("--legs", default=",".join(LEGS[:-1]))
+    parser.add_argument("--legs", default=",".join(LEGS))
     args = parser.parse_args()
     legs = [name for name in args.legs.split(",") if name]
-    if unknown := [name for name in legs if name not in LEGS]:
+    if unknown := [name for name in legs if name not in LEGS + ON_REQUEST]:
         parser.error(f"unknown legs {unknown}")
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-keep-view")
     results = bench_module.HOST.results / label

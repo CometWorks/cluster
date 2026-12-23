@@ -173,7 +173,27 @@ internal static class KeepViewRoutes
             field.GravityAcceleration = 9.81f;
         }
         if (withDocked)
+        {
             floor.Add<MyObjectBuilder_ShipConnector>("Connector", -3, 1, 3, Up);
+            // Forward and back, their flames clear of the ship.
+            foreach (
+                (int z, Base6Directions.Direction flame) in new[]
+                {
+                    (3, Base6Directions.Direction.Backward),
+                    (-4, Base6Directions.Direction.Forward),
+                }
+            )
+                for (int x = -1; x <= 1; x += 2)
+                    floor
+                        .Add<MyObjectBuilder_Thrust>(
+                            "LargeBlockSmallThrust",
+                            x,
+                            1,
+                            z,
+                            Facing(flame)
+                        )
+                        .Enabled = true;
+        }
         if (extra > 0)
             for (int y = -3; y < 0; y++)
                 floor.Armor(-3, y, -3);
@@ -328,6 +348,7 @@ internal static class KeepViewRoutes
         {
             found = true,
             spin = grid.Physics?.AngularVelocity.Length() ?? 0,
+            speed = grid.Physics?.LinearVelocity.Length() ?? 0,
             blocks = grid.CubeBlocks.ToDictionary(
                 block => $"{block.Position.X},{block.Position.Y},{block.Position.Z}",
                 block =>
