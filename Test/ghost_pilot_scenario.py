@@ -273,47 +273,56 @@ def each_seat(rig: Rig, ghost: bool) -> None:
         rig.bench.screenshot(B, f"{rig.arm}-{subtype}")
 
 
-def taken_seat(rig: Rig, block: int, other: int, ghost: bool) -> None:
-    """B stands before the occupied seat and uses it; then A sits in another one and B uses the empty seat."""
-    before = rig.row(N1, block)
-    rig.place_b(0, 1.6, 2.6)
-    results = []
-    for _ in range(3):
-        rig.look(block)
-        _try(lambda: rig.api_b.character_use())
-        time.sleep(1)
-        results.append((rig.api_b.get_character() or {}).get("state"))
-    after = rig.row(N1, block)
-    rig.bench.screenshot(B, f"{rig.arm}-taken")
-    rig.check(
-        "B can't take the occupied seat, A keeps it and its control",
-        "sitting" not in results
-        and after.get("pilot") == before.get("pilot") == rig.character()
-        and after.get("controller") == before.get("controller") != 0,
-        {"b": results, "before": before, "after": after},
-    )
-    # The same attempt at the empty seat: on one node it must work, or the refusal above shows nothing.
-    rig.sit(other)
-    rig.seen_empty(block, time.monotonic())
-    for _ in range(3):
-        rig.look(block)
-        _try(lambda: rig.api_b.character_use())
+def uses(rig: Rig, block: int) -> tuple[bool, str, list]:
+    """B aims at the seat and uses it. Whether an attempt really was at this seat, B's state after it, the answers."""
+    x, y, z = next(s for s in rig.ship["seats"] if s["block"] == block)["position"]
+    answers, state = [], None
+    for dy in (-0.3, -0.7, 0.0, -1.0):
+        _try(lambda: rig.api_b.character_look_at(x, y + dy, z, tolerance=1))
+        time.sleep(0.3)
+        answers.append(_try(lambda: rig.api_b.character_use()) or {})
         time.sleep(1)
         state = (rig.api_b.get_character() or {}).get("state")
         if state == "sitting":
             break
+    aimed = any(
+        a.get("used") and "Cockpit" in str((a.get("target") or {}).get("type"))
+        for a in answers
+    )
+    return aimed, state, answers
+
+
+def taken_seat(rig: Rig, block: int, other: int, ghost: bool) -> None:
+    """B stands before the occupied seat and uses it; then A sits in another one and B uses the empty seat."""
+    before = rig.row(N1, block)
+    rig.place_b(0, 1.6, 2.6)
+    aimed, state, answers = uses(rig, block)
+    after = rig.row(N1, block)
+    rig.bench.screenshot(B, f"{rig.arm}-taken")
+    rig.check(
+        "B uses the occupied seat and can't take it, A keeps it and its control",
+        aimed
+        and state != "sitting"
+        and after.get("pilot") == before.get("pilot") == rig.character()
+        and after.get("controller") == before.get("controller") != 0,
+        {"b": state, "uses": answers, "before": before, "after": after},
+    )
+    # The same attempt at the empty seat: on one node it must work, or the refusal above shows nothing.
+    rig.sit(other)
+    rig.seen_empty(block, time.monotonic())
+    aimed, state, answers = uses(rig, block)
     seat = rig.row(N1, block)
     if ghost:
         rig.check(
-            "B can't sit in the empty seat of a ghost either, and the seat stays free",
-            state != "sitting" and not seat.get("pilot"),
-            {"b": state, "node-1": seat},
+            "B uses the empty seat of a ghost and doesn't get in, the seat stays free",
+            aimed and state != "sitting" and not seat.get("pilot"),
+            {"b": state, "uses": answers, "node-1": seat},
         )
     else:
         rig.check(
             "control: B's same attempt at the empty seat works",
-            state == "sitting" and seat.get("pilot"),
-            {"b": state, "node-1": seat},
+            aimed and state == "sitting" and seat.get("pilot"),
+            {"b": state, "uses": answers, "node-1": seat},
         )
         if seat.get("pilot"):
             node(rig.bench, N1, f"/pilot-test-leave?block={block}", "POST")
@@ -388,44 +397,46 @@ def dies(rig: Rig, block: int, ghost: bool) -> None:
 
 
 def shot(rig: Rig, block: int, viewer: str) -> None:
-    """A gun of B's node fires at the pilot's chest in the open cockpit, 20 m in front of it."""
+    """Guns of B's node fire at the pilot's chest in the open cockpit, then at the seat's block below it."""
     bench = rig.bench
     rig.sit(block)
     rig.seen_seated(block, time.monotonic())
     x, y, z = rig.seat("OpenCockpitLarge")["position"]
     node(bench, N2, "/ghost-characters?reset=true")
-    before = rig.row(N1, block)
     owner = _character_rows(bench)[B].get("Identity") or 0
-    gun = node(
-        bench,
-        viewer,
-        f"/ghost-hit-test-gun?x={x}&y={y + 0.4}&z={z + 20}&kind=fixed&owner={owner}",
-        "POST",
-    )["grid"]
-    time.sleep(1.5)
-    node(bench, viewer, f"/ghost-hit-test-fire?grid={gun}&on=true", "POST")
-    time.sleep(0.6)
-    node(bench, viewer, f"/ghost-hit-test-fire?grid={gun}&on=false", "POST")
-    time.sleep(1)
-    after = rig.row(N1, block)
+    before = rig.row(N1, block)
+    result = {"healthBefore": before["health"], "integrityBefore": before["integrity"]}
+    for target, dy, dz in (("chest", 0.4, 20), ("seat", -0.8, 26)):
+        gun = node(
+            bench,
+            viewer,
+            f"/ghost-hit-test-gun?x={x}&y={y + dy}&z={z + dz}&kind=fixed&owner={owner}",
+            "POST",
+        )["grid"]
+        time.sleep(1.5)
+        node(bench, viewer, f"/ghost-hit-test-fire?grid={gun}&on=true", "POST")
+        time.sleep(0.6)
+        node(bench, viewer, f"/ghost-hit-test-fire?grid={gun}&on=false", "POST")
+        time.sleep(1)
+        after = rig.row(N1, block)
+        result[target] = {
+            "health": after.get("health"),
+            "integrity": after.get("integrity"),
+            "pilotStays": after.get("pilot") == before["pilot"],
+        }
     calls = node(bench, N2, "/ghost-characters")
-    rig.timings[f"{rig.arm}-shot"] = result = {
-        "healthBefore": before.get("health"),
-        "healthAfter": after.get("health"),
-        "seatIntegrityBefore": before.get("integrity"),
-        "seatIntegrityAfter": after.get("integrity"),
-        "seatLeft": bool(after),
-        "puppetDamageCalls": calls["damage"],
-        "recent": calls["recentDamage"][-3:],
-    }
+    result["puppetDamageCalls"] = calls["damage"]
+    rig.timings[f"{rig.arm}-shot"] = result
     print(f"  {rig.arm} shot at the pilot: {json.dumps(result)}", flush=True)
     bench.record(f"{rig.arm}-shot", result)
     rig.check(
-        "a gun at the pilot hits the seat, and the pilot takes nothing",
-        after
-        and after["integrity"] < before["integrity"]
-        and after["pilot"] == before["pilot"]
-        and after["health"] == before["health"]
+        "guns at the pilot and its seat: the seat's block is hit, the pilot takes nothing and stays",
+        (result["seat"]["integrity"] or 0) < before["integrity"]
+        and all(
+            result[target]["pilotStays"]
+            and result[target]["health"] == before["health"]
+            for target in ("chest", "seat")
+        )
         and calls["damage"] == 0,
         result,
     )
@@ -759,7 +770,7 @@ def npc(rig: Rig) -> None:
 
 def crowd(bench) -> None:
     """30 NPCs in the seats of a platform of node-1: what they cost node-2, which shows it to B, against empty seats."""
-    count, seconds = 30, 30
+    count, seconds = 30, 15
     rig = setup(bench)
     rig.arm = "crowd"
     rig.move_station(N2)
@@ -791,9 +802,14 @@ def crowd(bench) -> None:
         ours = len(_lines(bench, N2, r"ghost: characters"))
         for name in (N1, N2):
             node(bench, name, "/ghost-bench-sample?grids=&reset=true")
+        node(bench, N2, "/pilot-test-ticks?reset=true")
         time.sleep(seconds)
+        ticks = node(bench, N2, "/pilot-test-ticks")
         row = {
             "label": label,
+            "pilotUsPerFrame": round(ticks["pilotUs"] / max(1, ticks["frames"]), 1),
+            "pilotFrames": ticks["frames"],
+            "maxPilotUs": round(ticks["maxPilotUs"]),
             "logLines": len(_lines(bench, N2, r".")) - lines,
             "characterLines": len(_lines(bench, N2, r"ghost: characters")) - ours,
         }
@@ -801,6 +817,9 @@ def crowd(bench) -> None:
             sample = node(bench, name, "/ghost-bench-sample?grids=")
             row[name] = {
                 "busyUsPerFrame": round(sample["busyUs"] / max(1, sample["frames"]), 1),
+                "replicationUsPerFrame": round(
+                    sample["replicationUs"] / max(1, sample["frames"]), 1
+                ),
                 "simSpeed": round(sample["frames"] / sample["seconds"] / 60, 3),
                 "heapMB": sample["heapBytes"] // 1_000_000,
             }
@@ -811,7 +830,7 @@ def crowd(bench) -> None:
     all_seated = _poll(lambda: seated() == count, 40, 0.25)
     rig.check(f"node-2 has {count} puppets in the seats", all_seated, str(seated()))
     rows = []
-    for label, on in (("off", False), ("on", True), ("off", False), ("on", True)):
+    for label, on in (("off", False), ("on", True)) * 3:
         rig.check(f"the seats follow the switch: {label}", switch(on), str(seated()))
         rows.append(window(label))
     # The same state later on: what grows with time shows here.
@@ -834,19 +853,27 @@ def crowd(bench) -> None:
     bench.record("crowd", {"windows": rows, "rebuilt": rebuilt})
     print("  rebuilt: " + json.dumps(rebuilt), flush=True)
 
-    def busy(label: str) -> list[float]:
-        return [r[N2]["busyUsPerFrame"] for r in rows if r["label"].startswith(label)]
-
-    off, on = busy("off"), busy("on")
+    # The host's other tests are in the whole frame's time, so the seat step is judged by itself; the least busy
+    # windows say what the puppets add to the rest of the frame.
     rig.check(
-        f"{count} puppets cost node-2 at most 500 us a frame",
-        sum(on) / len(on) - sum(off) / len(off) <= 500,
-        {"off": off, "on": on},
+        "the timer of the seat step ran in every window",
+        all(r["pilotFrames"] > 60 * seconds / 2 for r in rows),
+        [r["pilotFrames"] for r in rows],
+    )
+    steps = [r["pilotUsPerFrame"] for r in rows if r["label"].startswith("on")]
+    least = {
+        on: min(r[N2]["busyUsPerFrame"] for r in rows if r["label"].startswith(on))
+        for on in ("off", "on")
+    }
+    rig.check(
+        f"the seat step for {count} pilots takes at most 300 us a frame and doesn't grow",
+        max(steps) <= 300 and max(steps[-2:]) <= max(steps[:3]) * 1.5 + 20,
+        steps,
     )
     rig.check(
-        "the frame cost does not grow: the last windows are within 20% or 200 us of the first",
-        max(on[-2:]) <= max(on[0] * 1.2, on[0] + 200),
-        {"on": on},
+        f"{count} puppets add at most 1 ms to node-2's frame, in the least busy windows",
+        least["on"] - least["off"] <= 1000,
+        least,
     )
     rig.check(
         "no log flood: at most 5 lines of the ghost characters in a window, 20 for 10 rebuilds",

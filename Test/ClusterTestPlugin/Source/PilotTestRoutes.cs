@@ -1,6 +1,8 @@
 using System;
+using System.Diagnostics;
 using System.Linq;
 using ClusterPlugin;
+using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
@@ -46,6 +48,20 @@ internal static class PilotTestRoutes
                 );
                 long owner = TestRoutes.Long(context, "owner");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Ship(at, owner)));
+            }
+        );
+        // GET /pilot-test-ticks[?reset=true] -> {frames, pilotUs, maxPilotUs}: the time of the seat step alone.
+        TestRoutes.Add(
+            "GET",
+            "/pilot-test-ticks",
+            context =>
+            {
+                bool reset = TestRoutes.Query(context, "reset", "false") == "true";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => PilotTickTimer.Read(reset))
+                );
             }
         );
         // POST /pilot-test-crowd?x=&y=&z=&count=: a platform with that many passenger seats, an NPC in each.
@@ -285,5 +301,47 @@ internal static class PilotTestRoutes
                 })
                 .ToArray(),
         };
+    }
+}
+
+/// <summary>What the pilots of the ghosts' seats cost a frame, without the noise of the rest of the frame.</summary>
+internal static class PilotTickTimer
+{
+    private static bool m_installed;
+    private static long m_frames,
+        m_ticks,
+        m_max;
+
+    private static void Prefix(out long __state) => __state = Stopwatch.GetTimestamp();
+
+    private static void Postfix(long __state)
+    {
+        long ticks = Stopwatch.GetTimestamp() - __state;
+        m_frames++;
+        m_ticks += ticks;
+        m_max = Math.Max(m_max, ticks);
+    }
+
+    /// <summary>Game thread. The first call installs the timer.</summary>
+    internal static object Read(bool reset)
+    {
+        if (!m_installed)
+        {
+            m_installed = true;
+            new Harmony("ClusterTestPlugin.PilotTicks").Patch(
+                AccessTools.Method(typeof(GhostCharacters), nameof(GhostCharacters.TickPilots)),
+                new HarmonyMethod(typeof(PilotTickTimer), nameof(Prefix)),
+                new HarmonyMethod(typeof(PilotTickTimer), nameof(Postfix))
+            );
+        }
+        object result = new
+        {
+            frames = m_frames,
+            pilotUs = m_ticks * 1e6 / Stopwatch.Frequency,
+            maxPilotUs = m_max * 1e6 / Stopwatch.Frequency,
+        };
+        if (reset)
+            m_frames = m_ticks = m_max = 0;
+        return result;
     }
 }
