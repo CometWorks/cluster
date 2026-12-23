@@ -527,6 +527,10 @@ public static class RespawnRegistryService
                 {
                     try
                     {
+                        if (!CharacterUnits.WaitQueuedPacketsSent())
+                            Console.WriteLine(
+                                $"[ClusterPlugin] respawn route operation={operationId:D} leaves before its view's removals are out"
+                            );
                         Switch(request, operationId);
                     }
                     catch (Exception exception)

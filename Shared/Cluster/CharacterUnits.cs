@@ -1002,10 +1002,11 @@ internal static class CharacterUnits
     /// <summary>
     /// Waits until the network thread has handed over every packet queued before this call; false after a second. The
     /// Gateway takes the client off this node as soon as it has the answer, and packets still queued then are lost
-    /// ("P2P packet not sent"). A client that missed its view's removals kept a dead copy of each grid, and the real
-    /// one, loaded later with the same id, could not be used. Never on the game thread.
+    /// ("P2P packet not sent"). A client that missed its view's removals keeps the old grids. When the next node streams
+    /// one of them again, with the same id, the client links the arriving blocks to the old copy, then replaces that
+    /// copy: the ship is there, but nothing on it can be used until the next login. Never on the game thread.
     /// </summary>
-    private static bool WaitQueuedPacketsSent()
+    internal static bool WaitQueuedPacketsSent()
     {
         // The round under way may have counted its packets before ours were queued, the one after it can't have.
         CountdownEvent rounds = new(2);
