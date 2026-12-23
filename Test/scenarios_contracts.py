@@ -200,7 +200,7 @@ def p3_con_ledger(bench) -> None:
     try:
         grid, block, partition = _block_grid(bench, ledger, poster, 890000)
         finished = ledger.post("node-1", block)
-        timed = ledger.post("node-1", block, minutes=1)
+        timed = ledger.post("node-1", block, minutes=2)  # not before the money checks around the handover
         expect("posted", -2 * REWARD, 0)
 
         # -- accepted on node-1: every node and the World Authority list it --
@@ -224,7 +224,6 @@ def p3_con_ledger(bench) -> None:
         bench.record("post-at-the-ghost", {**late, "offers": ledger.node("node-1", f"/contract-test-offers?block={block}")})
         bench.check("ghost: node-1, which the block has left, takes no post", not late.get("success"), json.dumps(late))
         time.sleep(3)
-        expect("ghost: the refused post cost nothing", 0, 0)
         kept = ledger.node("node-2", f"/contract-test-offers?block={block}")
         in_place = _node_line(bench, "node-2", f"unit {partition} simulated here from its shadow at the end marker, in place", 5)
         bench.record("post-at-the-start", {**first, "offers": kept, "inPlace": in_place})
@@ -232,8 +231,8 @@ def p3_con_ledger(bench) -> None:
                  bool(first.get("success")) and in_place is not None, json.dumps(first))
         bench.check("start: node-2 still offers it 3 s later", int(first.get("contractId") or 0) in (kept.get("contracts") or []),
                     json.dumps({"posted": first, "offers": kept}))
-        expect("start: the post was charged once", -REWARD, 0)
-        timed_out = _poll(lambda: not ledger.active(ledger.wa, timed, acceptor).get("active") or None, 150, interval=3)
+        expect("start and ghost: only node-2's post was charged, once", -REWARD, 0)
+        timed_out = _poll(lambda: not ledger.active(ledger.wa, timed, acceptor).get("active") or None, 210, interval=3)
         bench.check("timeout: the World Authority failed the time-limited contract", timed_out is not None,
                     json.dumps(ledger.everywhere(timed, acceptor))[:400])
         ledger.wait_listed("timeout: no node lists the failed contract any more", timed, acceptor, False)
