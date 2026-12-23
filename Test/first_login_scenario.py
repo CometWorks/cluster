@@ -241,7 +241,11 @@ class Login:
         return moved
 
     def check_flight(self, label: str, waits=(0,)) -> None:
+        # A busy host shows the loading screen for up to 20 s after the character is there, and it takes the keys.
+        asked = time.monotonic()
+        _poll(lambda: self.bench.focus(CLIENT_ID) == "MyGuiScreenGamePlay", 90)
         there = time.monotonic()
+        print(f"NOTE {label}: loading ended after {there - asked:.1f} s", flush=True)
         flights = []
         for wait in waits:
             time.sleep(max(0.0, there + wait - 1 - time.monotonic()))
@@ -261,7 +265,7 @@ class Login:
         self.bench.check(
             f"{label}: W for 3 s moves the ship",
             steers,
-            f"{meters} m, {[f['at'] for f in flights]} s after the character is there",
+            f"{meters} m, {[f['at'] for f in flights]} s after the loading screen",
         )
         if steers:
             return
