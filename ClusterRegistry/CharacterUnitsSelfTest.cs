@@ -32,7 +32,14 @@ internal static partial class SelfTest
     private static void Report(UnitBed bed, string node, CharacterUnitReport report)
     {
         NodeRegistration row = bed.Nodes[node];
-        bed.Registry.ReportCharacters(row.Node, row.Epoch, [report]);
+        // A body aboard is in a unit that is there: its owner reported a place of it before this sample.
+        bool built =
+            report is { Carrier: TestUnit, Transit: false, Dead: false }
+            && bed.Row is { Offline: false } unit
+            && unit.Owner == new UnitNode(row.Node, row.Epoch);
+        if (built)
+            bed.Registry.UnitHeartbeat(row.Node, row.Epoch, [Built(bed)]);
+        bed.Registry.ReportCharacters(row.Node, row.Epoch, [report], built ? bed.NowMs + 1 : null);
     }
 
     private static string? RouteNode(UnitBed bed) =>
@@ -105,6 +112,7 @@ internal static partial class SelfTest
 
         bed.Reopen();
         bed.Pass(TimeSpan.FromSeconds(1));
+        Build(bed);
         UnitAssert(RouteNode(bed) == "one", "the row outlasts a Gateway restart");
 
         bed.Registry.UnloadUnit(TestUnit);
@@ -117,6 +125,7 @@ internal static partial class SelfTest
             !bed.Row.Offline && bed.Row.Owner.Node == "one",
             "and loads the unit where it was"
         );
+        Build(bed);
         UnitAssert(RouteNode(bed) == "one", "then routes to the unit's new owner");
 
         Report(bed, "two", Body(bed.NowMs + 2));
@@ -282,6 +291,7 @@ internal static partial class SelfTest
         UnitAssert(Holds(failed), "a different grant must not release the join");
         failed.Registry.SettleCarrierFollow(CharacterClient, TestUnit, epoch, "one", "two");
         Report(failed, "one", transit);
+        Build(failed);
         UnitAssert(
             RouteNode(failed) == "two",
             "a refused adoption leaves the join on the carrier owner even without a pilot report"
@@ -1052,6 +1062,117 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-2849: a join with no save of its body waits character.joinBuildSeconds at most until the ship's owner
+    /// has built the ship and sampled its bodies: without that the player got the respawn screen before its body came
+    /// with the ship. A client that is still connected doesn't wait.</summary>
+    private static void TestCharacterJoinUnbuilt()
+    {
+        string? Connected(UnitBed bed) =>
+            bed.Registry.ResolveClientRoute(CharacterClient, connected: true)?.Node;
+
+        // The ship of a lost node, built 40 s later.
+        using (var bed = new UnitBed())
+        {
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "one", Body(bed.NowMs, carrier: TestUnit));
+            UnitAssert(RouteNode(bed) == "one", "the ship is there: no wait");
+            string owner = Killed(bed);
+            bed.Beat(owner, UnitReportOf(UnitReport.Sim, bed.Row.Epoch));
+            UnitAssert(Holds(bed), "the join waits for the ship of the lost node");
+            UnitAssert(Connected(bed) == owner, "a connected client doesn't");
+            bed.Pass(TimeSpan.FromSeconds(40));
+            UnitAssert(Holds(bed), "40 s later as well");
+            bed.Beat(owner, Built(bed));
+            UnitAssert(Holds(bed), "the ship is there, and no sample of the bodies since");
+            Report(bed, owner, Body(bed.NowMs, carrier: TestUnit, online: false));
+            UnitAssert(RouteNode(bed) == owner, "the body came with the ship");
+        }
+
+        // The ship isn't there in time, or its owner has no copy of it.
+        foreach (bool noCopy in new[] { false, true })
+            using (var bed = new UnitBed())
+            {
+                bed.Pass(TimeSpan.FromSeconds(1));
+                Report(bed, "one", Body(bed.NowMs, carrier: TestUnit));
+                string owner = Killed(bed);
+                bed.Beat(
+                    owner,
+                    UnitReportOf(UnitReport.Sim, bed.Row.Epoch) with
+                    {
+                        NoCopy = noCopy,
+                    }
+                );
+                UnitAssert(Holds(bed), "the join waits");
+                bed.Pass(TimeSpan.FromSeconds(59));
+                UnitAssert(Holds(bed), "for 60 s");
+                bed.Pass(TimeSpan.FromSeconds(1));
+                UnitAssert(RouteNode(bed) == owner, "and no longer");
+                bed.Pass(TimeSpan.FromSeconds(1));
+                UnitAssert(RouteNode(bed) == owner, "the wait doesn't start again");
+            }
+
+        // Off.
+        using (var bed = new UnitBed())
+        {
+            bed.Registry.SetHandoverConfig(
+                new Dictionary<string, string?> { ["character.joinBuildSeconds"] = "0" }
+            );
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "one", Body(bed.NowMs, carrier: TestUnit));
+            string owner = Killed(bed);
+            UnitAssert(RouteNode(bed) == owner, "0 is off");
+        }
+
+        // A Gateway restart: the owner's next report and sample are enough.
+        using (var bed = new UnitBed())
+        {
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "one", Body(bed.NowMs, carrier: TestUnit));
+            bed.Reopen();
+            bed.Pass(TimeSpan.FromSeconds(1));
+            UnitAssert(Holds(bed), "a new Registry hasn't heard of the ship yet");
+            Report(bed, "one", Body(bed.NowMs, carrier: TestUnit));
+            UnitAssert(RouteNode(bed) == "one", "one report later the join goes on");
+        }
+
+        // An offline ship: the join loads it and waits until it is there.
+        using (var bed = new UnitBed())
+        {
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "one", Body(bed.NowMs, carrier: TestUnit));
+            bed.Registry.UnloadUnit(TestUnit);
+            bed.Beat("one", UnitReportOf(UnitReport.Sim, 1, handled: 1));
+            SaveTestUnit(bed, "one", 100);
+            bed.Beat("one", Offer(1, 1, 100));
+            UnitAssert(Holds(bed) && !bed.Row.Offline, "the join loads the ship");
+            UnitAssert(Holds(bed), "and waits until it is there");
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "one", Body(bed.NowMs, carrier: TestUnit, online: false));
+            UnitAssert(RouteNode(bed) == "one", "then it goes to the ship");
+        }
+
+        // A flip: the wait ends with the new owner's first place and sample.
+        using (var bed = new UnitBed())
+        {
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "one", Body(bed.NowMs, carrier: TestUnit, online: false));
+            long grant = bed.Registry.GrantUnit(TestUnit, "two");
+            bed.Beat("two", UnitReportOf(UnitReport.Sim, grant));
+            UnitAssert(Holds(bed), "a join right after the flip waits for the ship");
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "two", Body(bed.NowMs, carrier: TestUnit, online: false));
+            UnitAssert(RouteNode(bed) == "two", "a second later it goes to the new owner");
+        }
+    }
+
+    /// <summary>The unit's owner has built it and sampled its bodies.</summary>
+    private static void Build(UnitBed bed)
+    {
+        UnitNode owner = bed.Row.Owner;
+        bed.Beat(owner.Node, Built(bed));
+        bed.Registry.ReportCharacters(owner.Node, owner.Epoch, [], bed.NowMs + 1);
+    }
+
     private static UnitReport Built(UnitBed bed) =>
         UnitReportOf(UnitReport.Sim, bed.Row.Epoch) with
         {
@@ -1164,6 +1285,7 @@ internal static partial class SelfTest
             bed.Pass(GatewayRegistry.CharacterLostNodeHold);
             bed.Pass(TimeSpan.FromSeconds(1));
             bed.Registry.SweepLostCharacterRows();
+            Build(bed);
             UnitAssert(RouteNode(bed) == "two", "then it goes to the unit's node");
         }
     }

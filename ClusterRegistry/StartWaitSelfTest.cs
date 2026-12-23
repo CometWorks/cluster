@@ -94,6 +94,21 @@ internal static partial class SelfTest
             && node.Epoch == row.Owner.Epoch
                 ? row.Owner.Node
                 : "none";
+        // The pilot's ship is there: its owner reports a place of it and samples its bodies.
+        void Build(UnitBed bed)
+        {
+            UnitRow ship = bed.Registry.UnitOwner(shipOne)!;
+            bed.Beat(
+                ship.Owner.Node,
+                new UnitReport(
+                    shipOne,
+                    UnitReport.Sim,
+                    ship.Epoch,
+                    Place: new UnitPlace(0, 0, 0, 20, true)
+                )
+            );
+            bed.Registry.ReportCharacters(ship.Owner.Node, ship.Owner.Epoch, [], bed.NowMs + 1);
+        }
         string RouteOf(UnitBed bed, ulong client)
         {
             try
@@ -139,6 +154,7 @@ internal static partial class SelfTest
                 (OwnerOf(bed, shipOne), OwnerOf(bed, shipTwo)) == ("one", "one"),
                 $"both ships start on the first regular node, not {OwnerOf(bed, shipOne)} and {OwnerOf(bed, shipTwo)}"
             );
+            Build(bed);
             Check(RouteOf(bed, pilot) == "one", $"the pilot joins one, not {RouteOf(bed, pilot)}");
             Check(RouteOf(bed, sleeper) == "held", "the sleeper's join loads its ship");
             Check(
@@ -165,6 +181,7 @@ internal static partial class SelfTest
                 (OwnerOf(bed, shipOne), OwnerOf(bed, shipTwo)) == ("one", "two"),
                 $"each ship starts in its region: {OwnerOf(bed, shipOne)} and {OwnerOf(bed, shipTwo)}"
             );
+            Build(bed);
             Check(RouteOf(bed, pilot) == "one", $"the pilot joins one, not {RouteOf(bed, pilot)}");
         }
 
@@ -180,6 +197,7 @@ internal static partial class SelfTest
                 (OwnerOf(bed, shipOne), OwnerOf(bed, shipTwo)) == ("three", "two"),
                 $"after the deadline the ship falls back to its region's spare: {OwnerOf(bed, shipOne)} and {OwnerOf(bed, shipTwo)}"
             );
+            Build(bed);
             Check(
                 RouteOf(bed, pilot) == "three",
                 $"the pilot follows it, not {RouteOf(bed, pilot)}"

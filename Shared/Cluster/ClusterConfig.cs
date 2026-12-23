@@ -196,6 +196,9 @@ public static class ClusterConfig
         ["character.lostNodeSeconds"] = "120",
         // SE-2982: a join waits at most this long for the unit's owner to build the unit its body is aboard.
         ["character.buildWaitSeconds"] = "900",
+        // SE-2849: the same for a join with no save of the body, which would be refused after CLUSTER_JOIN_HOLD (120 s).
+        // 0: it doesn't wait, and the player can get the respawn screen before the ship is there.
+        ["character.joinBuildSeconds"] = "60",
         // SE-2940: an online body alone within this many meters of a unit another node simulates moves to that node,
         // when placement doesn't bring the unit to it within character.hopSeconds.
         ["character.hopMeters"] = "50",

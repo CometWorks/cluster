@@ -5044,7 +5044,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 try
                 {
                     if (
-                        registry.ResolveClientRoute(session.ClientId) is { } derived
+                        registry.ResolveClientRoute(session.ClientId, connected: true)
+                            is { } derived
                         && derived.Node != source.Node
                     )
                     {
@@ -6978,7 +6979,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             return true;
         try
         {
-            ClientRoute? current = _registry?.ResolveClientRoute(session.ClientId);
+            ClientRoute? current = _registry?.ResolveClientRoute(session.ClientId, connected: true);
             bool valid =
                 current == session.RegistryRoute
                 && EndpointParser

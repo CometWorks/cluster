@@ -929,10 +929,10 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     /// <summary>Where a joining or connected client goes: its character unit's node, or null for the default backend. A busy
     /// exception holds the join.</summary>
-    public ClientRoute? ResolveClientRoute(ulong client)
+    public ClientRoute? ResolveClientRoute(ulong client, bool connected = false)
     {
         lock (_lock)
-            return ResolveCharacterRoute(client, out ClientRoute? route) ? route : null;
+            return ResolveCharacterRoute(client, out ClientRoute? route, connected) ? route : null;
     }
 
     public NodeRegistration Heartbeat(

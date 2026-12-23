@@ -31,6 +31,7 @@ internal static partial class SelfTest
         bed.Registry.ExpireLeases();
         string next = bed.Row.Owner.Node;
         UnitAssert(next != "one", "the sweep gives the unit on");
+        Build(bed);
         UnitAssert(RouteNode(bed) == next, $"the join goes to its next owner {next}");
 
         UnitAssert(

@@ -270,6 +270,7 @@ internal static partial class SelfTest
         ("character-boarded-sample", TestCharacterBoardedSample),
         ("character-boarded-held", TestCharacterBoardedHeld),
         ("character-boarded-slow-build", TestCharacterBoardedSlowBuild),
+        ("character-join-unbuilt", TestCharacterJoinUnbuilt), // SE-2849
         ("character-rejoin-unbuilt", TestCharacterRejoinUnbuilt),
         ("character-send-join-hold", TestCharacterSendJoinHold),
         ("character-save-registry-crash", TestCharacterSaveRegistryCrash),

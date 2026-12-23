@@ -471,7 +471,12 @@ internal static partial class SelfTest
 
             // Aboard a ship's unit node b simulates: the probe names that unit and its epoch.
             r.CreateUnit(ship, b.Node);
-            r.ReportCharacters(b.Node, b.Epoch, [Body(now + 1, carrier: ship)]);
+            r.UnitHeartbeat(
+                b.Node,
+                b.Epoch,
+                [new(ship, UnitReport.Sim, 1, Place: new UnitPlace(0, 0, 0, 20, true))]
+            );
+            r.ReportCharacters(b.Node, b.Epoch, [Body(now + 1, carrier: ship)], now + 60_000);
             asked = null;
             Assert(
                 r.ResolveAccessLobbyJoin(

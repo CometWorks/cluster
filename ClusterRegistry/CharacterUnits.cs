@@ -27,6 +27,10 @@ internal sealed partial class GatewayRegistry
     /// <summary>SE-2982: how long a join waits for the owner of the body's unit to build it.</summary>
     private static readonly TimeSpan CharacterBuildWait = TimeSpan.FromSeconds(900);
 
+    /// <summary>SE-2849: how long a join with no save of its body waits for that. Half of the Gateway's join hold
+    /// (CLUSTER_JOIN_HOLD), which refuses the player: the time until the unit has its next owner comes on top.</summary>
+    private static readonly TimeSpan CharacterJoinBuildWait = TimeSpan.FromSeconds(60);
+
     /// <summary>How long a living body's row holds against a dead report from another node.</summary>
     internal static TimeSpan CharacterDeadOverride = TimeSpan.FromSeconds(5);
 
@@ -661,9 +665,13 @@ internal sealed partial class GatewayRegistry
     /// <summary>
     /// The route of a client by its character unit row. False when the client has none.
     /// A null route sends the client to the default backend (a dead player, or a body that is gone); a busy exception
-    /// holds the join.
+    /// holds the join. A client that is <paramref name="connected"/> doesn't wait for its unit to be built.
     /// </summary>
-    internal bool ResolveCharacterRoute(ulong client, out ClientRoute? route)
+    internal bool ResolveCharacterRoute(
+        ulong client,
+        out ClientRoute? route,
+        bool connected = false
+    )
     {
         route = null;
         if (!_state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row))
@@ -739,6 +747,18 @@ internal sealed partial class GatewayRegistry
                 && (busy == null || StillAwaited(client, unit))
             )
                 LoadSavedBody(client, row, boarded, busy, node);
+            // SE-2849: the unit has its owner long before that node has built it, up to minutes with hundreds of units of
+            // a lost node. The player got the respawn screen there, before the body came with the ship.
+            if (
+                !connected
+                && row.Carrier != 0
+                && BeingBuilt(client, row.Carrier, _state.Nodes[node])
+                && nowMs - _characterAwaits[client].SinceMs
+                    < HoldMs("character.joinBuildSeconds", CharacterJoinBuildWait)
+            )
+                throw new RegistryBusyException(
+                    $"Client {client} character is aboard unit {row.Carrier}: waiting for {node} to build it"
+                );
             return true;
         }
         // SE-2943: a body aboard a unit whose owner is lost waits for the unit's next owner: the Registry gives a lost

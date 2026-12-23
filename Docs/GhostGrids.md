@@ -1085,6 +1085,10 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   lost owner's units or takes them offline. A body aboard an offline unit loads the unit for the join, on the node it
   was on if that node serves. A node's route is at the epoch of the row (or of the carrier's owner): a node recycled
   under the same name is a new process without the body.
+- A join aboard a unit also waits until the unit's owner has built it and sampled its bodies, `character.joinBuildSeconds`
+  (60 s) at most (SE-2849). A node that takes over hundreds of units owns them long before it has built them, and the
+  player got the respawn screen there before the body came with the ship. After a flip or a Gateway restart that takes
+  a second or two. A client that is still connected doesn't wait.
 - A body aboard a unit lives in the unit's save. A body alone has a save of its own in the Registry (`CharacterSaves`): its node sends the character's builder with its
   report every `unit.saveSeconds` (120 s), online or not, and at once when the body steps off a unit or its player
   logs off or on; a death drops it. A node loss costs a body alone at most that interval of what it did, inventory
@@ -2208,6 +2212,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.startWaitSeconds` | 60 | after the first node registered at a start, a unit that was loaded at the stop waits this long for a regular node of its region before it falls back to a hot spare or another region, and a join loads nothing on a hot spare (SE-3008) |
 | `unit.joinHoldSeconds` | 300 | placement holds a unit with the living body of a joining or reconnecting player aboard at most this long after the body's last report |
 | `character.buildWaitSeconds` | 900 | a join waits at most this long for the owner of the unit its body is aboard to build that unit, and the owner's reports of the player without a body are no death until then |
+| `character.joinBuildSeconds` | 60 | the same wait for a join whose body has no save of its own (SE-2849), counted from its first ask at the unit's owner; `0` = it doesn't wait and the player can get the respawn screen before the ship is there. The time until the unit has an owner comes on top, and `CLUSTER_JOIN_HOLD` (120 s) refuses the join after both |
 | `character.keepBody` | false | true: a body on foot that changes nodes stays on its player's client while it flies or is off a planet (SE-3032); false: the client loses it and gets it streamed again. Works without a restart; turn it on once every node runs a build with this key |
 | `character.keepPlaceOnGrid` | true | a body aboard a unit that changes nodes arrives at its place on the ship, which flew on meanwhile (SE-3032); false: at the place in the world it had at T. The node the body leaves reads it at each change |
 | `character.closedBodyBag` | true | a body that is removed because its player lives in another one leaves its items in a bag with the "body location" GPS (SE-2849); false: they are gone with it. Works without a restart |
