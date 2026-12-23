@@ -1265,13 +1265,29 @@ def detail_approach(bench, case: Case) -> dict:
     status = node(bench, N2, "/ghosts")
     full, sync = status["fullRangeMeters"], status["syncMeters"]
 
-    def view(meters: float) -> None:
-        bench.cluster.handover_config({"ghost.testViewerAt": f"{case.x},{meters},0"})
+    def view(meters: float, aside: float = 0.0) -> None:
+        bench.cluster.handover_config(
+            {"ghost.testViewerAt": f"{case.x},{meters},{aside}"}
+        )
 
     try:
         view(1.3 * full)
         time.sleep(4)  # the detail pass runs once a second
         outside = ghost_row(bench, N2, case.grid)["detail"]
+        # 1.2 of the range away, and 0.85 of it along each of two axes: inside a cube of the range, outside a sphere.
+        view(0.85 * full, 0.85 * full)
+        # The nodes got a new viewer's place after up to 9 s in the rig.
+        end = time.monotonic() + 25
+        diagonal = "shell"
+        while diagonal == "shell" and time.monotonic() < end:
+            time.sleep(1)
+            diagonal = ghost_row(bench, N2, case.grid)["detail"]
+        view(1.3 * full)
+        wait_until(
+            lambda: ghost_row(bench, N2, case.grid)["detail"] == "shell",
+            30,
+            f"{case.name}: the ghost is a shell again at {1.3 * full:.0f} m",
+        )
         view(0.85 * full)
         switched = wait_until(
             lambda: (g := ghost_row(bench, N2, case.grid))["detail"] == "full" and g,
@@ -1289,6 +1305,7 @@ def detail_approach(bench, case: Case) -> dict:
             "fullRange": full,
             "sync": sync,
             "outside": outside,
+            "diagonal": diagonal,
             "switchedAt": 0.85 * full,
             "boosted": switched["highPriority"],
             "boostedLater": last["highPriority"],
@@ -1307,6 +1324,11 @@ def check_detail_approach(case: Case, results: dict) -> None:
         "off: the ghost becomes full inside the sync distance (the behavior before)",
         off["outside"] == "shell" and off["switchedAt"] < off["sync"],
         json.dumps(off),
+    )
+    case.check(
+        "off: the range is the straight distance, on: the cube the game replicates by",
+        off["diagonal"] == "shell" and on["diagonal"] == "full",
+        json.dumps({"off": off["diagonal"], "on": on["diagonal"]}),
     )
     case.check(
         "on: the ghost becomes full beyond the sync distance",
