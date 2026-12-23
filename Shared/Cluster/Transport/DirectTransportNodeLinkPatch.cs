@@ -74,6 +74,9 @@ public static class DirectTransportNodeLinkPatch
     /// <summary>SE-2330: a client held through a link loss came back on a new link (network thread).</summary>
     public static Action<ulong> ClientResumed;
 
+    /// <summary>SE-2849: a client's node link is lost and what the node sends it queues from here on (network thread).</summary>
+    public static Action<ulong> ClientHeld;
+
     /// <summary>
     /// SE-2197: how long the clients of a lost link to a relay on another host are kept (the Registry's link-loss window
     /// for this node, from the heartbeat answer); 0 lets them go at once, as before. The relay re-attaches a kept client
@@ -551,6 +554,8 @@ public static class DirectTransportNodeLinkPatch
         if (holdSeconds > 0 && OnAnotherHost(peer.Address))
         {
             foreach (ulong client in nodeLink.Hold(peer))
+            {
+                ClientHeld?.Invoke(client);
                 HoldClient(
                     nodeLink,
                     client,
@@ -559,6 +564,7 @@ public static class DirectTransportNodeLinkPatch
                     TimeSpan.FromSeconds(holdSeconds),
                     connectionFailed
                 );
+            }
             return;
         }
         foreach (ulong client in nodeLink.Disconnect(peer))

@@ -174,6 +174,7 @@ internal static partial class SelfTest
         ("voxel-carry-policy", TestVoxelCarryPolicy),
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),
+        ("resend-wait", TestResendWait),
         ("link-mtu", TestLinkMtu),
         ("standby-gives-up", TestStandbyGivesUp),
         ("global-save-stale", TestGlobalSaveStale),
