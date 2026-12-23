@@ -50,7 +50,8 @@ internal static class GhostMoneyTestRoutes
         "LargeBlockArmorBlock"
     );
     private const int Reward = 1000,
-        Price = 1000;
+        Price = 1000,
+        OfferPrice = 5000; // the game refuses an offer below the item's minimum price
 
     public static void Register()
     {
@@ -176,7 +177,7 @@ internal static class GhostMoneyTestRoutes
 
         MyStoreBlock shop = Named<MyStoreBlock>(grid, "poster's store");
         shop.GetInventory().AddItems(20, MyObjectBuilderSerializerKeen.CreateNewObject(Plate));
-        shop.InsertOffer(new MyStoreItemDataSimple(Plate, 20, Price), out long offer);
+        shop.InsertOffer(new MyStoreItemDataSimple(Plate, 20, OfferPrice), out long offer);
         shop.InsertOrder(new MyStoreItemDataSimple(Part, 20, Price), out long order);
         grid.GetFatBlocks<MySafeZoneBlock>()
             .First()
@@ -302,7 +303,7 @@ internal static class GhostMoneyTestRoutes
                     posters.FinishContract(identity, contract, body.EntityId);
                     break;
                 case "offer":
-                    store.CreateNewOffer(Plate, 10, Price, null);
+                    store.CreateNewOffer(Plate, 10, OfferPrice, null);
                     break;
                 case "order":
                     store.CreateNewOrder(Plate, 10, Price);

@@ -224,6 +224,10 @@ def case(rig: Rig, station: dict, name: str, op: str, effect, told: bool) -> Non
         rig.tool(station, op, tool)
     else:
         rig.request(station, op)
+        if op == "finish":
+            # The first push of an item only makes the game look for a conveyor path.
+            time.sleep(1.5)
+            rig.request(station, op)
     if ghost:
         time.sleep(SETTLE_SECONDS)
     else:
