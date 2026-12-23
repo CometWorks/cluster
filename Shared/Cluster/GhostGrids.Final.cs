@@ -56,6 +56,7 @@ internal static partial class GhostGrids
     private const long FinalProfilesBudgetMs = 10_000;
 
     // Game thread: a fresh accounting clock sample came in or can't be had; the time and count of the profiles.
+    private static bool m_finalClockAsked;
     private static bool m_finalClockSettled;
     private static readonly System.Diagnostics.Stopwatch m_finalProfileTime = new();
     private static int m_finalProfiles;
@@ -186,10 +187,11 @@ internal static partial class GhostGrids
         // taken. Without an answer the last one that came with a heartbeat has to do.
         if (!waiting && !m_finalClockSettled)
         {
+            Action answered = m_finalClockAsked ? null : () => m_finalClockSettled = true;
+            m_finalClockAsked = true;
             m_finalClockSettled =
                 !ClusterConfig.GetBool("offline.compensate")
-                || AccountingClock.EnsureFresh()
-                || AccountingClock.FreshFailed;
+                || AccountingClock.EnsureFresh(arrived: answered);
             waiting = !m_finalClockSettled;
         }
         int profiled = m_finalProfiles;

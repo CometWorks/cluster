@@ -9,7 +9,7 @@ World Authority is down, but it runs while the nodes save, stop, start and load,
 here the nodes start 45 s after it, as in a big world that takes long to load. The final save carries the station's
 offline profiles, so its load credits that time: the ore used from before the stop until after the load has to match the
 clock, with nothing lost and nothing counted twice. Before the change it matched only the time the station was
-simulated. Last, a restart with offline.compensate off credits nothing.
+simulated. 150 more stations have to be credited both times, all in the same moment. Last, a restart with offline.compensate off credits nothing.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timezone
 
 import bench as bench_module
@@ -32,6 +33,8 @@ from unit_lifecycle_scenario import N1, N2, node, rows, state
 MEASURE_SECONDS = 30
 #: How long the World Authority runs alone after the start.
 ALONE_SECONDS = 45
+#: More stations of node-1, which all want their credit in the same moment after a restart.
+STATIONS = 150
 
 
 def reading(bench, grid: int) -> dict | None:
@@ -93,6 +96,20 @@ def run(bench) -> None:
         60,
         "the station is a unit",
     )
+    stations = [
+        node(
+            bench,
+            N1,
+            f"/shadow-test-spawn?x={200000 + i % 15 * 500}&y={i // 15 * 500}&z=0&owner=0&pb=0&static=1&name=credit-{i}",
+            "POST",
+        )["grid"]
+        for i in range(STATIONS)
+    ]
+    wait_until(
+        lambda: all(entry["unit"] for entry in state(bench, stations).values()),
+        60,
+        "all stations are units",
+    )
     time.sleep(10)
     start = reading(bench, grid)
     time.sleep(MEASURE_SECONDS)
@@ -120,6 +137,15 @@ def run(bench) -> None:
             credits(bench, unit) - count == 1,
             f"{credits(bench, unit) - count} credits: {offline.loads(bench, unit)}",
         )
+
+    said = Counter(
+        text for station in stations for text in offline.loads(bench, station)
+    )
+    bench.check(
+        f"all {STATIONS} other stations are credited after both restarts",
+        said == {"(offline interval credited)": 2 * STATIONS},
+        str(dict(said)),
+    )
 
     bench.record("off", bench.cluster.handover_config({"offline.compensate": "false"}))
     time.sleep(3)
