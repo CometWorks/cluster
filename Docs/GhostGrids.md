@@ -451,8 +451,8 @@ it) and the blast's damage pass uses it (`GhostExplosionAttackerPatch`).
 
 An explosion happens on one node: a warhead, an explosive block, a missile's blast. That node damages what it
 simulates; ghosts are indestructible. At the game's own sync point (`MyExplosions.AddExplosion`, where a server sends
-the explosion to its clients) the node also sends it to every node that has a ghost here within
-`explosion.relayMeters` of the center, and to the nodes whose clients fly a copy of the missile that exploded
+the explosion to its clients) the node also sends it to every node that has a ghost here, a grid or a character on
+foot, within `explosion.relayMeters` of the center, and to the nodes whose clients fly a copy of the missile that exploded
 (`Shared/Cluster/GhostGrids.Weapons.cs`, `Shared/Patches/GhostExplosionPatches.cs`). Each of those adds it as an
 explosion of its own: it damages and pushes the grids, characters and floating objects it simulates and sends it to
 its clients. A grid, a character and a floating object are each simulated on one node, so nothing is damaged twice.
@@ -479,6 +479,35 @@ other node behind them and inside the sphere is removed, since a warhead removes
 left. A missile's blast only damages: up to 500 for a rocket (radius 4 m), 3,000 for a torpedo (10 m) and 8,000 for a
 heavy torpedo (15 m), less with distance. The case needs ships of two nodes within one blast radius of each other.
 Characters are not part of it: the game shields no character from a blast, on one node either.
+
+**A character on foot** (`Shared/Cluster/GhostGrids.BodyBlasts.cs`). A ghost character takes no blast damage. Its node
+gets the explosion and applies it to the body once, by the body's own distance from the center. The ghosts on the
+exploding node decide who gets it, not the Registry's list of bodies: that list builds the ghosts, reaches
+`ghostCharacter.rangeMeters` around the node's players and units, is a second old and is not sent to the nodes. With
+`ghostCharacter.enabled=false` a lone character is not reached.
+
+The game takes the player a kill counts for from the explosion's owner entity, the shooter's character, which is not
+on the receiving node. So the explosion also says whether its owner was such a character (`Player`), and the shooter's
+identity stands in for the rest of the game's rules (`GhostBodyBlastDamagePatch`):
+
+| Rule of the game | On the body's node |
+|---|---|
+| World friendly fire off, weapon that respects it (hand launcher): no damage to the shooter and allies on foot | the same, by the shooter's identity |
+| World friendly fire off: a shooter's own blast does not hurt them | the same |
+| The victim's faction has friendly fire off: no damage from a member | the same |
+| A kill by a player costs reputation and raises `PlayerKilledByPlayer` | the same |
+| A warhead's kill counts for nobody | the same: its owner is a block |
+
+A missile that hits a ghost character is not handed over: it explodes at the ghost, on the shooter's node, and its
+blast goes to the body by this relay. The game has only a missile with a health pool do contact damage to a
+character. When the pool covers the health, as with every stock shell and slug, the missile kills, loses that much of
+its pool and flies on without exploding. A ghost never dies on this node, so `GhostBodyMissileHitPatch` lets such a
+missile go on when its pool covers the health the ghost shows; the contact damage goes by the hit relay. That health
+is as old as the ghost, since the feed carries none, which only matters for ammunition of mods with a pool below 100.
+No stock missile may home on a character (`CanSeekCharacters`); one of a mod homes on the ghost and explodes there.
+`explosion.relay` switches the blasts off, `GET /cluster/ghost-missiles` counts them under `bodyBlasts`.
+`Test/ghost_character_blasts_scenario.py` (P2-GHOST-CHARACTER-BLASTS) compares blasts across nodes with the same
+blasts on one node.
 
 **The warhead at the center.** A warhead explodes while it is still in its grid. A ray from another grid ends in the
 warhead's block, and from there the game lets the damage fall off from the center of that cell. With nothing at the
@@ -1102,8 +1131,7 @@ don't depend on the server's `DoDamage`.
 `ghostCharacter.hitRelay=false`: the ghost still takes no damage, and nothing is sent or applied.
 `GET /cluster/ghost-character-hits` has the counters of both sides.
 
-Not covered: a missile that hits a ghost always explodes there (the game lets it fly on through a character it
-killed, by the health of the hit character); a ship that rams a player damages and does not push; the push of a
+Not covered: a ship that rams a player damages and does not push; the push of a
 bullet; a player who flies into a resting hull of another node is not hurt; the loot bag stays on the victim's
 node; damage types of mods. A blast's call on a pilot shown in a ghost's seat is dropped like that on any ghost
 character, so the pilot takes the blast once, on their own node. `Test/ghost_character_hits_scenario.py` (P2-GHOST-CHARACTER-HITS)

@@ -303,7 +303,11 @@ internal static partial class GhostGrids
     internal static void ExplosionAdded(ref MyExplosionInfo info)
     {
         Flight exploding = m_exploding;
-        if (m_applyingRelayed || !ExplosionRelay || (!Any && exploding == null))
+        if (
+            m_applyingRelayed
+            || !ExplosionRelay
+            || (!Any && !GhostCharacters.Any && exploding == null)
+        )
             return;
         Vector3D center = info.ExplosionSphere.Center;
         // The game looks for what to damage and push within twice the radius.
@@ -324,6 +328,8 @@ internal static partial class GhostGrids
             else if (!known)
                 targets[ghost.Source] = (null, gap);
         }
+        // SE-3032: a character on foot has no grid that stands for its node.
+        BodyNodes(center, range, targets);
         foreach (string node in exploding?.Shown ?? Array.Empty<string>())
             targets.TryAdd(node, (null, 0));
         if (targets.Count == 0)
@@ -370,9 +376,10 @@ internal static partial class GhostGrids
                         HitAngle = (int)info.EffectHitAngle,
                         DetonateAmmo = info.ShouldDetonateAmmo,
                         Owner = info.OwnerEntity?.EntityId ?? 0,
-                        Hit = info.HitEntity?.EntityId ?? 0,
+                        Hit = HitId(info.HitEntity),
                         Excluded = info.ExcludedEntity?.EntityId ?? 0,
                         Attacker = attacker,
+                        Player = Credited(info.OwnerEntity, center),
                         Core = CoreOf(ref info),
                         Anchor = anchor is { MarkedForClose: false } ? AnchorOf(anchor) : null,
                     }
@@ -760,6 +767,8 @@ internal static partial class GhostGrids
         };
         if (message.Attacker != 0)
             BlastAttackers[center] = (message.Attacker, Environment.TickCount64);
+        if (message.Attacker != 0 && message.Player)
+            BodyCredit(center, message.Attacker);
         if (
             message.Core is { Length: 2 } core
             && core[0] >= 0
@@ -931,6 +940,9 @@ internal static partial class GhostGrids
 
         /// <summary>The identity the damage counts for, 0 when unknown.</summary>
         public long Attacker { get; set; }
+
+        /// <summary>SE-3032: a character's death by this explosion counts for <see cref="Attacker"/> as a player.</summary>
+        public bool Player { get; set; }
 
         /// <summary>[damage, distance] a ray starts with that reaches the center, where the sender has the
         /// exploding block; null when the center is in the open.</summary>

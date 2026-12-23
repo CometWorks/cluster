@@ -188,11 +188,19 @@ internal static partial class GhostGrids
         if (!Flights.TryGetValue(missile.EntityId, out Flight flight))
             return;
         m_exploding = flight;
-        if (flight.Attacker != 0)
-            BlastAttackers[missile.PositionComp.GetPosition()] = (
-                flight.Attacker,
-                Environment.TickCount64
-            );
+        if (flight.Attacker == 0)
+            return;
+        BlastAttackers[missile.PositionComp.GetPosition()] = (
+            flight.Attacker,
+            Environment.TickCount64
+        );
+        // SE-3032: a missile's owner entity is its shooter's character, which stayed on the first node. A turret's
+        // owner who is offline has none, and the game counts the kill for nobody.
+        if (
+            flight.From != null
+            && OnlinePlayersService.Cluster.Any(player => player.IdentityId == flight.Attacker)
+        )
+            BodyCredit(missile.PositionComp.GetPosition(), flight.Attacker);
     }
 
     internal static void MissileExploded() => m_exploding = null;
@@ -749,6 +757,7 @@ internal static partial class GhostGrids
             endsSent = Interlocked.Read(ref m_missileEndsSent),
             endsApplied = Interlocked.Read(ref m_missileEndsApplied),
             turnsApplied = Interlocked.Read(ref m_missileTurnsApplied),
+            bodyBlasts = BodyBlastStatus(),
             explosionsSent = Interlocked.Read(ref m_explosionsSent),
             explosionsLost = Interlocked.Read(ref m_explosionsLost),
             explosionsApplied = Interlocked.Read(ref m_explosionsApplied),
@@ -790,6 +799,7 @@ internal static partial class GhostGrids
         Interlocked.Exchange(ref m_missileEndsSent, 0);
         Interlocked.Exchange(ref m_missileEndsApplied, 0);
         Interlocked.Exchange(ref m_missileTurnsApplied, 0);
+        BodyBlastReset();
         Interlocked.Exchange(ref m_explosionsSent, 0);
         Interlocked.Exchange(ref m_explosionsLost, 0);
         Interlocked.Exchange(ref m_explosionsApplied, 0);
