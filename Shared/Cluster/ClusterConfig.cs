@@ -173,9 +173,11 @@ public static class ClusterConfig
         ["flip.resumeInPlace"] = "true",
         // SE-3029: a ghost is solid for a unit simulated here that moves slower than this against it, m/s
         // (GhostGrids.Wall.cs): the unit is stopped before its blocks enter the ghost's cells, and one found inside is
-        // put back where it last was free. The same speed as the Registry's unit.contactWaitMps: faster pairs are the
-        // contact rule's. 0: off, every unit passes through every ghost.
-        ["ghost.softWallMps"] = "15",
+        // put back where it last was free. The speed to turn it on with is the Registry's unit.contactWaitMps (15): faster
+        // pairs are the contact rule's. 0: off, every unit passes through every ghost and the overlap guard alone keeps
+        // a takeover from starting inside a grid. Off by default: the wall also stops or moves ships it should leave
+        // alone (a parked ship that a ghost flies into, a ship docked to a station).
+        ["ghost.softWallMps"] = "0",
         // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
         // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants. SE-2946: on by default, since
         // with the partitions gone nothing else places a unit; "false" stops the placement (tests, emergencies).
@@ -237,6 +239,12 @@ public static class ClusterConfig
         // SE-2943: an offline unit loads with at most this many units it rests on or that rest on it, the nearest first
         // (placement, UnitRestPlacement.Neighbors).
         ["unit.restPullMax"] = "10",
+        // SE-3034: a respawn request of a player who already controls its living body is ignored, and the unit that body
+        // stands on is no remote use. false: vanilla assigns the body again, and the client can lose its controls.
+        ["control.ignoreLateRespawn"] = "true",
+        // SE-3034: a pulled grid goes to the client in its first update layer. false: sent without a layer, it can be
+        // removed from the client and created again, and a remote control taken in between is lost.
+        ["control.pullInLayer"] = "true",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a
         // reconnect. The bots of cleanup.botSteamIds are skipped: their packets never name a controlled entity. SE-2953: the

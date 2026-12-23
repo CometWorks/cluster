@@ -19,13 +19,16 @@ four cases have no client, so only the contact course moves a unit:
            node-2. Client 2 comes in through the main relay and waits at a station of node-1. The ship flies at
            the station: it is granted to node-1 with its pilot, who stays seated. Parked within the contact range
            it stays on node-1 past the region tier's dwell (the Gateway logs why). 400 m away the tier takes it
-           back to node-2. The tier's confirm and dwell are cut to 10 s and 30 s (POST /balance/cost-model).
+           back to node-2, and there it stays for 45 s: client 2, 400 m from it, doesn't win it back while its pilot
+           is on the way. Then the ship is granted to node-1 over and over and the tier takes it home each time: with
+           unit.keepMoved=false client 2 wins it back (rounds until the first time, at most 10), with the default
+           never (5 rounds). The tier's confirm and dwell are cut to 10 s and 30 s (POST /balance/cost-model).
 
 base, headon and creep print the seconds from the Gateway's grant line to the unit running on its new node and check
 them against unit.contactRegionTakeoverSeconds (3.5). The Gateway stamps whole seconds, so the figure reads up to 1 s
 long. A failure of this check alone means the default is too short for the link, not that the takeover is broken.
 
-Knob: ``SE3026_CASES`` (default ``control,base,headon,creep,home``). The ``home`` case has not been run yet.
+Knob: ``SE3026_CASES`` (default ``control,base,headon,creep,home``).
 """
 
 from __future__ import annotations
@@ -40,7 +43,16 @@ from cluster import wait_until
 from scenarios_core import _enter_nearest_cockpit, _lines
 
 import remote as multiregion
-from unit_contact_scenario import N1, N2, SPEED, Craft, course_lines, gap, meet, node
+from unit_contact_scenario import (
+    N1,
+    N2,
+    SPEED,
+    Craft,
+    course_lines,
+    meet,
+    node,
+    rider_check,
+)
 from units_only_region_scenario import Run, _try
 
 CASES = [
@@ -54,6 +66,9 @@ CONFIG = {
     "flip.leadMs": "300",
     # Keep placement from unloading a unit that no player is near while its case runs.
     "unit.idleSeconds": "3600",
+    # A respawn at the ship's medical room holds the ship on that player's node, 90 s by default. The region tier waits
+    # for the end of it, and both clients respawn there.
+    "unit.summonSeconds": "10",
 }
 COST_MODEL = "RegionConfirmSeconds=10&RegionMinDwellSeconds=30"
 TAKEOVER_BUDGET = 3.5
@@ -184,12 +199,16 @@ def case_home(run: Run, x: float) -> None:
             and node(bench, owner, f"/fast-test-velocity?entity={grid}")["position"]
         )
 
-    def push(grid: int, vx: float) -> None:
+    # The direction of the flight, set below: away from the other grids around the spawn.
+    heading = [1.0, 0.0, 0.0]
+
+    def push(grid: int, speed: float) -> None:
+        vx, vy, vz = (speed * h for h in heading)
         if (owner := run.owner(grid)) is not None:
             node(
                 bench,
                 owner,
-                f"/ghost-hit-test-velocity?grid={grid}&vx={vx}&vy=0&vz=0",
+                f"/ghost-hit-test-velocity?grid={grid}&vx={vx}&vy={vy}&vz={vz}",
                 "POST",
             )
 
@@ -200,15 +219,26 @@ def case_home(run: Run, x: float) -> None:
     bench.wait_spawned(PILOT, timeout=420)
     bench.ensure_gameplay_focus(PILOT)
     _enter_nearest_cockpit(bench, api)
+    api.set_dampeners(False)  # they would brake the pushed ship
     row = wait_until(
         lambda: (r := run.row(PILOT)).get("Carrier") and not r.get("Transit") and r,
         120,
         "the pilot's row names its ship",
     )
     ship = row["Carrier"]
+    far_since: list[float] = []
+
+    def settled_far(seconds: float = 20) -> bool:
+        """The ship and its pilot have been on node-2 for `seconds` without a break."""
+        if run.owner(ship) == far_node and run.row(PILOT).get("Node") == far_node:
+            far_since[:] = far_since or [time.monotonic()]
+            return time.monotonic() - far_since[0] >= seconds
+        far_since.clear()
+        return False
+
     _try(
         wait_until,
-        lambda: run.owner(ship) == far_node and run.row(PILOT).get("Node") == far_node,
+        settled_far,
         300,
         "the region tier to take the ship with its pilot to node-2",
     )
@@ -221,7 +251,28 @@ def case_home(run: Run, x: float) -> None:
     # The station 1 km ahead of the ship, on node-1, with client 2 beside it: a station that no player of its own
     # node is near would go to the pilot's node by the nearest-player rule, and there would be no pair to test.
     at = position(ship)
-    station = Craft(bench, home_node, (at[0] + 1000, at[1], at[2]), static=True)
+    near = [
+        where
+        for unit in run.units()
+        if unit != ship
+        and (where := _try(position, unit))
+        and math.dist(where, at) < 300
+    ]
+    axes = [[s * float(i == a) for i in range(3)] for a in range(3) for s in (1, -1)]
+    heading[:] = max(
+        axes,
+        key=lambda axis: min(
+            (sum(h * (a - w) for h, a, w in zip(axis, at, where)) for where in near),
+            default=0,
+        ),
+    )
+    print(f"INFO home: {len(near)} grids within 300 m, heading {heading}", flush=True)
+    station = Craft(
+        bench,
+        home_node,
+        tuple(a + 1000 * h for a, h in zip(at, heading)),
+        static=True,
+    )
     bench.start_client(DWELLER, remote_port=24157 + DWELLER)
     bench.wait_spawned(DWELLER, timeout=420)
     here, body = wait_until(
@@ -239,6 +290,14 @@ def case_home(run: Run, x: float) -> None:
         and run.owner(station.grid) == home_node,
         120,
         "client 2 and the station on node-1",
+    )
+    # Client 2 respawned aboard the ship, which summoned it to that node for unit.summonSeconds.
+    far_since.clear()
+    _try(wait_until, settled_far, 300, "the ship back on node-2")
+    bench.check(
+        "home: before the flight the ship is on node-2",
+        run.owner(ship) == far_node,
+        json.dumps({"owner": run.owner(ship), "row": run.row(PILOT)})[:300],
     )
 
     since = time.strftime("%H:%M:%S")
@@ -301,10 +360,10 @@ def case_home(run: Run, x: float) -> None:
     )
 
     # 400 m away nothing keeps it: the tier takes it home.
+    left = time.strftime("%H:%M:%S")
     push(ship, -50)
     time.sleep(8)
     push(ship, 0)
-    left = time.strftime("%H:%M:%S")
     back = _try(
         wait_until,
         lambda: run.owner(ship) == far_node and run.row(PILOT).get("Node") == far_node,
@@ -323,7 +382,36 @@ def case_home(run: Run, x: float) -> None:
         bool(back) and bool(moves),
         json.dumps({"owner": run.owner(ship), "moves": moves[-1:]})[:400],
     )
+    owners = []
+    for _ in range(45):
+        time.sleep(1)
+        owners.append(run.owner(ship))
+    bench.check(
+        "home: the ship stays in its pilot's region for 45 s",
+        set(owners) == {far_node},
+        json.dumps({name: owners.count(name) for name in {str(o) for o in owners}}),
+    )
     bench.check("home: the pilot is still seated at home", seated())
+
+    def send() -> None:
+        """An operator's grant puts the ship on node-1, and the tier takes it home."""
+        if run.owner(ship) != home_node:
+            bench.cluster.post(f"/registry/units/grant?unit={ship}&target={home_node}")
+        wait_until(
+            lambda: run.owner(ship) == home_node
+            and run.row(PILOT).get("Node") == home_node,
+            60,
+            "the ship and its pilot on node-1",
+        )
+        wait_until(
+            lambda: run.owner(ship) == far_node,
+            180,
+            "the region tier to take the ship home",
+            interval=0.1,
+        )
+
+    rider_check(bench, "home", home_node, ship, send, 5)
+    bench.check("home: the pilot is still seated after all moves", seated())
     for client in (PILOT, DWELLER):
         bench.kill_client(client)
 

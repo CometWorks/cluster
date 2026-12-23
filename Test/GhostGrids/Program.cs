@@ -1690,5 +1690,28 @@ foreach (
     );
 }
 
+// SE-3029: which resting bodies stay awake because a moving one may be in their island (RestIslands).
+{
+    // Boxes of 10 m in a row along X, by the gaps between them.
+    bool[] WithMoving(int mover, params double[] gaps)
+    {
+        List<BoundingBoxD> boxes = new() { new(Vector3D.Zero, new Vector3D(10)) };
+        foreach (double gap in gaps)
+        {
+            double x = boxes[^1].Max.X + gap;
+            boxes.Add(new(new Vector3D(x, 0, 0), new Vector3D(x + 10, 10, 10)));
+        }
+        return RestIslands.WithMoving(boxes, boxes.Select((_, i) => i == mover).ToArray());
+    }
+    string Text(bool[] reached) => string.Concat(reached.Select(x => x ? '1' : '0'));
+
+    Check("rest islands: nothing moves, all may sleep", Text(WithMoving(-1, 0, 0)) == "000");
+    Check("rest islands: a ship 0.2 m off a resting station", Text(WithMoving(0, 0.2)) == "11");
+    Check("rest islands: a ship 1.3 m off", Text(WithMoving(0, 1.3)) == "10");
+    Check("rest islands: over a pile to its far end", Text(WithMoving(0, 0, 0, 0, 0)) == "11111");
+    Check("rest islands: a pile apart from it sleeps", Text(WithMoving(0, 0, 5, 0)) == "1100");
+    Check("rest islands: the mover in the middle", Text(WithMoving(2, 5, 0.1, 0.1)) == "0111");
+}
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;

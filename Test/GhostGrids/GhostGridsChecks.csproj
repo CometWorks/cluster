@@ -14,6 +14,7 @@
     <Compile Include="../../Shared/Cluster/GhostPose.cs" Link="GhostPose.cs" />
     <Compile Include="../../Shared/Cluster/GhostShell.cs" Link="GhostShell.cs" />
     <Compile Include="../../Shared/Cluster/LooseResidence.cs" Link="LooseResidence.cs" />
+    <Compile Include="../../Shared/Cluster/RestIslands.cs" Link="RestIslands.cs" />
     <Compile Include="../../Shared/Cluster/UnitBuildQueue.cs" Link="UnitBuildQueue.cs" />
     <Compile Include="../../Shared/Cluster/UnitNodeState.cs" Link="UnitNodeState.cs" />
     <Compile Include="../../Shared/Cluster/UnitOverlap.cs" Link="UnitOverlap.cs" />

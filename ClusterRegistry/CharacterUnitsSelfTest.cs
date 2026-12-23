@@ -329,8 +329,9 @@ internal static partial class SelfTest
         );
     }
 
-    /// <summary>SE-2943: a place aboard a unit that flipped away is no player until the new owner reports the body;
-    /// the old node's place pulled the unit back and undid every region move of a ship with its pilot.</summary>
+    /// <summary>A rider goes with its unit: after a flip it counts on the new owner until that node reports the body.
+    /// Counted on the old node it pulled the unit back (SE-2943), counted nowhere it lost the unit to any player of
+    /// another node nearby (SE-3026).</summary>
     private static void TestCharacterPlaces()
     {
         using var bed = new UnitBed();
@@ -343,8 +344,20 @@ internal static partial class SelfTest
         long grant = bed.Registry.GrantUnit(TestUnit, "two");
         bed.Beat("two", UnitReportOf(UnitReport.Sim, grant));
         UnitAssert(
-            bed.Row.Owner.Node == "two" && bed.Registry.CharacterPlaces().Length == 0,
-            "after the flip, the old owner's place aboard is no player"
+            bed.Row.Owner.Node == "two"
+                && bed.Registry.CharacterPlaces() is [{ Node: "two", Carrier: TestUnit, X: 500 }],
+            "after the flip, the rider counts on the new owner"
+        );
+        bed.Beat(
+            "two",
+            UnitReportOf(UnitReport.Sim, grant) with
+            {
+                Place = new UnitPlace(560, 0, 0, 10, true),
+            }
+        );
+        UnitAssert(
+            bed.Registry.CharacterPlaces() is [{ Node: "two", X: 560 }],
+            "and is where its unit is, not where the old owner last saw it"
         );
         Report(bed, "two", Body(bed.NowMs + 1, carrier: TestUnit, x: 600));
         UnitAssert(
