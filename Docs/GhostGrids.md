@@ -1378,8 +1378,11 @@ A unit loads without waking resting physics (SE-2898, `unit.keepAsleep`). Havok 
 body wakes every sleeping body it touches, so each load near a field of resting grids woke the whole field. Now the
 node puts the unit's grids that were saved at rest to sleep right after the add, and once more two frames later if they
 are still at rest. It does the same for neighbors within 100 m that slept before the add and are awake but at rest two
-frames after it. A body that moves by then was woken by something real and stays awake. Each load logs
-`unit_keep_asleep` ten frames later, with the knob off too. `GET /cluster/ghosts` counts the neighbors still awake then
+frames after it. A body that moves by then was woken by something real and stays awake. So does every resting body in touch with a
+moving one (SE-3029, `Shared/Cluster/RestIslands.cs`): Havok puts a body's whole island to sleep, and a ship that was
+taken over at speed 0.2 m from a resting station stood still. Bodies count as in touch when their boxes are within
+0.5 m, from one to the next. Each load logs
+`unit_keep_asleep` ten frames later (`leftAwake2`: resting bodies left awake for that), with the knob off too. `GET /cluster/ghosts` counts the neighbors still awake then
 as `unitNeighborsWoken`. Rig: `Test/keep_asleep_scenario.py`.
 
 A test can pin a unit to a node (SE-2913): `POST /registry/units/pin?unit=&node=`, or `?x=&y=&z=&node=` for the unit
