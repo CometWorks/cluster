@@ -98,6 +98,7 @@ internal static class TestRoutes
         BotShipTestRoutes.Register(); // SE-1316 bot identities and a seated pilot for the bot ship cleanup
         UnitRespawnTestRoutes.Register(); // SE-2911 a respawn at a unit's medical room
         UnitLifecycleTestRoutes.Register(); // SE-2939 grids made by the game's own paths, and their units
+        OverlapTestRoutes.Register(); // SE-3029 a seated body and rows of thin blocks for the takeover guard
         BlueprintTestRoutes.Register(); // T-0401 parked ship pastes (Visitor Ion) for the Add bench
         BlockCoverageHarness.Register(); // SE1-0163 one fixture per vanilla functional block type
         ContractConfirmHoldRoutes.Register();

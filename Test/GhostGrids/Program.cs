@@ -1243,6 +1243,64 @@ foreach (
         "overlap: a tolerance larger than the cells switches the test off",
         UnitOverlap.Test(a, Other(-2.5), 6, false).Cells == 0
     );
+
+    // The cells found are the first grid's, whichever of the two is sampled: the blocks the shape test looks at.
+    HashSet<Vector3I> found = new();
+    UnitOverlap.Test(a, Other(-0.5), tolerance, false, found);
+    Check(
+        "overlap: the cells found are the first grid's facing side",
+        found.Count == 9 && found.All(cell => cell.X == 1),
+        string.Join(" ", found)
+    );
+    found.Clear();
+    UnitOverlap.Test(Parked(-6.5), hangar, tolerance, false, found);
+    Check(
+        "overlap: the small grid's two layers found in the big one's floor",
+        found.Count == 50 && found.All(cell => cell.Y <= 0),
+        string.Join(" ", found)
+    );
+    found.Clear();
+    UnitOverlap.Test(hangar, Parked(-6.5), tolerance, false, found);
+    Check(
+        "overlap: the big grid's cells found under the small one",
+        found.Count == 1 && found.Contains(new Vector3I(0, -3, 0)),
+        string.Join(" ", found)
+    );
+
+    // With the block count known, a grid is walked by its cells around the other one where that is fewer: the same
+    // answer as by its blocks.
+    UnitOverlap.Body Counted(UnitOverlap.Body body) =>
+        new()
+        {
+            World = body.World,
+            CellSize = body.CellSize,
+            Min = body.Min,
+            Max = body.Max,
+            Count = 1000000,
+            Blocks = body.Blocks,
+            At = body.At,
+        };
+    MatrixD poked = MatrixD.CreateRotationZ(Math.PI / 4);
+    poked.Translation = new Vector3D(1000 + 3.75 + 3.75 * Math.Sqrt(2) - 1, 0, 0);
+    (UnitOverlap.Body, UnitOverlap.Body)[] pairs =
+    [
+        (a, Other(-0.5)),
+        (a, Other(0.3)),
+        (a, Grid(large, poked, ship)),
+        (hangar, Parked(-6.5)),
+        (hangar, Parked(0, MatrixD.CreateFromYawPitchRoll(0.5, 0.3, 0.2))),
+        (ring, Grid(large, At(24), ship)),
+        (pad, rover),
+    ];
+    Check(
+        "overlap: walked by cells or by blocks, the same answer",
+        pairs.All(pair =>
+            new[] { false, true }.All(cubes =>
+                UnitOverlap.Test(pair.Item1, pair.Item2, tolerance, cubes)
+                == UnitOverlap.Test(Counted(pair.Item1), Counted(pair.Item2), tolerance, cubes)
+            )
+        )
+    );
 }
 
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
