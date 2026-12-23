@@ -428,6 +428,14 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
         time.sleep(0.4)
         node(bench, viewer, f"{fire}&on=false", "POST")
         time.sleep(1.5)
+        if target == "chest":
+            # Out of the line of the gun behind it.
+            node(
+                bench,
+                viewer,
+                f"/test-position?entity={guns[target]}&relativeTo={guns[target]}&y=60",
+                "POST",
+            )
         after = rig.row(N1, block)
         bursts.append(
             {
