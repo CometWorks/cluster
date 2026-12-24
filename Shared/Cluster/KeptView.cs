@@ -438,7 +438,7 @@ internal static class KeptView
             if (
                 client.IsReady
                 && goes?.Invoke(client.State.EndpointId.Id.Value) != false
-                && Whole(server, client, root, _ => true) is { } tree
+                && Whole(server, client, root, _ => true, out _) is { } tree
             )
                 HoldTree(
                     server,
