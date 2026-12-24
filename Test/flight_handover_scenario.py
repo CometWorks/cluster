@@ -355,6 +355,17 @@ class Ship:
             30,
             f"{self.name}: a unit of node-1",
         )
+        if self.arm == "rebuilt" and grid == self.grid:
+            # The unit pass that adds the rotor's top gives a grant back.
+            path = f"/lifecycle-test-state?ids={grid}"
+            wait_until(
+                lambda: len(
+                    self.bench.cluster.node(N1, path)["entities"][0]["unitGrids"]
+                )
+                == 2,
+                30,
+                f"{self.name}: the unit holds the rotor's top",
+            )
 
     def go(self) -> None:
         argument = "|".join(
@@ -409,18 +420,21 @@ class Ship:
         return (self.samples[-1][0] - began) / 1000 if began else 0
 
     def legs(self) -> list[tuple[str, int]]:
-        """The aims in the order they were flown to, with the time each began. Detours have no name of the route."""
+        """The aims in the order they were flown to, with the time each began. A detour belongs to the leg it leads to:
+        after a turn the AI can name the next waypoint for one sample only, or not at all, before it flies its detour.
+        """
         result = []
         if "timers" in self.spec:
             return result
+        turned = None
         for sample in self.samples:
             aim = sample[5]
-            if (
-                aim
-                and aim not in ("idle", "detour")
-                and (not result or result[-1][0] != aim)
-            ):
-                result.append((aim, sample[0]))
+            if aim == "detour":
+                turned = turned or sample[0]
+            elif aim and aim != "idle":
+                if not result or result[-1][0] != aim:
+                    result.append((aim, turned or sample[0]))
+                turned = None
         return result
 
     def moved(self) -> int | None:
