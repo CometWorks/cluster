@@ -504,6 +504,11 @@ again. The new ids take five bytes on the wire.
    goes to the client as the game's own event, up to 500 a grid. The state groups are sent whole.
 4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it.
 
+A grid that stays loses the parts the client hasn't confirmed yet, one message each, and right after a large area has
+appeared these can be thousands. The Gateway holds 4,096 messages for a client during a change and reconnects it above
+that. So the grids with the fewest such parts stay first, until 1,000 removals are used up over all grids. The others go
+with one message each and are streamed again (`releaseUnconfirmed` in `GET /cluster/keep-view`, SE-3111).
+
 The state the source hands over has 10 bytes for each block and about 50 for each object, and is compressed. Its limit
 is 4 MB before that: when it gets fuller, the largest grids go without their blocks (one changed block then means a new
 stream of that grid), and with more than 60,000 objects or 3 MB of them the rest is streamed again. The blocks are hashed

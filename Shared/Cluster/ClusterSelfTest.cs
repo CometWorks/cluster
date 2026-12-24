@@ -974,6 +974,29 @@ internal static partial class ClusterSelfTest
         Assert(GridBlocks.Compare(shuffled, had, remove, build, change), "equal without the list");
         Assert(!GridBlocks.Compare(shuffled, now, remove, build, change), "unequal without it");
 
+        // SE-3111: messages to a client that leaves with unconfirmed parts, over all its grids: a removal for each such part
+        // of a grid that stays, and one for a grid that goes. The Gateway holds 4,096.
+        static (int Stay, int Messages) Leaves(params int[] open)
+        {
+            bool[] stays = KeptView.FewestRemovals(open);
+            return (
+                stays.Count(x => x),
+                open.Where((parts, i) => stays[i]).Sum() + stays.Count(x => !x)
+            );
+        }
+        Assert(Leaves(19_000, 0, 3, 0) == (3, 4), "one huge grid goes, the others stay");
+        Assert(Leaves(1000) == (1, 1000) && Leaves(1001) == (0, 1), "the limit itself");
+        Assert(
+            Leaves(Enumerable.Repeat(85, 56).ToArray()) == (11, 935 + 45),
+            "many small grids count together"
+        );
+        Assert(
+            Leaves(Enumerable.Range(0, 300).Select(i => i % 3 == 0 ? 0 : 400).ToArray())
+                == (102, 800 + 198),
+            "confirmed grids stay whatever the others have"
+        );
+        Assert(Leaves() == (0, 0), "no grids");
+
         // A property's stamp as a client gets it: from one node, then from the next one.
         static MyTimeSpan Received(MyTimeSpan sent) =>
             MyTimeSpan.FromMilliseconds(sent.Milliseconds);

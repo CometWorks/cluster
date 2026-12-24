@@ -124,14 +124,17 @@ internal static class KeptView
     // ================================================================== letting go
 
     /// <summary>The replicables below and with <paramref name="root"/> that the client has whole, the root first; null when
-    /// the root is not one of them. One it only has in part is left out with all below it.</summary>
+    /// the root is not one of them. One it only has in part is left out with all below it; <paramref name="open"/> says how
+    /// many, each a removal of its own when the root is kept.</summary>
     private static List<IMyReplicable> Whole(
         MyReplicationServer server,
         MyClient client,
         IMyReplicable root,
-        Func<IMyReplicable, bool> takes
+        Func<IMyReplicable, bool> takes,
+        out int open
     )
     {
+        open = 0;
         List<IMyReplicable> all = new List<IMyReplicable>();
         if (Takes(root))
             all.Add(root);
@@ -139,6 +142,8 @@ internal static class KeptView
             foreach (IMyReplicable child in server.m_replicables.GetChildren(all[i]))
                 if (Takes(child))
                     all.Add(child);
+                else if (client.Replicables.ContainsKey(child))
+                    open++;
         return all.Count == 0 ? null : all;
 
         bool Takes(IMyReplicable one) =>
@@ -148,6 +153,21 @@ internal static class KeptView
             && !ReplicationNetworkIdPatch.IsDetachedProxy(one)
             && StableNetworkIds.Has(server, one, StableNetworkIds.KeyOf(one))
             && takes(one);
+    }
+
+    /// <summary>SE-3111: the most removals of single parts for a client that leaves. The Gateway holds 4,096 messages for a
+    /// client that changes its node and reconnects it above that.</summary>
+    internal const int MaxRemovals = 1000;
+
+    /// <summary>Which grids stay with a client, by the number of parts it hasn't confirmed yet: those with the fewest first,
+    /// until <see cref="MaxRemovals"/> are used up over all of them. Any other goes whole, with one message.</summary>
+    internal static bool[] FewestRemovals(IReadOnlyList<int> open)
+    {
+        bool[] stays = new bool[open.Count];
+        long removals = 0;
+        foreach (int i in Enumerable.Range(0, open.Count).OrderBy(i => open[i]))
+            stays[i] = (removals += open[i]) <= MaxRemovals;
+        return stays;
     }
 
     /// <summary>What the client keeps when it leaves for another node: every grid and living body it has whole, its own
@@ -167,6 +187,8 @@ internal static class KeptView
         int count = Views.TryGetValue(clientId, out View view) ? view.ByKey.Count : 0,
             refused = 0;
         bool floorLeaves = false;
+        List<(IMyReplicable Root, List<IMyReplicable> Tree, int Open)> found = new();
+        int had = count;
         foreach (IMyReplicable root in client.Replicables.Keys.ToArray())
         {
             if (
@@ -174,8 +196,9 @@ internal static class KeptView
                 || root.GetParent() != null
             )
                 continue;
+            int open = 0;
             List<IMyReplicable> tree =
-                count >= most
+                had >= most
                     ? null
                     : Whole(
                         server,
@@ -183,9 +206,19 @@ internal static class KeptView
                         root,
                         one =>
                             one is not MyCharacterReplicable { Instance: var each }
-                            || !each.IsDead && (each != standing || body)
+                            || !each.IsDead && (each != standing || body),
+                        out open
                     );
-            if (tree == null || count + tree.Count > most)
+            had += tree?.Count ?? 0;
+            found.Add((root, tree, open));
+        }
+        bool[] stays = FewestRemovals(found.ConvertAll(each => each.Open));
+        for (int i = 0; i < found.Count; i++)
+        {
+            (IMyReplicable root, List<IMyReplicable> tree, _) = found[i];
+            if (!stays[i])
+                Count("releaseUnconfirmed");
+            if (!stays[i] || tree == null || count + tree.Count > most)
             {
                 refused++;
                 floorLeaves |=
@@ -331,7 +364,8 @@ internal static class KeptView
                 server,
                 client,
                 root,
-                one => one is not MyCharacterReplicable { Instance: { IsDead: true } }
+                one => one is not MyCharacterReplicable { Instance: { IsDead: true } },
+                out _
             );
             if (tree == null)
             {
@@ -712,7 +746,7 @@ internal static class KeptView
             if (
                 client.IsReady
                 && client.State.CharacterReplicable != root
-                && Whole(server, client, root, _ => true) is { } tree
+                && Whole(server, client, root, _ => true, out _) is { } tree
             )
                 HoldTree(server, client, tree, Deadline);
     }
