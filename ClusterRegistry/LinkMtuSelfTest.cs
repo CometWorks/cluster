@@ -74,13 +74,15 @@ internal static partial class SelfTest
                     (fromClient ? back : front).SendTo(buffer, length, SocketFlags.None, target);
             }
         }
+        Thread? up = null;
+        Thread? down = null;
         try
         {
             node.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, 0);
             relay.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, 0);
             IPEndPoint nodeAt = new(IPAddress.Loopback, node.LocalPort);
-            Thread up = new(() => Forward(front, () => nodeAt, true)) { IsBackground = true };
-            Thread down = new(() => Forward(back, () => client, false)) { IsBackground = true };
+            up = new(() => Forward(front, () => nodeAt, true)) { IsBackground = true };
+            down = new(() => Forward(back, () => client, false)) { IsBackground = true };
             up.Start();
             down.Start();
             nodeEvents.ConnectionRequestEvent += request =>
@@ -129,6 +131,9 @@ internal static partial class SelfTest
         finally
         {
             stop.Cancel();
+            // They poll the sockets, which are disposed next.
+            up?.Join();
+            down?.Join();
             node.Stop();
             relay.Stop();
         }
