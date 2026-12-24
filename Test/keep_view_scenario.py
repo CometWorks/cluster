@@ -20,6 +20,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   gateway    the Gateway is killed while the target isn't ready, and started again (coast, giveup, gateway: ask for them)
   crew       four clients aboard the ship, which changes its node and goes back 10, 3 and 0 s later (ask for it)
   docks      A's ship docks in its first frame on the new node, so its unit ends there (ask for it)
+  broken     A's ship breaks apart on the new node while that isn't ready for A, and the piece with A comes back (ask for
+             it)
   scripts    A sits in the ship with eight running scripts that hold much memory and storage, three times there and
              back (ask for it)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
@@ -84,6 +86,7 @@ ON_REQUEST = (
     "rotate",
     "crew",
     "docks",
+    "broken",
     "passes",
     "wall",
     "scripts",
@@ -2008,6 +2011,98 @@ class Rig:
             json.dumps(result),
         )
 
+    def broken(self) -> None:
+        """A sits in a ship that comes to node-2, which is not ready for A, and breaks apart there. The cockpit comes back
+        to node-1 as a unit of its own. SE-3143: node-1 still marks A as gone with the ship: the drop of that switch must not close
+        the body in the seat that came back.
+        """
+        bench = self.bench
+        x, y, z = self.ship["at"]
+        self.follow(A, N1)
+        ship = self.spawn("broken", (x, y + 150, z))["grid"]
+        self.stand(A, ship, x=0, z=0)
+        _enter_nearest_cockpit(bench, bench.apis[A])
+        body = self.body(A)["Character"]
+        self.node(N1, f"/keep-view-give?body={body}&plates=7", "POST")
+
+        def pilot(node: str) -> dict:
+            rows = _try(self.node, node, "/keep-view-bodies") or []
+            return next(
+                (r for r in rows if isinstance(r, dict) and r["id"] == body), {}
+            )
+
+        before = pilot(N1)
+        begun = (_session_of(bench, A) or {}).get("connectedAt")
+        gateway, node = (bench.run_root / f"{n}.log" for n in ("gateway", N1))
+        known = {p: len(p.read_text(errors="replace")) for p in (gateway, node)}
+
+        def fresh(log: Path, *words: str) -> list[str]:
+            return [
+                line
+                for line in log.read_text(errors="replace")[known[log] :].splitlines()
+                if all(word in line for word in words)
+            ]
+
+        self.node(N2, "/debug/hold-adopt?on=true", "POST")
+        start = time.time()
+        try:
+            self.pin(ship, N2)
+            self.node(N2, f"/keep-view-cut-seat?grid={ship}", "POST")
+            wait_until(
+                lambda: pilot(N2).get("grid") not in (None, 0, ship),
+                10,
+                "the cockpit is a grid of its own",
+                interval=0.2,
+            )
+            piece = pilot(N2)["grid"]
+            self.node(N2, f"/shadow-test-push?grids={piece}&mps=15", "POST")
+            wait_until(
+                lambda: self.owner(piece), 15, "the cockpit is a unit", interval=0.2
+            )
+            self.pin(piece, N1)
+            back = round(time.time() - start, 1)
+            dropped = _poll(
+                lambda: fresh(node, f"character of client {A} dropped: body"), 40
+            )
+        finally:
+            self.node(N2, "/debug/hold-adopt?on=false", "POST")
+        time.sleep(15)  # longer than a node waits before it asks for a missing body
+        after = pilot(N1)
+        for line in fresh(gateway, "character_follow client=") + (dropped or []):
+            print("BROKEN " + line[:300], flush=True)
+        result = {
+            "back": back,
+            "piece": piece,
+            "before": before,
+            "after": after,
+            "session": self.session(A),
+            "reconnected": (_session_of(bench, A) or {}).get("connectedAt") != begun,
+            "forced": len(fresh(gateway, "orce reconnect")),
+            "dropped": [line[-60:] for line in dropped or []],
+        }
+        bench.record("broken", result)
+        print("BROKEN " + json.dumps(result), flush=True)
+        bench.check(
+            "broken: node-1 dropped its mark of the first switch after the cockpit was back",
+            bool(dropped) and before.get("grid") == ship,
+            json.dumps(result["dropped"]),
+        )
+        bench.check(
+            "broken: the pilot lives in the seat that came back, with the same body and items",
+            after.get("grid") == piece
+            and after.get("dead") is False
+            and after.get("items") == before.get("items")
+            and any("SteelPlate 7" in item for item in before.get("items") or []),
+            json.dumps({"before": before, "after": after}),
+        )
+        bench.check(
+            "broken: the player stays connected, on node-1",
+            result["session"] == N1
+            and not result["reconnected"]
+            and not result["forced"],
+            json.dumps(result)[:400],
+        )
+
     def rotate(self) -> None:
         """A drain hands over the ship and the ship at rest, each with a player, and the station and the drifter."""
         cluster = self.bench.cluster
@@ -2189,12 +2284,13 @@ class Rig:
                     bool(left),
                     json.dumps(status)[:300],
                 )
-                result = self.node(name, "/self-test?section=keep-view")
-                bench.check(
-                    f"{name}: self-test keep-view",
-                    result.get("ok") is True,
-                    json.dumps(result)[:300],
-                )
+                for section in ("keep-view", "returned-pilot"):
+                    result = _try(self.node, name, f"/self-test?section={section}")
+                    bench.check(
+                        f"{name}: self-test {section}",
+                        (result or {}).get("ok") is True,
+                        json.dumps(result)[:300],
+                    )
 
 
 def p2_keep_view(bench) -> None:
