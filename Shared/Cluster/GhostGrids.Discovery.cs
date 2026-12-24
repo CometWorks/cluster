@@ -52,6 +52,10 @@ internal static partial class GhostGrids
                     ghost.LastNear = Math.Min(now, ghost.LastNear + unheard);
             m_listedMs = now;
             NoteSilent(next);
+            KeptView.StillThere(
+                next.Where(x => MyEntities.GetEntityById(x.Key) == null)
+                    .Select(x => (x.Key, x.Value.Silent))
+            );
             int over = 0;
             foreach (Ghost ghost in Ghosts.Values.ToArray())
             {

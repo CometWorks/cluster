@@ -60,6 +60,12 @@ internal static class KeptView
     {
         public ClientReplicableState State;
         public long Deadline;
+
+        /// <summary>The deadline moves no further than this (<see cref="StillThere"/>).</summary>
+        public long Latest;
+
+        /// <summary>The grid's node had it still, and the deadline moved.</summary>
+        public bool Waited;
     }
 
     private sealed class View
@@ -89,13 +95,37 @@ internal static class KeptView
             ByKey[state.Key] = new Held
             {
                 State = state,
-                Deadline = state.IsBody
-                    ? Math.Min(deadline, Environment.TickCount64 + BodyHoldMs)
-                    : deadline,
+                Deadline = For(state, deadline, Environment.TickCount64),
+                Latest = Environment.TickCount64 + FetchMs,
             };
             Ids[state.NetworkId] = state.Key;
             for (int i = 0; i < state.Groups; i++)
                 Ids[StableNetworkIds.IdOf(StableNetworkIds.GroupKey(state.Key, i))] = state.Key;
+        }
+
+        private static long For(ClientReplicableState state, long deadline, long now) =>
+            state.IsBody ? Math.Min(deadline, now + BodyHoldMs) : deadline;
+
+        /// <summary>What hangs under these roots is held until <paramref name="deadline"/>, but not beyond its latest time,
+        /// which starts again for a root that is true here. Returns how many roots that is new for.</summary>
+        public int Renew(Dictionary<ulong, bool> roots, long deadline, long now)
+        {
+            int added = 0;
+            foreach (Held held in ByKey.Values)
+            {
+                if (!roots.TryGetValue(held.State.RootKey, out bool silent))
+                    continue;
+                if (silent)
+                    held.Latest = Math.Max(held.Latest, now + FetchMs);
+                held.Deadline = Math.Max(
+                    held.Deadline,
+                    Math.Min(For(held.State, deadline, now), held.Latest)
+                );
+                if (!held.Waited && held.State.Key == held.State.RootKey)
+                    added++;
+                held.Waited = true;
+            }
+            return added;
         }
 
         public ClientReplicableState Forget(ulong key)
@@ -1153,6 +1183,73 @@ internal static class KeptView
         ulong key = StableNetworkIds.KeyOfGrid(grid);
         foreach ((ulong client, View view) in Views)
             DestroyHeld(server, client, view, key, "grid gone");
+    }
+
+    /// <summary>
+    /// SE-3141: the Registry's new list has these grids, and this node doesn't have them yet: it fetches a few at a time,
+    /// and none from a node that is silent (true), as long as the Registry doesn't hold that node for dead. The clients
+    /// keep them for as long, and then for the usual time.
+    /// Only a list does that, so nothing is held for good: a grid that is gone, or whose node is dead, is in no list, and
+    /// without a Registry there is none. One that can't be fetched goes after <see cref="FetchMs"/>; the time in which its
+    /// node is silent doesn't count.
+    /// </summary>
+    internal static void StillThere(IEnumerable<(long Grid, bool Silent)> grids)
+    {
+        if (Views.Values.All(view => view.ByKey.Count == 0))
+            return;
+        Dictionary<ulong, bool> roots = grids.ToDictionary(
+            x => StableNetworkIds.KeyOfGrid(x.Grid),
+            x => x.Silent
+        );
+        foreach (View view in Views.Values)
+            Count("waitedForFetch", view.Renew(roots, Deadline, Environment.TickCount64));
+    }
+
+    /// <summary>A change with 110 grids in view on a link with loss took 17 s to fetch the last one, when their node stood
+    /// still for 5 s of it.</summary>
+    private const long FetchMs = 120_000;
+
+    /// <summary>Node self-test.</summary>
+    internal static bool WaitsForFetches()
+    {
+        ulong grid = StableNetworkIds.KeyOfGrid(42),
+            other = StableNetworkIds.KeyOfGrid(43);
+        long now = Environment.TickCount64,
+            first = now + 1000;
+        View view = new();
+        void Add(ulong key, ulong root, bool body = false) =>
+            view.Add(
+                new ClientReplicableState
+                {
+                    Key = key,
+                    RootKey = root,
+                    IsBody = body,
+                },
+                first
+            );
+        Add(grid, grid);
+        Add(7, grid);
+        Add(8, grid, body: true);
+        Add(other, other);
+        bool Are(params long[] deadlines) =>
+            new[] { grid, 7UL, 8UL, other }
+                .Select(key => view.ByKey[key].Deadline)
+                .Zip(deadlines, (at, expected) => Math.Abs(at - expected) < 500)
+                .All(right => right);
+        int Listed(long at, bool silent = false) =>
+            view.Renew(new() { [grid] = silent }, now + at + 10_000, now + at);
+        bool renewed =
+            Listed(5000) == 1 && Are(now + 15_000, now + 15_000, now + 5000 + BodyHoldMs, first);
+        bool again = Listed(2000) == 0 && Are(now + 15_000, now + 15_000, now + 8000, first);
+        // It can't be fetched: the time ends, however often it is listed.
+        Listed(FetchMs - 1000);
+        Listed(FetchMs + 9000);
+        long end = now + FetchMs;
+        bool ends = Are(end, end, end, first);
+        // Unless its node is silent.
+        Listed(FetchMs + 9000, silent: true);
+        bool waits = Are(end + 19_000, end + 19_000, end + 9000 + BodyHoldMs, first);
+        return renewed && again && ends && waits;
     }
 
     /// <summary>Every update.</summary>

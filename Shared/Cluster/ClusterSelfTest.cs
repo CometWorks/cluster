@@ -1226,6 +1226,10 @@ internal static partial class ClusterSelfTest
                 == 10,
             "a grid that the client may have only in part is marked, and no other"
         );
+        Assert(
+            KeptView.WaitsForFetches(),
+            "what hangs under a grid that is still to be fetched is held longer, up to a limit, nothing else"
+        );
         Assert(GhostGrids.LooseSurvivesTheWire(), "loose entities survive the end marker");
         Assert(
             read.Grids.Count == 1
