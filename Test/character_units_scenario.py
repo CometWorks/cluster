@@ -431,6 +431,9 @@ def case_failedfollow(run: Run, lost: bool = False) -> None:
     bench.cluster.node(N1, hold + "true", "POST")
     try:
         run.flip("failedfollow", N1)
+        # The Gateway asks for some 20 s. Without the pin placement may take the ship back meanwhile, and the client
+        # goes back with it.
+        bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node={N1}")
         if lost:
             closed = bench.cluster.node(
                 N1, f"/character-close?client={CLIENT_ID}&character={character}", "POST"
@@ -481,6 +484,7 @@ def case_failedfollow(run: Run, lost: bool = False) -> None:
         bool(rejoined),
         str(rejoined),
     )
+    bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node=")
 
 
 def case_standing(run: Run) -> None:
