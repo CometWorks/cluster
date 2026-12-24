@@ -68,6 +68,7 @@ from stay_home_scenario import SCENARIOS_STAY_HOME  # noqa: E402
 from scenarios_region_link_loss import SCENARIOS_REGION_LINK_LOSS  # noqa: E402
 from units_only_region_scenario import SCENARIOS_UNITS_ONLY_REGION  # noqa: E402
 from flight_handover_scenario import SCENARIOS_FLIGHT  # noqa: E402
+from regroup_answer_scenario import SCENARIOS_REGROUP_ANSWER  # noqa: E402
 from unit_contact_region_scenario import SCENARIOS_UNIT_CONTACT_REGION  # noqa: E402
 from scenarios_region_voxel import SCENARIOS_REGION_VOXEL  # noqa: E402
 from scenarios_region_catchup import SCENARIOS_REGION_CATCHUP  # noqa: E402
@@ -155,6 +156,7 @@ SCENARIOS = {
     **SCENARIOS_UNITS_ONLY_REGION,
     **SCENARIOS_UNIT_CONTACT_REGION,
     **SCENARIOS_FLIGHT,
+    **SCENARIOS_REGROUP_ANSWER,
     **SCENARIOS_REGION_WINDOW_CRASH,
     **SCENARIOS_REGION_EARLY_LAPSE,
     **SCENARIOS_REGION_LINK_STALL,
