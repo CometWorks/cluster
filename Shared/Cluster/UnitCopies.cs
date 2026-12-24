@@ -183,20 +183,19 @@ internal static class UnitCopies
     /// and character rows beside the save bodies, as <c>I-&lt;revision&gt;.json</c>, the newest <see cref="Keep"/>.</summary>
     private static bool CopyIndex(HttpClient client, string node, long epoch, Func<bool> stopping)
     {
-        string json = client
-            .GetStringAsync(Gateway + "/registry/unit-copies/index")
-            .GetAwaiter()
-            .GetResult();
-        long revision;
-        using (JsonDocument index = JsonDocument.Parse(json))
-            revision = index.RootElement.GetProperty("Revision").GetInt64();
         Directory.CreateDirectory(Folder);
-        string path = Path.Combine(
-            Folder,
-            "I-" + revision.ToString(CultureInfo.InvariantCulture) + ".json"
+        // nodes of one host share the folder
+        string partial = Path.Combine(Folder, "I." + node + ".partial");
+        (long revision, long bytes) = UnitIndexDownload.ToFile(
+            client,
+            Gateway + "/registry/unit-copies/index",
+            partial
         );
-        byte[] bytes = Encoding.UTF8.GetBytes(json);
-        WriteWhole(path, node, bytes);
+        File.Move(
+            partial,
+            Path.Combine(Folder, "I-" + revision.ToString(CultureInfo.InvariantCulture) + ".json"),
+            overwrite: true
+        );
         try
         {
             TrimFiles("I-");
@@ -213,7 +212,7 @@ internal static class UnitCopies
                     + "/registry/unit-copies/holders?index="
                     + revision.ToString(CultureInfo.InvariantCulture)
                     + "&bytes="
-                    + bytes.Length.ToString(CultureInfo.InvariantCulture)
+                    + bytes.ToString(CultureInfo.InvariantCulture)
                     + "&node="
                     + Uri.EscapeDataString(node)
                     + "&epoch="

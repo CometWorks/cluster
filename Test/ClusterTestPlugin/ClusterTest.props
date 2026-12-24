@@ -46,6 +46,7 @@
     <Reference Include="SpaceEngineers.ObjectBuilders"><HintPath>$(Dedicated64Dir)SpaceEngineers.ObjectBuilders.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="VRage"><HintPath>$(Dedicated64Dir)VRage.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="VRage.Game"><HintPath>$(Dedicated64Dir)VRage.Game.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="VRage.Render"><HintPath>$(Dedicated64Dir)VRage.Render.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="VRage.Library"><HintPath>$(Dedicated64Dir)VRage.Library.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="VRage.Math"><HintPath>$(Dedicated64Dir)VRage.Math.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="HavokWrapper"><HintPath>$(Dedicated64Dir)HavokWrapper.dll</HintPath><Private>False</Private></Reference>
