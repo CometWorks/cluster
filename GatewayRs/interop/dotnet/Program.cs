@@ -25,6 +25,8 @@ static class Program
     {
         try
         {
+            if (args[0] == "link")
+                return LinkNode.Run(args);
             return new Session(Options.Parse(args)).Run();
         }
         catch (Exception e)

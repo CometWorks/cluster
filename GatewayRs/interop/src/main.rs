@@ -5,13 +5,15 @@
 //! lnl-interop server --bind ADDR [session options]
 //! lnl-interop client --connect ADDR [session options]
 //! lnl-interop proxy --listen ADDR --target ADDR [--loss P] [--dup P] [--delay-ms N] [--jitter-ms N] [--seed N] [--duration-ms N]
-//!                   [--rebind-after-ms N]
+//!                   [--rebind-after-ms N] [--dead-after-ms N]
+//! lnl-interop link --connect ADDR [--limits client|node] [--deadline-s N] [--expect-drop]
 //!
 //! session options: --end close|await-close|die|await-timeout  --timeout-ms N  --mtu-discovery
 //!   --expect-mtu N  --min-rtt N  --max-rtt N  --hold-ms N  --reject  --expect-reject  --per N
 //!   --no-big  --deadline-ms N  --expect-unreliable N  --allow-address-change  --expect-address-change  --grace-ms N
 //! ```
 
+mod link;
 mod proxy;
 mod script;
 mod session;
@@ -78,6 +80,27 @@ fn main() -> ExitCode {
             }
             ExitCode::from(session::run(o) as u8)
         }
+        "link" => {
+            let mut o = link::LinkOptions {
+                endpoint: SocketAddr::from(([127, 0, 0, 1], 0)),
+                limits: link::limits("node"),
+                deadline: std::time::Duration::from_secs(300),
+                expect_drop: false,
+            };
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--connect" => o.endpoint = parse(args.next(), &a),
+                    "--limits" => o.limits = link::limits(&args.next().unwrap_or_default()),
+                    "--deadline-s" => o.deadline = std::time::Duration::from_secs(parse(args.next(), &a)),
+                    "--expect-drop" => o.expect_drop = true,
+                    other => {
+                        eprintln!("unknown option {other}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            ExitCode::from(link::run(o) as u8)
+        }
         "proxy" => {
             let mut o = proxy::ProxyOptions {
                 listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -89,6 +112,7 @@ fn main() -> ExitCode {
                 seed: 1,
                 duration_ms: 120_000,
                 rebind_after_ms: 0,
+                dead_after_ms: 0,
             };
             while let Some(a) = args.next() {
                 match a.as_str() {
@@ -100,6 +124,7 @@ fn main() -> ExitCode {
                     "--jitter-ms" => o.jitter_ms = parse(args.next(), &a),
                     "--seed" => o.seed = parse(args.next(), &a),
                     "--duration-ms" => o.duration_ms = parse(args.next(), &a),
+                    "--dead-after-ms" => o.dead_after_ms = parse(args.next(), &a),
                     "--rebind-after-ms" => o.rebind_after_ms = parse(args.next(), &a),
                     other => {
                         eprintln!("unknown option {other}");

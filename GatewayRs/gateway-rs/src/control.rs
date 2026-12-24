@@ -309,6 +309,7 @@ fn front_config(config: &Config) -> lnl::Config {
             packets: relay::backlog::TRANSPORT_PACKETS,
             unreliable_age: relay::backlog::STATE_AGE,
             reliable_age: relay::backlog::RELIABLE_AGE,
+            reliable_age_from_transmit: false,
             disconnect_on_overflow: true,
         }),
         channels_count: config.node_link_channels.max(1),
@@ -320,10 +321,17 @@ fn front_config(config: &Config) -> lnl::Config {
 }
 
 fn node_config(config: &Config) -> lnl::Config {
+    let front = front_config(config);
     lnl::Config {
+        // A long queue on a far node's link is a slow load, not a stalled peer (SE-3103).
+        send_limits: front.send_limits.map(|limits| lnl::SendLimits {
+            packets: relay::backlog::NODE_LINK_PACKETS,
+            reliable_age_from_transmit: true,
+            ..limits
+        }),
         disconnect_timeout_ms: if config.timeouts.node_disconnect_ms > 0 { config.timeouts.node_disconnect_ms as u32 } else { 30_000 },
         mtu_override: config.node_link_mtu,
-        ..front_config(config)
+        ..front
     }
 }
 
@@ -396,6 +404,15 @@ fn start(shared: &Arc<Shared>, config: &Config, options: &Options) -> std::io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SE-3103: a node link outlives a queue that takes longer than a client's; the clients keep their limits.
+    #[test]
+    fn node_links_have_their_own_send_limits() {
+        let config = Config::default();
+        let (node, front) = (node_config(&config).send_limits.unwrap(), front_config(&config).send_limits.unwrap());
+        assert!(node.reliable_age_from_transmit && !front.reliable_age_from_transmit);
+        assert_eq!((node.packets, front.packets), (relay::backlog::NODE_LINK_PACKETS, relay::backlog::TRANSPORT_PACKETS));
+    }
 
     /// SE-2220: the Registry's `nodeLinkMtu` caps the node links' MTU; absent, the links keep LiteNetLib's default.
     #[test]

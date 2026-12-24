@@ -11,6 +11,10 @@ pub const TRANSPORT_PACKETS: usize = 8192;
 pub const MAX_PACKETS: usize = 4096;
 pub const STATE_AGE: Duration = Duration::from_millis(500);
 pub const RELIABLE_AGE: Duration = Duration::from_secs(10);
+/// Per channel of a node link, which all clients of the node share. A large grid means tens of thousands of small
+/// reliable messages, and on a far node they drain at 64 per round trip: a long queue there is a slow load, not a
+/// stalled client, so a node link counts [`RELIABLE_AGE`] from a packet's first transmission (SE-3103).
+pub const NODE_LINK_PACKETS: usize = 65_536;
 
 #[derive(Debug)]
 pub struct Backlog {

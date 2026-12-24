@@ -877,6 +877,7 @@ fn send_limits_count_fragments_and_inflight_and_expire_before_poll() {
             packets: 3,
             unreliable_age: Duration::from_millis(500),
             reliable_age: Duration::from_secs(10),
+            reliable_age_from_transmit: false,
             disconnect_on_overflow: false,
         }),
         ..Config::default()
@@ -902,7 +903,7 @@ fn send_limits_count_fragments_and_inflight_and_expire_before_poll() {
     ep.send(peer, &[1], 0, method).unwrap();
     assert_eq!(ep.channel_backlog(peer, 0, method), 3);
     ep.poll(now + Duration::from_millis(10500), &mut out);
-    assert!(out.events.iter().any(|e| matches!(e, Event::Disconnected { reason: DisconnectReason::Timeout, .. })));
+    assert!(out.events.iter().any(|e| matches!(e, Event::Disconnected { reason: DisconnectReason::ReliableStall, .. })));
 }
 
 #[test]
@@ -915,6 +916,7 @@ fn shared_reliable_channel_overflow_resets_the_link_before_sending_a_partial_bat
             packets: 1,
             unreliable_age: Duration::from_millis(500),
             reliable_age: Duration::from_secs(10),
+            reliable_age_from_transmit: false,
             disconnect_on_overflow: true,
         }),
         ..Config::default()
@@ -928,4 +930,47 @@ fn shared_reliable_channel_overflow_resets_the_link_before_sending_a_partial_bat
     ep.poll(now, &mut out);
     assert!(out.events.iter().any(|e| matches!(e, Event::Disconnected { reason: DisconnectReason::QueueOverflow, .. })));
     assert!(out.transmits.iter().all(|(_, d)| d.len() < 100));
+}
+
+/// SE-3103: 7,000 small messages at a 138 ms round trip drain at 64 per round trip, for longer than the 10 s limit. A
+/// link whose age counts from `send` is given up; one that counts from the first transmission delivers them all, and
+/// still notices a peer that stops answering after 10 s.
+#[test]
+fn a_long_queue_that_moves_is_no_stall() {
+    use std::time::Duration;
+    const MESSAGES: usize = 7000;
+    for from_transmit in [false, true] {
+        let mut sim = Sim::new(LinkModel { delay_ms: 69, ..LinkModel::default() }, 1);
+        let s = sim.add(addr(1000), Config { disconnect_timeout_ms: 30_000, ..Config::default() });
+        let c = sim.add(addr(2000), Config {
+            disconnect_timeout_ms: 30_000,
+            send_limits: Some(lnl::SendLimits {
+                packets: 65_536,
+                unreliable_age: Duration::from_millis(500),
+                reliable_age: Duration::from_secs(10),
+                reliable_age_from_transmit: from_transmit,
+                disconnect_on_overflow: true,
+            }),
+            ..Config::default()
+        });
+        let (peer, _) = connected_pair(&mut sim, s, c, b"");
+        for _ in 0..MESSAGES {
+            sim.send(c, peer, &[1; 30], 0, DeliveryMethod::ReliableOrdered);
+        }
+        let given_up = |sim: &Sim| sim.nodes[c].events.iter().any(|e| matches!(e, Event::Disconnected { reason: DisconnectReason::ReliableStall, .. }));
+        sim.run_ms(20_000);
+        let received = sim.nodes[s].events.iter().filter(|e| matches!(e, Event::Receive { .. })).count();
+        assert_eq!(given_up(&sim), !from_transmit);
+        assert_eq!(received == MESSAGES, from_transmit, "{received} received");
+        if from_transmit {
+            sim.send(c, peer, &[1; 30], 0, DeliveryMethod::ReliableOrdered);
+            for (elapsed, gone) in [(9_000, false), (1_500, true)] {
+                for _ in 0..elapsed {
+                    sim.net.queue.clear();
+                    sim.step();
+                }
+                assert_eq!(given_up(&sim), gone);
+            }
+        }
+    }
 }
