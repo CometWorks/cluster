@@ -14,9 +14,9 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// SE-3007, SE-3072: the network ids of grids, bodies, asteroids, safe zones, floating objects and bags are calculated
-/// from what the object is (its type, its entity id, which part of the entity), so every copy of it on every node, ghost, shadow or simulated, has the same ids and
-/// nothing has to be sent for it. A client knows an object by its network id alone, so it can keep its copy when another
-/// node takes the client over (<see cref="KeptView"/>).
+/// from what the object is (its type, its entity id, which part of the entity), so every copy of it on every node,
+/// ghost, shadow or simulated, has the same ids and nothing has to be sent for it. A client knows an object by its
+/// network id alone, so it can keep its copy when another node takes the client over (<see cref="KeptView"/>).
 /// <para>
 /// The ids start above the blocks the Registry gives out (64k ids each, from 1 up). 0 is the only id the game reserves.
 /// When a calculated id is taken, the object gets one of the Registry's ids and a client doesn't keep it.
