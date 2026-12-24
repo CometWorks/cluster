@@ -223,8 +223,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(options.RegionRelays);
             // SE-2931: rotation keeps a node's place in its region by the region tier's own lookup.
             _registry.NodeRegion = RegionOfNode;
-            // SE-2943: a saved body loads in its player's region.
             _registry.HomeFor = HomeFor;
+            // SE-2943: a saved body loads in its player's region.
             _registry.ClientRegion = id =>
                 IngressRegionOf(id) ?? PlayerRegionsStore.HomeOf(id, _options.Region);
             if (_registry.RegionLinkHosts.Count != 0)
