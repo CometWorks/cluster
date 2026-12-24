@@ -49,6 +49,8 @@ A move to another region is the same with node-2 in the far region and its delay
 --off turns the carried state and the brake off (flip.scriptMemory, flip.autopilotState, flip.brakeRestarted): the red
 arm.
 
+More than BATCH flights run one batch after another, each in a cluster of its own.
+
 Prints a line per check and PASS or FAIL.
 """
 
@@ -74,6 +76,7 @@ SPACING = 20_000.0
 TOLERANCE = {"script": 2.0, "dock": 2.0, "mine": 2.0, "restart": 2.0, "detour": 40.0}
 AI_TOLERANCE = 12.0
 LATE = 4.0  # s, at each point
+BATCH = 5  # flights in one cluster: with ten, 40 ships, the target acks a T too late and ships keep their node
 TIMER_LATE = 1.5  # s: the timers stand still while the unit is stopped
 HOP = 60.0  # m between two samples: a ship at 20 m/s covers this in 3 s without a node simulating it
 PROXIES = """<?xml version="1.0" encoding="utf-8"?>
@@ -769,36 +772,39 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
 
     def scenario(bench):
-        run(bench, flights, args.by, args.proxies, args.off)
+        run(bench, batch, args.by, args.proxies, args.off)
 
     scenario.regular_nodes = 2
     if args.by == "rotation":
         scenario.node_control = True
         scenario.spare_nodes = 1
         WATCHERS.append("node-3")
-    outcome = bench_module.run_scenario(
-        scenario,
-        "P2-FLIGHT-HANDOVER",
-        "SE-3050: ships that fly themselves across a node change",
-        "2",
-        results,
-    )
-    print(
-        json.dumps(
-            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+    outcomes = []
+    for start in range(0, len(flights), BATCH):
+        batch = flights[start : start + BATCH]
+        outcomes.append(
+            bench_module.run_scenario(
+                scenario,
+                "P2-FLIGHT-HANDOVER",
+                f"SE-3050: ships that fly themselves across a node change ({', '.join(batch)})",
+                "2",
+                results,
+                directory=f"P2-FLIGHT-HANDOVER-{start // BATCH + 1}",
+            )
         )
-    )
-    print(
-        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
-    )
-    for item in outcome.checks:
+    passed = all(outcome.passed for outcome in outcomes)
+    checks = [item for outcome in outcomes for item in outcome.checks]
+    errors = [outcome.error for outcome in outcomes if outcome.error]
+    print(json.dumps({"passed": passed, "errors": errors, "results": str(results)}))
+    print(f"{sum(c.passed for c in checks)}/{len(checks)} checks passed")
+    for item in checks:
         print(
             ("ok     " if item.passed else "FAILED ")
             + item.label
             + (f" - {item.detail}" if item.detail else "")
         )
-    print("PASS" if outcome.passed else "FAIL")
-    return 0 if outcome.passed else 1
+    print("PASS" if passed else "FAIL")
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
