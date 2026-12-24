@@ -215,7 +215,8 @@ public static class ClusterConfig
         // SE-3007: a client keeps its grids, and its own body, when it changes nodes or a node replaces a grid's entity;
         // changed blocks are sent as events (KeptView.cs). What the new node doesn't have after keepViewSeconds goes from
         // the client. The Gateway uses it only for a target that has the key on. false: all of it is destroyed and
-        // streamed again. Read when an object is registered, so change it with a restart of the nodes.
+        // streamed again. Works at once, without a restart. Switched on again, a node still streams what it registered
+        // while the key was off.
         ["flip.keepView"] = "true",
         ["flip.keepViewSeconds"] = "10",
         // SE-3072: the floating objects and bags near a unit go with it in a flip, and the clients that go along keep them.

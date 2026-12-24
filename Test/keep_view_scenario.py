@@ -63,6 +63,8 @@ from flip_scenario import fault, flips
 from rotation_aboard_scenario import node_at
 
 N1, N2 = "node-1", "node-2"
+# In a leg whose name starts so, grids may leave the client's scene as long as they come back.
+RELOADS = "reloads: "
 A, B, C, D = (CLIENT_ID + n for n in range(4))
 PROBE = Path(__file__).parent / "KeepViewProbe/KeepViewProbe.xml"
 LEGS = (
@@ -89,6 +91,9 @@ ON_REQUEST = (
     "refused",
     "refused_seats",
     "takebacks",
+    "toggle",
+    "frames",
+    "frames_crew",
 )
 # Fills its memory with 2000 objects, 100 per run, and writes 30 kB of storage at each save.
 SCRIPT = """
@@ -288,6 +293,7 @@ class Rig:
         self.step = 0
         self.clients = [A, B]
         self.logged_off: set[int] = set()
+        self.dead: set[int] = set()  # the probe answers only with a body
         self.begun = time.time()
 
     # -- helpers ------------------------------------------------------
@@ -452,7 +458,7 @@ class Rig:
         for client, probe in self.probes.items():
             wait_until(
                 lambda: set(self.watched) <= set(probe.grids()),
-                90,
+                240,
                 f"{client} sees the scene",
             )
         time.sleep(5)
@@ -587,6 +593,19 @@ class Rig:
         finally:
             for node in (N1, N2):
                 self.node(node, "/keep-view-sender?ms=0", "POST")
+
+    def toggle(self) -> None:
+        """The key switched off and on again while the cluster runs, as an operator would. Switched off, the grids come
+        again at each change, and nothing may be lost. Switched on, what was registered meanwhile comes once more.
+        """
+        ship = self.ship["grid"]
+        self.sit()
+        self.there_and_back("toggle", ship)
+        for key, name, times in (("false", "off", 2), ("true", "on again", 3)):
+            config = self.bench.cluster.handover_config({"flip.keepView": key})
+            self.bench.record(f"toggle-{key}", config)
+            self.there_and_back(f"{RELOADS}{name}", ship, times)
+        self.there_and_back("toggle on", ship)
 
     def standing(self) -> None:
         self.stand(A, self.ship["grid"])
@@ -798,6 +817,54 @@ class Rig:
             "passes: node-2 never had the clients",
             sum("outcome=moved-on" in line for line in lines) == len(self.clients),
         )
+
+    def frames(self) -> None:
+        """What a change costs the other players of both nodes: the longest frame of each around it, against the seconds
+        before. With a big station in view: CLUSTER_TEST_KEEP_EXTRA=50000. frames_crew: three clients leave together.
+        """
+        self.sit()
+        self.bench.cluster.handover_config(
+            {"hitch.thresholdMs": "5", "hitch.logThresholdMs": "5"}
+        )
+        time.sleep(5)
+        ship, rows = self.ship["grid"], []
+        logs = {name: self.bench.run_root / f"{name}.log" for name in (N1, N2)}
+
+        def frames(name: str, start: int) -> list[float]:
+            with logs[name].open(errors="replace") as log:
+                log.seek(start)
+                return [
+                    float(ms) for ms in re.findall(r" hitch ms=([\d.]+)", log.read())
+                ]
+
+        for _ in range(int(os.environ.get("CLUSTER_TEST_KEEP_CHANGES", "6"))):
+            source = self.owner(ship)
+            target = N2 if source == N1 else N1
+            starts = [{n: log.stat().st_size for n, log in logs.items()}]
+            time.sleep(8)
+            starts.append({n: log.stat().st_size for n, log in logs.items()})
+            hashed = {n: (self.node(n, "/keep-view").get("hashed")) for n in logs}
+            self.pin(ship, target)
+            for client in self.clients:
+                if client != B:
+                    self.follow(client, target)
+            time.sleep(8)
+            row = {"from": source, "clients": len(self.clients) - 1}
+            for role, name in (("old", source), ("new", target)):
+                both = frames(name, starts[0][name])
+                after = frames(name, starts[1][name])
+                now = self.node(name, "/keep-view").get("hashed")
+                row[role] = {
+                    "before": max(both[: len(both) - len(after)], default=0),
+                    "change": sorted(after, reverse=True)[:4],
+                    "hashed": now
+                    and {key: now[key] - hashed[name][key] for key in now},
+                }
+            rows.append(row)
+            print("FRAMES " + json.dumps(row), flush=True)
+        self.bench.record("frames", rows)
+
+    frames_crew = frames
 
     def moving(self) -> None:
         self.sit()
@@ -1115,6 +1182,7 @@ class Rig:
             {A: "dead"},
             lambda: self.node(N1, f"/respawn-test-kill?userId={A}", "POST"),
         )
+        self.dead.add(A)
 
     def lost_removals(self) -> tuple[int, list]:
         """How often a client left a node, and when it didn't get all that the node still removed. They can come late:
@@ -1394,7 +1462,15 @@ class Rig:
             ),
         ):
             # A list: a leg that runs twice has one name.
-            failed = [(name, row) for name, row in rows if bad(row)]
+            failed = [
+                (name, row)
+                for name, row in rows
+                if bad(
+                    {**row, "gone": {}, "recreated": {}, "bodies": {}, "sounds": {}}
+                    if name.startswith(RELOADS)
+                    else row
+                )
+            ]
             bench.check(
                 label,
                 not failed,
@@ -1426,7 +1502,7 @@ class Rig:
             f"{len(lost)} of {views}: {json.dumps(lost)}"[:700],
         )
         for client in self.clients:
-            if client in self.logged_off:
+            if client in self.logged_off | self.dead:
                 continue
             found: list = []
 
@@ -1503,7 +1579,7 @@ def run(bench, keep: str, legs: list[str]) -> None:
     else:
         bench.start_cluster(nodes=[N1, N2, "wa-1"])
     bench.record("config", bench.cluster.handover_config(config))
-    if "crew" in legs:
+    if {"crew", "frames_crew"} & set(legs):
         rig.clients += [C, D]
     for number, client in enumerate(rig.clients):
         bench.launch_client(client, 24158 + number, dev_plugins=(PROBE,))

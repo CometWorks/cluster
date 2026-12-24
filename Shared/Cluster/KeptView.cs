@@ -42,7 +42,7 @@ namespace ClusterPlugin;
 internal static class KeptView
 {
     /// <summary>More than this in one view: the rest is streamed again. The handover state has a limit of 100,000.</summary>
-    private const int MaxReplicables = 60000;
+    internal const int MaxReplicables = 60000;
 
     /// <summary>How long a client keeps another player's body that this node has as another entity (a puppet instead of
     /// the body, or the reverse) and that hasn't come yet. It stands still meanwhile.</summary>
@@ -160,15 +160,20 @@ internal static class KeptView
     }
 
     /// <summary>What the client keeps when it leaves for another node: every grid and living body it has whole, its own
-    /// standing body only as <see cref="CarriedBody"/> allows. Roots stand before what hangs under them.</summary>
-    internal static List<List<IMyReplicable>> Leaving(ulong clientId, MyCharacter standing)
+    /// standing body only as <see cref="CarriedBody"/> allows. Roots stand before what hangs under them. At most
+    /// <paramref name="most"/> replicables, with what is held for the client.</summary>
+    internal static List<List<IMyReplicable>> Leaving(
+        ulong clientId,
+        MyCharacter standing,
+        int most
+    )
     {
         MyReplicationServer server = Server();
         List<List<IMyReplicable>> trees = new();
         if (!TryClient(server, clientId, out MyClient client))
             return trees;
         bool body = standing != null && CarriedBody.MayStay(clientId, standing);
-        int count = 0,
+        int count = Views.TryGetValue(clientId, out View view) ? view.ByKey.Count : 0,
             refused = 0;
         bool floorLeaves = false;
         foreach (IMyReplicable root in client.Replicables.Keys.ToArray())
@@ -182,7 +187,7 @@ internal static class KeptView
             )
                 continue;
             List<IMyReplicable> tree =
-                count > MaxReplicables
+                count >= most
                     ? null
                     : Whole(
                         server,
@@ -192,7 +197,7 @@ internal static class KeptView
                             one is not MyCharacterReplicable { Instance: var each }
                             || !each.IsDead && (each != standing || body)
                     );
-            if (tree == null)
+            if (tree == null || count + tree.Count > most)
             {
                 refused++;
                 floorLeaves |=
@@ -213,6 +218,30 @@ internal static class KeptView
         Count("released", trees.Count);
         Count("releaseRefused", refused);
         return trees;
+    }
+
+    /// <summary>Whether the state can be sent. <paramref name="last"/>: it has nothing in it that could be left out, so
+    /// the client loses what is held for it instead.</summary>
+    internal static bool Fits(ulong clientId, ClientHandoverState state, bool last)
+    {
+        Views.TryGetValue(clientId, out View view);
+        long bytes =
+            ClientHandoverCodec.KeptBytes(state.Replicables)
+            + (
+                view == null
+                    ? 0
+                    : ClientHandoverCodec.KeptBytes(view.ByKey.Values.Select(held => held.State))
+            );
+        if (bytes <= ClientHandoverCodec.MaxKeptBytes)
+            return true;
+        Count("tooBig");
+        Log(
+            $"kept_view_too_big client={clientId} bytes={bytes} replicables={state.Replicables.Count}"
+        );
+        if (last && view != null)
+            foreach (ulong key in view.ByKey.Keys.ToArray())
+                DestroyHeld(Server(), clientId, view, key, "size");
+        return last;
     }
 
     /// <summary>Marks the entries of <paramref name="state"/> that belong to <paramref name="trees"/> as kept, and adds the
@@ -552,7 +581,7 @@ internal static class KeptView
                         changes?.Only(damaged);
                     else if (changes == null)
                         refused = "blocks";
-                    if (damaged == null || GridBlocks.Of(grid).Sum == blocks.Sum)
+                    if (damaged == null || changes is { Same: true })
                         view.Blocks.Remove(grid.EntityId);
                     else
                         Count("claimedOldGhost");
@@ -891,6 +920,7 @@ internal static class KeptView
     /// <summary>Every update.</summary>
     internal static void Tick()
     {
+        GridBlocks.Tick();
         if (Views.Count == 0)
             return;
         if (MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server)
@@ -968,6 +998,7 @@ internal static class KeptView
                 keeps = Enabled,
                 stableIds = StableNetworkIds.Given,
                 takenIds = StableNetworkIds.Taken,
+                hashed = GridBlocks.Cost,
                 waiting = Views.ToDictionary(x => x.Key.ToString(), x => x.Value.ByKey.Count),
                 shells = Views.ToDictionary(x => x.Key.ToString(), x => x.Value.Blocks.Count),
                 // How many network ids each client knows: what the odds of two objects with one id depend on.

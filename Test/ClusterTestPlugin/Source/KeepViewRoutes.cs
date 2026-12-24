@@ -28,7 +28,7 @@ internal static class KeepViewRoutes
         // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&lower=true][&extra=N]
         //   -> {grid, docked, blocks:{NAME: ENTITY}}: a 7x7 floor with a seat, a container, a light, a text panel, a
         //   rotor, a jukebox and a sound block; docked: a small ship over its connector;
-        //   extra: N more blocks in slabs under it, four in ten with a terminal.
+        //   extra: N more blocks in slabs under it, four in ten with a terminal, past 10,000 one in ten.
         TestRoutes.Add(
             "POST",
             "/keep-view-spawn",
@@ -355,7 +355,8 @@ internal static class KeepViewRoutes
         for (int i = 0; i < extra; i++)
         {
             (int x, int y, int z) = (i % 40 - 20, -4 - i / 1600, i / 40 % 40 - 20);
-            switch (i % 10)
+            // Past 10,000 one block in ten has a terminal, like a big station's.
+            switch (i % (i < 10000 ? 10 : 40))
             {
                 case 0:
                     floor.Add<MyObjectBuilder_CargoContainer>("LargeBlockSmallContainer", x, y, z);

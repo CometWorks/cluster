@@ -1046,6 +1046,39 @@ internal static partial class ClusterSelfTest
                 && read.Grids[0].Blocks.SequenceEqual(had.Blocks),
             "the blocks survive the codec"
         );
+
+        // As much as a client may keep: the state is written, and only the largest grids go without their blocks.
+        ClientHandoverState full = new();
+        long most = ClientHandoverCodec.MaxKeptBytes;
+        for (
+            uint i = 1;
+            ClientHandoverCodec.KeptBytes([new() { InventoryMessageIds = { 1 } }]) * i < most;
+            i++
+        )
+            full.Replicables.Add(
+                new ClientReplicableState
+                {
+                    NetworkId = i,
+                    Key = i,
+                    RootKey = i,
+                    IsBody = true,
+                    InventoryMessageIds = { i },
+                }
+            );
+        foreach (int count in new[] { 150_000, 100, 90_000 })
+        {
+            GridBlocks one = new() { Grid = count };
+            for (int i = 0; i < count; i++)
+                one.Add(new Vector3I(i % 1000, i / 1000, 0), (uint)i);
+            full.Grids.Add(one);
+        }
+        read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(full));
+        Assert(
+            read.Replicables.Count == full.Replicables.Count
+                && read.Grids.Select(one => one.Blocks?.Count).SequenceEqual([null, 100, 90_000])
+                && read.Grids[0].Sum == full.Grids[0].Sum,
+            "a full state is written without the blocks of the largest grid"
+        );
     }
 
     private static void GridPlaceWire()
