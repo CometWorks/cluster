@@ -86,6 +86,7 @@ from scenarios_ai import SCENARIOS_AI  # noqa: E402
 from scenarios_rejoin import SCENARIOS_REJOIN  # noqa: E402
 from scenarios_stale_member import SCENARIOS_STALE_MEMBER  # noqa: E402
 from scenarios_retire_loading import SCENARIOS_RETIRE_LOADING  # noqa: E402
+from scenarios_identity_wait import SCENARIOS_IDENTITY_WAIT  # noqa: E402
 from scenarios_bodyless import SCENARIOS_BODYLESS  # noqa: E402
 from scenarios_corpse import SCENARIOS_CORPSE  # noqa: E402
 from scenarios_member_limit import SCENARIOS_MEMBER_LIMIT  # noqa: E402
@@ -193,6 +194,7 @@ SCENARIOS = {
     **SCENARIOS_STALE_MEMBER,
     **SCENARIOS_RETIRE_LOADING,
     **SCENARIOS_BODYLESS,
+    **SCENARIOS_IDENTITY_WAIT,
     **SCENARIOS_CORPSE,
     **SCENARIOS_MEMBER_LIMIT,
     **SCENARIOS_CHAT_NAMES,

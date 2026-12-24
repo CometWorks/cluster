@@ -987,6 +987,27 @@ internal static partial class GhostGrids
         return kept.ToArray();
     }
 
+    /// <summary>Off the game thread: a unit is built only once this node has the World Authority's identities, for the
+    /// bodies aboard. After a cluster start units can load before the list arrives.</summary>
+    private static async Task AwaitIdentities(long unit, Func<bool> wanted)
+    {
+        long started = Environment.TickCount64;
+        bool waited = false;
+        while (!await OnGameThread(() => MyPlayerCollectionPatch.IdentitiesKnown || !wanted()))
+        {
+            waited = true;
+            await Task.Delay(50);
+        }
+        if (waited)
+            Log(
+                "unit "
+                    + unit
+                    + " waited "
+                    + (Environment.TickCount64 - started)
+                    + " ms for the identities"
+            );
+    }
+
     /// <summary>
     /// Off the game thread: waits for the voxel edits around the copy the unit will be built from, for as long as
     /// <paramref name="wanted"/> (the unit is still this node's to build). It holds no thread, and other units resume
