@@ -8,7 +8,13 @@ namespace ClusterPlugin;
 
 internal static class ProgrammableBlockMigrationPatch
 {
-    public static void Install() => MyProgrammableBlockSeams.ClusterPrepareProgram = PrepareProgram;
+    public static void Install()
+    {
+        MyProgrammableBlockSeams.ClusterPrepareProgram = PrepareProgram;
+        MyProgrammableBlockSeams.ClusterRestoreProgram = ScriptMemory.Restore;
+        MyProgrammableBlockSeams.ClusterRecompiled = ScriptMemory.Recompiled;
+        MyProgrammableBlockSeams.ClusterClosed = ScriptMemory.Closed;
+    }
 
     public static void PrepareProgram(MyProgrammableBlock __instance, IMyGridProgram program)
     {

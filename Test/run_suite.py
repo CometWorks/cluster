@@ -66,6 +66,7 @@ from scenarios_region_homes import SCENARIOS_REGION_HOMES  # noqa: E402
 from scenarios_region_gridbackups import SCENARIOS_REGION_GRIDBACKUPS  # noqa: E402
 from scenarios_region_link_loss import SCENARIOS_REGION_LINK_LOSS  # noqa: E402
 from units_only_region_scenario import SCENARIOS_UNITS_ONLY_REGION  # noqa: E402
+from flight_handover_scenario import SCENARIOS_FLIGHT  # noqa: E402
 from unit_contact_region_scenario import SCENARIOS_UNIT_CONTACT_REGION  # noqa: E402
 from scenarios_region_voxel import SCENARIOS_REGION_VOXEL  # noqa: E402
 from keep_view_scenario import SCENARIOS_KEEP_VIEW  # noqa: E402
@@ -87,6 +88,7 @@ from scenarios_ai import SCENARIOS_AI  # noqa: E402
 from scenarios_rejoin import SCENARIOS_REJOIN  # noqa: E402
 from scenarios_stale_member import SCENARIOS_STALE_MEMBER  # noqa: E402
 from scenarios_retire_loading import SCENARIOS_RETIRE_LOADING  # noqa: E402
+from scenarios_identity_wait import SCENARIOS_IDENTITY_WAIT  # noqa: E402
 from scenarios_bodyless import SCENARIOS_BODYLESS  # noqa: E402
 from scenarios_corpse import SCENARIOS_CORPSE  # noqa: E402
 from scenarios_member_limit import SCENARIOS_MEMBER_LIMIT  # noqa: E402
@@ -150,6 +152,7 @@ SCENARIOS = {
     **SCENARIOS_REGION_LINK_LOSS,
     **SCENARIOS_UNITS_ONLY_REGION,
     **SCENARIOS_UNIT_CONTACT_REGION,
+    **SCENARIOS_FLIGHT,
     **SCENARIOS_REGION_WINDOW_CRASH,
     **SCENARIOS_REGION_EARLY_LAPSE,
     **SCENARIOS_REGION_LINK_STALL,
@@ -195,6 +198,7 @@ SCENARIOS = {
     **SCENARIOS_STALE_MEMBER,
     **SCENARIOS_RETIRE_LOADING,
     **SCENARIOS_BODYLESS,
+    **SCENARIOS_IDENTITY_WAIT,
     **SCENARIOS_CORPSE,
     **SCENARIOS_MEMBER_LIMIT,
     **SCENARIOS_CHAT_NAMES,

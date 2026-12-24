@@ -69,6 +69,7 @@ internal static class TestRoutes
         MovedRoutes.Register();
         CommandFloodRoutes.Register();
         PbTestHarness.Register();
+        FlightTestRoutes.Register(); // SE-3050 ships that fly themselves across a node change
         ShadowTestHarness.Register();
         PenetrationProbeRoutes.Register(); // SE-2906 penetration queries, empty model and placement hulls
         GhostHitTestHarness.Register();
@@ -105,6 +106,7 @@ internal static class TestRoutes
         UnitLifecycleTestRoutes.Register(); // SE-2939 grids made by the game's own paths, and their units
         PilotTestRoutes.Register(); // SE-3032 a ship of seats and who sits in them
         OverlapTestRoutes.Register(); // SE-3029 a seated body and rows of thin blocks for the takeover guard
+        IdentityListHold.Register(); // SE-2849 the identity list late at a starting node
         BlueprintTestRoutes.Register(); // T-0401 parked ship pastes (Visitor Ion) for the Add bench
         BlockCoverageHarness.Register(); // SE1-0163 one fixture per vanilla functional block type
         ContractConfirmHoldRoutes.Register();
