@@ -270,6 +270,7 @@ QUICK = {
     "back-under-way": ["a", 1.0, "clinic"],
     "back-late": ["a", 1.6, "clinic"],
     "back-after": ["a", "ready", "clinic"],
+    "linger": ["a", 1.0, "clinic", 12.0],
     "again": ["a", 0.8, "clinic", 0.8, "a"],
     "to-and-fro": ["a", 1.0, "b", 1.0, "a"],
     "press-early": ["b", "ready", "a", "press"],

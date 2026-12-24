@@ -238,10 +238,17 @@ internal static class KeptView
         Log(
             $"kept_view_too_big client={clientId} bytes={bytes} replicables={state.Replicables.Count}"
         );
-        if (last && view != null)
-            foreach (ulong key in view.ByKey.Keys.ToArray())
-                DestroyHeld(Server(), clientId, view, key, "size");
+        if (last)
+            DropHeld(clientId, "size");
         return last;
+    }
+
+    /// <summary>The client loses what is held for it.</summary>
+    internal static void DropHeld(ulong clientId, string reason)
+    {
+        if (Views.TryGetValue(clientId, out View view))
+            foreach (ulong key in view.ByKey.Keys.ToArray())
+                DestroyHeld(Server(), clientId, view, key, reason);
     }
 
     /// <summary>Marks the entries of <paramref name="state"/> that belong to <paramref name="trees"/> as kept, and adds the

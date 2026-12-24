@@ -1165,6 +1165,8 @@ internal static class CharacterUnits
                         return false;
                     ClusterControlServer.FinishPendingDeath(client);
                     preview = RemotePullService.TakePreview(client);
+                    // SE-3098: nothing is kept. The respawn screen doesn't ask for a room whose grid the client has, and
+                    // the target would take a kept one away that it doesn't have itself.
                     state = ClusterControlServer.DetachClientView(client);
                     respawn = RespawnRegistryService.TakePending(client);
                     return true;

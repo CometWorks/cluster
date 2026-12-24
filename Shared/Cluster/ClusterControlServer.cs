@@ -3500,6 +3500,7 @@ internal sealed partial class ClusterControlServer
     /// <param name="carried">SE-3032: what the client keeps, its own body; it leaves the view here without a destroy.</param>
     internal static string DetachClientView(ulong client, List<IMyReplicable> carried = null)
     {
+        KeptView.DropHeld(client, "cleared"); // The next node doesn't hear of it.
         // KnownSectors are deliberately left empty so the destination node re-streams its own planet sectors.
         ClientHandoverState snapshot = ReplicationServerPatch.ExportDetached(client, carried);
         snapshot.MirrorHeld = RemotePlayerMirrorService.HeldBy(client); // SE-1192
