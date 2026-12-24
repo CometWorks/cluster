@@ -888,6 +888,8 @@ internal static class CharacterUnits
     /// </summary>
     private static void KeepOrForget()
     {
+        if (ClusterSeams.HoldSentCheck?.Invoke() == true)
+            return;
         foreach (SentBody sent in Sent.Values)
         {
             if (sent.Unit == 0)
@@ -1427,20 +1429,41 @@ internal static class CharacterUnits
         return "{\"closed\":true}";
     }
 
-    /// <summary>Game thread: the Gateway's follow is done; this node lets go of the body it kept.</summary>
+    /// <summary>Game thread: the Gateway's follow is done; this node lets go of the body it kept. SE-2849: not of a pilot
+    /// whose unit is simulated here again. The unit came back before the follow ended, with this pilot in its seat under
+    /// the same entity id, so the entry is outdated, as in <see cref="KeepOrForget"/>, which may not have run since.</summary>
     private static bool Drop(ulong client)
     {
         if (!Sent.TryRemove(client, out SentBody sent))
             return false;
-        if (MyEntities.GetEntityById(sent.Character) is MyCharacter left && !left.MarkedForClose)
+        bool back = sent.Seated && UnitService.StateOf(sent.Unit).Role == UnitNodeState.Sim;
+        bool closed = false;
+        if (back)
+            Stays(sent);
+        else
         {
-            KeptView.HoldBody(left);
-            // Its puppet is built at once: the Registry's next list names it.
-            GhostCharacters.Expect(sent.Target, sent.Character);
-            left.Close();
+            if (
+                MyEntities.GetEntityById(sent.Character) is MyCharacter left
+                && !left.MarkedForClose
+            )
+            {
+                KeptView.HoldBody(left);
+                // Its puppet is built at once: the Registry's next list names it.
+                GhostCharacters.Expect(sent.Target, sent.Character);
+                left.Close();
+                closed = true;
+            }
+            Interlocked.Increment(ref m_dropped);
         }
-        Interlocked.Increment(ref m_dropped);
-        return true;
+        Log(
+            $"character of client {client} dropped: body {sent.Character}, {(sent.Seated ? "seated" : "standing")}, unit {sent.Unit}, sent to {sent.Target} (grant {sent.Grant}): "
+                + (
+                    back ? "kept, the unit is simulated here again"
+                    : closed ? "closed"
+                    : "no body here"
+                )
+        );
+        return !back;
     }
 
     /// <summary>
