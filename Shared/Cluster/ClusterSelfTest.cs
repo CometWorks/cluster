@@ -1086,6 +1086,22 @@ internal static partial class ClusterSelfTest
         shuffled.Blocks = null;
         Assert(GridBlocks.Compare(shuffled, had, remove, build, change), "equal without the list");
         Assert(!GridBlocks.Compare(shuffled, now, remove, build, change), "unequal without it");
+        // SE-3116: off and built again, damaged and repaired: the grid is as it was, and the client has to be told.
+        GridBlocks shown = had.Own();
+        shown.Show(new Vector3I(2, 0, 0), null);
+        shown.Show(new Vector3I(-3, 0, 0), 0x20002);
+        shown.Show(new Vector3I(9, 0, 0), null);
+        remove.Clear();
+        build.Clear();
+        change.Clear();
+        Assert(
+            GridBlocks.Compare(shown.Current(), had, remove, build, change)
+                && remove.Count == 0
+                && build.SequenceEqual([new Vector3I(2, 0, 0)])
+                && change.SequenceEqual([new Vector3I(-3, 0, 0)]),
+            "what the client was shown meanwhile"
+        );
+        Assert(had.Current().Sum == had.Sum && had.Count == 4, "the shared list stays");
 
         // SE-3111: messages to a client that leaves with unconfirmed parts, over all its grids: a removal for each such part
         // of a grid that stays, and one for a grid that goes. The Gateway holds 4,096.

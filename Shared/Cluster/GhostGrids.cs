@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.GameSystems;
 using Sandbox.Game.Replication;
@@ -78,7 +79,7 @@ internal static partial class GhostGrids
         /// subscription every half second; 0 when that is done.</summary>
         public long CompareMs;
 
-        /// <summary>How often it was built again as the counts differed, when that may happen next, and what differed:
+        /// <summary>How often it was built again as it had too many blocks, when that may happen next, and what differed:
         /// the counts of the ghost and the grid, and the ghost's revision.</summary>
         public int Refreshes;
         public long RefreshAfterMs;
@@ -86,6 +87,14 @@ internal static partial class GhostGrids
 
         /// <summary>It has more blocks than its grid.</summary>
         public bool TooMany;
+
+        /// <summary>It was built without some blocks of its snapshot, whose ids something else here had.</summary>
+        public bool Lacking;
+
+        /// <summary>The unit whose stop at T left this entity here, and when (ms): its players may still be in it
+        /// (<see cref="Occupied"/>). 0 for a ghost that was built as one.</summary>
+        public long Left;
+        public long LeftMs;
         public int Phase;
         public int Moves;
 
@@ -556,7 +565,7 @@ internal static partial class GhostGrids
             && meters < m_fullRange * (ghost.Built == Detail.Full ? 1.1 : 0.9)
                 ? Detail.Full
                 : Detail.Shell;
-        if (wanted == ghost.Built)
+        if (wanted == ghost.Built || Occupied(ghost.Entity))
             return;
         (ghost.Refreshes, ghost.RefreshAfterMs, ghost.Differed) = (0, 0, default);
         Rebuild(ghost, wanted);
@@ -578,7 +587,13 @@ internal static partial class GhostGrids
                     if (!Ghosts.TryGetValue(grid, out Ghost current) || current != ghost)
                         return;
                     ghost.Rebuilding = false;
-                    if (ghost.Unit != 0 || ghost.Source != source || !ghost.Auto)
+                    // SE-3116: with a player in it, it is compared or looked at again.
+                    if (
+                        ghost.Unit != 0
+                        || ghost.Source != source
+                        || !ghost.Auto
+                        || Occupied(ghost.Entity)
+                    )
                         return;
                     Install(source, grid, ghost.Auto, wanted, snapshot);
                     Interlocked.Increment(ref m_rebuilds);
@@ -761,6 +776,14 @@ internal static partial class GhostGrids
             };
         if (MyEntities.GetEntityById(grid) is MyEntity existing && existing != ghost.Entity)
             throw new InvalidOperationException("Grid " + grid + " is simulated on this node");
+        // The callers wait for it. Whoever doesn't: the player would lose the seat and the controls.
+        if (unit == 0 ? Occupied(ghost.Entity) : HoldsUnits(ghost.Entity))
+            throw new InvalidOperationException(
+                "The ghost of grid "
+                    + grid
+                    + " still has a player who leaves with unit "
+                    + ghost.Left
+            );
         ghost.Source = source;
         ghost.Auto = auto;
         ghost.Rebuilding = false;
@@ -785,8 +808,15 @@ internal static partial class GhostGrids
                 Interlocked.Decrement(ref m_count);
             // SE-3116: a client that keeps a copy with blocks that are in other grids by now would refuse them there.
             if (!ghost.TooMany)
-                KeptView.Hold(old);
+                KeptView.Hold(old, ghost.Unit == 0 && ghost.Built == Detail.Full);
             ghost.TooMany = false;
+            // A pilot nobody plays (a logged-off player, an NPC) stands in the unit's final state too: with its seat gone
+            // it would float here.
+            if (ghost.Left != 0)
+                foreach (
+                    MyCharacter pilot in Pilots(old).Where(pilot => !IsPlayed(pilot)).ToArray()
+                )
+                    pilot.Close();
             ClusterCloseScope.Run(() =>
             {
                 old.Close();
@@ -821,6 +851,8 @@ internal static partial class GhostGrids
         MyEntities.Add(entity);
         ghost.Entity = entity;
         ghost.CompareMs = Environment.TickCount64 + 5000;
+        ghost.Lacking = entity.BlocksCount < builder.CubeBlocks.Count;
+        ghost.Left = 0;
         ghost.Built = detail;
         ghost.Unit = unit;
         ghost.KeepIds = keep;

@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
 using Shared.Tools;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -53,7 +54,60 @@ internal static partial class GhostGrids
         return holders;
     }
 
-    private static bool MakesWay(MyEntity holder) => holder.MarkedForClose || IsGhost(holder);
+    /// <summary>Not a ghost that a player is still leaving from: the unit waits, as it does for a simulated grid.</summary>
+    private static bool MakesWay(MyEntity holder) =>
+        holder.MarkedForClose || IsGhost(holder) && !HoldsUnits(holder);
+
+    /// <summary>The living bodies in the seats of a grid that aren't pictures of another node's.</summary>
+    private static IEnumerable<MyCharacter> Pilots(MyCubeGrid grid) =>
+        grid.GetFatBlocks<MyCockpit>()
+            .Select(seat => seat.Pilot)
+            .Where(pilot => pilot is { MarkedForClose: false } && !GhostCharacters.IsGhost(pilot));
+
+    private static bool IsPlayed(MyCharacter pilot) =>
+        pilot.ControlSteamId != 0 && ReplicationServerPatch.HasClient(pilot.ControlSteamId);
+
+    /// <summary>
+    /// Game thread: the ghost that a stop made of a grid still has a player: the body stays in its seat, or on its
+    /// floor, and the player steers and sees the ship from this node until the Gateway has moved the client and has the
+    /// body dropped, about 1.3 s after T. Until then nothing replaces the entity: the player would lose the seat, and
+    /// the client goes to the target without it.
+    /// </summary>
+    private static bool Occupied(MyEntity entity) =>
+        entity is MyCubeGrid { MarkedForClose: false } grid
+        && ByEntity.TryGetValue(grid.EntityId, out Ghost ghost)
+        && ghost.Left != 0
+        && (CharacterUnits.Leaves(ghost.Left) || Pilots(grid).Any(IsPlayed));
+
+    /// <summary>How long after T a unit or its shadow waits for the players of such a ghost. When the Gateway hasn't moved
+    /// them by then, it may never do so, and this node may be the only one left for the unit.</summary>
+    private const int LeavePatienceMs = 15_000;
+
+    private static bool HoldsUnits(MyEntity entity) =>
+        Occupied(entity)
+        && ByEntity.TryGetValue(entity.EntityId, out Ghost ghost)
+        && Environment.TickCount64 - ghost.LeftMs < LeavePatienceMs;
+
+    private static long m_leaveHolds;
+
+    /// <summary>Game thread, a shadow's state before anything of it is applied (the end marker has <see cref="HeldHere(ShadowUnit)"/>):
+    /// one of its grids, or of the ghosts that hold ids of its blocks, still has a player who leaves. The owner sends the
+    /// next state in a moment.</summary>
+    private static bool WaitsForPlayers(ShadowMessage message)
+    {
+        bool waits =
+            message.Grids.Exists(grid =>
+                Ghosts.TryGetValue(grid.Grid, out Ghost ghost) && HoldsUnits(ghost.Entity)
+            )
+            || Holders(
+                message.Grids.SelectMany(grid => grid.Changed).Select(block => block.Key),
+                message.Grids.Select(grid => grid.Grid).ToHashSet()
+            )
+                .Keys.Any(HoldsUnits);
+        if (waits)
+            Interlocked.Increment(ref m_leaveHolds);
+        return waits;
+    }
 
     /// <summary>What makes way for a plain ghost: not the shadow of a unit on its way here, nor the entity that a stopped
     /// unit may go on in, pilot and all. The ghost is the older one then: it lacks the blocks until its count is
@@ -62,6 +116,7 @@ internal static partial class GhostGrids
         holder.MarkedForClose
         || ByEntity.TryGetValue(holder.EntityId, out Ghost ghost)
             && ghost.Unit == 0
+            && !Occupied(holder)
             && !StoppedUnits.Values.Any(stopped =>
                 stopped.Kept?.Exists(kept => kept.Grid == holder) == true
             );
@@ -116,7 +171,9 @@ internal static partial class GhostGrids
             .Where(holder => !MakesWay(holder.Key))
             .Select(holder => holder.Value + " of its blocks are in " + holder.Key.EntityId)
             .ToArray();
-        return held.Length == 0 ? null : string.Join(", ", held) + ", simulated here";
+        return held.Length == 0
+            ? null
+            : string.Join(", ", held) + ", simulated here or with a player who leaves";
     }
 
     private static string HeldHere(ShadowUnit shadow) =>
@@ -241,10 +298,12 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: blocks that a grid lost between the snapshot of its ghost and the first feed never reach
-    /// the ghost. A full ghost whose count differs from the owner's once it is fed is built again. What the grid loses
-    /// while that is fetched is missing once more, so the counts are compared until they are equal, after 1 s, 2 s, 4 s
-    /// and up to a minute: a grid under fire isn't built again without end. The same difference twice ends it as well. A shell has fewer blocks than its grid
-    /// anyway.</summary>
+    /// the ghost. A full ghost with more blocks than the owner's grid once it is fed is built again. What the grid loses
+    /// while that is fetched is missing once more, so the counts are compared until the ghost has no more than the grid,
+    /// after 1 s, 2 s, 4 s and up to a minute: a grid under fire isn't built again without end. The same difference twice
+    /// ends it as well. A ghost with fewer blocks lacks what was built since, as every ghost does until it is built again
+    /// for another reason: it holds no ids that another grid needs. Only one that couldn't be built whole is fetched
+    /// again then. A shell has fewer blocks than its grid anyway.</summary>
     private static void CompareCounts(string source, Dictionary<long, int> counts)
     {
         bool open = false;
@@ -256,6 +315,7 @@ internal static partial class GhostGrids
                 || ghost.Source != source
                 || ghost.Unit != 0
                 || ghost.Rebuilding
+                || Occupied(ghost.Entity)
                 || ghost.Built != Detail.Full
                 || ghost.Entity is not { MarkedForClose: false } grid
             )
@@ -265,7 +325,7 @@ internal static partial class GhostGrids
                 open |= now < ghost.CompareMs;
                 continue;
             }
-            if (grid.BlocksCount == blocks)
+            if (grid.BlocksCount == blocks || grid.BlocksCount < blocks && !ghost.Lacking)
             {
                 ghost.CompareMs = 0;
                 ghost.Refreshes = 0;

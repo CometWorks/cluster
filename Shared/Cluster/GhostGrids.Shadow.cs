@@ -1476,6 +1476,8 @@ internal static partial class GhostGrids
                     held = shadow?.Stamp ?? 0,
                 }
             );
+        if (!message.End && WaitsForPlayers(message))
+            return (409, new { applied = false, reason = "players" });
         if (
             !UnitService.OnShadowState(
                 message.Unit,

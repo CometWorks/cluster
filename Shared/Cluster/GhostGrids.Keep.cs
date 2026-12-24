@@ -150,6 +150,7 @@ internal static partial class GhostGrids
     /// starts from the pose it has now, so its clients see it move on until the target's feed takes over.
     /// </summary>
     private static void ToGhosts(
+        long unit,
         string target,
         List<MyCubeGrid> grids,
         MyObjectBuilder_CubeGrid[] builders
@@ -181,6 +182,8 @@ internal static partial class GhostGrids
                 Built = Detail.Full,
                 Entity = grid,
                 KeepIds = true,
+                Left = unit,
+                LeftMs = Environment.TickCount64,
                 Disabled = disabled,
                 Blocks = grid.BlocksCount,
                 MaxSpeed = grid.IsStatic

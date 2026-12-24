@@ -36,6 +36,13 @@ internal sealed class GridBlocks
     /// the view had too many blocks to list: then a difference means a new stream.</summary>
     internal List<(Vector3I At, uint Hash)> Blocks = new();
 
+    /// <summary>The client's copy is a ghost this node showed it: a later ghost knows nothing older than that.</summary>
+    internal bool OfGhost;
+
+    /// <summary>What the client was shown in the meantime, over <see cref="Blocks"/>: the block's new hash, null for one
+    /// that is gone. Without this a block that was taken off and built again would count as one the client has.</summary>
+    private readonly Dictionary<Vector3I, uint?> m_shown = new();
+
     /// <summary>The grids hashed since the last update: several clients often leave together.</summary>
     private static readonly Dictionary<MyCubeGrid, GridBlocks> Hashed = new();
 
@@ -63,6 +70,56 @@ internal sealed class GridBlocks
         m_ticks += Stopwatch.GetTimestamp() - started;
         m_blocks += known.Count;
         return known;
+    }
+
+    /// <summary>One client's own copy of a shared result, for <see cref="Show"/>.</summary>
+    internal GridBlocks Own() =>
+        new()
+        {
+            Grid = Grid,
+            Count = Count,
+            Sum = Sum,
+            Texts = Texts,
+            Blocks = Blocks,
+        };
+
+    /// <summary>The client was sent these cells as they are in <paramref name="grid"/> now.</summary>
+    internal void Show(MyCubeGrid grid, IEnumerable<Vector3I> cells)
+    {
+        foreach (Vector3I cell in cells)
+            Show(
+                cell,
+                grid.GetCubeBlock(cell) is { } block && block.Position == cell
+                    ? HashOf(block)
+                    : null
+            );
+    }
+
+    internal void Show(Vector3I cell, uint? hash) => m_shown[cell] = hash;
+
+    /// <summary>With what was shown since in it; this one when that is nothing.</summary>
+    internal GridBlocks Current()
+    {
+        if (m_shown.Count == 0)
+            return this;
+        // Not listed: the sum matches no grid any more, and the grid is streamed again.
+        if (Blocks == null)
+            return new GridBlocks
+            {
+                Grid = Grid,
+                Count = Count,
+                Sum = ~Sum,
+                Texts = Texts,
+                Blocks = null,
+            };
+        GridBlocks current = new GridBlocks { Grid = Grid, Texts = Texts };
+        foreach ((Vector3I at, uint hash) in Blocks)
+            if (!m_shown.ContainsKey(at))
+                current.Add(at, hash);
+        foreach ((Vector3I at, uint? hash) in m_shown)
+            if (hash is { } shown)
+                current.Add(at, shown);
+        return current;
     }
 
     private static GridBlocks Hash(MyCubeGrid grid)
@@ -186,6 +243,7 @@ internal sealed class GridBlocks
     internal static Changes Differences(GridBlocks had, MyCubeGrid grid)
     {
         GridBlocks now = Of(grid);
+        had = had.Current();
         Changes changes = new Changes
         {
             Grid = grid,

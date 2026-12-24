@@ -936,7 +936,7 @@ internal static partial class GhostGrids
             )
         )
         {
-            ToGhosts(flip.Target, grids, builders);
+            ToGhosts(flip.Unit, flip.Target, grids, builders);
             kept = grids
                 .Where(grid => Ghosts.ContainsKey(grid.EntityId))
                 .Select(grid => (grid, Ghosts[grid.EntityId].Revision))
@@ -2169,7 +2169,8 @@ internal static partial class GhostGrids
             "unit " + unit,
             builders.SelectMany(Ids),
             builders.Select(builder => builder.EntityId).ToHashSet(),
-            MakesWay
+            // Whoever waits for a player's ghost has done so before.
+            holder => holder.MarkedForClose || IsGhost(holder)
         );
         List<MyEntity> created = new List<MyEntity>();
         foreach (MyObjectBuilder_CubeGrid builder in builders)
@@ -2563,6 +2564,7 @@ internal static partial class GhostGrids
             idHolds = Interlocked.Read(ref m_idHolds),
             idRefusals = Interlocked.Read(ref m_idRefusals),
             idGhostsDropped = Interlocked.Read(ref m_idGhostsDropped),
+            leaveHolds = Interlocked.Read(ref m_leaveHolds),
             idGhostsRefreshed = Interlocked.Read(ref m_idGhostsRefreshed),
             stoppedRequests = Interlocked.Read(ref m_stoppedRequests),
             voxelWaits = Interlocked.Read(ref m_cutWaits),
@@ -2591,6 +2593,7 @@ internal static partial class GhostGrids
             Interlocked.Exchange(ref m_idHolds, 0);
             Interlocked.Exchange(ref m_idRefusals, 0);
             Interlocked.Exchange(ref m_idGhostsDropped, 0);
+            Interlocked.Exchange(ref m_leaveHolds, 0);
             Interlocked.Exchange(ref m_idGhostsRefreshed, 0);
             Interlocked.Exchange(ref m_overlapShapeTests, 0);
             Interlocked.Exchange(ref m_keptResumes, 0);

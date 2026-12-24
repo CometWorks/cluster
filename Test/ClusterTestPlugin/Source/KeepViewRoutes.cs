@@ -136,6 +136,81 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Cut(grid)));
             }
         );
+        // POST /keep-view-armor?grid=&on=: takes one armor block off the floor's edge, or builds it again.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-armor",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                bool on = TestRoutes.Query(context, "on", "") == "true";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        if (on)
+                            Build(grid, ArmorCell);
+                        else
+                            grid.RazeBlock(ArmorCell);
+                        return new { blocks = grid.BlocksCount };
+                    })
+                );
+            }
+        );
+        // POST /keep-view-start-cut?grid=&step=N: once this node starts to simulate the grid, the armor block goes that
+        // the new block of step N hangs on: a part splits off before another node hears of any change here.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-start-cut",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                var at = new Vector3I((int)TestRoutes.Long(context, "step") % 6 - 3, -1, 3);
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    for (int i = 0; i < 6000; i++)
+                    {
+                        System.Threading.Thread.Sleep(5);
+                        if (
+                            TestRoutes.OnGameThread(() =>
+                            {
+                                if (
+                                    MyEntities.GetEntityById(id)
+                                        is not MyCubeGrid { MarkedForClose: false } grid
+                                    || GhostGrids.IsGhost(grid)
+                                )
+                                    return false;
+                                grid.RazeBlock(at);
+                                return true;
+                            })
+                        )
+                            return;
+                    }
+                });
+                TestRoutes.Json(context, 200, new { waits = true });
+            }
+        );
+        // POST /keep-view-refresh?grid=: this node fetches its ghost of the grid again.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-refresh",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        GhostGrids.Ghost ghost = GhostGrids.Ghosts[id];
+                        GhostGrids.Rebuild(ghost, GhostGrids.Detail.Full);
+                        return new { blocks = ghost.Entity?.BlocksCount ?? 0 };
+                    })
+                );
+            }
+        );
         // GET /keep-view-blocks -> every grid this node has: its blocks, and whether the node only shows it.
         TestRoutes.Add(
             "GET",
@@ -527,6 +602,9 @@ internal static class KeepViewRoutes
         connector?.Connect();
         return new { top = rotor.TopGrid?.EntityId ?? 0, connector = connector?.Status.ToString() };
     }
+
+    /// <summary>Beside the row that <see cref="Change"/> works on: nothing hangs on it.</summary>
+    private static readonly Vector3I ArmorCell = new(3, -1, 3);
 
     private static object Cut(long id)
     {

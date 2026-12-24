@@ -295,12 +295,16 @@ containers, lights and batteries, and the next save kept it that way. Now (`Shar
   file, the unit isn't started.
 - A retiring node isn't held up for good: the drain waits 5 minutes for units that find no node, then the node closes
   and saves them, and the next owner starts them as above.
+- The ghost that a stop leaves behind has its player for another second or so: the body sits in it, or stands on it,
+  and the player steers from this node until the Gateway has moved the client. Meanwhile nothing replaces that entity:
+  it isn't fetched again and doesn't change its detail, and a shadow or a unit with ids of it waits, up to 15 s. The
+  player would lose the seat and couldn't steer on the new node.
 - A block the server can't build at all (an unknown type) is missing on every node and holds nothing up. The node logs
   the grid with both block counts.
 
-`GET /cluster/unit-flips` counts the held announcements and refused end markers (`idHolds`, `idRefusals`), the ghosts
-that made way (`idGhostsDropped`) and those built again by their block count (`idGhostsRefreshed`, see "How it
-works", step 3).
+`GET /cluster/unit-flips` counts the held announcements and refused end markers (`idHolds`, `idRefusals`), the shadow
+states that waited for a player (`leaveHolds`), the ghosts that made way (`idGhostsDropped`) and those built again as
+they had too many blocks (`idGhostsRefreshed`, see "How it works", step 3).
 
 **Soft wall, off by default.** `ghost.softWallMps` above 0 makes ghosts solid for slow units: the node that simulates
 a moving unit keeps it out of the ghosts it shows (`Shared/Cluster/GhostGrids.Wall.cs`), so the unit does not end up
@@ -556,7 +560,9 @@ packed) in view and a round trip of 138 ms the pilot waited 1.5 to 2.1 s instead
 
 A ghost shows the grid as it was when the ghost was built, plus damage. If the client comes from the grid's owner it
 knows better, so it gets only the damage of the last 30 s from the ghost and is compared again once the owner's state
-is there.
+is there. What the ghost shows it meanwhile is noted in the list of its blocks (`GridBlocks.Show`): otherwise a block that
+was taken off and built again would count as one it has, and stay missing on its screen. A client that has seen the
+ghost all along gets everything a newer ghost has.
 
 Seated pilots go to the client as standing bodies, and the seat's event puts them in: the game itself expects a pilot to
 come with the stream of its grid. A player's own standing body stays if its floor stays. Another player's body often
@@ -964,9 +970,9 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
 3. **Subscribe.** Every 3 s the viewer posts the grids it ghosts to each source (`POST /cluster/ghost-subscribe`). A
    subscription lapses after `ghost.leaseSeconds`. The answer has the block counts of the grids whose removed blocks
    are fed by then. What a grid lost between the snapshot and that moment never reaches the ghost, which can be over a
-   second for a big one, so a full ghost with another count is fetched again, until the counts are equal. The pause in
-   between grows from 1 s to a minute, or a grid under fire would be fetched without end. When a fetch changes
-   nothing, as with a block type the node doesn't know, the ghost stays as it is (SE-3116).
+   second for a big one, so a full ghost with more blocks than its grid is fetched again, until it has no more. The
+   pause in between grows from 1 s to a minute, or a grid under fire would be fetched without end. When a fetch changes
+   nothing, the ghost stays as it is (SE-3116). A ghost with fewer blocks lacks what was built since and is left alone.
 4. **Feed.** Each frame the source measures every subscribed grid: centre of mass, rotation, linear and angular
    velocity, the linear acceleration that its thrust and gravity give (thrust over the physical group's mass), and the
    angular acceleration (measured, smoothed). It sends a 116-byte record when the viewer's prediction from the last
@@ -2562,7 +2568,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-character-feed?source=` | viewer, peer | a batch of character samples (binary: the version, then each record with its kind and length) |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
-| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), the announcements held and end markers refused for a unit inside a grid (`overlapHolds`, `overlapRefusals`, SE-3029) with the shape tests run for them (`overlapShapeTests`), the owner's announcements answered `overlap` and not counted (`heldAnnouncements`), the announcements held and end markers refused as a grid there has blocks of the unit (`idHolds`, `idRefusals`, SE-3116), the ghosts dropped for that and refreshed (`idGhostsDropped`, `idGhostsRefreshed`), the refused units resumed in place or built again (`resumesInPlace`, `refusedResumesRebuilt`), the wall of ghosts (`softWall`), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), the announcements held and end markers refused for a unit inside a grid (`overlapHolds`, `overlapRefusals`, SE-3029) with the shape tests run for them (`overlapShapeTests`), the owner's announcements answered `overlap` and not counted (`heldAnnouncements`), the announcements held and end markers refused as a grid there has blocks of the unit (`idHolds`, `idRefusals`, SE-3116), the ghosts dropped for that and refreshed (`idGhostsDropped`, `idGhostsRefreshed`), the shadow states that waited for a player to leave (`leaveHolds`), the refused units resumed in place or built again (`resumesInPlace`, `refusedResumesRebuilt`), the wall of ghosts (`softWall`), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant, or with `overlap` while the unit would be inside a grid simulated there at T (SE-3029) |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |

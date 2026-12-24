@@ -333,7 +333,7 @@ internal static class KeptView
             if (tree[0] is MyCubeGridReplicable { Instance: { } grid })
                 state.Grids.Add(
                     view != null && view.Blocks.TryGetValue(grid.EntityId, out GridBlocks unmatched)
-                        ? unmatched
+                        ? unmatched.Current()
                         : GridBlocks.Of(grid)
                 );
         }
@@ -356,7 +356,10 @@ internal static class KeptView
         // Held here since a grid was replaced or closed, or missing in this node's shell of a grid: it goes along.
         state.Replicables.AddRange(view.ByKey.Values.Select(held => held.State));
         HashSet<long> listed = state.Grids.Select(grid => grid.Grid).ToHashSet();
-        state.Grids.AddRange(view.Blocks.Values.Where(grid => !listed.Contains(grid.Grid)));
+        state.Grids.AddRange(
+            view.Blocks.Values.Where(grid => !listed.Contains(grid.Grid))
+                .Select(grid => grid.Current())
+        );
         // The codec's order: a root, then what hangs under it.
         List<ClientReplicableState> ordered = state
             .Replicables.Where(entry => entry.Key == 0)
@@ -376,8 +379,8 @@ internal static class KeptView
     }
 
     /// <summary>The entity of a grid closes here and another one of the same grid is to come: the clients that have it keep
-    /// it. Called before the close.</summary>
-    internal static void Hold(MyEntity entity)
+    /// it. Called before the close. <paramref name="ghost"/>: it is a plain ghost with all blocks.</summary>
+    internal static void Hold(MyEntity entity, bool ghost = false)
     {
         if (
             !Enabled
@@ -417,7 +420,10 @@ internal static class KeptView
             }
             View view = ViewOf(id);
             if (!view.Blocks.ContainsKey(grid.EntityId))
-                view.Blocks[grid.EntityId] = blocks ??= GridBlocks.Of(grid);
+            {
+                view.Blocks[grid.EntityId] = (blocks ??= GridBlocks.Of(grid)).Own();
+                view.Blocks[grid.EntityId].OfGhost = ghost;
+            }
             HoldTree(server, client, tree, Deadline);
         }
     }
@@ -624,12 +630,12 @@ internal static class KeptView
                     HashSet<Vector3I> damaged = GhostGrids.DamagedLately(grid);
                     // A ghost shows what its grid was when it was built, plus damage. The client may come from the
                     // grid's owner and know better: it gets the damage of the last seconds, the rest is compared once
-                    // the owner's state is here.
-                    if (damaged != null)
-                        changes?.Only(damaged);
-                    else if (changes == null)
+                    // the owner's state is here. A copy of the ghost before this one is older in every block.
+                    if (damaged == null && changes == null)
                         refused = "blocks";
-                    if (damaged == null || changes is { Same: true })
+                    if (damaged != null && !blocks.OfGhost)
+                        changes?.Only(damaged);
+                    if (damaged == null || changes != null && (changes.Same || blocks.OfGhost))
                         view.Blocks.Remove(grid.EntityId);
                     else
                         Count("claimedOldGhost");
@@ -652,7 +658,14 @@ internal static class KeptView
                 {
                     view.Kept.Add(grid.EntityId);
                     if (changes != null)
+                    {
                         PatchBlocks(clientId, changes);
+                        if (view.Blocks.TryGetValue(grid.EntityId, out GridBlocks open))
+                            open.Show(
+                                grid,
+                                changes.Remove.Concat(changes.Build).Concat(changes.Change)
+                            );
+                    }
                 }
                 foreach (
                     IMyReplicable child in server.m_replicables.GetChildren(replicable).ToArray()
@@ -691,6 +704,25 @@ internal static class KeptView
             if (view.Ids.TryGetValue(id, out ulong other))
                 DestroyHeld(server, clientId, view, other, "id used by another object");
         }
+    }
+
+    /// <summary>Game thread: the ghost <paramref name="grid"/> now shows what happened to these cells, and so do the
+    /// clients that have it. One whose copy is still to be compared with the owner's state has them noted: a block that
+    /// went and was built again is missing on the client (SE-3116).</summary>
+    internal static void Shown(MyCubeGrid grid, List<Vector3I> cells)
+    {
+        if (cells.Count == 0 || Views.Count == 0)
+            return;
+        IMyReplicable root = MyExternalReplicable.FindByObject(grid);
+        foreach ((ulong clientId, View view) in Views)
+            if (
+                root != null
+                && view.Blocks.TryGetValue(grid.EntityId, out GridBlocks blocks)
+                // Not while its copy is held: it gets no events then, and what it lacks is compared when it is claimed.
+                && TryClient(Server(), clientId, out MyClient client)
+                && client.Replicables.ContainsKey(root)
+            )
+                blocks.Show(grid, cells);
     }
 
     /// <summary>

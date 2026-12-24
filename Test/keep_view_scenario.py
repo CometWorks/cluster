@@ -92,6 +92,9 @@ ON_REQUEST = (
     "refused_seats",
     "takebacks",
     "split",
+    "taken",
+    "armor",
+    "leaving",
     "toggle",
     "frames",
     "frames_crew",
@@ -1133,9 +1136,8 @@ class Rig:
                 time.sleep(float(shown))
                 change()
             if again == "r":
-                wait_until(
-                    lambda: refreshed() > before, 30, "node-1 fetches it again", 0.02
-                )
+                # Not every time: the ghost can be right at once.
+                _poll(lambda: refreshed() > before, 15, interval=0.02)
                 self.node(N2, f"/keep-view-cut?grid={whole}", "POST")
             owned: dict[int, int] = {}
 
@@ -1286,6 +1288,122 @@ class Rig:
                 f"split {row['round']}: the clients show all blocks that their node has",
                 not any(row["clients lack"].values()),
                 json.dumps(row["clients lack"]),
+            )
+
+    def leaving(self) -> None:
+        """SE-3116: a part splits off the ship in the frame the target starts it, so the ghost it left behind has more
+        blocks than the ship while A still sits in it. The node fetches it again only once A is gone: A keeps the seat
+        and the controls, and then the ghost gets right."""
+        ship = self.ship["grid"]
+        self.sit()
+        for source, target in ((N1, N2), (N2, N1), (N1, N2), (N2, N1)):
+            self.change(ship)  # builds the block that will hang on nothing
+            time.sleep(1)
+            blocks = self.grids(source)[ship]["blocks"]
+            self.node(
+                target, f"/keep-view-start-cut?grid={ship}&step={self.step}", "POST"
+            )
+            leg = self.leg("leaving", ship, target)
+            body, counts = self.body(A), {}
+
+            def right() -> bool:
+                counts.update(
+                    {
+                        name: self.grids(name).get(ship, {}).get("blocks", 0)
+                        for name in (source, target)
+                    }
+                )
+                return counts[source] <= counts[target]
+
+            _poll(right, 20, interval=0.5)
+            row = {
+                "to": target,
+                "before": blocks,
+                "after": counts,
+                "carrier": body.get("Carrier"),
+                "steers": leg["clients"]["A"]["steers"],
+            }
+            print("LEAVING " + json.dumps(row), flush=True)
+            self.bench.check(
+                f"leaving: the ship lost the part at its start on {target}",
+                counts[target] == blocks - 2,
+                json.dumps(row),
+            )
+            self.bench.check(
+                f"leaving: A keeps the seat and steers on {target}",
+                row["steers"] and row["carrier"] == ship,
+                json.dumps(row),
+            )
+            self.bench.check(
+                f"leaving: the ghost on {source} has no block too many in the end",
+                counts[source] <= counts[target],
+                json.dumps(row),
+            )
+
+    def armor(self) -> None:
+        """SE-3116: node-1 takes an armor block off its station and builds it again within a second, while node-2 fetches
+        its ghost anew. B, who sees the ghost all the time, and A, who comes with a copy that has one block more than the
+        ghost, show all blocks: on node-2, and once the owner's state is there."""
+        grid = self.station["grid"]
+        self.sit()
+
+        def lacks(name: str) -> dict:
+            row: dict = {}
+
+            def none() -> bool:
+                blocks = self.node(name, f"/keep-view-state?grid={grid}")["blocks"]
+                for client in (A, B):
+                    if self.session(client) == name:
+                        shown = self.probes[client].state(grid)
+                        row["AB"[client == B]] = {
+                            "lacks": sorted(set(blocks) - set(shown)),
+                            "tooMany": sorted(set(shown) - set(blocks)),
+                        }
+                return bool(row) and not any(any(r.values()) for r in row.values())
+
+            _poll(none, 15, interval=1)
+            return row
+
+        self.change(grid)  # a block that node-2's ghost doesn't show
+        time.sleep(3)
+        self.pin(self.ship["grid"], N2)
+        self.follow(A, N2)
+        time.sleep(3)
+        self.node(N1, f"/keep-view-armor?grid={grid}&on=false", "POST")
+        time.sleep(0.4)
+        self.node(N2, f"/keep-view-refresh?grid={grid}", "POST")
+        time.sleep(0.3)
+        self.node(N1, f"/keep-view-armor?grid={grid}&on=true", "POST")
+        time.sleep(3)
+        without = self.grids(N2)[grid]["blocks"]
+        self.node(N2, f"/keep-view-refresh?grid={grid}", "POST")
+        time.sleep(3)
+        blocks = [
+            self.grids(N1)[grid]["blocks"],
+            without,
+            self.grids(N2)[grid]["blocks"],
+        ]
+        rows = {"at the ghost": lacks(N2)}
+        self.pin(self.ship["grid"], N1)
+        self.follow(A, N1)
+        time.sleep(3)
+        rows["A back at the owner"] = lacks(N1)
+        self.pin(grid, N2)
+        time.sleep(3)
+        rows["B, now at the owner"] = lacks(N2)
+        self.pin(grid, N1)
+        print("ARMOR " + json.dumps({"blocks": blocks, **rows}), flush=True)
+        self.bench.record("armor", {"blocks": blocks, **rows})
+        self.bench.check(
+            "armor: node-2's ghost has all blocks after the second fetch",
+            blocks[2] == blocks[0],
+            json.dumps(blocks),
+        )
+        for client in "AB":
+            self.bench.check(
+                f"armor: {client} shows all blocks, the one built again included",
+                not any(any(row.get(client, {}).values()) for row in rows.values()),
+                json.dumps(rows),
             )
 
     def taken(self) -> None:

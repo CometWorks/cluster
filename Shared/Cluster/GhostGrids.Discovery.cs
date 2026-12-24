@@ -54,6 +54,9 @@ internal static partial class GhostGrids
                     || now - ghost.LastNear < ClusterConfig.GetInt("ghost.leaseSeconds") * 1000L
                 )
                     continue;
+                // SE-3116: a player leaves from it: at the next view.
+                if (Occupied(ghost.Entity))
+                    continue;
                 Watched.TryRemove(id, out _);
                 Ghosts.Remove(id);
                 // Another node has it now: its ghost comes with the next fetch.
@@ -124,7 +127,12 @@ internal static partial class GhostGrids
             foreach (long id in gone)
             {
                 KeptView.Gone(id);
-                if (!Ghosts.TryGetValue(id, out Ghost ghost) || ghost.Unit != 0)
+                if (
+                    !Ghosts.TryGetValue(id, out Ghost ghost)
+                    || ghost.Unit != 0
+                    // It gets no pose any more, so the Registry is asked about it again (AskSilent).
+                    || Occupied(ghost.Entity)
+                )
                     continue;
                 Watched.TryRemove(id, out _);
                 Ghosts.Remove(id);
