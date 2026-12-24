@@ -618,12 +618,15 @@ internal sealed partial class GatewayRegistry
     /// placement undid every region move of a ship with its pilot aboard within 3 s. SE-3026: counted nowhere, the
     /// ship had no player in those seconds, and any player of another node within <c>unit.wakeMeters</c> won it.
     /// </summary>
-    internal CharacterPlace[] CharacterPlaces()
+    /// <param name="asOf">SE-3007: the time to count the 10 s back from, by node; now without it.</param>
+    internal CharacterPlace[] CharacterPlaces(Func<string, DateTime>? asOf = null)
     {
         DateTime now = DateTime.UtcNow;
         lock (_lock)
             return _characterPlaces
-                .Values.Where(x => now - x.At < TimeSpan.FromSeconds(10))
+                .Values.Where(x =>
+                    (asOf?.Invoke(x.Place.Node) ?? now) - x.At < TimeSpan.FromSeconds(10)
+                )
                 .Select(x => WithItsUnit(x.Place))
                 .OfType<CharacterPlace>()
                 .ToArray();

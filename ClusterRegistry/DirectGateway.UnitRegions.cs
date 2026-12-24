@@ -321,7 +321,7 @@ internal sealed partial class DirectGateway
                         group.Carrier,
                         preferred,
                         units,
-                        registry.UnitPlaceOf,
+                        unit => registry.UnitPlaceOf(unit),
                         aboard,
                         players
                     )

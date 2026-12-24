@@ -1376,13 +1376,14 @@ internal sealed partial class GatewayRegistry
         DateTime
     > _unitGrantedAt = new();
 
-    /// <summary>SE-2881: the unit's place as its current owner last reported it, if within 10 s.</summary>
-    internal UnitPlace? UnitPlaceOf(long unit)
+    /// <summary>SE-2881: the unit's place as its current owner last reported it, if within 10 s
+    /// (<paramref name="asOf"/>, SE-3007: before that time).</summary>
+    internal UnitPlace? UnitPlaceOf(long unit, DateTime? asOf = null)
     {
         lock (_lock)
             return
                 _unitPlaces.TryGetValue(unit, out var place)
-                && DateTime.UtcNow - place.At < TimeSpan.FromSeconds(10)
+                && (asOf ?? DateTime.UtcNow) - place.At < TimeSpan.FromSeconds(10)
                 && _state.Units.TryGetValue(unit, out UnitRow? row)
                 && !row.Offline
                 ? place.Place

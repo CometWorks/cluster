@@ -22,7 +22,25 @@ After a Gateway restart it names none until every loaded unit has told its grids
 waiting once a minute ("has not reported its grids"). A node or Gateway that hangs costs no ghost: its units keep
 their rows, and without an answer the ghost stays. The question adds no request, only up to 200 ids to a heartbeat.
 With more silent ghosts than that on a node, such as those of unloaded units, each is asked about less often: 5,000
-take 25 heartbeats. An operator can also request a view with
+take 25 heartbeats.
+
+A node that stands still for some seconds (a long frame, a garbage collection) sends no report, but it still owns its
+units. Until the Registry holds it for dead, its grids stay in the lists with `Silent` set, at the places it reported
+last, and its players keep their own list (SE-3007, `DirectGateway.NodeSilences`). A viewer keeps the ghosts of a
+silent node. One that moved goes on for `ghost.maxExtrapolationMs` (3 s) and then stands; when the node is back, the
+ghost returns to where the ship is. The viewer fetches no new ghosts from that node. Without this, a standstill longer
+than the lease made the other node drop all of the ghosts and build them again, and with it every client near.
+
+The ghosts of a dead node go with the first list after the Registry has declared it dead, but not before their lease has
+run since the node was last heard. A crashed node is dead when its node lease is over (`CLUSTER_LEASE_TTL_SECONDS`, 15 s
+with the cluster's own launcher), a few seconds later than its ghosts went before SE-3007. A node whose host says that
+its process still runs is held for up to 60 s, one that sends heartbeats without simulating for 90 s, and a region host
+behind a lost link for its link-loss window (`network.regionLink.holdSeconds`, 180 s); its units stay with it for that
+time, and so do their ghosts.
+
+A viewer that got no list for more than 3 s takes that time off the leases.
+
+An operator can also request a view with
 `POST /cluster/ghost-watch`. See `Models/GhostDiscovery` for the late reply checks and `Models/GhostFlip` for
 ownership, shadows and the flip.
 

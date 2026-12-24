@@ -6,8 +6,8 @@ in [GhostFlip](../GhostFlip/README.md). This model checks what happens if a snap
 
 | Action | Implementation |
 | --- | --- |
-| Interest | `DirectGateway.NearbyGrids` selects simulated grids for each player's node. `GhostGrids.Discover` receives the latest list. |
-| Start | `GhostGrids.FetchNearby` requests a snapshot only for a missing grid. |
+| World | A player comes or goes, the grid changes its owner, or a node falls silent, comes back or is declared dead. `DirectGateway.NearbyGrids` selects simulated grids for each player's node. `GhostGrids.Discover` receives the latest list. A silent owner's grids stay in it until the Registry holds the node for dead (SE-3007, `DirectGateway.DiscoverGrids`). |
+| Start | `GhostGrids.FetchNearby` requests a snapshot only for a missing grid, and none from a silent node. |
 | Flip | A shadow, a stopped grid or a local simulation takes priority. The ownership transitions are in GhostFlip. |
 | Finish | The game thread checks the source again and checks for a local entity or shadow before installing the snapshot. |
 | (not modeled) | SE-2997: `GatewayRegistry.GridsGone` names the grids of units that ended with no grid left, and (SE-2849) those the node asked about because their ghosts got no feed (`GhostGrids.AskSilent`) and that are in no unit, and `GhostGrids.DropGone` drops a plain ghost of one. It removes a view and admits nothing: a shadow, a stopped grid or a local simulation of that id is left alone, as in Flip. A snapshot of an ended grid cannot arrive late, since its source no longer has the grid. |
@@ -16,5 +16,6 @@ The model tracks one outstanding fetch for one grid. A retired view can stay on 
 gap between reports. `shown` represents admission of a new snapshot, independent of that display delay.
 The model excludes rendering, transfer time and the order in which the viewer requests multiple grids.
 
-Run `Models/check.sh GhostDiscovery --all`. On Linux the guarded case reached 38 distinct states.
+Run `Models/check.sh GhostDiscovery --all`. On Linux the guarded case reached 444 distinct states.
 Removing the role check violated LocalWins. Removing the source check violated CurrentSource.
+Leaving a silent node's grids out of the list, as before SE-3007, violated SilentStays.

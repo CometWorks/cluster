@@ -11,24 +11,31 @@ namespace ClusterPlugin;
 internal static partial class GhostGrids
 {
     // Only the game thread changes the view or installs snapshots. A heartbeat never waits for a peer.
-    private static Dictionary<long, (string Source, double Gap)> Nearby = new();
+    private static Dictionary<long, (string Source, double Gap, bool Silent)> Nearby = new();
     private static readonly HashSet<long> Fetching = new();
     private static readonly Dictionary<long, long> RetryAfter = new();
     private static long m_nextFetch;
+
+    /// <summary>When the last list came (SE-3007), and the silent nodes in it.</summary>
+    private static long m_listedMs;
+    private static string m_silentNodes = "";
 
     internal static void Discover(JsonElement views)
     {
         if (views.ValueKind != JsonValueKind.Array)
             return;
-        var next = new Dictionary<long, (string Source, double Gap)>();
+        var next = new Dictionary<long, (string Source, double Gap, bool Silent)>();
         foreach (var view in views.EnumerateArray())
         {
             string source = view.GetProperty("Source").GetString();
             double gap = view.GetProperty("Gap").GetDouble();
+            bool silent =
+                view.TryGetProperty("Silent", out JsonElement quiet)
+                && quiet.ValueKind == JsonValueKind.True;
             if (string.IsNullOrEmpty(source) || source == NodeId)
                 continue;
             foreach (var id in view.GetProperty("Grids").EnumerateArray())
-                next[id.GetInt64()] = (source, gap);
+                next[id.GetInt64()] = (source, gap, silent);
         }
         Post(() =>
         {
@@ -37,12 +44,25 @@ internal static partial class GhostGrids
             foreach (long id in RetryAfter.Keys.Where(id => !next.ContainsKey(id)).ToArray())
                 RetryAfter.Remove(id);
             AskSilent(now);
+            long unheard = now - m_listedMs;
+            // SE-3007: this node stood still, or the Gateway was away. That time is off no ghost's lease.
+            if (m_listedMs != 0 && unheard > UnheardMs)
+                foreach (Ghost ghost in Ghosts.Values)
+                    ghost.LastNear = Math.Min(now, ghost.LastNear + unheard);
+            m_listedMs = now;
+            NoteSilent(next);
+            int over = 0;
             foreach (Ghost ghost in Ghosts.Values.ToArray())
             {
                 if (ghost.Unit != 0 || !ghost.Auto || !ghost.KeepIds)
                     continue;
                 long id = ghost.SourceGrid;
-                if (next.TryGetValue(id, out var view))
+                bool listed = next.TryGetValue(id, out var view);
+                // SE-3007: the grid's node only stands still. The ghost stays as it is until the node is heard again, or
+                // is dead for the Registry: then the lease has run since it was last heard.
+                if (listed && view.Silent)
+                    continue;
+                if (listed)
                 {
                     ghost.Discovered = true;
                     ghost.LastNear = now;
@@ -60,10 +80,39 @@ internal static partial class GhostGrids
                 Watched.TryRemove(id, out _);
                 Ghosts.Remove(id);
                 // Another node has it now: its ghost comes with the next fetch.
-                Drop(ghost.Entity, returns: next.ContainsKey(id));
+                Drop(ghost.Entity, returns: listed);
                 Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+                if (!listed)
+                    over++;
             }
+            if (over != 0)
+                Log("ghosts dropped at the end of their lease: " + over);
         });
+    }
+
+    /// <summary>A list comes with each heartbeat, every second.</summary>
+    private const long UnheardMs = 3000;
+
+    private static void NoteSilent(Dictionary<long, (string Source, double Gap, bool Silent)> next)
+    {
+        string nodes = string.Join(
+            ",",
+            next.Values.Where(view => view.Silent)
+                .Select(view => view.Source)
+                .Distinct()
+                .OrderBy(x => x)
+        );
+        if (nodes == m_silentNodes)
+            return;
+        m_silentNodes = nodes;
+        Log(
+            nodes == ""
+                ? "no node with ghosts here is silent any more"
+                : "silent: "
+                    + nodes
+                    + ", its ghosts stay: "
+                    + Ghosts.Keys.Count(id => next.TryGetValue(id, out var view) && view.Silent)
+        );
     }
 
     /// <summary>Game thread (SE-3007): a client arrived. While it was on its way nobody was near the ghosts here for the
@@ -159,7 +208,9 @@ internal static partial class GhostGrids
         {
             long grid = pair.Key;
             if (
-                Fetching.Contains(grid)
+                // It would answer only after its silence, and hold up the fetches from the others.
+                pair.Value.Silent
+                || Fetching.Contains(grid)
                 || RetryAfter.TryGetValue(grid, out long after) && now < after
                 || !CanDiscover(grid)
             )
