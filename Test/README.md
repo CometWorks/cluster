@@ -46,6 +46,11 @@ durable operation recovery. A plain plugin build no longer deploys to a local Ma
 `DeployPlugin` opt-in in `Directory.Build.props.user`. `python3 Test/check_build_deploy.py`
 checks, against scratch plugin folders, that a plain build deploys nothing.
 
+A node's copy of the unit index (SE-3073): `dotnet run -c Release --project Test/UnitIndexDownload`
+copies a 32 MB index from a local HTTP server into a file five times and checks the file, how much the copies
+allocated and how much stays on the heap, then a cut-off and a stalled body. With `-- old` it copies the way
+nodes did before, through a string and a JSON document, and the two memory checks fail. A few seconds, no game files.
+
 The projector remap of a staged handover import (SE-1231) is checked the same way:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ProjectorRemap/ProjectorRemapChecks.csproj`
 calls `EntityIdProjectorPatch.RemapPrefix` from 16 threads at once and prints PASS when every
