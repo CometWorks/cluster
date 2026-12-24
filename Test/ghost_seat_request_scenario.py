@@ -49,8 +49,6 @@ SEATS = ("OpenCockpitLarge", "PassengerSeatLarge", "LargeBlockCryoChamber")
 # Where in front of a seat the body stands, and how long a player may have to press use in all.
 REACH = (0.0, 1.6, 2.6)
 PATIENCE_SECONDS = 20
-# How far the eyes are above the feet.
-EYES = 1.7
 # The parked ship: how long the player may be refused, and how long the run waits to measure it.
 PARKED_SECONDS, PARKED_WAIT_SECONDS = 15, 120
 
@@ -131,13 +129,10 @@ class Rig:
             row["Node"], f"/test-position?entity={body}&relativeTo={body}", "POST"
         )
 
-    def place(self, seat: dict, dz: float) -> None:
+    def place(self, seat: dict, dz: float, down: float = 0) -> None:
         """The body in front of the seat, dz meters further out than arm's reach, on the node it is on now."""
         x, y, z = (a + b for a, b in zip(seat["position"], REACH))
-        # A body in space keeps its tilt, also across a node change and a ride in a seat: put the eyes, not the feet,
-        # where an upright player's are, or the look goes past a narrow seat.
-        up = (_try(self.api.get_character) or {}).get("up") or [0, 1, 0]
-        x, y, z = x - EYES * up[0], y + EYES * (1 - up[1]), z - EYES * up[2]
+        y -= down
         try:
             self.move(x, y, z + dz)
         except (
@@ -172,6 +167,33 @@ class Rig:
         _move_unit(self.bench, unit, N2)
         wait_until(lambda: self.row().get("Node") == N2, 75, "the body on node-2")
 
+    def level(self) -> None:
+        """Rolls the floating body upright, as a player does with Q and E. It keeps its tilt across a node change and
+        a ride in a seat, and every aim adds a little: from a lying body's eyes the look goes past a narrow seat.
+        """
+        key, last = "E", -2.0
+        for _ in range(60):
+            body = _try(self.api.get_character) or {}
+            if body.get("state") == "sitting" or body.get("up", [0, 1, 0])[1] > 0.97:
+                break
+            (x, y, z), (ahead, climb, side) = body["position"], body["forward"]
+            if abs(climb) > 0.1:
+                flat = math.hypot(ahead, side) or 1
+                _try(
+                    lambda: self.api.character_look_at(
+                        x + 100 * ahead / flat, y, z + 100 * side / flat, tolerance=2
+                    )
+                )
+                last = -2.0
+                continue
+            if body["up"][1] < last - 0.01:
+                key = "Q" if key == "E" else "E"
+            last = body["up"][1]
+            self.api.set_input_state(keys=[key], mode="override")
+            time.sleep(0.15)
+            self.api.clear_input_state()
+            time.sleep(0.15)
+
     def before(self, ship: dict, seat: dict, dz: float) -> None:
         """The body on node-2, dz meters before the seat, with the ship's ghost on the client."""
         self.place(seat, dz)
@@ -192,6 +214,12 @@ class Rig:
             60,
             "the client has the ship",
         )
+        self.level()
+
+    def again(self, seat: dict, turn: int) -> None:
+        """After some presses beside the seat: upright before it once more, each time a bit lower or higher."""
+        self.place(seat, 0, (0.8, 1.6, 0)[turn // 4 % 3])
+        self.level()
 
     def press(self, seat: dict, turn: int) -> dict:
         """Aims at the seat and presses use once: whether it was at a seat, and the client's own answer."""
@@ -242,6 +270,8 @@ def hop_off(rig: Rig) -> None:
             time.sleep(0.6)
             if rig.state() == "sitting":
                 break
+            if turn % 4 == 3 and not any(p["used"] for p in presses):
+                rig.again(seat, turn)
         ghost, real = rig.seat(N2, ship, subtype), rig.seat(N1, ship, subtype)
         rig.check(
             f"hop off, {subtype}: the ghost's seat is refused, the player stays on foot and no seat is taken",
@@ -318,7 +348,7 @@ def hop_on(rig: Rig, subtype: str, approach: bool, label: str) -> None:
         turn += 0 if presses[-1]["used"] else 1
         if turn % 4 == 3 and not presses[-1]["used"]:
             # A step of the approach is lost while the body changes nodes.
-            rig.place(seat, 0)
+            rig.again(seat, turn)
         if hopped is None and rig.row().get("Node") == N1:
             hopped = time.monotonic()
         time.sleep(0.25)

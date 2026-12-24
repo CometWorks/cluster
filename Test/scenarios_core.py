@@ -265,13 +265,18 @@ def _enter_nearest_cockpit(bench, api, speed: str = "walk") -> dict:
         except ClusterError:
             return False
 
-    # Within reach there is nothing to walk: a floating body that bumps into the seat only drifts off.
+    # Within reach there is nothing to walk. A floating body flies there, which brakes, and stops short of the seat:
+    # walked against it, it only drifts off.
     move = None
-    if not sits():
-        move = api.character_move_to(x, y, z, speed=speed, timeout=30)
+    for _ in range(4):
+        if sits():
+            break
+        floats = (_character(api) or {}).get("jetpack")
+        move = api.character_move_to(
+            x, y, z, speed="fly" if floats else speed, timeout=30, reach=2.7 if floats else 2.0)
         bench.record("cockpit-move", move)
-        # A character still bobbing on its jetpack at the 2 m reach boundary legitimately misses a single attempt.
-        any(sits() or time.sleep(1) for _ in range(8))
+    else:
+        sits()
     state = (_character(api) or {}).get("state")
     if state != "sitting":
         raise ClusterError(f"the character did not enter the cockpit (state={state}, cockpit={cockpit}, move={move})")

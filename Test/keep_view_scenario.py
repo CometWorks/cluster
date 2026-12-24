@@ -238,12 +238,20 @@ class Rig:
         if (_character(api) or {}).get("state") == "sitting":
             api.character_use()
             time.sleep(2)
-        row = self.body(client)
-        self.node(
-            row["Node"],
-            f"/test-position?entity={row['Character']}&relativeTo={grid}&x={x}&y=1.4&z={z}",
-            "POST",
-        )
+
+        def put() -> bool:
+            # The row follows the body with the node's next report, some 2 s after a switch.
+            row = self.body(client)
+            path = f"/test-position?entity={row['Character']}&relativeTo={grid}&x={x}&y=1.4&z={z}"
+            try:
+                self.node(row["Node"], path, "POST")
+            except Exception as error:  # noqa: BLE001
+                if "Unknown entity" not in str(error):
+                    raise
+                return False
+            return True
+
+        wait_until(put, 10, f"the body of {client} is on the node of its row")
         time.sleep(3)
         for _ in range(3):
             if not (_character(api) or {}).get("jetpack"):
@@ -647,6 +655,9 @@ class Rig:
         self.sit()
         if self.owner(ship) != N1:
             self.leg("passes-fetch", ship, N1)
+        # On the ship's node first: on another one the ship is a shown copy without a floor.
+        self.pin(self.rest["grid"], N1)
+        self.follow(B, N1)
         self.stand(B, ship, x=-1, z=2.5)
         log = self.bench.run_root / "gateway.log"
         known = len(log.read_text(errors="replace").splitlines())
@@ -734,8 +745,25 @@ class Rig:
         _enter_nearest_cockpit(bench, bench.apis[A])
         begun = (_session_of(bench, A) or {}).get("connectedAt")
         self.node(N2, f"/keep-view-dock?grid={ship}&docked={small}", "POST")
+
+        def ended() -> bool:
+            rows = bench.cluster.get("/registry/units") or []
+            return not any(r.get("Unit") == ship for r in rows)
+
+        def follows() -> int:
+            log = (bench.run_root / "gateway.log").read_text(errors="replace")
+            return log.count(f"character_follow client={A} ")
+
+        before = follows()
+        # Docked ships become one unit with the next pass, up to 5 s later: the player has to be on the way until then.
+        self.node(N2, "/debug/hold-adopt?on=true", "POST")
         begin = time.time()
-        bench.cluster.post(f"/registry/units/pin?unit={ship}&node={N2}")
+        try:
+            bench.cluster.post(f"/registry/units/pin?unit={ship}&node={N2}")
+            over = _poll(ended, 15, interval=0.2)
+            waited = follows() == before
+        finally:
+            self.node(N2, "/debug/hold-adopt?on=false", "POST")
         switched = _poll(lambda: self.session(A) == N2, 60, interval=0.1)
         seconds = round(time.time() - begin, 1)
         api = bench.apis[A]
@@ -745,16 +773,18 @@ class Rig:
         )
         steered = round(time.time() - begin, 1)
         api.clear_input_state()
-        rows = bench.cluster.get("/registry/units") or []
         result = {
             "switched": seconds if switched else None,
             "steers": steered if rolls else None,
             "reconnected": (_session_of(bench, A) or {}).get("connectedAt") != begun,
-            "ended": not any(r.get("Unit") == ship for r in rows),
+            "ended": bool(over and waited),
         }
         bench.record("docks", result)
         print("DOCKS " + json.dumps(result), flush=True)
-        bench.check("docks: the ship's unit ended on node-2", result["ended"])
+        bench.check(
+            "docks: the ship's unit ended on node-2 while its pilot was on the way",
+            result["ended"],
+        )
         bench.check(
             "docks: the client follows, steers and isn't reconnected",
             switched and rolls and not result["reconnected"],
