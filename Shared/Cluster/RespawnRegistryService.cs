@@ -1057,7 +1057,7 @@ public static class RespawnRegistryService
             RespawnHere(pending, "unit:" + unit);
             return;
         }
-        UnitRespawns.Summon(unit);
+        UnitRespawns.Summon(unit, pending.UserId);
         lock (Sync)
         {
             if (!m_pendingRespawns.Contains(pending))

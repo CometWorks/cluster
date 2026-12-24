@@ -20,7 +20,8 @@ internal static class UnitContactCourse
     /// node's region, how many seconds old its place may be, its reported speed in m/s and how many connected
     /// players are aboard. Its body holds its boxes: each grid's while it rests, their union while it moves, none
     /// when the owner sent none. <see cref="Crewed"/>: a ship (no static grid) that a player of its node is aboard
-    /// or beside, on foot within the contact range, so it may fly off at any moment.</summary>
+    /// or beside, on foot within the contact range, so it may fly off at any moment. <see cref="StaysHome"/>: a unit at
+    /// home that stays there (SE-3063), so the other one of a pair of two regions comes to it.</summary>
     internal readonly record struct Craft(
         UnitRestPlacement.Body Body,
         double[] Sphere,
@@ -30,7 +31,8 @@ internal static class UnitContactCourse
         double Age = 0,
         double Speed = 0,
         int Players = 0,
-        bool Crewed = false
+        bool Crewed = false,
+        bool StaysHome = false
     );
 
     /// <summary>The keeper of a pair of two regions. The mover's players play across the region link from then on,
@@ -49,11 +51,11 @@ internal static class UnitContactCourse
             : UnitRestPlacement.Keeps(a, b);
 
     /// <summary>Whether <paramref name="a"/> keeps its node and <paramref name="b"/> comes to it: the rest rule's
-    /// keeper in a region, <see cref="KeepsAcross"/> between two.</summary>
+    /// keeper in a region; between two regions the one that stays home, else <see cref="KeepsAcross"/>.</summary>
     internal static bool Keeps(Craft a, Craft b) =>
-        a.Region != b.Region
-            ? KeepsAcross(a.Body, a.Players, b.Body, b.Players)
-            : UnitRestPlacement.Keeps(a.Body, b.Body);
+        a.Region == b.Region ? UnitRestPlacement.Keeps(a.Body, b.Body)
+        : a.StaysHome != b.StaysHome ? a.StaysHome
+        : KeepsAcross(a.Body, a.Players, b.Body, b.Players);
 
     /// <summary>The direction a unit moves in, from its place at the last pass (<paramref name="seen"/>, with the
     /// heading known then) to <paramref name="at"/>; null on first sight. A place that did not change is the same

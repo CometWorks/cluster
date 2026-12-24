@@ -49,7 +49,7 @@ internal static class UnitRespawns
         new();
     private const double MotionReportMilliseconds = 60000;
     private static ClusterRespawnPoint[] m_points = Array.Empty<ClusterRespawnPoint>();
-    private static readonly Dictionary<long, double> m_summoned = new();
+    private static readonly Dictionary<(long Unit, ulong Client), double> m_summoned = new();
     private static double m_next;
     private static int m_inFlight;
     private static long m_reports,
@@ -118,21 +118,23 @@ internal static class UnitRespawns
     }
 
     /// <summary>
-    /// Asks placement to bring <paramref name="unit"/> to this node for a respawn. At most every 5 s per unit; the
-    /// pending respawn asks again on its retries, so a lost request costs one interval.
+    /// Asks placement to bring <paramref name="unit"/> to this node for a respawn. At most every 5 s per unit and client; the
+    /// pending respawn asks again on its retries, so a lost request costs one interval. SE-3063: a unit that stays in
+    /// the home region doesn't come to another one; the Gateway then moves <paramref name="client"/>, the dead player,
+    /// and its pending respawn to the unit. A preview names no client.
     /// </summary>
-    internal static void Summon(long unit)
+    internal static void Summon(long unit, ulong client = 0)
     {
         if (GatewayRoot == null)
             return;
         lock (Sync)
         {
             if (
-                m_summoned.TryGetValue(unit, out double last)
+                m_summoned.TryGetValue((unit, client), out double last)
                 && ClusterRuntime.LocalMilliseconds - last < 5000
             )
                 return;
-            m_summoned[unit] = ClusterRuntime.LocalMilliseconds;
+            m_summoned[(unit, client)] = ClusterRuntime.LocalMilliseconds;
         }
         Interlocked.Increment(ref m_summons);
         Console.WriteLine($"[ClusterPlugin] respawn summons unit {unit} to {Node}");
@@ -141,7 +143,12 @@ internal static class UnitRespawns
                 "/registry/units/summon?unit="
                     + unit.ToString(CultureInfo.InvariantCulture)
                     + "&node="
-                    + Uri.EscapeDataString(Node),
+                    + Uri.EscapeDataString(Node)
+                    + (
+                        client == 0
+                            ? ""
+                            : "&client=" + client.ToString(CultureInfo.InvariantCulture)
+                    ),
                 null,
                 "summons of unit " + unit
             )

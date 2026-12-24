@@ -225,6 +225,7 @@ internal sealed partial class DirectGateway
         UnitSpread? spread = UnitSpreadOn ? Spread(registry, reports, served, retiring) : null;
         // SE-2943: no move into or out of a node cut off inside a link-loss window (the Registry refuses it too).
         IReadOnlySet<string> held = registry.LapsedHeldNodes();
+        FindHomeNodes(rows, served, retiring, held);
         // SE-3010: the units with a client aboard who is still loading the world.
         HashSet<long> loadingAboard =
         [
@@ -301,6 +302,25 @@ internal sealed partial class DirectGateway
             .. rows.Select(UnitRestPlacement.OfflineBody).OfType<UnitRestPlacement.Body>(),
         ];
         HashSet<long> loaded = [];
+        // SE-3063: what an offline unit rests on, or what rests on it, loads with it, so it loads at home as well.
+        foreach (
+            UnitRestPlacement.Body body in rows.Where(row =>
+                    row is { Offline: true, StayHome: true }
+                )
+                .Select(UnitRestPlacement.OfflineBody)
+                .OfType<UnitRestPlacement.Body>()
+                .ToArray()
+        )
+        {
+            (long[] supports, long[] riders, _) = UnitRestPlacement.Neighbors(
+                body,
+                offline,
+                join,
+                pullMax
+            );
+            foreach (UnitRow row in rows)
+                row.StayHome |= supports.Contains(row.Unit) || riders.Contains(row.Unit);
+        }
         // SE-2943: an offline unit loads with the offline units it rests on, first, and those resting on it, after it,
         // all on its node and in this pass. Such a group may take the node over its load cap: split over two passes, a
         // ship would load a pass before its pad.
@@ -417,6 +437,8 @@ internal sealed partial class DirectGateway
                                 )
                                 && !retiring.Contains(row.Owner.Node)
                                 && PinOf(row.Unit, now, served, retiring) == null
+                                // SE-3063: nor does a ship beside it keep a unit abroad that stays home.
+                                && HomeFor(row, row.Owner.Node) == row.Owner.Node
                             )
                                 return false;
                             if (!pacer.Admit(decision))
@@ -527,6 +549,9 @@ internal sealed partial class DirectGateway
         foreach (long unit in _unitRestSince.Keys.Where(unit => !together.Contains(unit)).ToArray())
             _unitRestSince.Remove(unit);
         bool Pinned(long unit) => PinOf(unit, now, served, retiring) != null;
+        // SE-3063: a unit that stays home comes to none of another region, like one pinned at home.
+        bool Fixed(UnitRestPlacement.Body body, UnitRestPlacement.Body other) =>
+            Pinned(body.Unit) || StaysHere(byUnit[body.Unit]) && !IsHome(other.Node);
         bool Busy(long unit) =>
             byUnit.TryGetValue(unit, out UnitRow? row)
             && (row.Grant != null || row.Unload != 0 || row.Probing);
@@ -593,9 +618,11 @@ internal sealed partial class DirectGateway
                 pairs
                     // SE-3029: no pair brings a unit to the node of one it touches before the takeover is over.
                     .Where(pair => !_unitLate.Contains((pair.Mover.Unit, pair.Keeper.Node)))
-                    .Where(pair => !(Pinned(pair.Mover.Unit) && Pinned(pair.Keeper.Unit)))
+                    .Where(pair =>
+                        !(Fixed(pair.Mover, pair.Keeper) && Fixed(pair.Keeper, pair.Mover))
+                    )
                     .Select(pair =>
-                        Pinned(pair.Mover.Unit)
+                        Fixed(pair.Mover, pair.Keeper)
                             ? pair with
                             {
                                 Mover = pair.Keeper,
@@ -636,24 +663,7 @@ internal sealed partial class DirectGateway
                         + (regions ? $"; a region move, {to}<-{from}" : "")
                 );
                 if (regions)
-                {
-                    // The region tier counts it as a move of its own: the mover's dwell starts now, so the tier
-                    // takes it home no sooner than that, and GET /admin/v1/regions shows it.
-                    ulong[] clients =
-                    [
-                        .. registry
-                            .CharacterUnits()
-                            .Where(x => x.Value.Carrier == pair.Mover.Unit)
-                            .Select(x => x.Key),
-                    ];
-                    NoteUnitRegionMove(
-                        [(ulong)pair.Mover.Unit, .. clients.Select(BodyKey)],
-                        from,
-                        to,
-                        clients.Length != 0,
-                        now
-                    );
-                }
+                    NoteRegionGrant(registry, pair.Mover.Unit, from, to);
                 if (pair.Course != null)
                 {
                     if (Pinned(pair.Keeper.Unit))
@@ -832,7 +842,8 @@ internal sealed partial class DirectGateway
                     registry.UnitPlaceAge(row.Unit) + 1,
                     place.Speed,
                     aboard.GetValueOrDefault(row.Unit),
-                    !moving && Crewed(row, place)
+                    !moving && Crewed(row, place),
+                    StaysHere(row)
                 )
             );
         }
@@ -851,9 +862,10 @@ internal sealed partial class DirectGateway
             HandoverSetting("unit.contactRegionTakeoverSeconds", 3.5),
             UnitContactAtRestOn,
             // Between two regions units at rest come together only where the region tier would leave the mover:
-            // at a keeper that a player who stays is at.
+            // at a keeper that a player who stays is at, or that stays home itself.
             (keeper, mover) =>
-                StayingPlayers(keeper.Body.Node, mover.Body.Unit, mover.Region, bodies)
+                keeper.StaysHome
+                || StayingPlayers(keeper.Body.Node, mover.Body.Unit, mover.Region, bodies)
                     .Any(body =>
                         BodyGap(placed[keeper.Body.Unit], body.X, body.Y, body.Z) <= meters
                     )
@@ -1130,6 +1142,9 @@ internal sealed partial class DirectGateway
         if (!idleUnload)
             _unitIdleUnloads.Remove(row.Unit);
         string? pinned = PinOf(row.Unit, now, served, retiring);
+        // SE-3063: a player of another region counts as one of the node the unit stays on.
+        if (row.StayHome)
+            players = [.. players.Select(x => x with { Node = HomeFor(row, x.Node) })];
         UnitDecision decision = pinned is { } pin
             ? DecidePinned(
                 row,
@@ -1153,6 +1168,8 @@ internal sealed partial class DirectGateway
                 retiring.Contains(row.Owner.Node) ? drainTo(row.Owner.Node) : null,
                 idleUnload
             );
+        if (pinned == null)
+            decision = GoHome(row, registry.UnitPlaceOf(row.Unit), decision);
         // SE-2943: a unit a player comes back to (HeldCarriers, unit.joinHoldSeconds) loads on the node the player goes
         // to, and stays there: no unload for idleness, no grant away. A drain still moves it, a pin still wins.
         if (pinned == null && aboard.TryGetValue(row.Unit, out string? goingTo))
@@ -1203,6 +1220,22 @@ internal sealed partial class DirectGateway
                         Why = $"{decision.Why}; {to} retires, to its drain's receiver",
                     }
                     : default;
+        // SE-3063: the returning player's node and a drain's receiver may be abroad.
+        if (
+            pinned == null
+            && decision.Move is UnitMove.Load or UnitMove.Grant
+            && decision.Node is { } wanted
+            && HomeFor(row, wanted) is var home
+            && home != wanted
+        )
+            decision =
+                decision.Move == UnitMove.Load || home != row.Owner.Node
+                    ? decision with
+                    {
+                        Node = home,
+                        Why = $"{decision.Why}; it stays in the home region",
+                    }
+                    : default;
         // SE-2913: a unit is spread away only once it has stayed beyond its player's near range for unit.spreadSeconds.
         // The near range follows the player's speed, so a unit a flying player passes at a steady distance went back and
         // forth with every change of speed.
@@ -1231,6 +1264,13 @@ internal sealed partial class DirectGateway
                 return $"loaded on {decision.Node}: {decision.Why}{with}";
             case UnitMove.Grant:
                 long epoch = registry.GrantUnit(row.Unit, decision.Node!);
+                if (
+                    row.StayHome
+                    && RegionOfNode(row.Owner.Node) is var from
+                    && RegionOfNode(decision.Node!) is var region
+                    && from != region
+                )
+                    NoteRegionGrant(registry, row.Unit, from, region);
                 return $"granted to {decision.Node} at {epoch}: {decision.Why}";
             case UnitMove.Withdraw:
                 registry.WithdrawUnit(row.Unit);
@@ -1590,6 +1630,7 @@ internal sealed partial class DirectGateway
                     && row.Owner.Node != node
                     && !_unitPins.ContainsKey(row.Unit)
                     && LobbyPinOf(row.Unit) == null
+                    && HomeFor(row, node) == node
                     && !(
                         _unitSummons.TryGetValue(row.Unit, out var other)
                         && other.Node != node
@@ -1677,7 +1718,14 @@ internal sealed partial class DirectGateway
         if (!_unitSummons.TryGetValue(unit, out (string Node, DateTime Until) summons))
             return null;
         if (summons.Until > now)
-            return served.Contains(summons.Node) && !retiring.Contains(summons.Node)
+            return
+                served.Contains(summons.Node)
+                && !retiring.Contains(summons.Node)
+                // SE-3063: a summons from before the unit was known to stay home.
+                && (
+                    IsHome(summons.Node)
+                    || HomeFor(_registry?.UnitOwner(unit), summons.Node) == summons.Node
+                )
                 ? summons.Node
                 : null;
         _unitSummons.TryRemove(unit, out _);
