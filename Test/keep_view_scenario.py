@@ -1087,17 +1087,21 @@ class Rig:
         shown the station, or with an s in front how many ms ago node-2 has sent it: node-1 is still to build the ghost
         and to ask for its changes. WAIT is how long the parts stay on node-2. A k at the end kills node-2 instead of
         the move; with a w node-1 saves, dies, and node-2 goes on from the Registry's saves. With dMS the station splits
-        once more that long after the first time, and node-1's ghosts get right before the parts move.
+        once more that long after the first time, and node-1's ghosts get right before the parts move. With a c the
+        parts stay and client A flies to node-2 instead, with what node-1 has shown it (SE-3114).
         """
         bench, rows = self.bench, []
         x, y, z = self.ship["at"]
         rounds = os.environ.get(
             "CLUSTER_TEST_KEEP_SPLITS",
-            "s0:0,s0:0,s0:5,s200:0,s500:0,s1000:0,s1500:0,s0:0d700,s0:0d1000,s0:0d1400,10:0,s0:0w",
+            "s0:0,s0:0,s0:5,s200:0,s500:0,s1000:0,s1500:0,s0:0d700,s0:0d1000,s0:0d1400,10:0,s0:0c,s0:2c,s0:4c,s0:0w",
         )
         for number, text in enumerate(rounds.split(",")):
             timing, _, again = text.partition("d")
-            shown, wait = timing.rstrip("kw").split(":")
+            shown, wait = timing.rstrip("kwc").split(":")
+            travels = timing.endswith("c")
+            if travels:
+                self.sit()
             kill = text.endswith("k")
             known = set(self.grids(N2)) | set(self.grids(N1))
             whole = self.node(
@@ -1176,10 +1180,20 @@ class Rig:
                     pinned.add(unit)
                 return bool(go) and all(now[unit] == N1 for unit in go)
 
-            arrived = bool(_poll(moved, 240 if kill else 60, interval=0.1))
+            if travels:
+                shown_before = {
+                    g: len(self.probes[A].state(g))
+                    for g in self.probes[A].grids()
+                    if g in owned
+                }
+                self.pin(self.ship["grid"], N2)
+                self.follow(A, N2)
+                arrived = True
+            else:
+                arrived = bool(_poll(moved, 240 if kill else 60, interval=0.1))
             took = round(time.time() - split_at, 1)
             time.sleep(5)
-            there = self.grids(N1)
+            there = self.grids(N2 if travels else N1)
             here = {
                 g: there[g]["blocks"]
                 for g in owned
@@ -1204,7 +1218,8 @@ class Rig:
             lacks: dict = {}
 
             def complete() -> bool:
-                for client, probe in self.probes.items():
+                for client in [A] if travels else self.probes:
+                    probe = self.probes[client]
                     shown_now = probe.grids()
                     lacks[client % 10] = {
                         g: there[g]["blocks"]
@@ -1218,6 +1233,10 @@ class Rig:
             row["clients lack"] = {
                 c: {g: n for g, n in each.items() if n} for c, each in lacks.items()
             }
+            if travels:
+                row["A showed"] = shown_before
+                self.pin(self.ship["grid"], N1)
+                self.follow(A, N1)
             if text.endswith("w"):
                 time.sleep(140)  # unit.saveSeconds is 120
                 bench.cluster.kill(slot=N1)
@@ -1241,7 +1260,7 @@ class Rig:
         bench.record("split", rows)
         for row in rows:
             bench.check(
-                f"split {row['round']}: every part has all its blocks on node-1",
+                f"split {row['round']}: every part has all its blocks",
                 row["arrived"] and bool(row["node-1 simulates"]) and not row["lost"],
                 json.dumps(row),
             )
@@ -1251,7 +1270,7 @@ class Rig:
                 json.dumps(row["ghosts wrong"]),
             )
             bench.check(
-                f"split {row['round']}: the clients show all blocks that node-1 has",
+                f"split {row['round']}: the clients show all blocks that their node has",
                 not any(row["clients lack"].values()),
                 json.dumps(row["clients lack"]),
             )

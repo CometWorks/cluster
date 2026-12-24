@@ -78,9 +78,11 @@ internal static partial class GhostGrids
         /// subscription every half second; 0 when that is done.</summary>
         public long CompareMs;
 
-        /// <summary>How often it was built again as the counts differed, and when that may happen next.</summary>
+        /// <summary>How often it was built again as the counts differed, when that may happen next, and what differed:
+        /// the counts of the ghost and the grid, and the ghost's revision.</summary>
         public int Refreshes;
         public long RefreshAfterMs;
+        public (int Here, int There, int Revision) Differed;
 
         /// <summary>It has more blocks than its grid.</summary>
         public bool TooMany;
@@ -554,8 +556,10 @@ internal static partial class GhostGrids
             && meters < m_fullRange * (ghost.Built == Detail.Full ? 1.1 : 0.9)
                 ? Detail.Full
                 : Detail.Shell;
-        if (wanted != ghost.Built)
-            Rebuild(ghost, wanted);
+        if (wanted == ghost.Built)
+            return;
+        (ghost.Refreshes, ghost.RefreshAfterMs, ghost.Differed) = (0, 0, default);
+        Rebuild(ghost, wanted);
     }
 
     /// <summary>Game thread: the ghost is fetched and built again.</summary>

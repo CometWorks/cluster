@@ -965,7 +965,8 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
    subscription lapses after `ghost.leaseSeconds`. The answer has the block counts of the grids whose removed blocks
    are fed by then. What a grid lost between the snapshot and that moment never reaches the ghost, which can be over a
    second for a big one, so a full ghost with another count is fetched again, until the counts are equal. The pause in
-   between grows from 1 s to a minute, or a grid under fire would be fetched without end (SE-3116).
+   between grows from 1 s to a minute, or a grid under fire would be fetched without end. When a fetch changes
+   nothing, as with a block type the node doesn't know, the ghost stays as it is (SE-3116).
 4. **Feed.** Each frame the source measures every subscribed grid: centre of mass, rotation, linear and angular
    velocity, the linear acceleration that its thrust and gravity give (thrust over the physical group's mass), and the
    angular acceleration (measured, smoothed). It sends a 116-byte record when the viewer's prediction from the last

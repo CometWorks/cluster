@@ -243,7 +243,7 @@ internal static partial class GhostGrids
     /// <summary>Game thread: blocks that a grid lost between the snapshot of its ghost and the first feed never reach
     /// the ghost. A full ghost whose count differs from the owner's once it is fed is built again. What the grid loses
     /// while that is fetched is missing once more, so the counts are compared until they are equal, after 1 s, 2 s, 4 s
-    /// and up to a minute: a grid under fire isn't built again without end. A shell has fewer blocks than its grid
+    /// and up to a minute: a grid under fire isn't built again without end. The same difference twice ends it as well. A shell has fewer blocks than its grid
     /// anyway.</summary>
     private static void CompareCounts(string source, Dictionary<long, int> counts)
     {
@@ -271,6 +271,27 @@ internal static partial class GhostGrids
                 ghost.Refreshes = 0;
                 continue;
             }
+            var differs = (Here: grid.BlocksCount, There: blocks, ghost.Revision);
+            // Built again with the same result, not just asked for in vain: blocks that this node doesn't know, or that a
+            // grid simulated here has.
+            if (
+                (differs.Here, differs.There) == (ghost.Differed.Here, ghost.Differed.There)
+                && differs.Revision != ghost.Differed.Revision
+            )
+            {
+                ghost.CompareMs = 0;
+                Log(
+                    "ghost of grid "
+                        + ghost.SourceGrid
+                        + " still has "
+                        + grid.BlocksCount
+                        + " blocks and the grid "
+                        + blocks
+                        + ": it stays as it is"
+                );
+                continue;
+            }
+            ghost.Differed = differs;
             ghost.RefreshAfterMs = now + Math.Min(60000, 1000L << Math.Min(ghost.Refreshes++, 6));
             Log(
                 "ghost of grid "
