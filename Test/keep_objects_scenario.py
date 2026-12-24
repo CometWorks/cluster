@@ -9,6 +9,7 @@ stands on a station inside its safe zone; client B stands on a ship at rest on n
   zone       the station with the zone goes there and back while both clients stay where they are
   inside     A stands on the station, inside the zone, and goes with it there and back
   changes    while A is on its way, one piece of ore is picked up on the new node, one is moved and one gets more
+  waits      A waits for the new node longer than usual on the station, and nothing changes meanwhile
   resized    while A is on its way with the station, the zone gets another radius
   switched   the same, and the zone is switched off; then on again
   crossing   the ship goes to node-2 while the ship at rest comes to node-1, with ore between the two
@@ -47,6 +48,7 @@ LEGS = (
     "zone",
     "inside",
     "changes",
+    "waits",
     "resized",
     "switched",
     "crossing",
@@ -66,12 +68,16 @@ def near(a: list, b: list, meters: float) -> bool:
 class Objects:
     """What a client's probe wrote about zones, floating objects and bags."""
 
-    def __init__(self, probe: Probe):
-        self.probe = probe
+    def __init__(self, probe: Probe, since: float):
+        # The file may still have the lines of an earlier run on this host.
+        self.probe, self.since = probe, since
+
+    def events(self) -> list[dict]:
+        return [row for row in self.probe.events() if row["t"] >= self.since]
 
     def now(self) -> dict[int, dict]:
         there: dict[int, dict] = {}
-        for row in self.probe.events():
+        for row in self.events():
             if row["e"] in ("object+", "object"):
                 there[row["id"]] = there.get(row["id"], {}) | row
             elif row["e"] == "object-":
@@ -104,7 +110,7 @@ class ObjectRig(Rig):
         self.rest = self.spawn("rest", (x - 60, y - 20, z))
         self.zoned = self.node(
             N1,
-            f"/shadow-test-spawn?x={x + 200}&y={y}&z={z}&owner=0&pb=0&static=1&safezone=1&gravity=1&name=zoned",
+            f"/shadow-test-spawn?x={x + 200}&y={y}&z={z}&owner=0&pb=0&static=1&safezone=1&gravity=1&room=1&name=zoned",
             "POST",
         )
         wait_until(lambda: self.owner(self.zoned["grid"]), 30, "the station is a unit")
@@ -115,7 +121,9 @@ class ObjectRig(Rig):
         self.follow(B, N2)
         self.sit()
         self.seen = {
-            client: Objects(Probe(bench.clients[client].data / "keep-view-probe.jsonl"))
+            client: Objects(
+                Probe(bench.clients[client].data / "keep-view-probe.jsonl"), self.begun
+            )
             for client in self.clients
         }
         bench.record("scene", {"ship": self.ship, "zoned": self.zoned})
@@ -294,6 +302,9 @@ class ObjectRig(Rig):
                 )
                 != connected[client],
             }
+        body = _character(self.bench.apis[A]) or {}
+        row["body"] = {k: body.get(k) for k in ("state", "position", "jetpack")}
+        row["carrier"] = self.body(A).get("Carrier")
         self.bench.record(f"objects-{name}", row)
         print("OBJECTS " + json.dumps(row), flush=True)
         check = self.bench.check
@@ -370,7 +381,8 @@ class ObjectRig(Rig):
             )
 
     def on_station(self) -> None:
-        self.stand(A, self.zoned["grid"], x=30, z=0)
+        # In its closed room: the deck is one block wide, and a body slides off it.
+        self.stand(A, self.zoned["grid"], x=27.5, z=0)
 
     def leg_inside(self) -> None:
         self.on_station()
@@ -409,6 +421,11 @@ class ObjectRig(Rig):
             shown.get(ids["ore2"], {}).get("amount") == 15,
             json.dumps(shown.get(ids["ore2"])),
         )
+
+    def leg_waits(self) -> None:
+        """The control of resized and switched: A stands on the station and waits, and nothing changes."""
+        self.on_station()
+        self.watch("waits", lambda: self.go(self.zoned["grid"], N2, lambda: None), {})
 
     def leg_resized(self) -> None:
         self.on_station()
@@ -613,6 +630,7 @@ class ObjectRig(Rig):
             text = "".join(
                 p.read_text(errors="replace")
                 for p in self.bench.clients[client].game_logs()
+                if p.stat().st_mtime * 1000 >= self.begun
             )
             for bad in (
                 "Replicated object already exists",
@@ -627,6 +645,7 @@ class ObjectRig(Rig):
 
 def run(bench, legs: list[str]) -> None:
     rig = ObjectRig(bench, "default")
+    rig.begun = time.time() * 1000
     bench.start_cluster(nodes=[N1, N2, "wa-1"])
     bench.record("config", bench.cluster.handover_config(dict(CONFIG)))
     for number, client in enumerate(rig.clients):

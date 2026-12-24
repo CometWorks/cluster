@@ -111,7 +111,7 @@ internal static class LooseRoutes
                                 .First(x => x is MySafeZone z && z.SafeZoneBlockId == block);
                         var settings = (MyObjectBuilder_SafeZone)zone.GetObjectBuilder();
                         settings.Radius = radius;
-                        MySessionComponentSafeZones.UpdateSafeZone_Implementation(settings);
+                        MySessionComponentSafeZones.UpdateSafeZone(settings, sync: true);
                         return new { radius = zone.Radius };
                     })
                 );

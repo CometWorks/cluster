@@ -996,10 +996,18 @@ internal static partial class ClusterSelfTest
                 Stamp = 12.5,
             }
         );
-        state.Replicables.Add(new ClientReplicableState { Key = 100, IsLoose = true });
         state.Replicables.Add(
             new ClientReplicableState
             {
+                NetworkId = 8,
+                Key = 100,
+                IsLoose = true,
+            }
+        );
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = 9,
                 Key = 101,
                 IsZone = true,
                 Stamp = StableNetworkIds.HashOf("settings") >> 11,
