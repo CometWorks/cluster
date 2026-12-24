@@ -657,8 +657,9 @@ internal static class KeepViewRoutes
             .First()
             .GetInventory(0)
             .AddItems(1 + step % 3, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
-        MyFunctionalBlock light = grid.GetFatBlocks<MyInteriorLight>().First();
-        light.Enabled = !light.Enabled;
+        // The light hangs on nothing: a ship that was cut has none.
+        if (grid.GetFatBlocks<MyInteriorLight>().FirstOrDefault() is { } light)
+            light.Enabled = !light.Enabled;
         return new { step, integrity };
     }
 

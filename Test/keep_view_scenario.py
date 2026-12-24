@@ -1247,7 +1247,11 @@ class Rig:
                     }
                 return not any(any(each.values()) for each in lacks.values())
 
-            _poll(complete, 30, interval=2)
+            # The stations of all the rounds are around, and what a client doesn't have yet waits behind their blocks.
+            start = time.time()
+            _poll(complete, 120, interval=2)
+            row["clients complete after"] = round(time.time() - start, 1)
+            row["not once"] = self.not_once(owned, [N1] if kill else [N1, N2])
             row["clients lack"] = {
                 c: {g: n for g, n in each.items() if n} for c, each in lacks.items()
             }
@@ -1268,6 +1272,7 @@ class Rig:
 
                 _poll(lambda: len(back()) == len(here), 240)
                 row["after the crash of node-1"] = back()
+                row["not once"] |= self.not_once(owned, [N2])
                 row["lost"] |= {
                     g: owned[g] - back().get(g, 0)
                     for g in here
@@ -1283,6 +1288,11 @@ class Rig:
                 json.dumps(row),
             )
             bench.check(
+                f"split {row['round']}: every part is simulated exactly once",
+                not row["not once"],
+                json.dumps(row["not once"]),
+            )
+            bench.check(
                 f"split {row['round']}: node-1's ghosts are the parts as they are",
                 not row["ghosts wrong"],
                 json.dumps(row["ghosts wrong"]),
@@ -1293,12 +1303,52 @@ class Rig:
                 json.dumps(row["clients lack"]),
             )
 
+    def not_once(self, owned: dict[int, int], nodes: list[str]) -> dict:
+        """The parts that not exactly one node simulates, or one with another number of blocks: a part can be gone
+        altogether. One that is on its way gets the time to arrive."""
+        wrong: dict = {}
+
+        def once() -> bool:
+            grids = {name: self.grids(name) for name in nodes}
+            wrong.clear()
+            for part, blocks in owned.items():
+                found = {
+                    name: rows[part]["blocks"]
+                    for name, rows in grids.items()
+                    if part in rows and not rows[part]["ghost"]
+                }
+                if list(found.values()) != [blocks]:
+                    wrong[part] = {"blocks": blocks, "found": found}
+            return not wrong
+
+        _poll(once, 20, interval=0.5)
+        return dict(wrong)
+
+    def no_trash(self) -> None:
+        """The game's trash collector takes the parts with few blocks after a while, which looks like a lost part."""
+        route, nodes = "/admin-sync-trash", (N1, N2, "wa-1")
+        now = self.node(N1, route)
+        self.node(
+            N1,
+            f"{route}-upload?enable=false&blockCount={now['BlockCountThreshold']}"
+            f"&voxelAge={now['VoxelAgeThreshold']}",
+            "POST",
+        )
+        wait_until(
+            lambda: not any(
+                self.node(name, route)["TrashRemovalEnabled"] for name in nodes
+            ),
+            20,
+            "the trash collector is off on all nodes",
+        )
+
     def leaving(self) -> None:
         """SE-3116: a part splits off the ship in the frame the target starts it, so the ghost it left behind has more
         blocks than the ship while A still sits in it. The node fetches it again only once A is gone: A keeps the seat
         and the controls, and then the ghost gets right."""
         ship = self.ship["grid"]
         self.sit()
+        self.shed(ship)
         for source, target in ((N1, N2), (N2, N1), (N1, N2), (N2, N1)):
             self.change(ship)  # builds the block that will hang on nothing
             time.sleep(1)
@@ -1343,10 +1393,26 @@ class Rig:
                 json.dumps(row),
             )
 
+    def shed(self, grid: int) -> None:
+        """A few blocks of the ships hang on nothing, and the first cut takes them off. They go before the test counts."""
+        for on in ("false", "true"):
+            self.node(N1, f"/keep-view-armor?grid={grid}&on={on}", "POST")
+            time.sleep(1)
+
+        def same() -> bool:
+            one, two = (
+                self.grids(name).get(grid, {}).get("blocks") for name in (N1, N2)
+            )
+            # The armor block is new, and a ghost doesn't show it.
+            return two is not None and two <= one
+
+        wait_until(same, 60, "node-2 shows the ship without them")
+
     def lost_ghost(self, name: str, during=None) -> dict:
         """The ship goes from node-1 to node-2, where a part splits off at once; `during` runs as soon as node-2 has it.
         What node-1 shows of it afterwards, until that is right or gone."""
         ship = self.ship["grid"]
+        self.shed(ship)
         self.change(ship)
         time.sleep(1)
         blocks = self.grids(N1)[ship]["blocks"]
@@ -2156,6 +2222,7 @@ def run(bench, keep: str, legs: list[str]) -> None:
                 f"/registry/character-units/follow?client={client}&source={N2}&target={N1}&unit=0&grant=-1"
             )
             rig.follow(client, N1)
+    rig.no_trash()
     rig.build()
     if legs == ["split"]:
         rig.split()  # its last rounds kill nodes
