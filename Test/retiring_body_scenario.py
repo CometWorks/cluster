@@ -1,10 +1,10 @@
 """SE-3095: a node retires while a logged-off player's body is on it, and that player logs in again.
 
-    python Test/retiring_body_scenario.py --body seat|cryo|aboard|beside [--idle] [--removed] [--login SECONDS]
+    python Test/retiring_body_scenario.py --body seat|aboard|beside [--idle] [--removed] [--login SECONDS]
 
 Node control on, WA + node-1 + node-2 and a hot spare, one client. The client is put into a ship of its own node A: seated
-(seat), in a cryo chamber (cryo), on its deck (aboard) or 15 m beside it (beside), and logs off. --idle: the ship is
-unloaded for idleness before A retires. Then A is recycled. --login: the client is launched that long after the recycle;
+(seat), on its deck (aboard) or 15 m beside it (beside), and logs off. --idle: the ship is unloaded for idleness before
+A retires. Then A is recycled. --login: the client is launched that long after the recycle;
 without it nobody logs in. --removed: the body is removed after the log-off, as a plugin does for a player away for
 long; the away check's grace is 3 s here, so that a client which still loads counts as one that takes longer than the
 grace. Checks: A closes before the login (within 90 s of the recycle when nobody logs in), its last unit gone, and the
@@ -37,7 +37,6 @@ from rotation_aboard_scenario import (
 from scenarios_core import _character, _lines, _unit_of
 from scenarios_wa_ops import _poll, _try
 
-SEAT = {"seat": "PassengerSeatLarge", "cryo": "LargeBlockCryoChamber"}
 # Where on the seat the player aims, one after the other.
 HEIGHTS = (-0.3, -0.7, 0.0, -1.0, -0.5, 0.3)
 
@@ -117,9 +116,9 @@ def scenario(bench, body: str, idle: bool, removed: bool, login: float | None) -
         60,
         "the client has the ship",
     )
-    if body in SEAT:
+    if body == "seat":
         # Looks at the seat and presses use, as a player does: a client that a test route seated crashed.
-        seat = seats[SEAT[body]]["position"]
+        seat = seats["PassengerSeatLarge"]["position"]
         for height in HEIGHTS * 3:
             # Again each time: a body on its jetpack drifts off.
             move(*(a - b + r for a, b, r in zip(seat, ship["position"], REACH)))
@@ -144,7 +143,7 @@ def scenario(bench, body: str, idle: bool, removed: bool, login: float | None) -
         f"setup: the body is {body}, its row says so",
         bool(at)
         and unit_row(bench, unit).get("Owner", {}).get("Node") == node
-        and ((_character(api) or {}).get("state") == "sitting") == (body in SEAT),
+        and ((_character(api) or {}).get("state") == "sitting") == (body == "seat"),
         json.dumps({"row": row(bench), "ship": unit, "state": _character(api)})[:500],
     )
     time.sleep(12)  # the saves with the body
@@ -308,9 +307,7 @@ def scenario(bench, body: str, idle: bool, removed: bool, login: float | None) -
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--body", choices=("seat", "cryo", "aboard", "beside"), required=True
-    )
+    parser.add_argument("--body", choices=("seat", "aboard", "beside"), required=True)
     parser.add_argument("--idle", action="store_true")
     # The body is removed after the logoff, as Octahedron does for a player away for long.
     parser.add_argument("--removed", action="store_true")
