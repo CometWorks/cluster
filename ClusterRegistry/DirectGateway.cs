@@ -147,7 +147,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         _options = options;
         // SE-2221: one connection pool for both clients, so the import goes out on a connection the balance pass keeps
         // open instead of opening one (a TCP handshake, a round trip across a region link).
-        NodeCallHandler nodeCalls = new(this) { InnerHandler = new HttpClientHandler() };
+        NodeCallHandler nodeCalls = new(this) { InnerHandler = NodeConnections(NodeIdleTimeout) };
         _http = new HttpClient(nodeCalls, disposeHandler: false);
         _http.Timeout = NodeCallTimeout;
         // SE-1759: the import call's deadline is sized per transfer (ImportTimeout), so its client has none.

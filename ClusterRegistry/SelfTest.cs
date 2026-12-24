@@ -220,6 +220,7 @@ internal static partial class SelfTest
         ("unit-save-fenced", TestUnitSaveFenced),
         ("unit-cleanup-scope", TestUnitCleanupScope),
         ("ghost-discovery", TestGhostDiscovery),
+        ("node-idle-connections", TestNodeIdleConnections),
         ("ghost-character-discovery", TestGhostCharacterDiscovery),
         ("unit-offline-credit-once", TestUnitOfflineCreditOnce),
         ("unit-save-backup-restore", TestUnitSaveBackupRestore),
