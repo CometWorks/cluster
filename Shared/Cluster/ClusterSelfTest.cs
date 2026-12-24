@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.EntityComponents;
+using Sandbox.Game.Replication;
+using Sandbox.Game.Replication.StateGroups;
 using VRage.Game;
 using VRage.Library.Utils;
 using VRage.Network;
 using VRage.ObjectBuilders;
+using VRage.Replication;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -87,6 +91,7 @@ internal static partial class ClusterSelfTest
         ("inventory-message-ids", InventoryMessageIds),
         ("carried-body-ids", CarriedBodyIds),
         ("keep-view", KeepView), // SE-3007
+        ("keep-view-ready", KeepViewReady), // SE-3007
         ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
@@ -918,6 +923,114 @@ internal static partial class ClusterSelfTest
         );
         theirs["7/e"] = [14];
         Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a replicable more there");
+    }
+
+    /// <summary>
+    /// SE-3007: a client's message that it has an object is taken as soon as the whole stream is out, and for everything
+    /// without a stream. The stream is the game's own, of 3 MB, which the game cuts into three parts.
+    /// </summary>
+    private static void KeepViewReady()
+    {
+        static object New(Type type) =>
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+        static T With<T>(string field, object value)
+        {
+            object made = New(typeof(T));
+            AccessTools.Field(typeof(T), field).SetValue(made, value);
+            return (T)made;
+        }
+        var endpoint = new Endpoint(76561199500022280UL, 0);
+        var server = With<MyReplicationServer>(
+            "m_replicableGroups",
+            new Dictionary<IMyReplicable, List<IMyStateGroup>>()
+        );
+        var client = With<MyClient>(
+            "Replicables",
+            new VRage.Collections.MyConcurrentDictionary<IMyReplicable, MyReplicableClientData>()
+        );
+
+        // As AddClientReplicable does; "sends" is false for an object the game sends whole, a split grid for example.
+        MyStreamingEntityStateGroup<T> Add<T>(IMyReplicable obj, bool sends = true)
+            where T : IMyStreamableReplicable
+        {
+            var group = new MyStreamingEntityStateGroup<T>(default, obj);
+            if (sends)
+                group.m_clientStreamData = new() { [endpoint] = new() };
+            server.m_replicableGroups[obj] = new List<IMyStateGroup> { group };
+            client.Replicables[obj] = new MyReplicableClientData();
+            client.PendingReplicables++;
+            return group;
+        }
+        bool Takes(IMyReplicable obj) => KeptView.TakesReady(server, client, endpoint, obj);
+
+        void Streams<T>(IMyReplicable obj, int bytes, int parts)
+            where T : IMyStreamableReplicable
+        {
+            string what = $"{typeof(T).Name}, {bytes} bytes: ";
+            MyStreamingEntityStateGroup<T> group = Add<T>(obj);
+            Assert(!Takes(obj), what + "nothing is sent, the message is about an earlier copy");
+            var data = group.m_clientStreamData[endpoint];
+            data.CreatingData = true;
+            Assert(!Takes(obj), what + "the stream is being written");
+            byte[] content = new byte[bytes];
+            new Random(1).NextBytes(content);
+            var whole = new VRage.Library.Collections.BitStream();
+            whole.ResetWrite();
+            whole.WriteBytes(content, 0, bytes);
+            group.WriteClientData(whole, data);
+            for (byte packet = 0; packet < parts; packet++)
+            {
+                Assert(!Takes(obj), what + $"{packet} of {parts} parts are sent");
+                Send(packet);
+                // The client's answer to the last part can come together with the message.
+                Assert(Takes(obj) == (packet == parts - 1), what + "taken with the last part");
+                data.LastSent = null;
+            }
+            Assert(Takes(obj), what + "all is sent and answered");
+            foreach (var part in data.SendPackets.Values.ToArray())
+                data.FailedIncompletePackets.Add(part);
+            Assert(Takes(obj), what + "parts are to be sent again");
+            Send(100);
+            Assert(Takes(obj), what + "a part was sent again");
+
+            void Send(byte packet)
+            {
+                var sent = new VRage.Library.Collections.BitStream();
+                sent.ResetWrite();
+                group.ProcessWrite(int.MaxValue, sent, endpoint, packet, null);
+                Assert(sent.BitPosition > 1000, what + "a part went out");
+                sent.Dispose();
+            }
+        }
+        Streams<MyCubeGridReplicable>(new MyCubeGridReplicable(), 3_000_000, 3);
+        Streams<MyCubeGridReplicable>(new MyCubeGridReplicable(), 5_000, 1);
+        Streams<MyVoxelReplicable>(new MyVoxelReplicable(), 3_000_000, 3);
+
+        var split = new MyCubeGridReplicable();
+        Add<MyCubeGridReplicable>(split, sends: false);
+        Assert(Takes(split), "a grid that isn't streamed");
+        var body = new MyCharacterReplicable();
+        client.Replicables[body] = new MyReplicableClientData();
+        Assert(Takes(body), "an object without state groups");
+        server.m_replicableGroups[body] = new List<IMyStateGroup>
+        {
+            (IMyStateGroup)New(typeof(MyPropertySyncStateGroup)),
+        };
+        Assert(Takes(body), "an object with other state groups only");
+        Assert(Takes(new MyCubeGridReplicable()), "one the client doesn't have is the game's");
+
+        // The client kept its copy and this one was taken over: nobody waits, and the count stays right.
+        var kept = new MyCubeGridReplicable();
+        var stream = Add<MyCubeGridReplicable>(kept);
+        client.Replicables[kept].IsPending = false;
+        client.PendingReplicables = 5;
+        Assert(Takes(kept) && client.PendingReplicables == 6, "a late message for a kept copy");
+        Assert(ReplicationClientViewPatch.MarkStreamed(stream, endpoint), "marked as streamed");
+        client.Replicables[kept].IsPending = true;
+        Assert(
+            Takes(kept) && client.PendingReplicables == 6,
+            "a stream that is marked as sent holds nothing up"
+        );
     }
 
     private static void KeepView()

@@ -796,6 +796,39 @@ internal static class KeptView
         );
     }
 
+    /// <summary>
+    /// The client says that it has the object. The game looks it up by its id alone, and a grid that was built again has
+    /// the id of the copy before it: a message about that one can still be under way. Taken for the new copy, it would
+    /// make the client's view say that the client has a grid it doesn't (<see cref="Whole"/>). False: it isn't about this
+    /// copy, whose stream isn't out yet.
+    /// </summary>
+    internal static bool TakesReady(
+        MyReplicationServer server,
+        MyClient client,
+        Endpoint endpoint,
+        IMyReplicable obj
+    )
+    {
+        if (!client.Replicables.TryGetValue(obj, out MyReplicableClientData data))
+            return true;
+        if (!data.IsPending)
+        {
+            client.PendingReplicables++; // The game takes one off for every message.
+            return true;
+        }
+        if (
+            !server.m_replicableGroups.TryGetValue(obj, out List<IMyStateGroup> groups)
+            || groups.All(group => ReplicationClientViewPatch.StreamSent(group, endpoint))
+        )
+            return true;
+        Count("readyIgnored");
+        if (Interlocked.Increment(ref m_readyIgnored) <= 20)
+            Log($"kept_view_ready_ignored client={endpoint.Id.Value} object={obj.GetType().Name}");
+        return false;
+    }
+
+    private static int m_readyIgnored;
+
     private static void Destroy(MyReplicationServer server, ulong clientId, uint networkId) =>
         ReplicationClientViewPatch.SendDestroy(
             server,
@@ -945,5 +978,30 @@ internal static class KeptDestroyPatch
     {
         KeptView.SpareHolders(__instance, obj, recipients);
         return recipients.Count > 0;
+    }
+}
+
+[HarmonyPatch(typeof(MyReplicationServer), nameof(MyReplicationServer.ReplicableReady))]
+internal static class KeptReadyPatch
+{
+    [HarmonyPrefix]
+    private static bool Prefix(MyReplicationServer __instance, MyPacket packet)
+    {
+        if (!KeptView.Enabled)
+            return true;
+        BitStream stream = packet.BitStream;
+        long position = stream.BitPosition;
+        NetworkId id = stream.ReadNetworkId();
+        bool loaded = stream.ReadBool();
+        stream.SetBitPositionRead(position);
+        if (
+            !loaded
+            || !__instance.m_clientStates.TryGetValue(packet.Sender, out MyClient client)
+            || __instance.GetObjectByNetworkId(id) is not IMyReplicable obj
+            || KeptView.TakesReady(__instance, client, packet.Sender, obj)
+        )
+            return true;
+        packet.Return();
+        return false;
     }
 }

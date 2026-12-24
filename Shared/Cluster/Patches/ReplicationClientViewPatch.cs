@@ -1237,7 +1237,7 @@ public static class ReplicationClientViewPatch
         return kept;
     }
 
-    private static bool MarkStreamed(IMyStateGroup group, Endpoint endpoint) =>
+    internal static bool MarkStreamed(IMyStateGroup group, Endpoint endpoint) =>
         group switch
         {
             MyStreamingEntityStateGroup<MyCubeGridReplicable> grid => MarkStreamed(grid, endpoint),
@@ -1266,6 +1266,22 @@ public static class ReplicationClientViewPatch
         data.LastSent = null;
         return true;
     }
+
+    /// <summary>False: this node still has a part of the object's stream to send to the client, so the client can't have
+    /// the object. The part is off the count before it goes out.</summary>
+    internal static bool StreamSent(IMyStateGroup group, Endpoint endpoint) =>
+        group switch
+        {
+            MyStreamingEntityStateGroup<MyCubeGridReplicable> grid => StreamSent(grid, endpoint),
+            MyStreamingEntityStateGroup<MyVoxelReplicable> voxel => StreamSent(voxel, endpoint),
+            _ => true,
+        };
+
+    private static bool StreamSent<T>(MyStreamingEntityStateGroup<T> group, Endpoint endpoint)
+        where T : IMyStreamableReplicable =>
+        group.m_clientStreamData == null
+        || !group.m_clientStreamData.TryGetValue(endpoint, out var data)
+        || !data.CreatingData && data.ObjectData != null && data.RemainingBits == 0;
 
     /// <summary>
     /// Streams the committed members that are in the client's range, each with its layer, as the
