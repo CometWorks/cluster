@@ -5112,7 +5112,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private static readonly TimeSpan BodylessSwitchPatience = TimeSpan.FromSeconds(30);
     internal static TimeSpan BodylessSwitchRetry = TimeSpan.FromSeconds(5);
 
-    private sealed record BodylessTry(string Node, long Epoch, DateTime Since, Task Task);
+    internal sealed record BodylessTry(string Node, long Epoch, DateTime Since, Task Task);
 
     private async Task SwitchBodyless(
         ClientSession session,

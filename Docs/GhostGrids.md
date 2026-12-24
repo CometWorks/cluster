@@ -1097,8 +1097,9 @@ The medical rooms and survival kits of units are listed through the Registry (SE
   when the unit hasn't come for `respawns.unitWaitSeconds`, or when the World Authority has refused it ("Respawn point
   is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual
   pin wins over a summons.
-- A unit that stays in the home region isn't summoned to a node of another one: the player goes to it instead (see
-  "Units that stay home").
+- A unit that stays in the home region isn't summoned to a node of another one: the player goes to it instead. So does
+  a dead player whose session is outside its own region and who selects any unit loaded there (see "Units that stay
+  home").
 
 ## Characters
 
@@ -2169,6 +2170,11 @@ instead: the unit's own, else the one with the fewest units.
   moves to the unit's node with the preview and the respawn it waits for, the way a dead player leaves a closing node.
   The game enables the Respawn button only once the client has the room, so the preview has to work. Between two home
   nodes it is the same: the unit doesn't leave the players who are there (SE-3083).
+- That player may change its mind and select a base in its own region, whose units aren't declared. The base would come
+  to the far node with everyone aboard and its neighbors, and the region tier would take them back after
+  `RegionConfirmSeconds`. So a unit loaded in the player's own region stays there too, and the session goes back to it
+  (SE-3098). If its node retires, is a hot spare or is held in a link loss, the unit comes to the player. The same goes
+  for a unit that is offline or in another region, and for a respawn inside one region.
 - A terminal, camera or remote control request from a far node for a grid of the unit is refused: "This station runs on
   another server. Come closer to use it."
 - The region tier leaves the unit, a carrier within `unit.contactMeters` of it and a body on foot beside it where they
@@ -2343,7 +2349,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactRegionTakeoverSeconds` | 3.5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
 | `unit.contactAtRest` | true | units at rest within `unit.contactMeters` of a ship that a player is aboard or beside come onto one node before anything moves; false: only a unit that moves is brought over (Registry) |
 | `unit.regionOnFoot` | true | players on foot beside a unit count for its region, and a body alone beside a unit isn't sent to another region (SE-3026); false: only players aboard count (Registry) |
-| `unit.stayHome` | true | a unit that a plugin declares to stay in the home region is never moved to another one, and players and ships of other regions come to it (see "Units that stay home", SE-3063); false: it follows its players like every unit (Registry) |
+| `unit.stayHome` | true | a unit that a plugin declares to stay in the home region is never moved to another one, and players and ships of other regions come to it; a dead player goes back to a unit in its own region (see "Units that stay home", SE-3063, SE-3098); false: a unit follows its players (Registry) |
 | `unit.keepMoved` | true | a player aboard a unit that has moved counts on its new node before that node reports the player, and the region tier leaves a pinned or summoned unit alone (SE-3026); false: a nearby player of another node can win the unit in those seconds (Registry) |
 | `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
 | `unit.contactTakeoverSeconds` | 2.5 | what a takeover may take: a pair on a contact course whose boxes touch sooner than this plus the age of its places, and that closes in at `unit.contactWaitMps` or faster, is not brought onto one node, by any rule, until the units have passed or slowed down (Registry, SE-3029) |

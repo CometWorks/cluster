@@ -109,10 +109,11 @@ internal static class UnitLifecycleTestRoutes
                 );
                 long owner = long.Parse(TestRoutes.Query(context, "owner", "0"));
                 string name = TestRoutes.Query(context, "name", "se2939-station");
+                bool medbay = TestRoutes.Query(context, "medbay", "0") == "1";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Pair(at, lift, owner, name))
+                    TestRoutes.OnGameThread(() => Pair(at, lift, owner, name, medbay))
                 );
             }
         );
@@ -443,7 +444,7 @@ internal static class UnitLifecycleTestRoutes
     /// <summary>A station and a ship whose connectors are 0.3 m apart, or <paramref name="lift"/> m further: a ship
     /// at rest that close is in the station's unit already (unit.restJoinMeters). With an <paramref name="owner"/> the
     /// ship is that player's and has an antenna and a remote control, and both have a charged battery (SE-3026).</summary>
-    private static object Pair(Vector3D at, double lift, long owner, string name)
+    private static object Pair(Vector3D at, double lift, long owner, string name, bool medbay)
     {
         var station = new RichTestHarness.GridBuilder(name, at, owner) { IsStatic = true };
         for (int x = -1; x <= 1; x++)
@@ -495,12 +496,36 @@ internal static class UnitLifecycleTestRoutes
                 .Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", -1, 1, -1)
                 .CurrentStoredPower = 3f;
         }
+        // A base with a respawn point, and a seat in the ship docked to it.
+        if (medbay)
+        {
+            for (int x = 2; x <= 5; x++)
+            for (int z = -2; z <= 2; z++)
+                station.Armor(x, 0, z);
+            station.Add<MyObjectBuilder_MedicalRoom>("LargeMedicalRoom", 3, 1, 0).CustomName =
+                name + "-medbay";
+            station
+                .Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", -1, 1, -1)
+                .CurrentStoredPower = 3f;
+            ship.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", 1, 1, 0);
+            ship.Add<MyObjectBuilder_BatteryBlock>(
+                "LargeBlockBatteryBlock",
+                -1,
+                1,
+                0
+            ).CurrentStoredPower = 3f;
+        }
         var stationGrid = (MyCubeGrid)station.Build();
         var shipGrid = (MyCubeGrid)ship.Build();
         return new
         {
             station = stationGrid.EntityId,
             ship = shipGrid.EntityId,
+            medbay = stationGrid
+                .GetFatBlocks<SpaceEngineers.Game.Entities.Blocks.MyMedicalRoom>()
+                .FirstOrDefault()
+                ?.EntityId
+                ?? 0,
             stationConnector = stationGrid.GetFatBlocks<MyShipConnector>().First().EntityId,
             shipConnector = shipGrid.GetFatBlocks<MyShipConnector>().First().EntityId,
             remote = shipGrid.GetFatBlocks<MyRemoteControl>().FirstOrDefault()?.EntityId ?? 0,
