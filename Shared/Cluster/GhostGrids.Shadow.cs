@@ -1683,6 +1683,36 @@ internal static partial class GhostGrids
                 }
             );
         }
+        // RefuseEnd once more, SE-3116: a grid simulated here has blocks of the unit, which could not be built again.
+        if (
+            message.End
+            && UnitService.MayStart(message.Unit, message.Grant)
+            && HeldHere(shadow) is { } blocker
+        )
+        {
+            Interlocked.Increment(ref m_idRefusals);
+            Log(
+                "unit "
+                    + message.Unit
+                    + " is not started at the end marker of grant "
+                    + message.Grant
+                    + ": "
+                    + blocker
+                    + "; "
+                    + source
+                    + " resumes it"
+            );
+            ClusterRuntime.HastenHeartbeats();
+            return (
+                409,
+                new
+                {
+                    applied = true,
+                    started = false,
+                    reason = "ids",
+                }
+            );
+        }
         // SE-2852 OnEnd: the end marker starts this node from the shadow it just completed.
         bool startedHere = message.End && UnitService.OnEnd(message.Unit, message.Grant);
         if (startedHere)

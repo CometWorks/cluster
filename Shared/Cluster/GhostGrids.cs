@@ -73,6 +73,10 @@ internal static partial class GhostGrids
         public float MaxSpeed;
         public bool Placed;
         public bool Rebuilding;
+
+        /// <summary>SE-3116: its block count is still to be compared with the owner's, until this time with a
+        /// subscription every half second; 0 when that is done.</summary>
+        public long CompareMs;
         public int Phase;
         public int Moves;
 
@@ -543,8 +547,14 @@ internal static partial class GhostGrids
             && meters < m_fullRange * (ghost.Built == Detail.Full ? 1.1 : 0.9)
                 ? Detail.Full
                 : Detail.Shell;
-        if (wanted == ghost.Built)
-            return;
+        if (wanted != ghost.Built)
+            Rebuild(ghost, wanted, compare: true);
+    }
+
+    /// <summary>Game thread: the ghost is fetched and built again. <paramref name="compare"/>: its block count is compared
+    /// with the owner's afterwards.</summary>
+    private static void Rebuild(Ghost ghost, Detail wanted, bool compare)
+    {
         ghost.Rebuilding = true;
         string source = ghost.Source;
         long grid = ghost.SourceGrid;
@@ -561,6 +571,8 @@ internal static partial class GhostGrids
                     if (ghost.Unit != 0 || ghost.Source != source || !ghost.Auto)
                         return;
                     Install(source, grid, ghost.Auto, wanted, snapshot);
+                    if (!compare)
+                        ghost.CompareMs = 0;
                     Interlocked.Increment(ref m_rebuilds);
                 });
             }
@@ -772,6 +784,8 @@ internal static partial class GhostGrids
             ghost.Entity = null;
             old = null;
         }
+        if (keep)
+            FreeIds("ghost of grid " + grid, Ids(builder), [grid]);
         MyCubeGrid entity =
             MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) as MyCubeGrid
             ?? throw new InvalidOperationException("Could not build the ghost of " + grid);
@@ -795,6 +809,7 @@ internal static partial class GhostGrids
             ByEntity[entity.EntityId] = ghost;
         MyEntities.Add(entity);
         ghost.Entity = entity;
+        ghost.CompareMs = Environment.TickCount64 + 5000;
         ghost.Built = detail;
         ghost.Unit = unit;
         ghost.KeepIds = keep;
@@ -941,6 +956,8 @@ internal static partial class GhostGrids
                         .GetResult();
                     if (!response.IsSuccessStatusCode)
                         Log("subscribe to " + pair.Key + " answered " + (int)response.StatusCode);
+                    else if (ReadCounts(response) is { } counts)
+                        Post(() => CompareCounts(pair.Key, counts));
                 }
                 m_lastSources = bySource
                     .Where(pair => pair.Value.Length > 0)
@@ -1013,7 +1030,12 @@ internal static partial class GhostGrids
         subscriber.Grids = grids;
         subscriber.ExpiresMs =
             Environment.TickCount64 + ClusterConfig.GetInt("ghost.leaseSeconds") * 1000L;
-        return new { node, grids = grids.Length };
+        return new
+        {
+            node,
+            grids = grids.Length,
+            blocks = DamageFeed ? FedCounts(grids) : null,
+        };
     }
 
     private static void TickSource(long now, long wall)

@@ -804,10 +804,11 @@ internal static partial class GhostGrids
     }
 
     /// <summary>The target can't start the unit now: it would be inside a grid there (SE-3029), or in rock that is cut
-    /// here and not there yet.</summary>
+    /// here and not there yet, or a grid simulated there has blocks of it (SE-3116).</summary>
     private static bool Unready(string answer) =>
         answer.Contains("\"overlap\"", StringComparison.Ordinal)
-        || answer.Contains("\"voxels\"", StringComparison.Ordinal);
+        || answer.Contains("\"voxels\"", StringComparison.Ordinal)
+        || answer.Contains("\"ids\"", StringComparison.Ordinal);
 
     private static void Raise(ref int field, int attempt)
     {
@@ -859,7 +860,7 @@ internal static partial class GhostGrids
                     + (
                         forCuts
                             ? " (the rock cut near the unit is not there yet)"
-                            : " (the unit would start inside a grid there)"
+                            : " (a grid there is in the way or has blocks of the unit)"
                     )
                     + ", it simulates on"
                     + (
@@ -1144,6 +1145,23 @@ internal static partial class GhostGrids
             {
                 Interlocked.Increment(ref m_cutHolds);
                 return "voxels";
+            }
+            if (HeldHere(shadow) is { } held)
+            {
+                Interlocked.Increment(ref m_idHolds);
+                if (m_idHoldGate.Pass(Environment.TickCount64, out int more))
+                    Log(
+                        "unit "
+                            + unit
+                            + " stays a ghost here, no ack for attempt "
+                            + attempt
+                            + " of grant "
+                            + grant
+                            + ": "
+                            + held
+                            + (more > 0 ? " (" + more + " lines like this not logged)" : "")
+                    );
+                return "ids";
             }
             if (OverlapAtT(shadow, tWallMs, out string measured) is { } inside)
             {
@@ -1721,6 +1739,7 @@ internal static partial class GhostGrids
                     || Live(unit)
                     // Its final state was saved while it waited: the node is closing.
                     || HeldAt(unit, epoch)
+                    || WaitsForIds(unit, Newest()?.Builders)
                 )
                     return;
                 string from;
@@ -2146,10 +2165,18 @@ internal static partial class GhostGrids
         {
             ScriptMemory.Rebuilding = false;
         }
+        FreeIds(
+            "unit " + unit,
+            builders.SelectMany(Ids),
+            builders.Select(builder => builder.EntityId).ToHashSet()
+        );
         List<MyEntity> created = new List<MyEntity>();
         foreach (MyObjectBuilder_CubeGrid builder in builders)
             if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
+            {
                 created.Add(entity);
+                LogMissing(unit, builder, entity);
+            }
         List<MyCubeGrid> neighbors = SleepingNeighbors(created);
         ProtectStart(builders);
         // SE-2939: the unit's own grids, not new ones for the unit pass.
@@ -2532,6 +2559,10 @@ internal static partial class GhostGrids
             overlapShapeTests = Interlocked.Read(ref m_overlapShapeTests),
             heldAnnouncements = Interlocked.Read(ref m_flipHolds),
             overlapRefusals = Interlocked.Read(ref m_overlapRefusals),
+            idHolds = Interlocked.Read(ref m_idHolds),
+            idRefusals = Interlocked.Read(ref m_idRefusals),
+            idGhostsDropped = Interlocked.Read(ref m_idGhostsDropped),
+            idGhostsRefreshed = Interlocked.Read(ref m_idGhostsRefreshed),
             stoppedRequests = Interlocked.Read(ref m_stoppedRequests),
             voxelWaits = Interlocked.Read(ref m_cutWaits),
             voxelHolds = Interlocked.Read(ref m_cutHolds),
@@ -2556,6 +2587,10 @@ internal static partial class GhostGrids
             Interlocked.Exchange(ref m_unitResumes, 0);
             Interlocked.Exchange(ref m_overlapHolds, 0);
             Interlocked.Exchange(ref m_overlapRefusals, 0);
+            Interlocked.Exchange(ref m_idHolds, 0);
+            Interlocked.Exchange(ref m_idRefusals, 0);
+            Interlocked.Exchange(ref m_idGhostsDropped, 0);
+            Interlocked.Exchange(ref m_idGhostsRefreshed, 0);
             Interlocked.Exchange(ref m_overlapShapeTests, 0);
             Interlocked.Exchange(ref m_keptResumes, 0);
             Interlocked.Exchange(ref m_rebuiltResumes, 0);

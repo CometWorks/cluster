@@ -1,0 +1,230 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading;
+using Sandbox.Game.Entities;
+using Shared.Tools;
+using VRage.Game;
+using VRage.Game.Entity;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-3116: a grid is built with all its blocks. The game refuses a block whose entity id is taken, without a word to
+/// whoever builds the grid. A ghost that is older than a split still has the blocks of the parts: the ghosts and
+/// shadows of the parts came without them, and so did the unit that started here, which then lost them for good with
+/// its next save.
+///
+/// Ghosts make way: whatever is built here with the ids of its source takes the ids from the ghosts that hold them,
+/// which go in the same step and come back as their owner has them. A grid simulated here keeps its blocks: the unit
+/// that names them too stays with its owner, or waits where there is none.
+/// </summary>
+internal static partial class GhostGrids
+{
+    /// <summary>How often a unit that this node owns waits for a grid simulated here to give up the ids, one try per
+    /// retry of the resume. After that it starts without those blocks, as they are in the world, and saved, with the other
+    /// grid. It would never start otherwise.</summary>
+    private const int HeldStartTries = 10;
+    private static readonly Dictionary<long, int> HeldStarts = new();
+
+    private static long m_idGhostsDropped;
+    private static long m_idRefusals;
+    private static long m_idHolds;
+    private static LogGate m_idHoldGate = new(2000);
+
+    /// <summary>Game thread: the entities here, but those of <paramref name="own"/>, that hold one of
+    /// <paramref name="ids"/> as their own or a block's, and how many each. Keys of blocks without an id
+    /// (<see cref="BlockKey"/>) may be among them.</summary>
+    private static Dictionary<MyEntity, int> Holders(IEnumerable<long> ids, ICollection<long> own)
+    {
+        Dictionary<MyEntity, int> holders = new();
+        foreach (long id in ids)
+        {
+            if (id <= 0 || MyEntities.GetEntityById(id) is not MyEntity entity)
+                continue;
+            MyEntity root = (entity as MyCubeBlock)?.CubeGrid ?? entity;
+            if (!own.Contains(root.EntityId))
+                holders[root] = holders.TryGetValue(root, out int count) ? count + 1 : 1;
+        }
+        return holders;
+    }
+
+    private static bool MakesWay(MyEntity holder) => holder.MarkedForClose || IsGhost(holder);
+
+    private static IEnumerable<long> Ids(MyObjectBuilder_CubeGrid builder) =>
+        builder.CubeBlocks?.Select(block => block.EntityId) ?? [];
+
+    /// <summary>Game thread, right before the grids of <paramref name="own"/> are built: the ghosts that hold ids of
+    /// their blocks go now. Discovery brings a ghost back that is still in view.</summary>
+    private static void FreeIds(string what, IEnumerable<long> ids, ICollection<long> own)
+    {
+        KeyValuePair<MyEntity, int>[] holders = Holders(ids, own)
+            .Where(holder => MakesWay(holder.Key))
+            .ToArray();
+        if (holders.Length == 0)
+            return;
+        foreach ((MyEntity holder, int count) in holders)
+        {
+            if (ByEntity.TryRemove(holder.EntityId, out Ghost ghost))
+            {
+                Interlocked.Decrement(ref m_count);
+                Ghosts.Remove(ghost.SourceGrid);
+                Watched.TryRemove(ghost.SourceGrid, out _);
+                Interlocked.Increment(ref m_idGhostsDropped);
+            }
+            Log(
+                what
+                    + ": "
+                    + count
+                    + " of its blocks were still in the ghost of grid "
+                    + holder.EntityId
+                    + ", which is dropped"
+            );
+        }
+        CloseNow(holders.Select(holder => holder.Key));
+        Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+    }
+
+    /// <summary>Game thread: the grids simulated here that hold ids of these blocks, as text for the log; null when
+    /// there are none.</summary>
+    private static string HeldHere(IEnumerable<long> ids, ICollection<long> own)
+    {
+        string[] held = Holders(ids, own)
+            .Where(holder => !MakesWay(holder.Key))
+            .Select(holder => holder.Value + " of its blocks are in " + holder.Key.EntityId)
+            .ToArray();
+        return held.Length == 0 ? null : string.Join(", ", held) + ", simulated here";
+    }
+
+    private static string HeldHere(ShadowUnit shadow) =>
+        HeldHere(shadow.Grids.Values.SelectMany(grid => grid.Blocks.Keys), shadow.Grids.Keys);
+
+    /// <summary>Game thread: the unit this node owns is not built now, as a grid simulated here has blocks of it. The
+    /// resume is tried again.</summary>
+    private static bool WaitsForIds(long unit, MyObjectBuilder_CubeGrid[] builders)
+    {
+        string held =
+            builders == null
+                ? null
+                : HeldHere(
+                    builders.SelectMany(Ids),
+                    builders.Select(builder => builder.EntityId).ToHashSet()
+                );
+        if (held == null)
+        {
+            HeldStarts.Remove(unit);
+            return false;
+        }
+        int tries = HeldStarts[unit] = HeldStarts.TryGetValue(unit, out int before)
+            ? before + 1
+            : 1;
+        bool waits = tries <= HeldStartTries;
+        Log(
+            "unit "
+                + unit
+                + (waits ? " is not built yet (try " + tries + "): " : " starts without them: ")
+                + held
+        );
+        if (!waits)
+            HeldStarts.Remove(unit);
+        return waits;
+    }
+
+    /// <summary>Game thread, after the build: says which grid lacks blocks, and why. With the ids freed before it, these
+    /// are blocks that this server doesn't know, and no other node would.</summary>
+    private static void LogMissing(long unit, MyObjectBuilder_CubeGrid builder, MyEntity made)
+    {
+        int wanted = builder.CubeBlocks?.Count ?? 0;
+        if (made is not MyCubeGrid grid || grid.BlocksCount >= wanted)
+            return;
+        Log(
+            "unit "
+                + unit
+                + ": grid "
+                + builder.EntityId
+                + " has "
+                + grid.BlocksCount
+                + " of "
+                + wanted
+                + " blocks: "
+                + (
+                    HeldHere(Ids(builder), [builder.EntityId])
+                    ?? "no other grid has them, the game can't build them (unknown types, or two in one place)"
+                )
+        );
+    }
+
+    // ------------------------------------------------------------------ a ghost older than its feed
+
+    /// <summary>Handler thread, the owner's answer to a subscription: the block count of each grid whose removed blocks
+    /// go to its ghosts by now.</summary>
+    private static Dictionary<long, int> FedCounts(long[] grids) =>
+        MySandboxGameInvoke(() =>
+            grids
+                .Where(id => Fed.ContainsKey(id) && DamageWatched.Contains(id))
+                .Select(id => MyEntities.GetEntityById(id) as MyCubeGrid)
+                .Where(grid => grid is { MarkedForClose: false } && !IsGhost(grid))
+                .ToDictionary(grid => grid.EntityId, grid => grid.BlocksCount)
+        );
+
+    /// <summary>Null from an owner that doesn't tell them.</summary>
+    private static Dictionary<long, int> ReadCounts(HttpResponseMessage response)
+    {
+        using JsonDocument answer = JsonDocument.Parse(
+            response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        );
+        return
+            answer.RootElement.TryGetProperty("blocks", out JsonElement blocks)
+            && blocks.ValueKind == JsonValueKind.Object
+            ? blocks
+                .EnumerateObject()
+                .ToDictionary(grid => long.Parse(grid.Name), grid => grid.Value.GetInt32())
+            : null;
+    }
+
+    /// <summary>Game thread: blocks that a grid lost between the snapshot of its ghost and the first feed never reach
+    /// the ghost. A full ghost whose count differs from the owner's once it is fed is built once more. A shell has fewer
+    /// blocks than its grid anyway.</summary>
+    private static void CompareCounts(string source, Dictionary<long, int> counts)
+    {
+        bool open = false;
+        foreach (Ghost ghost in Ghosts.Values)
+        {
+            if (
+                ghost.CompareMs == 0
+                || ghost.Source != source
+                || ghost.Unit != 0
+                || ghost.Rebuilding
+                || ghost.Built != Detail.Full
+                || ghost.Entity is not { MarkedForClose: false } grid
+            )
+                continue;
+            if (!counts.TryGetValue(ghost.SourceGrid, out int blocks))
+            {
+                open |= ghost.CompareMs > Environment.TickCount64;
+                continue;
+            }
+            ghost.CompareMs = 0;
+            if (grid.BlocksCount == blocks)
+                continue;
+            Log(
+                "ghost of grid "
+                    + ghost.SourceGrid
+                    + " has "
+                    + grid.BlocksCount
+                    + " blocks and the grid "
+                    + blocks
+                    + ": it is built again"
+            );
+            Interlocked.Increment(ref m_idGhostsRefreshed);
+            Rebuild(ghost, Detail.Full, compare: false);
+        }
+        // Not fed yet: asked again soon and not only with the next renewal.
+        if (open)
+            Interlocked.Exchange(ref m_nextSubscribeMs, Environment.TickCount64 + 500);
+    }
+
+    private static long m_idGhostsRefreshed;
+}

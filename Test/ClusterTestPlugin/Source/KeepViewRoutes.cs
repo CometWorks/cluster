@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using ClusterPlugin;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
@@ -80,8 +81,8 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, new { });
             }
         );
-        // POST /keep-view-change?grid=&step=N: one of each kind of change a client has to see. N picks the armor
-        // blocks, so each call changes others.
+        // POST /keep-view-change?grid=&step=N[&served=MS]: one of each kind of change a client has to see. N picks the
+        // armor blocks, so each call changes others.
         TestRoutes.Add(
             "POST",
             "/keep-view-change",
@@ -89,8 +90,58 @@ internal static class KeepViewRoutes
             {
                 long grid = TestRoutes.Long(context, "grid");
                 int step = (int)TestRoutes.Long(context, "step");
+                // served=MS: not now but MS after this node has sent another node its next big snapshot of a grid.
+                string served = TestRoutes.Query(context, "served", "");
+                if (served != "")
+                {
+                    // Answered at once: the node answers one request at a time, the one for the snapshot included.
+                    long sent = GhostGrids.m_snapshotBytesOut;
+                    System.Threading.Tasks.Task.Run(() =>
+                    {
+                        for (int i = 0; i < 15000; i++)
+                        {
+                            long now = System.Threading.Volatile.Read(
+                                ref GhostGrids.m_snapshotBytesOut
+                            );
+                            if (now - sent > 20000)
+                                break;
+                            sent = now;
+                            System.Threading.Thread.Sleep(2);
+                        }
+                        MyLog.Default.WriteLineAndConsole(
+                            $"keep-view-change: a snapshot of {GhostGrids.m_snapshotBytesOut - sent} bytes went out"
+                        );
+                        System.Threading.Thread.Sleep(int.Parse(served));
+                        TestRoutes.OnGameThread(() => Change(grid, step));
+                    });
+                    TestRoutes.Json(context, 200, new { waits = true });
+                    return;
+                }
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Change(grid, step)));
             }
+        );
+        // GET /keep-view-blocks -> every grid this node has: its blocks, and whether the node only shows it.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-blocks",
+            context =>
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        MyEntities
+                            .GetEntities()
+                            .OfType<MyCubeGrid>()
+                            .Where(grid => !grid.MarkedForClose)
+                            .Select(grid => new
+                            {
+                                id = grid.EntityId,
+                                blocks = grid.BlocksCount,
+                                ghost = GhostGrids.IsGhost(grid),
+                            })
+                            .ToArray()
+                    )
+                )
         );
         // POST /keep-view-seats?grid= -> {passenger, cryo}: a passenger seat on the rotor's top, which is a grid of its
         // own, and a cryo chamber on the floor.

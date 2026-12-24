@@ -91,6 +91,7 @@ ON_REQUEST = (
     "refused",
     "refused_seats",
     "takebacks",
+    "split",
     "toggle",
     "frames",
     "frames_crew",
@@ -1076,6 +1077,137 @@ class Rig:
             )
         return cockpit, seats, who
 
+    def grids(self, name: str) -> dict[int, dict]:
+        """{grid: {blocks, ghost}} of everything a node has."""
+        return {row["id"]: row for row in self.node(name, "/keep-view-blocks")}
+
+    def split(self) -> None:
+        """SE-3116: a big station on node-2 falls apart while node-1 shows it, and its parts move to node-1. Every part
+        has all its blocks there. CLUSTER_TEST_KEEP_SPLITS lists the rounds as SPLIT:WAIT. SPLIT is how long node-1 has
+        shown the station, or with an s in front how many ms ago node-2 has sent it: node-1 is still to build the ghost
+        and to ask for its changes. WAIT is how long the parts stay on node-2. A k at the end kills node-2 instead of
+        the move; with a w node-1 saves, dies, and node-2 goes on from the Registry's saves.
+        """
+        bench, rows = self.bench, []
+        x, y, z = self.ship["at"]
+        rounds = os.environ.get(
+            "CLUSTER_TEST_KEEP_SPLITS",
+            "s0:0,s0:0,s0:5,s200:0,s500:0,s1000:0,s1500:0,10:0,s0:0w",
+        )
+        for number, text in enumerate(rounds.split(",")):
+            shown, wait = text.rstrip("kw").split(":")
+            kill = text.endswith("k")
+            known = set(self.grids(N2)) | set(self.grids(N1))
+            whole = self.node(
+                N2,
+                f"/keep-view-spawn?x={x}&y={y + 150 + 60 * number}&z={z}&name=split{number}&static=true"
+                f"&extra={os.environ.get('CLUSTER_TEST_KEEP_EXTRA', '6000')}",
+                "POST",
+            )["grid"]
+
+            def change(more: str = "") -> None:
+                self.step += 1
+                path = f"/keep-view-change?grid={whole}&step={self.step}{more}"
+                self.node(N2, path, "POST")
+
+            change()  # builds a block
+            # The next one takes that block off: the game looks for parts that hang on nothing.
+            if shown.startswith("s"):
+                change(f"&served={shown[1:]}")
+            else:
+                wait_until(lambda: whole in self.grids(N1), 60, "node-1 shows it", 0.05)
+                time.sleep(float(shown))
+                change()
+            owned: dict[int, int] = {}
+
+            def parts() -> bool:
+                for grid, row in self.grids(N2).items():
+                    if grid not in known and not row["ghost"]:
+                        owned[grid] = row["blocks"]
+                return len(owned) >= 5
+
+            wait_until(parts, 60, "it fell apart", 0.1)
+            split_at = time.time()
+            time.sleep(float(wait))
+            parts()
+            seen = {g: r["blocks"] for g, r in self.grids(N1).items() if g in owned}
+
+            def units() -> dict[int, str]:
+                rows = _try(bench.cluster.get, "/registry/units") or []
+                return {
+                    r["Unit"]: (r.get("Owner") or {}).get("Node")
+                    for r in rows
+                    if isinstance(r, dict) and r.get("Unit") in owned
+                }
+
+            if kill:
+                _poll(lambda: len(units()) >= 2, 20, interval=0.1)
+                bench.cluster.kill(slot=N2)
+            pinned: set[int] = set()
+
+            def moved() -> bool:
+                now = units()
+                # The parts that got a unit of their own; all of them when the split came before the first unit pass.
+                go = set(now) - {whole} or (
+                    set(now) if time.time() - split_at > 5 + float(wait) else set()
+                )
+                for unit in go - pinned if not kill else ():
+                    bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N1}")
+                    pinned.add(unit)
+                return bool(go) and all(now[unit] == N1 for unit in go)
+
+            arrived = bool(_poll(moved, 240 if kill else 60, interval=0.1))
+            took = round(time.time() - split_at, 1)
+            time.sleep(5)
+            there = self.grids(N1)
+            here = {
+                g: there[g]["blocks"]
+                for g in owned
+                if g in there and not there[g]["ghost"]
+            }
+            row = {
+                "round": text,
+                "arrived": arrived,
+                "seconds": took,
+                "whole": whole,
+                "owner": owned,
+                "node-1 showed": seen,
+                "node-1 simulates": here,
+                "node-1 shows": {
+                    g: there[g]["blocks"]
+                    for g in owned
+                    if g in there and there[g]["ghost"]
+                },
+                "lost": {g: owned[g] - n for g, n in here.items() if n != owned[g]},
+            }
+            if text.endswith("w"):
+                time.sleep(140)  # unit.saveSeconds is 120
+                bench.cluster.kill(slot=N1)
+
+                def back() -> dict[int, int]:
+                    return {
+                        g: r["blocks"]
+                        for g, r in (_try(self.grids, N2) or {}).items()
+                        if g in here and not r["ghost"]
+                    }
+
+                _poll(lambda: len(back()) == len(here), 240)
+                row["after the crash of node-1"] = back()
+                row["lost"] |= {
+                    g: owned[g] - back().get(g, 0)
+                    for g in here
+                    if back().get(g, 0) != owned[g]
+                }
+            rows.append(row)
+            print("SPLIT " + json.dumps(row), flush=True)
+        bench.record("split", rows)
+        for row in rows:
+            bench.check(
+                f"split {row['round']}: every part has all its blocks on node-1",
+                row["arrived"] and bool(row["node-1 simulates"]) and not row["lost"],
+                json.dumps(row),
+            )
+
     def takebacks(self) -> None:
         """node-1 takes the ship back again and again, with a pilot and a passenger, while it speeds up and turns."""
         ship = self.ship["grid"]
@@ -1622,6 +1754,9 @@ def run(bench, keep: str, legs: list[str]) -> None:
             )
             rig.follow(client, N1)
     rig.build()
+    if legs == ["split"]:
+        rig.split()  # its last rounds kill nodes
+        return
     for name in legs:
         print(f"--- {name}", flush=True)
         try:
