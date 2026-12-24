@@ -80,8 +80,15 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   overlap-refused  SE-3029: the same with node-2 acking blind (/unit-fault blindAnnounce), so the overlap is found at
                    the end marker: node-2 does not start, node-1 asks the Registry at once and resumes the unit at a
                    new epoch in the entity it had, with its pilot still seated, and neither station loses a block.
-                   Changed for the seat: compiled only, not run. Red arm: --red (flip.resumeInPlace off), the seat
-                   checks fail
+                   Red arm: --red (flip.resumeInPlace off), the seat checks fail
+  overlap-refused-bodies  SE-3064: overlap-refused three times over with a unit that has a connector, a collector and a
+                   door, blocks with bodies of their own. On 0.4.39 node-1 stopped at the first resume: the stop took
+                   the connector's rigid body away and its queued collision id update threw. After each resume every
+                   body is there again, in the world and in the grid's collision group. Pushed off, the bodies stay
+                   with the ship, and another ship docks at its connector
+  start-bodies     SE-3064: the same unit is taken over by node-2 in place: the blocks' bodies are in node-2's world
+  connector-callback  SE-3064: a connector's collision id changes and, before its queued update runs, its grid is closed
+                   or its body has no rigid body: node-1 lives on
   touching-taken   SE-3029: the second station is one block and 3 cm beside the unit's (landing gear distance): the
                    flip goes through with no hold, and neither station loses a block
   inside-rest      SE-3029, compiled only, not run: the second station's armor row lies 1.5 m deep in the unit's
@@ -163,6 +170,9 @@ CASES = [
     "drain-parking",
     "overlap-held",
     "overlap-refused",
+    "overlap-refused-bodies",
+    "start-bodies",
+    "connector-callback",
     "touching-taken",
     "inside-rest",
     "shared-cells",
@@ -253,6 +263,7 @@ class Case:
         offset: float = 0.0,
         medbay: bool = False,
         job: bool = False,
+        bodies: bool = False,
     ):
         self.bench = bench
         self.name = name
@@ -263,7 +274,8 @@ class Case:
             bench,
             N1,
             f"/shadow-test-spawn?x={self.x}&y=0&z=0&owner=0&rotor={int(rotor)}"
-            f"&static={int(static)}&medbay={int(medbay)}&job={int(job)}",
+            f"&static={int(static)}&medbay={int(medbay)}&job={int(job)}"
+            f"&bodies={int(bodies)}",
             "POST",
         )
         self.grid = spawned["grid"]
@@ -1499,6 +1511,7 @@ OVERLAP_CONFIG = {"unit.restJoinMeters": "0"}
 RED = False
 RED_CONFIG = {
     "overlap-refused": {"flip.resumeInPlace": "false"},
+    "overlap-refused-bodies": {"flip.resumeInPlace": "false"},
     "inside-rest": {"flip.overlapShapes": "false"},
     "inside-fly-out": {"flip.overlapGuard": "false"},
     "wall-stop": {"ghost.softWallMps": "0"},
@@ -1735,6 +1748,127 @@ def overlap_refused(bench, case: Case) -> None:
     check_seat(bench, case, N1, pilot, "after the resume")
     check_whole(bench, case, full, N1, other)
     case.finish(N1, before, "the state before the announcement")
+
+
+def block_bodies(bench, name: str, grid: int) -> dict:
+    return node(bench, name, f"/block-bodies?grid={grid}")
+
+
+def broken_bodies(state: dict, skip: str = "") -> list:
+    """The bodies of the grid's blocks that lost their rigid body, are out of the Havok world or, a connector's or a
+    door's, are not in the grid's collision group; and a connector's that left its place.
+    """
+    return [
+        body
+        for body in state["bodies"]
+        if body["name"] != skip
+        and (
+            not (body["body"] and body["inWorld"])
+            or not (body["gridGroup"] or body["name"] == "MyCollector")
+            or ("onnector" in body["name"] and body["offset"] > 0.5)
+        )
+    ]
+
+
+def check_bodies(bench, case: Case, name: str, when: str, skip: str = "") -> dict:
+    # The connector makes its detector again in the frames after its body entered the world.
+    deadline = time.time() + 5
+    while broken_bodies(state := block_bodies(bench, name, case.grid), skip):
+        if time.time() > deadline:
+            break
+        time.sleep(0.2)
+    case.check(
+        f"the blocks' bodies are whole on {name} {when}",
+        len(state["bodies"]) == 5 and not broken_bodies(state, skip),
+        json.dumps(state),
+    )
+    return state
+
+
+def case_overlap_refused_bodies(bench, case: Case) -> None:
+    with_overlap_config(bench, case, lambda: overlap_refused_bodies(bench, case))
+
+
+def overlap_refused_bodies(bench, case: Case) -> None:
+    # A neighbor keeps the Havok world: alone in it, the unit gets its old collision id back and no update is queued.
+    node(bench, N1, f"/overlap-test-row?x={case.x}&y=150&z=0", "POST")
+    groups = [check_bodies(bench, case, N1, "before the first stop")["group"]]
+    obstacle(bench, case, 1.0, 0.6, 0.4)
+    pilot = take_seat(bench, case)
+    before = last_runs(bench, N1, case.grid)
+    fault(bench, N2, blindAnnounce=1)
+    for turn in range(1, 4):
+        in_place = flips(bench, N1)["resumesInPlace"]
+        grant_after_refusal(bench, case)
+        grant = units(bench, N2, case.grid)["epoch"]
+        case.flip()
+        case.owner_is(N1, timeout=60, epoch_above=grant)
+        case.check(
+            f"resume {turn} is in place",
+            flips(bench, N1)["resumesInPlace"] == in_place + 1,
+            json.dumps(flips(bench, N1)),
+        )
+        groups.append(check_bodies(bench, case, N1, f"after resume {turn}")["group"])
+        check_seat(bench, case, N1, pilot, f"after resume {turn}")
+    fault(bench, N2, blindAnnounce=0)
+    case.check(
+        "every resume gave the unit a new collision id",
+        len(set(groups)) == len(groups),
+        json.dumps(groups),
+    )
+    node(bench, N1, f"/shadow-test-push?grids={case.grid}&mps=5", "POST")
+    time.sleep(3)
+    check_bodies(bench, case, N1, "after 3 s of flight")
+    node(bench, N1, f"/shadow-test-push?grids={case.grid}&mps=0", "POST")
+    node(bench, N1, f"/block-bodies-dock?grid={case.grid}", "POST")
+    try:
+        wait_until(
+            lambda: node(bench, N1, f"/block-bodies-connect?grid={case.grid}", "POST")[
+                "status"
+            ]
+            == "Connected",
+            15,
+            "a ship docks",
+        )
+    except Exception:  # noqa: BLE001 - the check below reports it
+        pass
+    state = block_bodies(bench, N1, case.grid)
+    case.check(
+        "another ship docks at the connector",
+        state["status"] == "Connected",
+        json.dumps(state),
+    )
+    case.finish(N1, before, "the state before the first announcement")
+
+
+def case_start_bodies(bench, case: Case) -> None:
+    check_bodies(bench, case, N1, "before the flip")
+    starts = node(bench, N2, "/ghosts")["kept"]["starts"]
+    before = last_runs(bench, N1, case.grid)
+    case.grant()
+    case.flip()
+    case.owner_is(N2)
+    kept = node(bench, N2, "/ghosts")["kept"]
+    case.check(
+        "node-2 started it in place", kept["starts"] == starts + 1, json.dumps(kept)
+    )
+    # The collector's own switch at power-up leaves its body out of the world: a defect of its own, not SE-3064's.
+    check_bodies(bench, case, N2, "after the start", skip="MyCollector")
+    case.finish(N2, before, "the state before the announcement")
+
+
+def case_connector_callback(bench, case: Case) -> None:
+    for arm in ("nobody", "closed"):
+        node(bench, N1, f"/block-bodies-callback?grid={case.grid}&arm={arm}", "POST")
+        time.sleep(2)
+        try:
+            alive = "epoch" in units(bench, N1, case.grid)
+        except Exception as exception:  # noqa: BLE001 - a stopped node is the finding
+            alive = False
+            print(f"node-1 after {arm}: {exception}", flush=True)
+        case.check(f"node-1 lives on ({arm})", alive)
+        if not alive:
+            return
 
 
 def case_touching_taken(bench, case: Case) -> None:
@@ -2498,10 +2632,19 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
                 index,
                 rotor=name in ("offline", "trash-arrival", "job-state-rotor"),
                 static=not name.startswith(
-                    ("overlap-", "touching-", "inside-", "shared-", "wall-")
+                    (
+                        "overlap-",
+                        "touching-",
+                        "inside-",
+                        "shared-",
+                        "wall-",
+                        "start-",
+                        "connector-",
+                    )
                 ),
                 medbay=name == "lobby-move",
                 job=name.startswith("job-state"),
+                bodies=name.endswith("-bodies") or name == "connector-callback",
             )
             globals()["case_" + name.replace("-", "_")](bench, case)
         except (

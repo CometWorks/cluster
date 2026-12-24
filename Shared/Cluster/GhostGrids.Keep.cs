@@ -6,8 +6,10 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Havok;
 using ObjectBuilders.SafeZone;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Physics;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
@@ -85,6 +87,47 @@ internal static partial class GhostGrids
     }
 
     /// <summary>
+    /// SE-3064: takes the grid and its blocks out of the Havok world: constraints, blocks' bodies, the grid's body. A
+    /// block's body (a connector's detector, a door's leaf) that is disabled after its grid's loses its rigid body for
+    /// good (MyPhysicsBody.Deactivate), and the block throws in the first frame after <see cref="EnableBodies"/>.
+    /// Returns what was disabled, the grid last.
+    /// </summary>
+    private static List<MyEntity> DisableBodies(MyCubeGrid grid, List<MyEntity> tree)
+    {
+        if (grid.Physics is { m_world: { } world } body)
+            foreach (HkConstraint constraint in body.m_constraints)
+                if (!constraint.IsDisposed)
+                    world.RemoveConstraint(constraint);
+        List<MyEntity> disabled = new List<MyEntity>();
+        for (int i = tree.Count - 1; i >= 0; i--)
+            if (tree[i].Physics is { Enabled: true } physics)
+            {
+                physics.Enabled = false;
+                disabled.Add(tree[i]);
+            }
+        return disabled;
+    }
+
+    /// <summary>
+    /// SE-3064: <see cref="DisableBodies"/> undone. The grid's body goes first, since a block's body enters its grid's
+    /// world. The grid then has a new collision id and has skipped the constraints of bodies that were not there yet, so
+    /// both are done again at the end, as the game does after a batch (MyPhysicsBody.FinishAddBatch). Without that a
+    /// door's leaves collide with their own ship and fly off.
+    /// </summary>
+    private static void EnableBodies(MyCubeGrid grid, List<MyEntity> disabled)
+    {
+        for (int i = disabled.Count - 1; i >= 0; i--)
+            if (!disabled[i].Closed && disabled[i].Physics != null)
+                disabled[i].Physics.Enabled = true;
+        if (grid.Physics is not { m_world: { } world } body)
+            return;
+        grid.HavokSystemIDChanged(body.HavokCollisionSystemID);
+        foreach (HkConstraint constraint in body.m_constraints)
+            if (MyPhysicsBody.IsConstraintValid(constraint) && !constraint.InWorld)
+                world.AddConstraint(constraint);
+    }
+
+    /// <summary>
     /// Game thread, the stop at T: the unit's simulated grids become ghosts of <paramref name="target"/> in place. Each
     /// starts from the pose it has now, so its clients see it move on until the target's feed takes over.
     /// </summary>
@@ -100,14 +143,10 @@ internal static partial class GhostGrids
         foreach (MyCubeGrid grid in grids)
         {
             GhostPose? pose = Measure(grid.EntityId, now, wall);
-            List<MyEntity> disabled = new List<MyEntity>();
-            foreach (MyEntity entity in Tree(grid))
+            List<MyEntity> tree = Tree(grid);
+            List<MyEntity> disabled = DisableBodies(grid, tree);
+            foreach (MyEntity entity in tree)
             {
-                if (entity.Physics is { Enabled: true } physics)
-                {
-                    physics.Enabled = false;
-                    disabled.Add(entity);
-                }
                 MyEntities.UnregisterForUpdate(entity);
                 if (entity is MyProgrammableBlock pb)
                     StopScript(pb);
@@ -267,9 +306,7 @@ internal static partial class GhostGrids
             grid.DestructibleBlocks = builder.DestructibleBlocks;
             grid.Editable = builder.Editable;
             grid.Save = true;
-            foreach (MyEntity body in ghosts[i].Disabled ?? new List<MyEntity>())
-                if (!body.Closed && body.Physics != null)
-                    body.Physics.Enabled = true;
+            EnableBodies(grid, ghosts[i].Disabled ?? new List<MyEntity>());
             if (grid.Physics != null && !grid.IsStatic)
             {
                 grid.Physics.LinearVelocity = builder.LinearVelocity;

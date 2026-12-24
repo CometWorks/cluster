@@ -232,6 +232,9 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
   duplicate, which is how the first client test lost the seat. A unit of several grids, one with a locked landing
   gear or a connected connector, and one whose stop closed its grids (a safe zone block, `ghost.keepEntity` off) is
   still built again, and its pilot stands beside the seat. `flip.resumeInPlace` = false builds every unit again.
+  The order of the bodies matters at the stop and at the resume (`DisableBodies`, `EnableBodies`): the blocks' bodies
+  leave the Havok world before the grid's and return after it. The other way around a connector or a door loses its
+  rigid body for good, and a connector then throws in the next frame and ends the game loop (SE-3064).
 
 The owner can't be asked to wait at the end of a flip: it has stopped at T, and nobody simulates the unit until the
 target starts.
@@ -296,7 +299,8 @@ blocks or the bigger grid's cells around the smaller one, whichever is fewer. `s
 
 Not covered: a unit loaded or resumed from a save inside another grid, two units that arrive inside each other in the
 same frame (neither is simulated yet when the first one starts; the second one's end marker is refused), and voxels.
-The rig cases are `Test/flip_scenario.py --cases overlap-held,overlap-refused,touching-taken`.
+The rig cases are `Test/flip_scenario.py
+--cases overlap-held,overlap-refused,overlap-refused-bodies,start-bodies,touching-taken`.
 
 **Resume.** A node the Registry names owner starts from the newest of its stopped copy, its shadow and the Registry's
 auto-save, by their stamps (decision 3), once it serves: a restarted node's startup clean-up would drop grids built
