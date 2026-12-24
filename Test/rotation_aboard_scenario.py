@@ -30,11 +30,14 @@ a live node no later than the node's other units, both clients join again alive 
 
 ``--player rejoin-loading`` and ``--player rejoin-early`` (SE-3019): the client logs off seated in the ship and joins
 again aboard it. ``rejoin-loading`` recycles the ship's node once the Gateway has bound the joining client to it and
-before the client is world-ready. ``rejoin-early`` recycles it first, waits for placement's unload of the ship ("its
-node retires") and then starts the client. On 0.3.148 the ship was unloaded with the connected player aboard: in the
-first case the node closed before the park ended and the client lost its link, in the second the ship parked under
-the player and loaded again on another node. Checks: the client becomes world-ready and is never force-reconnected,
-the ship never goes offline, it reaches another node by a grant with the player seated in it, and the node closes.
+before the client is world-ready. ``rejoin-early`` recycles it first, waits until placement sends the ship away and
+then starts the client. Placement may do either: a player counts for 10 s after its node's last report, and the recycle
+comes about 9 s after the logoff, so the ship is granted to the drain's receiver or, a second later, unloaded. On
+0.3.148 the ship was unloaded with the connected player aboard: in the first case the node closed before the park ended
+and the client lost its link, in the second the ship parked under the player and loaded again on another node. Checks:
+the client becomes world-ready and is never force-reconnected,
+the ship never goes offline under a connected client (``rejoin-early``: an unload may finish before the client is let
+in), it reaches another node with the player seated in it, by a grant or by that unload, and the node closes.
 """
 
 from __future__ import annotations
@@ -766,6 +769,7 @@ def scenario_rejoin(bench, player: str) -> None:
         json.dumps(row(bench))[:300],
     )
     unloads = rf"unit {unit} unloaded \(unload \d+\): its node {node} retires"
+    granted = rf"unit {unit} granted to "
     offline = rf"Unit {unit}: offline at epoch"
 
     def recycle():
@@ -780,13 +784,14 @@ def scenario_rejoin(bench, player: str) -> None:
         recycle()
         asked = _poll(
             lambda: _try(bench.cluster.actualize_step) is not None
-            and _lines(bench, "gateway", unloads),
+            and _lines(bench, "gateway", f"{unloads}|{granted}"),
             60,
             1,
         )
         bench.check(
-            "rejoin: with nobody connected, the retiring node's ship is asked to unload",
+            "rejoin: with nobody connected, the retiring node's ship is granted away or asked to unload",
             bool(asked),
+            json.dumps(asked)[:400],
         )
         bench.launch_client(CLIENT_ID)
     else:
@@ -817,7 +822,15 @@ def scenario_rejoin(bench, player: str) -> None:
     done = _poll(settled, 600, 1)
     snapshot(bench, "settled", unit)
     forced = _lines(bench, "gateway", FORCED)
-    grants = _lines(bench, "gateway", rf"unit {unit} granted to ")
+    grants = _lines(bench, "gateway", granted)
+    parks = _lines(bench, "gateway", offline)
+    if player == "rejoin-early":
+        # A park that ended before the client was let in left nobody without a ship.
+        joins = _lines(bench, "gateway", rf"{offline}|Accepted client {CLIENT_ID} ")
+        last = max(i for i, line in enumerate(joins) if "Accepted client" in line)
+        parks, early = joins[last + 1 :], [x for x in joins if "Accepted" not in x]
+    else:
+        early = []
     bench.record(
         "rejoin",
         {
@@ -840,14 +853,15 @@ def scenario_rejoin(bench, player: str) -> None:
         json.dumps(forced)[:400],
     )
     bench.check(
-        "rejoin: the ship never went offline",
-        not _lines(bench, "gateway", offline),
-        json.dumps(_lines(bench, "gateway", offline))[:400],
+        "rejoin: the ship never went offline under the client",
+        not parks,
+        json.dumps(parks)[:400],
     )
     bench.check(
-        "rejoin: the ship left by a grant",
-        bool(grants),
-        json.dumps(grants)[:400],
+        "rejoin: the ship left by a grant"
+        + (", or parked before the client was let in" if early else ""),
+        bool(grants or early),
+        json.dumps(grants or early)[:400],
     )
     if player == "rejoin-loading":
         bench.check(
@@ -863,16 +877,15 @@ def scenario_rejoin(bench, player: str) -> None:
         and not now.get("Dead"),
         json.dumps(now)[:300],
     )
-    closed = _poll(
-        lambda: _try(bench.cluster.actualize_step) is not None
-        and state_of(bench, node) not in ("Active", "0", None)
-        and state_of(bench, node),
-        420,
-        1,
-    )
-    bench.check(
-        f"rejoin: {node} closed", bool(closed), f"state {state_of(bench, node)}"
-    )
+
+    def left():
+        # A closed node leaves the list a few seconds later.
+        _try(bench.cluster.actualize_step)
+        listed = {_field(r, "node"): str(_field(r, "state")) for r in nodes(bench)}
+        return listed and listed.get(node, "gone") not in ("Active", "0") and listed
+
+    closed = _poll(left, 420, 1)
+    bench.check(f"rejoin: {node} closed", bool(closed), json.dumps(closed)[:300])
     _try(bench.attach_api, CLIENT_ID)
     bench.check(
         "rejoin: the client has its living character",
