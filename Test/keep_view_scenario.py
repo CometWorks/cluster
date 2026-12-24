@@ -1412,6 +1412,8 @@ class Rig:
         """The ship goes from node-1 to node-2, where a part splits off at once; `during` runs as soon as node-2 has it.
         What node-1 shows of it afterwards, until that is right or gone."""
         ship = self.ship["grid"]
+        if self.owner(ship) != N1:  # the leg before left it on node-2
+            self.leg("fetch", ship, N1)
         self.shed(ship)
         self.change(ship)
         time.sleep(1)
