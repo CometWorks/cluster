@@ -627,20 +627,8 @@ class ObjectRig(Rig):
 
 def run(bench, legs: list[str]) -> None:
     rig = ObjectRig(bench, "default")
-    config = dict(CONFIG)
-
-    def configure() -> None:
-        # Before the nodes register their first object: the ids are given then.
-        while True:
-            try:
-                bench.cluster.handover_config(config)
-                return
-            except Exception:  # noqa: BLE001 - not up yet
-                time.sleep(0.3)
-
-    threading.Thread(target=configure, daemon=True).start()
     bench.start_cluster(nodes=[N1, N2, "wa-1"])
-    bench.record("config", bench.cluster.handover_config(config))
+    bench.record("config", bench.cluster.handover_config(dict(CONFIG)))
     for number, client in enumerate(rig.clients):
         bench.launch_client(client, 24158 + number, dev_plugins=(PROBE,))
     for client in rig.clients:
