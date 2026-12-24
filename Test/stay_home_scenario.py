@@ -438,8 +438,8 @@ def case_base(bed: Bed, also: str = "ship") -> None:
         wait_until(lambda: bed.row(client).get("Dead") or not bed.character(here, client), 30, "the player is dead")
         return body
 
-    def respawn(client, body, screen):
-        """Presses Respawn once it is enabled; the seconds until then and the new body"""
+    def respawn(client, body, screen, stays=0):
+        """Presses Respawn once it is enabled, and has stayed so for `stays` s; the seconds until then and the new body"""
         api, at = bench.apis[client], time.monotonic()
 
         def ready():
@@ -450,6 +450,9 @@ def case_base(bed: Bed, also: str = "ship") -> None:
         time.sleep(0.6)
         bed.until(ready, 60, 0.1)
         waited = round(time.monotonic() - at, 1)
+        if stays:
+            off = _try(wait_until, lambda: not ready(), stays, "the button goes off", interval=0.1)
+            bed.check(f"the respawn button stays enabled for {stays} s", not off)
         api.control_click(text="Respawn", screen=screen)
         return waited, bed.until(lambda: (b := bed.bound_body(client)) and b[1] != body and b, 60, 0.1)
 
@@ -512,7 +515,8 @@ def case_base(bed: Bed, also: str = "ship") -> None:
         bed.check("the base's node retires", retires, retires)
     clicked = time.monotonic()
     api.control_click(text=base_name, screen=screen)
-    waited, alive = respawn(PILOT, body, screen)
+    # A base that comes here can be built twice, and the client had the first copy only for a moment (SE-3098)
+    waited, alive = respawn(PILOT, body, screen, stays=12 if also == "retires" else 0)
     seconds = round(time.monotonic() - clicked, 1)
     bed.timings["button.s"], bed.timings["alive.s"] = waited, seconds
     bed.check(
