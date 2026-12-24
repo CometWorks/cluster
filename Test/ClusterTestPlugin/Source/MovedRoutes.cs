@@ -3460,6 +3460,23 @@ internal static class MovedRoutes
                 );
             }
         );
+        // SE-2849: POST ?on=true skips the check of sent bodies whose unit came back until ?on=false (P2-KEEP-VIEW@more).
+        TestRoutes.Add(
+            "POST",
+            "/debug/hold-sent-check",
+            (context, path) =>
+            {
+                bool on = context.Request.QueryString["on"] == "true";
+                ClusterSeams.HoldSentCheck = on ? () => true : null;
+                Log("hold-sent-check " + (on ? "armed" : "cleared"));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"on\":" + (on ? "true" : "false") + "}")
+                );
+            }
+        );
         // SE-2199: POST ?on=true leaves tee-status unanswered until ?on=false (P2-REGION-DEAD-HANDOVER).
         TestRoutes.Add(
             "POST",
