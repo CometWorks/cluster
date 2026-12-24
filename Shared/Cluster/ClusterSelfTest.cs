@@ -4,6 +4,7 @@ using System.Linq;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.EntityComponents;
 using VRage.Game;
+using VRage.Library.Utils;
 using VRage.Network;
 using VRage.ObjectBuilders;
 using VRageMath;
@@ -972,6 +973,17 @@ internal static partial class ClusterSelfTest
         shuffled.Blocks = null;
         Assert(GridBlocks.Compare(shuffled, had, remove, build, change), "equal without the list");
         Assert(!GridBlocks.Compare(shuffled, now, remove, build, change), "unequal without it");
+
+        // A property's stamp as a client gets it: from one node, then from the next one.
+        static MyTimeSpan Received(MyTimeSpan sent) =>
+            MyTimeSpan.FromMilliseconds(sent.Milliseconds);
+        Assert(
+            Enumerable
+                .Range(1, 100_000)
+                .Select(i => MyTimeSpan.FromTicks(i * 7_654_321_987L))
+                .All(sent => Received(KeptView.NewerThan(sent.Milliseconds)) >= Received(sent)),
+            "the client takes the next node's value of a property"
+        );
 
         ClientHandoverState state = new();
         state.Replicables.Add(new ClientReplicableState { NetworkId = 7 });
