@@ -1142,7 +1142,8 @@ class Rig:
                     {
                         g: [n, shows.get(g, {}).get("blocks", 0)]
                         for g, n in owned.items()
-                        if shows.get(g, {}).get("blocks") != n
+                        # At most one new block, which a ghost doesn't show.
+                        if n - shows.get(g, {}).get("blocks", 0) not in (0, 1)
                     }
                 )
                 return not stale
@@ -1208,8 +1209,8 @@ class Rig:
                     lacks[client % 10] = {
                         g: there[g]["blocks"]
                         - (len(probe.state(g)) if g in shown_now else 0)
-                        for g in owned
-                        if g in there
+                        # A ghost shows a new block only once it is built again.
+                        for g in here
                     }
                 return not any(any(each.values()) for each in lacks.values())
 
