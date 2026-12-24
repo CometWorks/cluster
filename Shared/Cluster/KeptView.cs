@@ -37,7 +37,8 @@ namespace ClusterPlugin;
 /// What the new node does not have after <c>flip.keepViewSeconds</c> is destroyed on the client, as everything was before.
 /// Each fallback is for one grid, is logged as <c>kept_view_*</c> and counted (<see cref="Status"/>). SE-3139: a grid the
 /// client may have only in part (<see cref="Unconfirmed"/>) is held as well, but not taken over: it is destroyed just
-/// before the client gets the new copy, so it stays on the screen until then.
+/// before the client gets the new copy, so it stays on the screen until then. That goes one grid at a time
+/// (<see cref="View.TakesTurn"/>).
 /// </para>
 /// Game thread only.
 /// </summary>
@@ -56,6 +57,9 @@ internal static class KeptView
     private const long ZoneHoldMs = 5000,
         LooseHoldMs = 3000;
 
+    /// <summary>The longest that one unconfirmed grid keeps the others in line (<see cref="View.TakesTurn"/>).</summary>
+    private const long TurnMs = 10_000;
+
     private sealed class Held
     {
         public ClientReplicableState State;
@@ -66,6 +70,9 @@ internal static class KeptView
 
         /// <summary>The grid's node had it still, and the deadline moved.</summary>
         public bool Waited;
+
+        /// <summary>This node's copy, which the client gets when its turn comes (<see cref="View.TakesTurn"/>).</summary>
+        public IMyReplicable InLine;
     }
 
     private sealed class View
@@ -88,6 +95,34 @@ internal static class KeptView
 
         /// <summary>The grids whose copy the client kept: this node never sent it their pilots.</summary>
         public readonly HashSet<long> Kept = new();
+
+        /// <summary>The last grid that replaced an unconfirmed one, and when the next may go at the latest.</summary>
+        private IMyReplicable m_replaced;
+        private long m_nextTurn;
+
+        /// <summary>SE-3139: the client loses an unconfirmed grid when it is told of this node's copy, and has nothing in its
+        /// place until the data is there. So they go one at a time: the next when the data of the last one is out
+        /// (<paramref name="sent"/>). They wait in line on the client's screen.</summary>
+        public bool TakesTurn(
+            Held held,
+            IMyReplicable grid,
+            Func<IMyReplicable, bool> sent,
+            long now
+        )
+        {
+            if (!IsFree(sent, now))
+            {
+                held.InLine = grid;
+                return false;
+            }
+            held.InLine = null;
+            m_replaced = grid;
+            m_nextTurn = now + TurnMs;
+            return true;
+        }
+
+        public bool IsFree(Func<IMyReplicable, bool> sent, long now) =>
+            m_replaced == null || now >= m_nextTurn || sent(m_replaced);
 
         public void Add(ClientReplicableState state, long deadline)
         {
@@ -685,6 +720,23 @@ internal static class KeptView
         ulong key = StableNetworkIds.KeyOf(replicable);
         if (key != 0 && view.ByKey.TryGetValue(key, out Held held))
         {
+            if (
+                held.State.IsUnconfirmed
+                && !(
+                    replicable is MyCubeGridReplicable { Instance: { } seated }
+                    && SitsIn(clientId, seated)
+                )
+                && !view.TakesTurn(
+                    held,
+                    replicable,
+                    one => IsOut(server, client, one),
+                    Environment.TickCount64
+                )
+            )
+            {
+                Count("waitedForTurn");
+                return true;
+            }
             string refused =
                 held.State.IsUnconfirmed ? "unconfirmed"
                 : !StableNetworkIds.Has(server, replicable, key) ? "ids"
@@ -858,7 +910,7 @@ internal static class KeptView
             view.IdsFreeMs == 0
             || replicable is not MyCubeGridReplicable { Instance: { } grid }
             || Environment.TickCount64 >= view.IdsFreeMs
-            || grid.GetFatBlocks<MyCockpit>().Any(seat => seat.Pilot?.ControlSteamId == clientId)
+            || SitsIn(clientId, grid)
         )
             return false;
         bool brings = view.Blocks.TryGetValue(grid.EntityId, out GridBlocks had)
@@ -869,6 +921,34 @@ internal static class KeptView
         if (brings)
             Count("waitedForIds");
         return brings;
+    }
+
+    private static bool SitsIn(ulong clientId, MyCubeGrid grid) =>
+        grid.GetFatBlocks<MyCockpit>().Any(seat => seat.Pilot?.ControlSteamId == clientId);
+
+    /// <summary>Nothing of this object is still to be sent to the client.</summary>
+    private static bool IsOut(MyReplicationServer server, MyClient client, IMyReplicable one) =>
+        !client.Replicables.ContainsKey(one)
+        || SentWhole(server, client, client.State.EndpointId, one);
+
+    /// <summary>The nearest of the unconfirmed grids in line gets its turn, if it is free. The game's own refresh would come
+    /// to it only seconds later.</summary>
+    private static void TickLine(MyReplicationServer server, MyClient client, View view, long now)
+    {
+        List<Held> line = view.ByKey.Values.Where(held => held.InLine != null).ToList();
+        if (line.Count == 0)
+            return;
+        foreach (Held held in line)
+            held.Deadline = Math.Max(held.Deadline, Deadline);
+        if (!view.IsFree(one => IsOut(server, client, one), now))
+            return;
+        Vector3D at = client.State.Position ?? Vector3D.Zero;
+        Held next = line.MinBy(held => held.InLine.GetAABB().DistanceSquared(at));
+        IMyReplicable grid = next.InLine;
+        // It is asked for again when it is still in the client's range; if not, its time runs out.
+        next.InLine = null;
+        if (grid.IsValid)
+            server.RefreshReplicable(grid, client.State.EndpointId, client);
     }
 
     private static IEnumerable<MyPropertySyncStateGroup> Properties(
@@ -1263,6 +1343,31 @@ internal static class KeptView
         return renewed && again && ends && waits;
     }
 
+    /// <summary>Node self-test.</summary>
+    internal static bool TakesTurns()
+    {
+        View view = new();
+        Held[] held = [new(), new(), new()];
+        IMyReplicable[] grids =
+        [
+            new MyCubeGridReplicable(),
+            new MyCubeGridReplicable(),
+            new MyCubeGridReplicable(),
+        ];
+        HashSet<IMyReplicable> sent = new();
+        bool Turn(int i, long now) =>
+            view.TakesTurn(held[i], grids[i], sent.Contains, now)
+            && held[i].InLine == null
+            && !view.IsFree(sent.Contains, now);
+        bool first = Turn(0, 1000);
+        bool waits = !Turn(1, 1000) && !Turn(2, 5000) && held.Count(x => x.InLine != null) == 2;
+        sent.Add(grids[0]);
+        bool next = Turn(2, 5000) && !Turn(1, 5000) && held[1].InLine == grids[1];
+        // The data of one never gets out.
+        bool ends = !Turn(1, 5000 + TurnMs - 1) && Turn(1, 5000 + TurnMs);
+        return first && waits && next && ends;
+    }
+
     /// <summary>Every update.</summary>
     internal static void Tick()
     {
@@ -1290,6 +1395,7 @@ internal static class KeptView
                     held.Deadline += stood;
                     held.Latest += stood;
                 }
+            TickLine(server, client, view, now);
             foreach (Held held in view.ByKey.Values.Where(x => now >= x.Deadline).ToArray())
                 // What this node's shell of a grid lacks waits for the full ghost.
                 if (

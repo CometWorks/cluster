@@ -1230,6 +1230,10 @@ internal static partial class ClusterSelfTest
             KeptView.WaitsForFetches(),
             "what hangs under a grid that is still to be fetched is held longer, up to a limit, nothing else"
         );
+        Assert(
+            KeptView.TakesTurns(),
+            "unconfirmed grids are replaced one at a time, and one that doesn't get out doesn't hold up the rest"
+        );
         long ticked = 0;
         Assert(
             KeptView.StoodStill(ref ticked, 5000) == 0
