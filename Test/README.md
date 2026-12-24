@@ -136,12 +136,12 @@ have to go on. With `--off` (`flip.scriptMemory`, `flip.autopilotState` and `fli
 script-flown ships fly off with their overrides on, as on every build before it. No client; about 3 minutes. The script
 memory codec has a check without a game (a second):
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ScriptMemory`.
-`python Test/flight_failures_scenario.py --case refused|rebuilt|crash|player [--off]` (SE-3050, SE-3064) has the same ships
-meet a failure in flight. `refused`: the target node finds an overlap and doesn't start the ship, so its node takes it
-back, goes on with the script's memory and docks the ship at a station; the node has to survive that; `rebuilt` is the
-same without the ship that is taken back in place. `crash`: the
-ship's node is killed, and the ship has to brake where the other node loads it. `player`: the node is recycled with a
-player beside the ships. One case per run, 2 to 5 minutes each.
+`python Test/flight_failures_scenario.py --case refused|rebuilt|crash|player|pilot [--off] [--set KEY=VALUE]` (SE-3050,
+SE-3064) has the same ships meet a failure in flight. `refused`: the target node finds an overlap and doesn't start the
+ship, so its node takes it back, goes on with the script's memory and docks the ship at a station; the node has to
+survive that. `rebuilt` is the same without the ship that is taken back in place, `pilot` with a client flying the ship.
+`crash`: the ship's node is killed, and the ship has to brake where the other node loads it. `player`: the node is
+recycled with a player beside the ships. One case per run, 2 to 7 minutes each.
 `python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
 the test station spawned as a dynamic grid and pushed at a set velocity. The first three cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a

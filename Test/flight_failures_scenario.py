@@ -1,6 +1,7 @@
 """SE-3050: a ship flown by its script when its node change goes wrong, its node dies, or a player is beside it.
 
-    python Test/flight_failures_scenario.py --case refused|rebuilt|crash|player [--off]   (Test/'s virtualenv, host.env done)
+    python Test/flight_failures_scenario.py --case refused|rebuilt|crash|player|pilot [--off] [--set KEY=VALUE]
+    (Test/'s virtualenv, host.env done)
 
 The ships, their script and their track are those of ``flight_handover_scenario.py``: ``inplace`` is one grid,
 ``rebuilt`` has a rotor and its top. One case per run:
@@ -19,9 +20,13 @@ The ships, their script and their track are those of ``flight_handover_scenario.
   player   node control and a hot spare, one client. The client sits in the fixture's ship, a few hundred meters from
            two ships that fly two laps. Their node is recycled: with a player near they aren't unloaded but granted to
            the drain's receiver, in flight. Same points, times and path as ships far away that change no node.
+  pilot    WA + node-1 + node-2, one client. The refused case with the client as the pilot of the fixture's ship, which
+           flies at 8 m/s: alive and unhurt after it, still in the seat (flip.resumeInPlace=false: or beside it), and
+           able to sit down again. --speed and --dampeners fly it faster and leave the ship's dampeners on.
 
 --off turns the carried state and the brake off (flip.scriptMemory, flip.autopilotState, flip.brakeRestarted): the red
-arm. Every build before SE-3050 behaves like that.
+arm. Every build before SE-3050 behaves like that. --set sets one more handover setting, for example
+flip.resumeInPlace=false.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -41,9 +46,9 @@ from datetime import datetime, timezone
 import bench as bench_module
 import flight_handover_scenario as flight
 from cluster import wait_until
-from flight_handover_scenario import FLIGHTS, Ship, judge, off_path, post
+from flight_handover_scenario import FLIGHTS, Ship, judge, off_path
 from flip_scenario import CONFIG, LEASE_SECONDS, N1, N2, fault, flips, row
-from scenarios_core import CLIENT_ID, _lines
+from scenarios_core import CLIENT_ID, _enter_nearest_cockpit, _lines
 
 SPARE = "node-3"
 OFF = dict.fromkeys(
@@ -52,6 +57,8 @@ OFF = dict.fromkeys(
 # The row of armor on node-2: 40 blocks along +x, inside the ship's cubes on every axis while it passes.
 ROW = {"dx": 20.0, "dy": 0.6, "dz": 0.4, "count": 40}
 FLIP_AT = 45.0  # m into the first leg: the row reaches from 20 to 120 m
+SETTINGS: dict[str, str] = {}  # --set
+PILOT = {"speed": 8.0, "dampeners": False}  # --speed, --dampeners
 STOP_SECONDS = 25
 STOP_WITHIN = 100.0
 
@@ -122,7 +129,7 @@ def evidence(bench, ship: Ship, **more) -> None:
 
 
 def configure(bench, off: bool, **extra) -> None:
-    config = CONFIG | extra | (OFF if off else {})
+    config = CONFIG | extra | (OFF if off else {}) | SETTINGS
     bench.record("config", bench.cluster.handover_config(config))
 
 
@@ -175,7 +182,12 @@ def fly_refused(bench, ship: Ship) -> dict:
         "seconds": seconds,
         "row": row(bench, ship.grid),
     }
-    follow(ship, ship.over, flight.FLIGHT_SECONDS)
+    time.sleep(3)
+    follow(
+        ship,
+        lambda: ship.over() or ship.samples[-1][5] == "idle",
+        flight.FLIGHT_SECONDS,
+    )
     time.sleep(3)
     ship.poll()
     return result
@@ -241,25 +253,32 @@ def refused(bench, off: bool, arms=("inplace", "rebuilt")) -> None:
             all(s[7] == N1 for s in ship.samples),
             sorted({s[7] for s in ship.samples}),
         )
-        # The script says "done" only once its connector is locked; the node says so as well.
-        track = bench.cluster.node(N1, f"/flight-test-track?grid={ship.grid}&from=0")
-        bench.check(
-            f"{ship.name}: its connector works, the ship docked at the station",
-            track["connected"] and ship.over(),
-            json.dumps({"connected": track["connected"], "legs": ship.legs()}),
-        )
         # judge() expects node changes of the moving arms: this ship has none.
         arm, ship.arm = ship.arm, "refused"
         compared(bench, stay, ship, "none")
         ship.arm = arm
+        # A script that lost its memory leaves the ship drifting: started again, it has to dock as well.
+        again = not ship.over()
+        if again:
+            ship.go()
+            follow(ship, ship.over, 240)
+        # The script says "done" only once its connector is locked; the node says so as well.
+        track = bench.cluster.node(N1, f"/flight-test-track?grid={ship.grid}&from=0")
+        bench.check(
+            f"{ship.name}: its connector works, the ship docked at the station"
+            + (", its script started again" if again else ""),
+            track["connected"] and ship.over(),
+            json.dumps({"connected": track["connected"], "legs": ship.legs()}),
+        )
     bench.check(
         "node-2 refused every ship at the end marker",
         rose(N2, "overlapRefusals") == len(ships),
         rose(N2, "overlapRefusals"),
     )
     bench.check(
-        "node-1 went on with the single grid in the entity it had",
-        rose(N1, "resumesInPlace") == arms.count("inplace"),
+        "node-1 went on in the entity it had with a single grid only, and only if flip.resumeInPlace is on",
+        rose(N1, "resumesInPlace")
+        == arms.count("inplace") * (SETTINGS.get("flip.resumeInPlace") != "false"),
         rose(N1, "resumesInPlace"),
     )
     scripts = (before[N1].get("scripts") or {}, after[N1].get("scripts") or {})
@@ -490,11 +509,197 @@ def player(bench, off: bool) -> None:
     bench.exercised(flips={ship.name: ship.flips for ship in ships})
 
 
+# --- pilot -----------------------------------------------------------------------------------------------------------
+
+
+def pilot(bench, off: bool) -> None:
+    import rotation_aboard_scenario as aboard
+
+    api, ship = aboard.setup(bench)
+    if not api or not ship:
+        return
+    if aboard.owner(bench, ship) != N1:
+        bench.cluster.post(f"/registry/units/pin?unit={ship}&node={N1}")
+        wait_until(
+            lambda: aboard.owner(bench, ship) == N1
+            and aboard.row(bench).get("Node") == N1,
+            120,
+            "the client's ship is on node-1",
+        )
+        bench.cluster.post(f"/registry/units/pin?unit={ship}&node=")
+    configure(bench, off, **{"unit.restJoinMeters": "0"})
+
+    def node(path: str, method: str = "GET", name: str = N1) -> dict:
+        return bench.cluster.node(name, path, method)
+
+    character = aboard.row(bench)["Character"]
+    fast = PILOT["speed"] > 50
+
+    def push(speed: float) -> None:
+        node(f"/ghost-hit-test-velocity?grid={ship}&vx={speed}&vy=0&vz=0", "POST")
+
+    def body() -> dict:
+        return bench.living_character(CLIENT_ID) or {}
+
+    def now() -> dict:
+        seen = body()
+        return {
+            "t": round(time.time(), 2),
+            "client": {k: seen.get(k) for k in ("state", "health", "position")},
+            "seats": node(f"/overlap-test-seat?grid={ship}"),
+            "ship": node(f"/fast-test-velocity?entity={ship}"),
+            "row": aboard.row(bench),
+            "beside": aboard._try(
+                node,
+                f"/fast-test-velocity?entity={character}&relativeTo={ship}",
+            ),
+        }
+
+    # Away from the other grids around the spawn. Dampeners that are on brake the pushed ship, from the push on.
+    node(f"/lifecycle-test-move?grid={ship}&dx=0&dy=400&dz=0", "POST")
+    api.set_dampeners(PILOT["dampeners"])
+    time.sleep(5)
+    blocks = [
+        b
+        for b in api.find_nearby_blocks(max_distance=40, limit=200)
+        if b["gridId"] == ship
+    ]
+    seat = next(b for b in blocks if b["entityId"] and "Cockpit" in str(b))
+    origin = now()["ship"]["position"]
+    # The row meets the block farthest beside the seat, so that it doesn't run through the pilot.
+    x, y, z = max(
+        (b["worldPosition"] for b in blocks),
+        key=lambda at: math.dist(at[1:], seat["worldPosition"][1:]),
+    )
+    bench.record(
+        "ship", {"blocks": blocks, "seat": seat["worldPosition"], "row": [x, y, z]}
+    )
+    node(
+        f"/overlap-test-row?x={x + ROW['dx']}&y={y + ROW['dy']}&z={z + ROW['dz']}"
+        f"&count={ROW['count'] * (5 if fast else 1)}&subtype=LargeBlockArmorBlock&name=flight-obstacle",
+        "POST",
+        N2,
+    )
+    time.sleep(5)
+    before, counts = now(), flips(bench, N2)["overlapRefusals"]
+    granted = bench.cluster.post(f"/registry/units/grant?unit={ship}&target={N2}")[
+        "grant"
+    ]
+    time.sleep(3)
+    fault(bench, N2, blindAnnounce=1)
+    try:
+        push(PILOT["speed"])
+        time.sleep(FLIP_AT / PILOT["speed"])
+        flying = now()
+        node(f"/unit-flip?unit={ship}", "POST")
+        back = bool(
+            aboard._poll(
+                lambda: (r := row(bench, ship))["Owner"]["Node"] == N1
+                and r["Epoch"] > granted
+                and r["Grant"] is None,
+                60,
+                0.25,
+            )
+        )
+    finally:
+        fault(bench, N2, blindAnnounce=0)
+    if not bench.check(
+        "node-1 survived the refusal",
+        not _lines(bench, N1, "game loop exception"),
+        _lines(bench, N1, "game loop exception|MyShipConnector")[:4],
+    ):
+        return
+    after = []
+    until = time.monotonic() + 10
+    while time.monotonic() < until:
+        after.append(now())
+        time.sleep(0.25)
+    bench.record("pilot", {"before": before, "flying": flying, "after": after})
+    bench.check(
+        "the pilot flew the ship inside the row",
+        flying["client"]["state"] == "sitting" and flying["seats"]["seated"] == 1,
+        json.dumps(flying)[:400],
+    )
+    bench.check(
+        "node-2 refused it and node-1 has it back",
+        back and flips(bench, N2)["overlapRefusals"] == counts + 1,
+        json.dumps(row(bench, ship))[:300],
+    )
+    last = after[-1]
+    apart = [
+        (
+            round(a["t"] - flying["t"], 1),
+            round(math.dist(a["beside"]["place"], flying["beside"]["place"]), 1),
+            round(a["ship"]["speed"], 1),
+            a["client"]["health"],
+        )
+        for a in after
+        if (a["beside"] or {}).get("found")
+    ]
+    print(f"seconds, m from the seat, ship m/s, health: {apart}", flush=True)
+    bench.record("apart", apart)
+    bench.check(
+        "the pilot is alive 10 s later, with the health it had",
+        (last["client"]["health"] or 0) >= (before["client"]["health"] or 0) - 0.01
+        and not last["row"].get("Dead"),
+        json.dumps([before["client"], *(a["client"] for a in after[::8])])[:500],
+    )
+    kept = SETTINGS.get("flip.resumeInPlace") != "false"
+    bench.check(
+        (
+            "the pilot is still seated"
+            if kept
+            else "the pilot is seated or beside its seat"
+        ),
+        last["seats"]["seated"] == 1 or (not kept and last["seats"]["beside"] == 1),
+        json.dumps([a["seats"] for a in after[::8]]),
+    )
+    if body().get("state") != "sitting":
+        # First in flight, then with the ship stopped.
+        for speed in ("in flight", "stopped"):
+            if speed == "stopped":
+                push(0)
+                time.sleep(3)
+            try:
+                cockpit = [
+                    a + b - c
+                    for a, b, c in zip(
+                        now()["ship"]["position"], seat["worldPosition"], origin
+                    )
+                ]
+                if math.dist(cockpit, body()["position"]) > 8:
+                    api.character_move_to(*cockpit, speed="fly", timeout=90)
+                _enter_nearest_cockpit(bench, api)
+                error = ""
+            except Exception as exception:  # noqa: BLE001 - the answer is the result
+                error = str(exception)
+            bench.record("sit-again-" + speed.replace(" ", "-"), error or now())
+            if not error:
+                break
+        bench.check("the pilot sat down again", not error, f"{speed}: {error}")
+    settled = aboard._poll(
+        lambda: (n := now())["seats"]["seated"] == 1
+        and n["row"].get("Carrier") == ship
+        and n["row"].get("Node") == N1
+        and n,
+        30,
+    )
+    bench.check(
+        "the pilot sits in the ship, one body in all",
+        bool(settled) and settled["seats"]["beside"] == 0,
+        json.dumps(settled or now())[:400],
+    )
+    forced = _lines(bench, "gateway", aboard.FORCED)
+    bench.check("the client was never force-reconnected", not forced, forced[-3:])
+    bench.exercised(refusals=1, seated=after[0]["seats"]["seated"])
+
+
 CASES = {
     "refused": refused,
     "rebuilt": lambda bench, off: refused(bench, off, ("rebuilt",)),
     "crash": crash,
     "player": player,
+    "pilot": pilot,
 }
 
 
@@ -502,7 +707,12 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--case", choices=tuple(CASES), required=True)
     parser.add_argument("--off", action="store_true")
+    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    parser.add_argument("--speed", type=float, default=8.0, help="pilot: m/s")
+    parser.add_argument("--dampeners", action="store_true", help="pilot: leave them on")
     args = parser.parse_args()
+    PILOT.update(speed=args.speed, dampeners=args.dampeners)
+    SETTINGS.update(item.split("=", 1) for item in args.set)
     if args.case == "crash":
         os.environ.setdefault("CLUSTER_LEASE_TTL_SECONDS", LEASE_SECONDS)
     label = f"%Y%m%d-%H%M%SZ-flight-{args.case}"
