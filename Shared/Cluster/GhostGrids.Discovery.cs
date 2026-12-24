@@ -63,6 +63,15 @@ internal static partial class GhostGrids
         });
     }
 
+    /// <summary>Game thread (SE-3007): a client arrived. While it was on its way nobody was near the ghosts here for the
+    /// Registry, so their leases may run out before its next view names them again.</summary>
+    internal static void RenewLeases()
+    {
+        long now = Environment.TickCount64;
+        foreach (Ghost ghost in Ghosts.Values)
+            ghost.LastNear = now;
+    }
+
     private static long[] m_silent;
     private static long m_silentAsked;
 

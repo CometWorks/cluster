@@ -740,7 +740,10 @@ def run(bench, keep: str, legs: list[str]) -> None:
             time.sleep(0.3)
 
     threading.Thread(target=configure, daemon=True).start()
-    bench.start_cluster(nodes=[N1, N2, "wa-1"])
+    if "rotate" in legs:
+        bench.start_cluster()  # all of it, or node control stays off
+    else:
+        bench.start_cluster(nodes=[N1, N2, "wa-1"])
     bench.record("config", bench.cluster.handover_config(config))
     for number, client in enumerate((A, B)):
         bench.launch_client(client, 24158 + number, dev_plugins=(PROBE,))

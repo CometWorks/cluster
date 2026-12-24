@@ -359,6 +359,7 @@ internal static class KeptView
         MyReplicationServer server = Server();
         if (kept.Count == 0 || !TryClient(server, clientId, out MyClient client))
             return;
+        GhostGrids.RenewLeases();
         View view = ViewOf(clientId);
         long deadline = Deadline;
         foreach (ClientReplicableState entry in kept)
