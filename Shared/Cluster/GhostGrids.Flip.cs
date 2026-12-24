@@ -1454,7 +1454,7 @@ internal static partial class GhostGrids
     private static void StartFromShadow(ShadowUnit shadow, HashSet<long> steady)
     {
         MyObjectBuilder_CubeGrid[] builders = shadow.Grids.Values.Select(Assemble).ToArray();
-        ScriptMemory.Arrived(shadow.PluginStates);
+        ScriptMemory.Arrived(shadow.PluginStates, builders);
         // SE-2916: the shadow's entities become the simulated grids where they can.
         if (!StartInPlace(shadow, builders, steady))
             Materialize(
@@ -1782,7 +1782,7 @@ internal static partial class GhostGrids
                 // The flip is given back: what waited for the unit's programmable blocks is delivered here.
                 if (TakeStopped(unit, out StoppedUnit returning))
                     IgcDeliveryService.UnitReleased(unit, null);
-                ScriptMemory.Arrived(returning?.PluginStates ?? pluginStates);
+                ScriptMemory.Arrived(returning?.PluginStates ?? pluginStates, builders);
                 // SE-3029: a unit the target refused to start goes on in the entity the stop kept, pilot and all.
                 if (
                     returning == null

@@ -279,7 +279,7 @@ internal static partial class GhostGrids
     {
         if (!ParkedUnits.TryRemove(unit, out ParkedUnit parked))
             return;
-        ScriptMemory.Arrived(parked.PluginStates);
+        ScriptMemory.Arrived(parked.PluginStates, parked.Builders);
         Materialize(
             unit,
             parked.Builders,

@@ -67,7 +67,8 @@ flip (SE-2852) starts from.
   state after a refused or lost one, is a snapshot of everything.
 - **Apply.** The target upgrades its ghost of each grid in place to a shadow, and from then on a state is applied to
   it with the handover delta's appliers (`DeltaAppliers.Apply`): inventories, timers, mod storage and custom data,
-  programmable block storage, program and argument, battery charge, tank fill, text panel screens, names and switches.
+  programmable block storage, program and argument, timer block countdowns, battery charge, tank fill, text panel
+  screens, names and switches.
   A full ghost of a unit already has the source's entity ids and names and remembers the builder it shows (SE-2916),
   so the first state is applied to it as a delta on that builder. Any other ghost is built again once, from the
   snapshot, with the source's ids and names. A block's first custom data or mod storage adds the storage component to
@@ -374,10 +375,21 @@ script after a stop of the whole cluster and after a node crash: those saves hol
 - A script starts from its storage, and the node logs why, when its memory holds a type the codec doesn't carry, has
   more than 200,000 objects or 8 MB, took more than 100 ms to write, or was written by another program text. A unit's
   scripts share 1 MB of packed memory. A recompile by a player starts from the storage, as it always did.
+- A script that starts from its storage on a node doesn't know that it was flying. Its ship brakes: the thrust and gyro
+  overrides of all the unit's grids go off and the dampeners on. That happens before the script's constructor runs, so
+  a script that finds its way back from its storage has the last word. It also covers a stop of the whole cluster and a
+  node crash. Left alone are a unit with a static grid in it (docked), a script whose text names no
+  `Override` (a display script on a ship that another script flies), one that is switched off, and a recompile by a
+  player. The node logs `script of block ... starts again, its ship brakes`.
 - Autopilots of AI Flight and Remote Control blocks (`Shared/Cluster/AutopilotHandover.cs`; key `cluster.autopilot`):
   the waypoint flown to while a detour is on, which vanilla saves as none; the direction of a patrol; the start of the
   leg; and a waypoint's action that is still due.
-- `flip.scriptMemory` = false and `flip.autopilotState` = false turn the two off, without a restart.
+- Timer blocks go on with the time they had left (`DeltaAppliers.ResumeTimer`). The builders always held the countdown,
+  but a grid with a running timer was built again at every shadow state. A trigger due in the next frame, which a timer
+  that triggers itself always has, isn't a difference to the shadow stream, so the start in place takes it from the
+  final state. Timers stand still while no node runs the unit.
+- `flip.scriptMemory` = false and `flip.autopilotState` = false turn the two off and `flip.brakeRestarted` = false the
+  brake, without a restart.
 - Tests: `Test/ScriptMemory` (the codec, no game), `Test/flight_handover_scenario.py` (ships that fly themselves, against
   equal ships that change no node).
 
@@ -2234,6 +2246,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `voxel.fenceSeconds` | 2 | after a stop at T the owner holds the end marker back this long at most, and always 1.5 s less than `flip.queryMs`, until the target has the last rock cut near the unit; then the target refuses the unit and it goes back. `0` = emergency switch: units start without the check, at a flip and from a save, also those that already wait, and the node logs a warning. This can put a unit in uncut rock, which can destroy it |
 | `flip.scriptMemory` | true | programmable block scripts go on with their memory; false: they start again from their storage |
 | `flip.autopilotState` | true | autopilots keep their place in the route; false: they go on from what their object builder holds |
+| `flip.brakeRestarted` | true | a ship brakes (overrides off, dampeners on) when a script on it starts again from its storage on a node; false: it flies on with what the script had set |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
 | `flip.overlapGuard` | true | a flip's target holds the ack back while the unit will be inside a grid it simulates at T, and does not start a final state that is inside one (SE-3029, see "The flip"); `false` = every takeover starts where it lands |
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |

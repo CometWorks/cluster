@@ -37,6 +37,7 @@ internal static class FlightTestRoutes
         double[] At,
         double[][] Route,
         string Program = "",
+        string Display = "",
         string Argument = "",
         float Speed = 20,
         bool Rotor = false,
@@ -52,7 +53,8 @@ internal static class FlightTestRoutes
         double Z,
         double Speed,
         string Aim,
-        int Blocks
+        int Blocks,
+        string Controls
     );
 
     private static readonly Dictionary<long, List<Sample>> Tracks = new();
@@ -148,7 +150,8 @@ internal static class FlightTestRoutes
                     at.Z,
                     grid.Physics.LinearVelocity.Length(),
                     Aim(grid),
-                    grid.BlocksCount
+                    grid.BlocksCount,
+                    Controls(grid)
                 )
             );
         }
@@ -166,6 +169,14 @@ internal static class FlightTestRoutes
         return pb == null ? null : ((IMyTerminalBlock)pb).CustomData;
     }
 
+    /// <summary>"thrust overrides/gyro overrides/dampeners".</summary>
+    private static string Controls(MyCubeGrid grid) =>
+        grid.GetFatBlocks<MyThrust>().Count(block => block.ThrustOverride > 0)
+        + "/"
+        + grid.GetFatBlocks<MyGyro>().Count(block => block.GyroOverride)
+        + "/"
+        + (grid.DampenersEnabled ? "on" : "off");
+
     private static object Track(long id, int from) =>
         Tracks.TryGetValue(id, out List<Sample> samples)
             ? new
@@ -173,7 +184,9 @@ internal static class FlightTestRoutes
                 count = samples.Count,
                 samples = samples
                     .Skip(from)
-                    .Select(s => new object[] { s.Ms, s.X, s.Y, s.Z, s.Speed, s.Aim, s.Blocks })
+                    .Select(s =>
+                        new object[] { s.Ms, s.X, s.Y, s.Z, s.Speed, s.Aim, s.Blocks, s.Controls }
+                    )
                     .ToArray(),
                 connected = (MyEntities.GetEntityById(id) as MyCubeGrid)
                     ?.GetFatBlocks<MyShipConnector>()
@@ -289,11 +302,19 @@ internal static class FlightTestRoutes
         blocks.Add(
             Block<MyObjectBuilder_RemoteControl>("LargeBlockRemoteControl", -2, 1, 0, name: "rc")
         );
-        if (spec.Kind == "script")
+        if (spec.Kind is "script" or "timers")
         {
             var pb = Block<MyObjectBuilder_MyProgrammableBlock>("LargeProgrammableBlock", 2, 1, 0);
             pb.Program = spec.Program;
             blocks.Add(pb);
+            if (spec.Kind == "timers")
+                AddTimers(blocks, pb);
+            if (spec.Display != "")
+            {
+                pb = Block<MyObjectBuilder_MyProgrammableBlock>("LargeProgrammableBlock", 2, 0, -1);
+                pb.Program = spec.Display;
+                blocks.Add(pb);
+            }
         }
         else
         {
@@ -323,9 +344,63 @@ internal static class FlightTestRoutes
                         true,
                     }
                 );
-        if (spec.Kind != "script")
+        if (spec.Kind is not ("script" or "timers"))
             Route(grid, spec);
         return new { grid = grid.EntityId, blocks = grid.BlocksCount };
+    }
+
+    /// <summary>"once" counts down 25 s, "loop" 3 s and starts itself again, "tick" triggers itself in every frame. Each
+    /// runs the script with its name.</summary>
+    private static void AddTimers(
+        List<MyObjectBuilder_CubeBlock> blocks,
+        MyObjectBuilder_MyProgrammableBlock pb
+    )
+    {
+        pb.EntityId = MyEntityIdentifier.AllocateId();
+        int z = -1;
+        foreach (
+            (string name, int seconds, string again) in new[]
+            {
+                ("once", 25, null),
+                ("loop", 3, "Start"),
+                ("tick", 1, "TriggerNow"),
+            }
+        )
+        {
+            var timer = Block<MyObjectBuilder_TimerBlock>("TimerBlockLarge", 2, 0, z--, name: name);
+            timer.EntityId = MyEntityIdentifier.AllocateId();
+            timer.Delay = seconds * 1000;
+            timer.Silent = true;
+            timer.Toolbar =
+                MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Toolbar>();
+            timer.Toolbar.ToolbarType = MyToolbarType.ButtonPanel;
+            void Item(long block, string action, string argument = null)
+            {
+                var item =
+                    MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_ToolbarItemTerminalBlock>();
+                item.BlockEntityId = block;
+                item._Action = action;
+                if (argument != null)
+                    item.Parameters.Add(
+                        new MyObjectBuilder_ToolbarItemActionParameter
+                        {
+                            TypeCode = TypeCode.String,
+                            Value = argument,
+                        }
+                    );
+                timer.Toolbar.Slots.Add(
+                    new MyObjectBuilder_Toolbar.Slot
+                    {
+                        Index = timer.Toolbar.Slots.Count,
+                        Data = item,
+                    }
+                );
+            }
+            Item(pb.EntityId, "Run", name);
+            if (again != null)
+                Item(timer.EntityId, again);
+            blocks.Add(timer);
+        }
     }
 
     private static void Route(MyCubeGrid grid, ShipSpec spec)

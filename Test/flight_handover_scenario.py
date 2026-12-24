@@ -12,7 +12,8 @@ WA + node-1 + node-2, no client. Each flight is flown by four equal ships at the
 and the two that move change nodes twice, in mid-flight, node-1 -> node-2 -> node-1. The flights:
 
   script    a programmable block flies out and back through four points, with thrust overrides, the dampeners off and
-            its route, its leg and its mode only in memory: what the crashed miner did on live
+            its route, its leg and its mode only in memory: what the crashed miner did on live. A second script on
+            it, a display, starts again each time and must not stop it
   dock      the same script flies the approach to the connector of a station with a safe zone, slows down and locks
   patrol    AI Flight and AI Basic, a patrol: one handover on the way out, one on the way back
   circle    the same in a circle, handed over on the third leg and on the way to the first point again
@@ -21,6 +22,12 @@ and the two that move change nodes twice, in mid-flight, node-1 -> node-2 -> nod
             waypoint then, and the loaded ship starts its route again
   mine      the script drills 7 m into an asteroid at 0.5 m/s, backs out and flies home; handed over while it cuts
             and on the way out
+  restart   the script flight with memory that can't be carried and the gyro overrides on: handed over once, the script
+            starts again in mid-flight and the ship has to stop, with its overrides off and the dampeners on
+  timers    a ship at rest with timer blocks: one counts down 25 s, one 3 s again and again, one triggers itself in
+            every frame. Handed over twice while they count
+  trigger   only the one that triggers itself, started and later stopped while the target already holds the shadow of
+            the ship, just before each handover (not for --by rotation)
 
 A flight passes when a ship that moved flew its points in the order of the ship that stayed, never went back, kept
 within TOLERANCE of its path and within LATE seconds of its times, and lost no block.
@@ -39,7 +46,8 @@ A move to another region is the same with node-2 in the far region and its delay
     CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py --bed netns --delay on P2-FLIGHT-REGION
 
 --proxies turns on the script scheduler, counter and proxies of the Performance plugin, as live runs it.
---off turns the carried state off (flip.scriptMemory, flip.autopilotState): the red arm.
+--off turns the carried state and the brake off (flip.scriptMemory, flip.autopilotState, flip.brakeRestarted): the red
+arm.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -63,9 +71,10 @@ from scenarios_ai import _post_json
 SPACING = 20_000.0
 # m off the path of the ship that stayed. An AI Flight block turns the ship while it thrusts, and two flights with no
 # node change differ by some meters after a turn; the script flies them within centimeters.
-TOLERANCE = {"script": 2.0, "dock": 2.0, "mine": 2.0, "detour": 40.0}
+TOLERANCE = {"script": 2.0, "dock": 2.0, "mine": 2.0, "restart": 2.0, "detour": 40.0}
 AI_TOLERANCE = 12.0
 LATE = 4.0  # s, at each point
+TIMER_LATE = 1.5  # s: the timers stand still while the unit is stopped
 HOP = 60.0  # m between two samples: a ship at 20 m/s covers this in 3 s without a node simulating it
 PROXIES = """<?xml version="1.0" encoding="utf-8"?>
 <PerformanceConfig>
@@ -207,7 +216,61 @@ FLIGHTS = {
         "rock": (0, 0, -150),
     },
 }
+FLIGHTS["script"]["display"] = True
+FLIGHTS["restart"] = FLIGHTS["script"] | {"flips": ("out1",), "restart": True}
+FLIGHTS["timers"] = {
+    "kind": "timers",
+    "timers": ("once", "loop", "tick"),
+    "flips": ("6", "14"),
+}
+FLIGHTS["trigger"] = FLIGHTS["timers"] | {
+    "timers": ("",),
+    "switches": {"6": "go tick", "14": "stop tick"},
+}
 MOVING = ("inplace", "rebuilt")
+TIMER_SECONDS = 40
+# The counts are in the custom data, so they don't depend on the script's memory.
+TIMER_SCRIPT = """
+public void Main(string argument, UpdateType source)
+{
+    if (argument.StartsWith("go "))
+    {
+        if (Me.CustomData == "") Me.CustomData = "0 0 0";
+        foreach (var name in argument.Substring(3).Split(' '))
+        {
+            if (name == "") continue;
+            var timer = (IMyTimerBlock)GridTerminalSystem.GetBlockWithName(name);
+            if (name == "tick") timer.Trigger(); else timer.StartCountdown();
+        }
+        return;
+    }
+    if (argument == "stop tick")
+    {
+        ((IMyTimerBlock)GridTerminalSystem.GetBlockWithName("tick")).StopCountdown();
+        return;
+    }
+    var counts = Me.CustomData.Split(' ').Select(int.Parse).ToArray();
+    counts[Array.IndexOf(new[] { "once", "loop", "tick" }, argument)]++;
+    Me.CustomData = string.Join(" ", counts);
+}
+"""
+# The script memory codec carries no ILookup.
+RESTART_SCRIPT = SCRIPT.replace(
+    "int ticks;",
+    'int ticks; ILookup<int, string> odd = new[] { "a" }.ToLookup(n => 1);',
+).replace(
+    "mode = Mode.Fly;",
+    "mode = Mode.Fly; var gyros = new List<IMyGyro>(); GridTerminalSystem.GetBlocksOfType(gyros);"
+    " foreach (var g in gyros) g.GyroOverride = true;",
+)
+STOP_SECONDS = 20
+# A script that flies nothing and always starts again: it must not stop the ship that the other script flies.
+DISPLAY_SCRIPT = """
+ILookup<int, string> odd = new[] { "a" }.ToLookup(n => 1);
+int runs;
+public Program() { Runtime.UpdateFrequency = UpdateFrequency.Update100; }
+public void Main() { Echo("" + runs++); }
+"""
 FLIGHT_SECONDS = 150
 
 
@@ -225,6 +288,7 @@ class Ship:
         self.bench, self.flight, self.arm = bench, flight, arm
         self.spec = FLIGHTS[flight]
         self.name = f"{flight} {arm}"
+        self.stops = bool(self.spec.get("restart"))  # its script restarts when it moves
         self.start = (index * SPACING, 0.0, 0.0)
         self.samples: list[tuple] = []
         self.read = dict.fromkeys(WATCHERS, 0)
@@ -253,13 +317,23 @@ class Ship:
                 "kind": self.spec["kind"],
                 "at": self.start,
                 "route": [self.world(p) for p in self.spec.get("route", [])],
-                "program": SCRIPT,
+                "program": self.program(),
+                "display": (
+                    DISPLAY_SCRIPT
+                    if self.spec.get("display") and not self.stops
+                    else ""
+                ),
                 "rotor": arm == "rebuilt",
                 "drill": self.flight == "mine",
             },
         )["grid"]
         for name in WATCHERS:
             bench.cluster.node(name, f"/flight-test-watch?grid={self.grid}", "POST")
+
+    def program(self) -> str:
+        if "timers" in self.spec:
+            return TIMER_SCRIPT
+        return RESTART_SCRIPT if self.stops else SCRIPT
 
     def world(self, point) -> list[float]:
         return [a + b for a, b in zip(self.start, point)]
@@ -284,6 +358,8 @@ class Ship:
             ",".join(str(v) for v in (leg[0], leg[1], *self.world(leg[2:])))
             for leg in self.spec.get("legs", [])
         )
+        if "timers" in self.spec:
+            argument = "go " + " ".join(self.spec["timers"])
         url = f"/flight-test-start?grid={self.grid}"
         post(self.bench, self.owner, url, argument)
 
@@ -306,14 +382,34 @@ class Ship:
                     s[5],
                     s[6],
                     name,
+                    s[7],
                 )
                 for s in answer["samples"]
             ]
         self.samples.sort(key=lambda s: s[0])
 
+    def fired(self, timer: str) -> list[int]:
+        """When each run of the timer was first seen, in ms since the timers were started."""
+        index = ("once", "loop", "tick").index(timer)
+        times, began = [], None
+        for sample in self.samples:
+            if not sample[5]:
+                continue
+            began = began or sample[0]
+            count = int(sample[5].split()[index])
+            times += [sample[0] - began] * (count - len(times))
+        return times
+
+    def ran(self) -> float:
+        """Seconds since the timers were started."""
+        began = next((s[0] for s in self.samples if s[5]), None)
+        return (self.samples[-1][0] - began) / 1000 if began else 0
+
     def legs(self) -> list[tuple[str, int]]:
         """The aims in the order they were flown to, with the time each began. Detours have no name of the route."""
         result = []
+        if "timers" in self.spec:
+            return result
         for sample in self.samples:
             aim = sample[5]
             if (
@@ -324,7 +420,18 @@ class Ship:
                 result.append((aim, sample[0]))
         return result
 
+    def moved(self) -> int | None:
+        """When the unit was first seen on another node."""
+        return next(
+            (b[0] for a, b in zip(self.samples, self.samples[1:]) if a[7] != b[7]), None
+        )
+
     def over(self) -> bool:
+        if "timers" in self.spec:
+            return self.ran() > TIMER_SECONDS
+        if self.stops and self.arm in MOVING:
+            moved = self.moved()
+            return bool(moved) and self.samples[-1][0] > moved + STOP_SECONDS * 1000
         legs = self.legs()
         if "end" in self.spec:
             return bool(legs) and legs[-1][0] == self.spec["end"]
@@ -372,6 +479,9 @@ class Ship:
 
     def aim(self) -> tuple[str, float]:
         """What it flies to now, and for how many seconds."""
+        if "timers" in self.spec:
+            past = [at for at in self.spec["flips"] if self.ran() >= int(at)]
+            return (past[-1], self.ran() - int(past[-1])) if past else ("", 0)
         last = self.samples[-1]
         since = next(
             (s for s in reversed(self.samples) if s[5] != last[5]), self.samples[0]
@@ -385,11 +495,20 @@ class Ship:
         )
         granted = None
         started = time.monotonic()
+        switches = dict(self.spec.get("switches", {}))
         while time.monotonic() < started + FLIGHT_SECONDS:
             self.poll()
             if self.over():
                 break
             aim, seconds = self.aim()
+            if aim in switches:
+                if aim in waiting:
+                    granted = self.grant()
+                    time.sleep(2)  # the target has the shadow
+                url = f"/flight-test-start?grid={self.grid}"
+                post(self.bench, self.owner, url, switches.pop(aim))
+                if granted:
+                    time.sleep(1)
             if by == "rotation" and self.arm in MOVING and self.offline():
                 self.load("node-3")
             if waiting and waiting[0] == "detour" and not granted:
@@ -430,6 +549,55 @@ def judge(bench, stay: Ship, ship: Ship, by: str) -> None:
     def check(label, ok, detail) -> None:
         bench.check(f"{ship.name}: {label}", bool(ok), str(detail))
 
+    if ship.stops and ship.arm in MOVING:
+        check("changed nodes once in flight", len(ship.flips) == 1, ship.flips)
+        moved = ship.moved()
+        if not moved:
+            return
+        before = [s for s in ship.samples if s[0] < moved][-1]
+        after = [s for s in ship.samples if s[0] >= moved]
+        end = after[-1]
+        rest = [s for s in after if s[0] > end[0] - 5000]
+        check("flew with overrides on before", before[4] > 5, (before[4], before[8]))
+        check("its script started again", end[5] == "idle", end[5])
+        check("overrides off and dampeners on", end[8] == "0/0/on", end[8])
+        drift = math.dist(rest[0][1:4], end[1:4])
+        check("stands still", end[4] < 0.1 and drift < 0.5, f"{end[4]:.2f} m/s")
+        way = math.dist(before[1:4], end[1:4])
+        check("stopped within 100 m", way < 100, f"{way:.1f} m")
+        return
+    if "timers" in ship.spec:
+        if ship.arm in MOVING:
+            times = 2 if by == "flip" else 1
+            check(f"changed nodes {times} x", len(ship.flips) == times, ship.flips)
+        began = next((s[0] for s in ship.samples if s[5]), 0)
+        gap = ship.away if by == "rotation" else lambda _: 0
+        if "switches" in ship.spec:
+            runs = ship.fired("tick")
+            between = sum(11_000 < at < 13_000 for at in runs)
+            check("started, it runs in every frame", 108 < between < 132, between)
+            after = sum(at > ship.ran() * 1000 - 15_000 for at in runs)
+            check("stopped, it stays stopped", after == 0, after)
+            return
+        for timer in ship.spec["timers"]:
+            if timer == "tick":
+                last = [
+                    sum(at > one.ran() * 1000 - 5000 for at in one.fired(timer))
+                    for one in (stay, ship)
+                ]
+                check("tick still runs in every frame", last[1] > 0.9 * last[0], last)
+                check("tick runs once a frame", last[1] < 1.1 * last[0], last)
+                continue
+            until = (TIMER_SECONDS - 4) * 1000
+            want = [at for at in stay.fired(timer) if at < until]
+            got = [at - gap(began + at) for at in ship.fired(timer)][: len(want)]
+            late = [round((b - a) / 1000, 1) for a, b in zip(want, got)]
+            check(
+                f"{timer} went on counting",
+                want and len(got) == len(want) and max(map(abs, late)) <= TIMER_LATE,
+                late,
+            )
+        return
     count = len(stay.legs()) if "end" in ship.spec else ship.spec["aims"]
     want, got = stay.legs()[:count], ship.legs()[:count]
     if ship.arm in MOVING:
@@ -459,6 +627,11 @@ def judge(bench, stay: Ship, ship: Ship, by: str) -> None:
     check(f"kept within {near} m of the path", off <= near, f"{off:.2f} m")
     hop = max((math.dist(a[1:4], b[1:4]) for a, b in zip(flown, flown[1:])), default=0)
     check(f"no jump over {HOP:.0f} m", hop <= HOP, f"{hop:.1f} m")
+    if ship.spec.get("display"):
+        # The script switches them off once, when it starts to fly: only a brake switches them on.
+        legs = {name for name, _ in got if name != "done"}
+        braked = [s[0] for s in flown if s[5] in legs and s[8].endswith("/on")]
+        check("its dampeners stayed off in flight", not braked, len(braked))
     blocks = [s[6] for s in ship.samples]
     check("lost no block", min(blocks) == blocks[0], f"{blocks[0]} -> {min(blocks)}")
 
@@ -482,7 +655,9 @@ def run(bench, flights: list[str], by: str, proxies: bool, off: bool = False) ->
     bench.start_cluster()
     config = dict(CONFIG)
     if off:
-        config |= {"flip.scriptMemory": "false", "flip.autopilotState": "false"}
+        config |= dict.fromkeys(
+            ("flip.scriptMemory", "flip.autopilotState", "flip.brakeRestarted"), "false"
+        )
     bench.record("config", bench.cluster.handover_config(config))
     ships = [
         Ship(bench, flight, arm, 1 + i * len(ARMS) + j)

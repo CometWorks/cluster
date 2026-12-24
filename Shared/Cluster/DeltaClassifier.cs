@@ -99,6 +99,9 @@ internal static class DeltaClassifier
         "Storage",
         "Program",
         "DefaultRunArgument",
+        // SE-3050: a timer block that counts down, which the shadow stream sees change with every state.
+        "CurrentTime",
+        "IsCountingDown",
     };
     private static readonly HashSet<string> EntityScalars = new HashSet<string>
     {

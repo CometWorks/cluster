@@ -3,15 +3,18 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.World;
 using Sandbox.ModAPI;
 using Sandbox.ModAPI.Ingame;
+using VRage.Game;
 using VRage.Game.Entity;
 using MyGridProgram = Sandbox.ModAPI.Ingame.MyGridProgram;
 
@@ -41,6 +44,10 @@ internal static class ScriptMemory
     /// until it is switched on.</summary>
     private static readonly Dictionary<long, byte[]> Pending = new Dictionary<long, byte[]>();
 
+    /// <summary>Game thread: the scripts of the units that just started here, with the grids of their unit. One that
+    /// gets no memory brakes them (<see cref="Brake"/>).</summary>
+    private static readonly Dictionary<long, long[]> Starting = new Dictionary<long, long[]>();
+
     private static readonly ConstructorInfo BaseConstructor = typeof(MyGridProgram).GetConstructor(
         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
         null,
@@ -51,6 +58,7 @@ internal static class ScriptMemory
     private static long m_sent;
     private static long m_restored;
     private static long m_restarted;
+    private static long m_braked;
     private static long m_bytes;
     private static long m_maxEncodeUs;
     private static long m_maxDecodeUs;
@@ -62,6 +70,7 @@ internal static class ScriptMemory
             sent = Interlocked.Read(ref m_sent),
             restored = Interlocked.Read(ref m_restored),
             restarted = Interlocked.Read(ref m_restarted),
+            braked = Interlocked.Read(ref m_braked),
             bytes = Interlocked.Read(ref m_bytes),
             maxEncodeUs = Interlocked.Read(ref m_maxEncodeUs),
             maxDecodeUs = Interlocked.Read(ref m_maxDecodeUs),
@@ -128,8 +137,13 @@ internal static class ScriptMemory
     }
 
     /// <summary>Game thread, before the unit's grids are simulated here: the memory waits for its scripts.</summary>
-    internal static void Arrived(string pluginStates)
+    internal static void Arrived(string pluginStates, MyObjectBuilder_CubeGrid[] builders)
     {
+        long[] unit = builders.Select(grid => grid.EntityId).ToArray();
+        foreach (MyObjectBuilder_CubeGrid grid in builders)
+        foreach (MyObjectBuilder_CubeBlock block in grid.CubeBlocks)
+            if (block is MyObjectBuilder_MyProgrammableBlock { Enabled: true })
+                Starting[block.EntityId] = unit;
         if (!Enabled || pluginStates?.Contains(Key) != true)
             return;
         try
@@ -153,13 +167,17 @@ internal static class ScriptMemory
     }
 
     /// <summary>A recompile a player or the game asks for makes a new script: it starts from its storage.</summary>
-    internal static void Recompiled(MyProgrammableBlock block) => Pending.Remove(block.EntityId);
+    internal static void Recompiled(MyProgrammableBlock block)
+    {
+        Pending.Remove(block.EntityId);
+        Starting.Remove(block.EntityId);
+    }
 
     /// <summary>A closed block's memory is of no use here, but for a shadow's blocks that close to be built again.</summary>
     internal static void Closed(MyProgrammableBlock block)
     {
         if (!Rebuilding)
-            Pending.Remove(block.EntityId);
+            Recompiled(block);
     }
 
     /// <summary>Game thread: a unit's old entities close and its blocks come back with the same ids.</summary>
@@ -168,6 +186,71 @@ internal static class ScriptMemory
     /// <summary>Where the game runs the script's constructor. True: the instance has its memory back and the
     /// constructor must not run.</summary>
     internal static bool Restore(MyProgrammableBlock block, IMyGridProgram instance)
+    {
+        Starting.Remove(block.EntityId, out long[] unit);
+        if (Fill(block, instance))
+            return true;
+        // A script that names no override flies nothing: a display script must not stop a ship that another script,
+        // whose memory came along, is flying.
+        if (
+            unit != null
+            && block.m_programData?.Contains("Override") == true
+            && ClusterConfig.GetBool("flip.brakeRestarted")
+        )
+            Brake(block, unit);
+        return false;
+    }
+
+    /// <summary>A script that starts again doesn't know that it was flying, but what it had set is still on. The unit
+    /// stops: no thrust or gyro overrides, dampeners on. This comes before the constructor, so a script that finds its
+    /// way back from its storage has the last word. A unit with a static grid is docked and is left alone.</summary>
+    private static void Brake(MyProgrammableBlock block, long[] unit)
+    {
+        List<MyCubeGrid> grids = unit.Select(id => MyEntities.GetEntityById(id))
+            .OfType<MyCubeGrid>()
+            .Where(grid => !grid.MarkedForClose)
+            .ToList();
+        if (grids.Any(grid => grid.IsStatic))
+            return;
+        int thrusters = 0;
+        int gyros = 0;
+        bool dampeners = false;
+        foreach (MyCubeGrid grid in grids)
+        {
+            foreach (MyThrust thruster in grid.GetFatBlocks<MyThrust>())
+                if (thruster.ThrustOverride > 0)
+                {
+                    thruster.ThrustOverride = 0;
+                    thrusters++;
+                }
+            foreach (MyGyro gyro in grid.GetFatBlocks<MyGyro>())
+                if (gyro.GyroOverride)
+                {
+                    gyro.GyroOverride = false;
+                    gyros++;
+                }
+            if (grid.EntityThrustComponent is { DampenersEnabled: false })
+            {
+                grid.EnableDampingInternal(true, updateProxy: true);
+                dampeners = true;
+            }
+        }
+        if (thrusters + gyros == 0 && !dampeners)
+            return;
+        Interlocked.Increment(ref m_braked);
+        Log(
+            "script of block "
+                + block.EntityId
+                + " starts again, its ship brakes: "
+                + thrusters
+                + " thruster and "
+                + gyros
+                + " gyro overrides off"
+                + (dampeners ? ", dampeners on" : "")
+        );
+    }
+
+    private static bool Fill(MyProgrammableBlock block, IMyGridProgram instance)
     {
         if (
             !Pending.Remove(block.EntityId, out byte[] memory)
