@@ -81,7 +81,7 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, new { });
             }
         );
-        // POST /keep-view-change?grid=&step=N[&served=MS]: one of each kind of change a client has to see. N picks the
+        // POST /keep-view-change?grid=&step=N[&served=MS[&again=MS]]: one of each kind of change a client has to see. N picks the
         // armor blocks, so each call changes others.
         TestRoutes.Add(
             "POST",
@@ -113,6 +113,18 @@ internal static class KeepViewRoutes
                         );
                         System.Threading.Thread.Sleep(int.Parse(served));
                         TestRoutes.OnGameThread(() => Change(grid, step));
+                        // again=MS: that long after it the floor loses its hold on the first slab, a second split.
+                        string again = TestRoutes.Query(context, "again", "");
+                        if (again == "")
+                            return;
+                        System.Threading.Thread.Sleep(int.Parse(again));
+                        TestRoutes.OnGameThread(() =>
+                        {
+                            ((MyCubeGrid)MyEntities.GetEntityById(grid)).RazeBlock(
+                                new Vector3I(-3, -2, -3)
+                            );
+                            return true;
+                        });
                     });
                     TestRoutes.Json(context, 200, new { waits = true });
                     return;
@@ -162,7 +174,7 @@ internal static class KeepViewRoutes
                     TestRoutes.OnGameThread(() =>
                     {
                         // This node's ghost of the unit has it so far.
-                        GhostGrids.FreeIds("keep-view-take", [block], []);
+                        GhostGrids.FreeIds("keep-view-take", [block], [], GhostGrids.MakesWay);
                         var taker = new RichTestHarness.GridBuilder("taker", at, 0)
                         {
                             IsStatic = true,

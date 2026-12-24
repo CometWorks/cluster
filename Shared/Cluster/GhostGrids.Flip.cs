@@ -2168,7 +2168,8 @@ internal static partial class GhostGrids
         FreeIds(
             "unit " + unit,
             builders.SelectMany(Ids),
-            builders.Select(builder => builder.EntityId).ToHashSet()
+            builders.Select(builder => builder.EntityId).ToHashSet(),
+            MakesWay
         );
         List<MyEntity> created = new List<MyEntity>();
         foreach (MyObjectBuilder_CubeGrid builder in builders)

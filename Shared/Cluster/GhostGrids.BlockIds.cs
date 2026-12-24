@@ -55,15 +55,32 @@ internal static partial class GhostGrids
 
     private static bool MakesWay(MyEntity holder) => holder.MarkedForClose || IsGhost(holder);
 
+    /// <summary>What makes way for a plain ghost: not the shadow of a unit on its way here, nor the entity that a stopped
+    /// unit may go on in, pilot and all. The ghost is the older one then: it lacks the blocks until its count is
+    /// compared (<see cref="CompareCounts"/>).</summary>
+    private static bool Yields(MyEntity holder) =>
+        holder.MarkedForClose
+        || ByEntity.TryGetValue(holder.EntityId, out Ghost ghost)
+            && ghost.Unit == 0
+            && !StoppedUnits.Values.Any(stopped =>
+                stopped.Kept?.Exists(kept => kept.Grid == holder) == true
+            );
+
     private static IEnumerable<long> Ids(MyObjectBuilder_CubeGrid builder) =>
         builder.CubeBlocks?.Select(block => block.EntityId) ?? [];
 
     /// <summary>Game thread, right before the grids of <paramref name="own"/> are built: the ghosts that hold ids of
-    /// their blocks go now. Discovery brings a ghost back that is still in view.</summary>
-    private static void FreeIds(string what, IEnumerable<long> ids, ICollection<long> own)
+    /// their blocks go now, as far as <paramref name="goes"/> lets them. Discovery brings a ghost back that is still in
+    /// view.</summary>
+    private static void FreeIds(
+        string what,
+        IEnumerable<long> ids,
+        ICollection<long> own,
+        Func<MyEntity, bool> goes
+    )
     {
         KeyValuePair<MyEntity, int>[] holders = Holders(ids, own)
-            .Where(holder => MakesWay(holder.Key))
+            .Where(holder => goes(holder.Key))
             .ToArray();
         if (holders.Length == 0)
             return;
@@ -85,6 +102,8 @@ internal static partial class GhostGrids
                     + ", which is dropped"
             );
         }
+        // The ghost that a stop made of a grid still has its pilots. They are in the unit's final state too.
+        CloseWithPilots(holders.Select(holder => holder.Key).OfType<MyCubeGrid>().ToList());
         CloseNow(holders.Select(holder => holder.Key));
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
     }
@@ -222,11 +241,14 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: blocks that a grid lost between the snapshot of its ghost and the first feed never reach
-    /// the ghost. A full ghost whose count differs from the owner's once it is fed is built once more. A shell has fewer
-    /// blocks than its grid anyway.</summary>
+    /// the ghost. A full ghost whose count differs from the owner's once it is fed is built again. What the grid loses
+    /// while that is fetched is missing once more, so the counts are compared until they are equal, after 1 s, 2 s, 4 s
+    /// and up to a minute: a grid under fire isn't built again without end. A shell has fewer blocks than its grid
+    /// anyway.</summary>
     private static void CompareCounts(string source, Dictionary<long, int> counts)
     {
         bool open = false;
+        long now = Environment.TickCount64;
         foreach (Ghost ghost in Ghosts.Values)
         {
             if (
@@ -238,14 +260,18 @@ internal static partial class GhostGrids
                 || ghost.Entity is not { MarkedForClose: false } grid
             )
                 continue;
-            if (!counts.TryGetValue(ghost.SourceGrid, out int blocks))
+            if (!counts.TryGetValue(ghost.SourceGrid, out int blocks) || now < ghost.RefreshAfterMs)
             {
-                open |= ghost.CompareMs > Environment.TickCount64;
+                open |= now < ghost.CompareMs;
                 continue;
             }
-            ghost.CompareMs = 0;
             if (grid.BlocksCount == blocks)
+            {
+                ghost.CompareMs = 0;
+                ghost.Refreshes = 0;
                 continue;
+            }
+            ghost.RefreshAfterMs = now + Math.Min(60000, 1000L << Math.Min(ghost.Refreshes++, 6));
             Log(
                 "ghost of grid "
                     + ghost.SourceGrid
@@ -257,11 +283,11 @@ internal static partial class GhostGrids
             );
             Interlocked.Increment(ref m_idGhostsRefreshed);
             ghost.TooMany = grid.BlocksCount > blocks;
-            Rebuild(ghost, Detail.Full, compare: false);
+            Rebuild(ghost, Detail.Full);
         }
-        // Not fed yet: asked again soon and not only with the next renewal.
+        // Not fed yet, or just built again: asked again soon and not only with the next renewal.
         if (open)
-            Interlocked.Exchange(ref m_nextSubscribeMs, Environment.TickCount64 + 500);
+            Interlocked.Exchange(ref m_nextSubscribeMs, now + 500);
     }
 
     private static long m_idGhostsRefreshed;

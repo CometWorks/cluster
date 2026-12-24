@@ -283,7 +283,9 @@ A ghost older than a split still has the blocks of the parts, so the parts start
 containers, lights and batteries, and the next save kept it that way. Now (`Shared/Cluster/GhostGrids.BlockIds.cs`):
 
 - Before a unit, a shadow or a ghost with the ids of its source is built, every ghost here that holds one of its
-  blocks' ids goes, in the same step. Discovery brings back a ghost that is still in view, as its grid is by then.
+  blocks' ids goes, in the same step. Discovery brings back a ghost that is still in view, as its grid is by then. A
+  plain ghost doesn't push out the shadow of a unit on its way here, nor the entity that a stopped unit may go on in:
+  it is the older one, does without these blocks and is fetched again (see "How it works", step 3).
 - A grid simulated here keeps its blocks. While it has some of an arriving unit, the target answers the announcement
   and the end marker with 409 `ids`, like an overlap, and the unit stays with its owner.
 - A unit this node already owns waits for such a grid, one try per retry of the resume. After 10 tries it starts
@@ -962,7 +964,8 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
 3. **Subscribe.** Every 3 s the viewer posts the grids it ghosts to each source (`POST /cluster/ghost-subscribe`). A
    subscription lapses after `ghost.leaseSeconds`. The answer has the block counts of the grids whose removed blocks
    are fed by then. What a grid lost between the snapshot and that moment never reaches the ghost, which can be over a
-   second for a big one, so a full ghost with another count is fetched once more (SE-3116).
+   second for a big one, so a full ghost with another count is fetched again, until the counts are equal. The pause in
+   between grows from 1 s to a minute, or a grid under fire would be fetched without end (SE-3116).
 4. **Feed.** Each frame the source measures every subscribed grid: centre of mass, rotation, linear and angular
    velocity, the linear acceleration that its thrust and gravity give (thrust over the physical group's mass), and the
    angular acceleration (measured, smoothed). It sends a 116-byte record when the viewer's prediction from the last

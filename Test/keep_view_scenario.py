@@ -1086,16 +1086,18 @@ class Rig:
         has all its blocks there. CLUSTER_TEST_KEEP_SPLITS lists the rounds as SPLIT:WAIT. SPLIT is how long node-1 has
         shown the station, or with an s in front how many ms ago node-2 has sent it: node-1 is still to build the ghost
         and to ask for its changes. WAIT is how long the parts stay on node-2. A k at the end kills node-2 instead of
-        the move; with a w node-1 saves, dies, and node-2 goes on from the Registry's saves.
+        the move; with a w node-1 saves, dies, and node-2 goes on from the Registry's saves. With dMS the station splits
+        once more that long after the first time, and node-1's ghosts get right before the parts move.
         """
         bench, rows = self.bench, []
         x, y, z = self.ship["at"]
         rounds = os.environ.get(
             "CLUSTER_TEST_KEEP_SPLITS",
-            "s0:0,s0:0,s0:5,s200:0,s500:0,s1000:0,s1500:0,10:0,s0:0w",
+            "s0:0,s0:0,s0:5,s200:0,s500:0,s1000:0,s1500:0,s0:0d700,s0:0d1000,s0:0d1400,10:0,s0:0w",
         )
         for number, text in enumerate(rounds.split(",")):
-            shown, wait = text.rstrip("kw").split(":")
+            timing, _, again = text.partition("d")
+            shown, wait = timing.rstrip("kw").split(":")
             kill = text.endswith("k")
             known = set(self.grids(N2)) | set(self.grids(N1))
             whole = self.node(
@@ -1113,7 +1115,7 @@ class Rig:
             change()  # builds a block
             # The next one takes that block off: the game looks for parts that hang on nothing.
             if shown.startswith("s"):
-                change(f"&served={shown[1:]}")
+                change(f"&served={shown[1:]}" + (f"&again={again}" if again else ""))
             else:
                 wait_until(lambda: whole in self.grids(N1), 60, "node-1 shows it", 0.05)
                 time.sleep(float(shown))
@@ -1124,12 +1126,29 @@ class Rig:
                 for grid, row in self.grids(N2).items():
                     if grid not in known and not row["ghost"]:
                         owned[grid] = row["blocks"]
-                return len(owned) >= 5
+                return len(owned) >= (6 if again else 5)
 
             wait_until(parts, 60, "it fell apart", 0.1)
             split_at = time.time()
             time.sleep(float(wait))
             parts()
+            stale: dict[int, list[int]] = {}
+
+            def right() -> bool:
+                parts()
+                shows = self.grids(N1)
+                stale.clear()
+                stale.update(
+                    {
+                        g: [n, shows.get(g, {}).get("blocks", 0)]
+                        for g, n in owned.items()
+                        if shows.get(g, {}).get("blocks") != n
+                    }
+                )
+                return not stale
+
+            if again:
+                _poll(right, 25, interval=0.5)
             seen = {g: r["blocks"] for g, r in self.grids(N1).items() if g in owned}
 
             def units() -> dict[int, str]:
@@ -1172,6 +1191,7 @@ class Rig:
                 "whole": whole,
                 "owner": owned,
                 "node-1 showed": seen,
+                "ghosts wrong": dict(stale),
                 "node-1 simulates": here,
                 "node-1 shows": {
                     g: there[g]["blocks"]
@@ -1223,6 +1243,11 @@ class Rig:
                 f"split {row['round']}: every part has all its blocks on node-1",
                 row["arrived"] and bool(row["node-1 simulates"]) and not row["lost"],
                 json.dumps(row),
+            )
+            bench.check(
+                f"split {row['round']}: node-1's ghosts are the parts as they are",
+                not row["ghosts wrong"],
+                json.dumps(row["ghosts wrong"]),
             )
             bench.check(
                 f"split {row['round']}: the clients show all blocks that node-1 has",

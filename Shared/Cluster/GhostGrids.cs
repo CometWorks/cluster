@@ -78,6 +78,10 @@ internal static partial class GhostGrids
         /// subscription every half second; 0 when that is done.</summary>
         public long CompareMs;
 
+        /// <summary>How often it was built again as the counts differed, and when that may happen next.</summary>
+        public int Refreshes;
+        public long RefreshAfterMs;
+
         /// <summary>It has more blocks than its grid.</summary>
         public bool TooMany;
         public int Phase;
@@ -551,12 +555,11 @@ internal static partial class GhostGrids
                 ? Detail.Full
                 : Detail.Shell;
         if (wanted != ghost.Built)
-            Rebuild(ghost, wanted, compare: true);
+            Rebuild(ghost, wanted);
     }
 
-    /// <summary>Game thread: the ghost is fetched and built again. <paramref name="compare"/>: its block count is compared
-    /// with the owner's afterwards.</summary>
-    private static void Rebuild(Ghost ghost, Detail wanted, bool compare)
+    /// <summary>Game thread: the ghost is fetched and built again.</summary>
+    private static void Rebuild(Ghost ghost, Detail wanted)
     {
         ghost.Rebuilding = true;
         string source = ghost.Source;
@@ -574,8 +577,6 @@ internal static partial class GhostGrids
                     if (ghost.Unit != 0 || ghost.Source != source || !ghost.Auto)
                         return;
                     Install(source, grid, ghost.Auto, wanted, snapshot);
-                    if (!compare)
-                        ghost.CompareMs = 0;
                     Interlocked.Increment(ref m_rebuilds);
                 });
             }
@@ -791,7 +792,7 @@ internal static partial class GhostGrids
             old = null;
         }
         if (keep)
-            FreeIds("ghost of grid " + grid, Ids(builder), [grid]);
+            FreeIds("ghost of grid " + grid, Ids(builder), [grid], unit == 0 ? Yields : MakesWay);
         MyCubeGrid entity =
             MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) as MyCubeGrid
             ?? throw new InvalidOperationException("Could not build the ghost of " + grid);
