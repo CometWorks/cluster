@@ -127,6 +127,9 @@ their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`, `flip.overla
 `sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
 With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
 and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.
+`python Test/unit_spare_loading_scenario.py` (SE-3066) kills a node with eight units while the hot spare's replacement is
+still loading its world, and measures how long each unit is away. Red until SE-3066 is fixed: half of the units are
+given to the loading node and wait for its world. No client; about 3 minutes.
 `python Test/unit_keep_scenario.py [--cases preparing,parked]` (P2-UNIT-KEEP, SE-2969) has a client leave a station
 until placement asks for its unload, and come back: while the owner still prepares the park (the unload is withdrawn,
 the station is never parked and the client sees it in every sample) and once the owner has parked it (the offer is
