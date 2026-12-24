@@ -411,7 +411,8 @@ class Bench:
         for log in logs:
             name = log.name if log.parent == self.run_root else f"{log.relative_to(self.run_root).parts[0]}-{log.name}"
             try:
-                (self.dir / name).write_bytes(log.read_bytes()[-2_000_000:])
+                # A client's log whole: a crash before a restart may lie far from its end.
+                (self.dir / name).write_bytes(log.read_bytes()[0 if name.startswith("client-") else -2_000_000 :])
                 self.result.artifacts.append(name)
             except OSError:
                 pass
