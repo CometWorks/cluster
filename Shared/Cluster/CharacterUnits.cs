@@ -39,7 +39,7 @@ namespace ClusterPlugin;
 /// (<c>/cluster/character-drop</c>). Until then this node keeps the body and the session, so vanilla doesn't take the
 /// player for bodyless (the model's MarkSent). Models/CharacterUnits holds the rules.
 /// </summary>
-internal static class CharacterUnits
+internal static partial class CharacterUnits
 {
     private static readonly HttpClient Gateway = ClusterHttp.Client(TimeSpan.FromSeconds(15));
     private static readonly string GatewayRoot = Environment
@@ -755,11 +755,12 @@ internal static class CharacterUnits
             if (sent.Death == null)
             {
                 sent.Death = damage;
-                sent.DeathLate = sent.Released;
+                // A pilot who came back since is hit for real.
+                sent.DeathLate = sent.Released && !CameBack(sent, SimulatedGrids());
                 Log(
                     $"character of client {sent.Client} took a lethal hit ({damage.Value.Type.String}) "
                         + (
-                            sent.Released
+                            sent.DeathLate
                                 ? "after its release: ignored"
                                 : "after T: it dies where it ends"
                         )
@@ -774,12 +775,23 @@ internal static class CharacterUnits
     private static bool Dies(MyCharacter body) => body.IsDead || body.m_dieAfterSimulation;
 
     /// <summary>Game thread: a body whose entry is gone stays here, and dies here if it was hit while sent: at once, or
-    /// (<see cref="ApplyDeaths"/>) when the resumed unit has its pilot back.</summary>
+    /// (<see cref="ApplyDeaths"/>) when the resumed unit has its pilot back. A pilot who was released and came back does
+    /// not die of a hit that its old copy took here meanwhile, but its seat has that copy, without health.</summary>
     private static void Stays(SentBody sent)
     {
         Interlocked.Increment(ref m_kept);
         if (sent.Death is not MyDamageInformation death)
             return;
+        if (sent.Seated && sent.DeathLate)
+        {
+            if (
+                MyEntities.GetEntityById(sent.Character)
+                    is MyCharacter { MarkedForClose: false } hit
+                && hit.StatComp?.Health is { Value: < 1 } health
+            )
+                health.Value = 1;
+            return;
+        }
         if (MyEntities.GetEntityById(sent.Character) is MyCharacter { MarkedForClose: false } body)
             body.Kill(true, death);
         else
@@ -1444,11 +1456,31 @@ internal static class CharacterUnits
     /// <summary>Game thread: the Gateway's follow is done; this node lets go of the body it kept. SE-2849: not of a pilot
     /// whose unit is simulated here again. The unit came back before the follow ended, with this pilot in its seat under
     /// the same entity id, so the entry is outdated, as in <see cref="KeepOrForget"/>, which may not have run since.</summary>
-    private static bool Drop(ulong client)
+    private static bool Drop(ulong client) => Drop(client, SimulatedGrids());
+
+    private static IEnumerable<MyCubeGrid> SimulatedGrids() =>
+        UnitService
+            .Owned(includeParking: true)
+            .SelectMany(owned => GhostGrids.UnitGrids(owned.Unit));
+
+    /// <summary>A pilot who went with a unit at T is simulated here again. When the unit broke apart on the other node,
+    /// its seat came back in a unit with another number, and only the seat tells. The unit is ours some frames before its
+    /// grids are, and until then only the unit tells.</summary>
+    private static bool CameBack(SentBody sent, IEnumerable<MyCubeGrid> simulated) =>
+        sent.Seated
+        && (
+            UnitService.StateOf(sent.Unit).Role == UnitNodeState.Sim
+            || simulated
+                .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
+                .Any(seat => seat.Pilot?.EntityId == sent.Character)
+        );
+
+    /// <param name="simulated">The grids this node simulates.</param>
+    private static bool Drop(ulong client, IEnumerable<MyCubeGrid> simulated)
     {
         if (!Sent.TryRemove(client, out SentBody sent))
             return false;
-        bool back = sent.Seated && UnitService.StateOf(sent.Unit).Role == UnitNodeState.Sim;
+        bool back = CameBack(sent, simulated);
         bool closed = false;
         if (back)
             Stays(sent);
@@ -1470,9 +1502,13 @@ internal static class CharacterUnits
         Log(
             $"character of client {client} dropped: body {sent.Character}, {(sent.Seated ? "seated" : "standing")}, unit {sent.Unit}, sent to {sent.Target} (grant {sent.Grant}): "
                 + (
-                    back ? "kept, the unit is simulated here again"
-                    : closed ? "closed"
-                    : "no body here"
+                    back
+                        ? UnitService.StateOf(sent.Unit).Role == UnitNodeState.Sim
+                            ? "kept, the unit is simulated here again"
+                            : "kept, its seat is in another unit simulated here"
+                        : closed
+                            ? "closed"
+                            : "no body here"
                 )
         );
         return !back;

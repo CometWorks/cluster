@@ -134,6 +134,7 @@ internal static partial class ClusterSelfTest
         ("unit-save-order", GhostGrids.SaveOrderSelfTest),
         ("ghost-seats", GhostGrids.EmptySeatsRules), // SE-2955
         ("ghost-character-feed", GhostCharacters.FeedVersionRules), // SE-3032
+        ("returned-pilot", ReturnedPilot), // SE-2849
     };
 
     /// <summary>
