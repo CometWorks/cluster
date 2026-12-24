@@ -460,8 +460,13 @@ internal static class KeptView
                 foreach (
                     IMyReplicable child in server.m_replicables.GetChildren(replicable).ToArray()
                 )
-                    // A grid's other children come with its streaming group's next send, as the game does it.
-                    if (grid == null || view.ByKey.ContainsKey(StableNetworkIds.KeyOf(child)))
+                    // A grid's other children come with its streaming group's next send, as the game does it. That can
+                    // take seconds, and a player in a seat is missing until then.
+                    if (
+                        grid == null
+                        || child is MyCharacterReplicable
+                        || view.ByKey.ContainsKey(StableNetworkIds.KeyOf(child))
+                    )
                         server.AddForClient(child, client.State.EndpointId, client, true);
                 return true;
             }
