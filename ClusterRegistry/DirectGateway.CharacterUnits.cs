@@ -634,7 +634,7 @@ internal sealed partial class DirectGateway
                     return;
                 JsonElement left = await PostNode(
                     deadSource,
-                    $"character-bodyless?client={session.ClientId}{(await KeepsViews(target) ? "&keep=true" : "")}",
+                    $"character-bodyless?client={session.ClientId}",
                     null
                 );
                 state = left.GetProperty("state").GetString();

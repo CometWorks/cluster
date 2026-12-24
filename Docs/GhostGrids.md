@@ -531,6 +531,10 @@ that has a range. The client counts as being where its body is then (`KeepPositi
 A node tells all clients about the end of an object, also those that don't have it from this node. With equal ids this
 would remove a kept copy, so a client that is on its way or holds the object is left out.
 
+A dead player's session keeps nothing. The respawn screen asks for the grid of a selected room only if the client
+doesn't have it, and a kept one that the target doesn't have goes after `flip.keepViewSeconds`: the Respawn button would
+stay disabled (SE-3098).
+
 **Fallbacks** are for one grid each: more than 500 changed blocks, another number of state groups, a taken id, a copy the
 client had only in part, nothing on the target in time. They stream the grid again as before. `GET /cluster/keep-view`
 counts them, and the node logs `kept_view_drop ... reason=`. Not covered: floating objects, safe zones and the

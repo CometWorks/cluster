@@ -1147,7 +1147,6 @@ internal static class CharacterUnits
             }
             case "character-bodyless":
             {
-                ClientHandoverState kept = null;
                 string state = null,
                     respawn = null,
                     preview = null;
@@ -1161,10 +1160,9 @@ internal static class CharacterUnits
                         return false;
                     ClusterControlServer.FinishPendingDeath(client);
                     preview = RemotePullService.TakePreview(client);
-                    if (KeptView.Enabled && context.Request.QueryString["keep"] == "true")
-                        kept = ClusterControlServer.DetachKeeping(client, null);
-                    else
-                        state = ClusterControlServer.DetachClientView(client);
+                    // SE-3098: nothing is kept. The respawn screen doesn't ask for a room whose grid the client has, and
+                    // the target would take a kept one away that it doesn't have itself.
+                    state = ClusterControlServer.DetachClientView(client);
                     respawn = RespawnRegistryService.TakePending(client);
                     return true;
                 });
@@ -1174,8 +1172,6 @@ internal static class CharacterUnits
                     answer = "{\"error\":\"the player has a living character\"}";
                     break;
                 }
-                if (kept != null)
-                    state = Encoded(client, kept);
                 answer = JsonSerializer.Serialize(
                     new
                     {
