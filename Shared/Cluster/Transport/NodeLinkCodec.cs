@@ -117,6 +117,18 @@ internal static class NodeLinkCodec
         return result;
     }
 
+    /// <summary>Whether a written frame is the game's REPLICATION_CREATE (4) for this client, in one part. The game's
+    /// frame on channel 2: [0xCE][crc flag][crc 4][part][parts][message id].</summary>
+    public static bool IsNewObject(ReadOnlySpan<byte> frame, ulong clientId) =>
+        frame.Length > 18
+        && frame[0] == (byte)NodeLinkMessage.Relay
+        && BinaryPrimitives.ReadUInt64LittleEndian(frame[1..]) == clientId
+        && frame[9] == 2
+        && frame[10] == 0xCE
+        && frame[16] == 0
+        && frame[17] == 1
+        && frame[18] == 4;
+
     public static NodeLinkPacket Read(byte[] data)
     {
         if (data == null || data.Length < 9)
