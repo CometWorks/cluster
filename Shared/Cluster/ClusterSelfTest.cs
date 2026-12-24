@@ -1230,6 +1230,14 @@ internal static partial class ClusterSelfTest
             KeptView.WaitsForFetches(),
             "what hangs under a grid that is still to be fetched is held longer, up to a limit, nothing else"
         );
+        long ticked = 0;
+        Assert(
+            KeptView.StoodStill(ref ticked, 5000) == 0
+                && KeptView.StoodStill(ref ticked, 5016) == 0
+                && KeptView.StoodStill(ref ticked, 35_016) == 30_000
+                && KeptView.StoodStill(ref ticked, 35_032) == 0,
+            "a long frame is off no deadline"
+        );
         Assert(GhostGrids.LooseSurvivesTheWire(), "loose entities survive the end marker");
         Assert(
             read.Grids.Count == 1

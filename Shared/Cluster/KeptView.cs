@@ -1209,6 +1209,17 @@ internal static class KeptView
     /// still for 5 s of it.</summary>
     private const long FetchMs = 120_000;
 
+    private static long m_ticked;
+
+    /// <summary>How long this node itself stood still before this update: nothing could arrive in that time, so it is off
+    /// no deadline.</summary>
+    internal static long StoodStill(ref long last, long now)
+    {
+        long since = last == 0 ? 0 : now - last;
+        last = now;
+        return since > 1000 ? since : 0;
+    }
+
     /// <summary>Node self-test.</summary>
     internal static bool WaitsForFetches()
     {
@@ -1256,6 +1267,7 @@ internal static class KeptView
     internal static void Tick()
     {
         GridBlocks.Tick();
+        long stood = StoodStill(ref m_ticked, Environment.TickCount64);
         if (Views.Count == 0)
             return;
         if (MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server)
@@ -1272,6 +1284,12 @@ internal static class KeptView
                 continue;
             }
             TickBodies(server, clientId, client, view);
+            if (stood != 0)
+                foreach (Held held in view.ByKey.Values)
+                {
+                    held.Deadline += stood;
+                    held.Latest += stood;
+                }
             foreach (Held held in view.ByKey.Values.Where(x => now >= x.Deadline).ToArray())
                 // What this node's shell of a grid lacks waits for the full ghost.
                 if (
