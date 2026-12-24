@@ -47,6 +47,7 @@ internal static partial class GhostGrids
     private static long m_nextLifecycleMs;
     private static long m_lifecycleNotBeforeMs;
     private static int m_regrouping;
+    private const int RegroupRetryMs = 5000;
 
     /// <summary>Units a regroup request is on its way for: no periodic save, park or flip of them meanwhile.</summary>
     private static readonly ConcurrentDictionary<long, bool> Regrouping = new();
@@ -549,29 +550,7 @@ internal static partial class GhostGrids
                     .ToArray(),
                 Why = why,
             };
-            string gateway = Environment
-                .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
-                ?.TrimEnd('/');
-            using HttpResponseMessage response = ClusterRuntime
-                .RegistryClient.PostAsync(
-                    gateway
-                        + "/registry/units/regroup?node="
-                        + Uri.EscapeDataString(NodeId)
-                        + "&epoch="
-                        + Interlocked
-                            .Read(ref ClusterRuntime.RegistryNodeEpoch)
-                            .ToString(CultureInfo.InvariantCulture),
-                    new StringContent(
-                        JsonSerializer.Serialize(body),
-                        Encoding.UTF8,
-                        "application/json"
-                    )
-                )
-                .GetAwaiter()
-                .GetResult();
-            string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-            if (!response.IsSuccessStatusCode)
-                throw new InvalidOperationException((int)response.StatusCode + " " + answer.Trim());
+            string answer = PostRegroup(JsonSerializer.Serialize(body), why);
             Dictionary<long, long> created = UnitRegroupPlanner.CreatedOf(answer);
             // SE-2942 test seam (unit.regroupHoldMs, default 0): the Registry took the regroup, the node applies it
             // that much later, for the rig that stops the cluster in between.
@@ -587,9 +566,69 @@ internal static partial class GhostGrids
             Log("unit pass (" + why + ") refused or failed: " + exception.Message);
             Post(() =>
             {
-                m_lifecycleNotBeforeMs = Environment.TickCount64 + 5000;
+                m_lifecycleNotBeforeMs = Environment.TickCount64 + RegroupRetryMs;
                 EndRegroup(plan);
             });
+        }
+    }
+
+    /// <summary>Its own client: the body holds whole bases, which can take longer than the 10 s of
+    /// <see cref="ClusterRuntime.RegistryClient"/> to reach a Registry in another region.</summary>
+    private static readonly HttpClient RegroupHttp = RegroupClient();
+
+    private static HttpClient RegroupClient()
+    {
+        HttpClient client = ClusterHttp.Client(TimeSpan.FromSeconds(60));
+        ClusterRuntime.AuthorizeRegistryClient(client);
+        return client;
+    }
+
+    /// <summary>
+    /// Off the game thread (SE-3102, UnitLifecycle's <c>AnswerLost</c>): sends a regroup until the Registry answers it.
+    /// One without an answer (a timeout, a lost connection, a 5xx) may have been applied. The same request again, with
+    /// the same stamps, finds that done and gets the answer. A new plan can't repeat it: a ship that docked and left
+    /// again meanwhile is in none, so the node would simulate a unit the Registry has ended, which no save takes. The
+    /// units in it stay in <see cref="Regrouping"/> until then, and the node starts no other regroup. A refusal ends
+    /// it, also the one for a node that is not live at the epoch of the request. A stop waits for it no longer than
+    /// for its final saves (<see cref="FinalSavesWritten"/>).
+    /// </summary>
+    private static string PostRegroup(string body, string why)
+    {
+        string url =
+            Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")?.TrimEnd('/')
+            + "/registry/units/regroup?node="
+            + Uri.EscapeDataString(NodeId)
+            + "&epoch="
+            + Interlocked
+                .Read(ref ClusterRuntime.RegistryNodeEpoch)
+                .ToString(CultureInfo.InvariantCulture);
+        while (true)
+        {
+            string lost;
+            try
+            {
+                using HttpResponseMessage response = RegroupHttp
+                    .PostAsync(url, new StringContent(body, Encoding.UTF8, "application/json"))
+                    .GetAwaiter()
+                    .GetResult();
+                string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                if (UnitFaults.Take(ref UnitFaults.DropRegroup))
+                    throw new HttpRequestException("test fault: the answer is lost");
+                if (response.IsSuccessStatusCode)
+                    return answer;
+                lost = (int)response.StatusCode + " " + answer.Trim();
+                if ((int)response.StatusCode < 500)
+                    throw new InvalidOperationException(lost);
+            }
+            catch (Exception exception)
+                when (exception is HttpRequestException or OperationCanceledException)
+            {
+                lost = exception.Message;
+            }
+            Interlocked.Increment(ref m_regroupErrors);
+            m_lastRegroupError = lost;
+            Log("unit pass (" + why + ") has no answer, sent again: " + lost);
+            Thread.Sleep(RegroupRetryMs);
         }
     }
 

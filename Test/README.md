@@ -126,6 +126,12 @@ and an admin token, and the rig also checks that no node refused a ghost call fo
 until placement asks for its unload, and come back: while the owner still prepares the park (the unload is withdrawn,
 the station is never parked and the client sees it in every sample) and once the owner has parked it (the offer is
 refused and the owner thaws it).
+`python Test/regroup_answer_scenario.py [--cases ship,pilot,split,closed]` (P2-REGROUP-ANSWER, SE-3102) loses the answer
+to a regroup the Registry took. A ship docks and leaves again before the node sends the regroup once more, empty and with
+the player in its seat; it undocks; it undocks and is deleted. Each time the ship must have a row and a new save within
+20 s, or stay deleted, and the other node must load the ships from their saves once their node is killed. With `--stop`
+(P2-REGROUP-ANSWER-STOP) no answer gets through and the cluster stops cleanly: the stop must end in its time and lose no
+grid.
 The `P2-STAYHOME-*` rows (`Test/stay_home_scenario.py`, SE-3063) run on the two-region rig with the delay on. A player
 of the far region respawns at a station that stays home, docks at it, has its node recycled, finds it saved on a far
 node after a restart, and meets it with no home node serving and with `unit.stayHome` off.

@@ -418,6 +418,9 @@ merge), else to a new unit named after its lowest grid.
 | `label`, `view`, `held` | `UnitService.UnitGridIds` and `GridsByUnit`, `UnitNodeState`'s epoch, `GhostGrids.Held` |
 | `rest`, `close`, `Land`, `Lift`, `Depart`, `Edge`, `Group` | `GhostGrids.RestJoin` and `UnitRegroupPlanner.RestLinked`: grids at rest within `unit.restJoinMeters`, grids of one unit within `unit.restLeaveMeters` |
 | `Regroup` | `GhostGrids.Regroup` (node, plan from `UnitRegroupPlanner.Make`) and `UnitOwnership.RegroupUnits` (Registry, `POST /registry/units/regroup`) |
+| `AnswerLost`, `out`, `Answered`, the `ResendRegroup` switch | SE-3102: the Registry took the regroup and the answer is lost (a timeout). `GhostGrids.PostRegroup` sends the same request until it is answered. `RegroupUnits` finds a part with the stamp it holds, or an ended unit in `UnitsEnded`, and answers it as done; `ApplyRegroup` then follows the old plan. The model has only the repeat after an applied request, no refusal of it: a grant between the two is covered by the self-test `unit-regroup-merge` |
+| `OutUnits` | `GhostGrids.Regrouping`: no auto-save, park, flip or `Resume` of these units while the answer is out |
+| `HearOwner` | The heartbeat names the node the owner of a unit whose regroup it has no answer for: `UnitNodeState` turns `Sim` |
 | `Holding(n)`, the `HoldToEnd` switch | The holding set in `GhostGrids.Regroup`: owned units with `Held` at the row's epoch |
 | `AutoSave` | `GhostGrids.WriteUnitSave`; a save of an ended unit is refused with 410 (`UnitEndedException`) |
 | `Resume` and the `HeldGuard` switch | `GhostGrids.ReconcileUnit` returns when `Held[unit]` is the row's epoch |
@@ -438,7 +441,7 @@ merge), else to a new unit named after its lowest grid.
 | U2 | `OneHome` | No grid is in the auto-saves of two units, so a resume of either can't duplicate it |
 | U3 | `NoLostGrid` | A grid that was saved once stays in the auto-save of a unit with a row until it is closed |
 | U4 | `NoResurrect` | A closed grid comes back only with a crash (or a refused end) that rolls its unit back, never because its owner resumed a unit it held |
-| U5 | `LabelOwned` | A node counts a grid only in a unit it owns at the row's epoch |
+| U5 | `LabelOwned` | A node counts a grid only in a unit it owns at the row's epoch, except while the answer to its regroup is out |
 | U6 | `RestTogether` | A unit pass puts grids that rest on each other into one unit, lock or no lock |
 | U7 | `NoFlap` | A unit pass never splits grids of one unit that are still within the leave gap |
 
@@ -467,6 +470,8 @@ states it had before the change.
 | `UnitsCloseRefused` | same; `CloseWitness = FALSE` | `NoEndRefused` violated | 2,877, 1,310 | 1 s |
 | `UnitsReconcile` | 2, 3, 2, 1, 0, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 530,532, 121,046 | 13 s |
 | `UnitsStaleReconcile` | same; `ReconcileGuard = FALSE` | U3 violated | 36,367, 10,622 | 1 s |
+| `UnitsAnswerLost` | 2, 3, 2, 1, 0, 1, 0; `MaxLostAnswers = 1` | U1 to U7 hold | 639,699, 129,833 | 8 s |
+| `UnitsAnswerReplanned` | same; `ResendRegroup = FALSE` | U3 violated | 5,552, 2,410 | 1 s |
 | `UnitsRestIgnored` | 2, 3, 2, 1, 1, 1, 0; `RestGroups = FALSE` | U6 violated | 280, 159 | 1 s |
 | `UnitsNoHysteresis` | same; `Hysteresis = FALSE` | U7 violated | 2,858, 1,296 | 1 s |
 | `UnitsReconcileCrash` (manual) | 2, 3, 2, 1, 1, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 10,074,807, 2,390,047 | 206 s |
@@ -513,6 +518,15 @@ states it had before the change.
    `Test/unit_final_scenario.py`. A node that owned the ship's unit before a flip keeps a ghost state of it, so the
    same close waits for the ship when it comes back inside the station's unit. Rule: a node that doesn't own a unit
    closes the unit's root grid only while it counts that grid in the unit or in none (`ReconcileGuard`).
+
+8. **A ship leaves while the answer to its docking is lost (U3, `UnitsAnswerReplanned`, SE-3102).** The Registry took
+   the regroup: the ship's unit ended and the station's save holds the ship. The node got no answer, kept both units
+   and planned again 5 s later. The ship had undocked, so the plan was empty: the node went on simulating a unit with
+   no row, and the station's next save was without the ship. Rule: the node sends the same request until it is
+   answered, and starts no other regroup and no save, flip or resume of its units until then (`ResendRegroup`).
+   `P2-REGROUP-ANSWER` shows both. The opposite case, a unit made and the answer lost, breaks U2 in the model without
+   the rule, as the model's `HearOwner` only names the owner. In the code the heartbeat's reconcile also counts the live
+   grids in the unit, so the node recovers there by itself (the rig's `split` case passes without the fix).
 
 ## FlipMail
 

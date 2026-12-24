@@ -1554,6 +1554,10 @@ internal static partial class GhostGrids
     /// <summary>Game thread: resume from the newest of the stopped copy, the shadow and the Registry's auto-save.</summary>
     private static void Resume(long unit, long epoch)
     {
+        // SE-3102 (UnitLifecycle's OutUnits): the Registry made this unit in a regroup whose answer is still out, and
+        // the heartbeat named its owner first. Its grids are here, or closed since.
+        if (Regrouping.ContainsKey(unit))
+            return;
         long ownStamp = StoppedUnits.TryGetValue(unit, out StoppedUnit stopped) ? stopped.Stamp : 0;
         long parkedStamp = ParkedStamp(unit);
         long shadowStamp = Shadows.TryGetValue(unit, out ShadowUnit shadow) ? shadow.Stamp : 0;
@@ -2588,6 +2592,9 @@ internal static class UnitFaults
 
     /// <summary>SE-2965: a reconcile reaches the game thread this much later: the test merges the unit meanwhile.</summary>
     internal static int ReconcileDelayMs;
+
+    /// <summary>SE-3102: answers to a regroup to lose after the Registry took it, as a timeout does.</summary>
+    internal static int DropRegroup;
 
     /// <summary>SE-3029: the target acks an announcement without looking for an overlap (1), so the test reaches the
     /// check at the end marker.</summary>
