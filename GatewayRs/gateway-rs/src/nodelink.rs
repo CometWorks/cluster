@@ -205,8 +205,8 @@ pub fn channel_of(client_id: u64, channels: u8) -> u8 {
 }
 
 /// Whether a frame that waits for a node link has no use any more once `client_id` leaves the node (SE-3103). Behind a
-/// large grid there are tens of thousands of these, and the Detach would wait for all of them. The node has given the
-/// client's view away before the Gateway detaches, and the next node starts one of its own:
+/// large grid there are tens of thousands of these, and the Detach would wait for all of them. They are about
+/// the view this node keeps of the client, which ends with the detach at the latest; the next node has its own:
 /// - `REPLICATION_READY`: the client has built an object of this node's view, or failed to.
 /// - `CLIENT_ACKS`: the client got this node's state packets.
 /// - `Credit`: how much this node may send to the client. A detach clears it and an attach grants a new window.
