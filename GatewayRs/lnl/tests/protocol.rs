@@ -974,3 +974,42 @@ fn a_long_queue_that_moves_is_no_stall() {
         }
     }
 }
+
+/// SE-3103: 7,000 confirmations wait on a far link, with a few other messages in between, as a client leaves the node.
+/// Without the confirmations the last message arrives within a second instead of 15, and all others in their order.
+#[test]
+fn dropped_messages_leave_no_gap_and_the_rest_keeps_its_order() {
+    const CONFIRMATION: u8 = 1;
+    for drop in [false, true] {
+        let mut sim = Sim::new(LinkModel { delay_ms: 69, ..LinkModel::default() }, 1);
+        let config = || Config { disconnect_timeout_ms: 30_000, ..Config::default() };
+        let s = sim.add(addr(1000), config());
+        let c = sim.add(addr(2000), config());
+        let (peer, _) = connected_pair(&mut sim, s, c, b"");
+        for i in 0..7000u32 {
+            sim.send(c, peer, &[CONFIRMATION; 30], 0, DeliveryMethod::ReliableOrdered);
+            if i % 1000 == 999 {
+                sim.send(c, peer, &[2, (i / 1000) as u8], 0, DeliveryMethod::ReliableOrdered);
+            }
+        }
+        // One in fragments stays whole, whatever it begins with.
+        sim.send(c, peer, &[CONFIRMATION; 5000], 0, DeliveryMethod::ReliableOrdered);
+        sim.run_ms(200);
+        if drop {
+            let dropped = sim.nodes[c].ep.drop_waiting(peer, 0, DeliveryMethod::ReliableOrdered, |m| m[0] == CONFIRMATION);
+            assert!((6500..7000).contains(&dropped), "{dropped} dropped");
+        }
+        sim.send(c, peer, &[3], 0, DeliveryMethod::ReliableOrdered);
+        sim.run_ms(1000);
+        let received = sim.nodes[s].events.iter().filter_map(|e| if let Event::Receive { packet, .. } = e { Some(packet.data().to_vec()) } else { None });
+        let others: Vec<Vec<u8>> = received.filter(|m| m[0] != CONFIRMATION || m.len() > 30).collect();
+        if drop {
+            let mut expected: Vec<Vec<u8>> = (0..7).map(|i| vec![2, i]).collect();
+            expected.extend([vec![CONFIRMATION; 5000], vec![3]]);
+            assert_eq!(others, expected);
+        } else {
+            assert!(!others.contains(&vec![3]));
+        }
+        assert!(sim.nodes[c].events.iter().all(|e| !matches!(e, Event::Disconnected { .. })));
+    }
+}

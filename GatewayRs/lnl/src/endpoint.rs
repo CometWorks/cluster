@@ -299,6 +299,20 @@ impl Endpoint {
         })
     }
 
+    /// Not in LiteNetLib: takes back the messages that `drop` picks among those of a channel that were never sent, and
+    /// returns how many. The rest keeps its order.
+    pub fn drop_waiting(&mut self, peer: PeerId, channel: u8, method: DeliveryMethod, drop: impl FnMut(&[u8]) -> bool) -> usize {
+        if method == DeliveryMethod::Unreliable {
+            return 0;
+        }
+        let Endpoint { peers, pool, .. } = self;
+        peers
+            .get_mut(peer.id as usize)
+            .and_then(|p| p.as_mut())
+            .filter(|p| p.handle == peer)
+            .map_or(0, |p| p.drop_waiting(channel as usize * CHANNEL_TYPE_COUNT + method as usize, pool, drop))
+    }
+
     /// `GetMaxSinglePacketSize`.
     pub fn max_single_packet_size(&self, peer: PeerId, method: DeliveryMethod) -> Option<usize> {
         self.peer_ref(peer)

@@ -547,6 +547,13 @@ impl Peer {
             .map_or(0, |c| c.packets_in_queue())
     }
 
+    pub(crate) fn drop_waiting(&mut self, idx: usize, pool: &mut Pool, drop: impl FnMut(&[u8]) -> bool) -> usize {
+        self.channels
+            .get_mut(idx)
+            .and_then(|c| c.as_mut())
+            .map_or(0, |c| c.drop_waiting(pool, drop))
+    }
+
     pub(crate) fn channel_in_flight(&self, idx: usize) -> usize {
         self.channels
             .get(idx)

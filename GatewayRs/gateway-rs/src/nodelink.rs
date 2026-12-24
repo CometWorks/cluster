@@ -204,9 +204,54 @@ pub fn channel_of(client_id: u64, channels: u8) -> u8 {
     (client_id % channels.max(1) as u64) as u8
 }
 
+/// Whether a frame that waits for a node link has no use any more once `client_id` leaves the node (SE-3103). Behind a
+/// large grid there are tens of thousands of these, and the Detach would wait for all of them. The node has given the
+/// client's view away before the Gateway detaches, and the next node starts one of its own:
+/// - `REPLICATION_READY`: the client has built an object of this node's view, or failed to.
+/// - `CLIENT_ACKS`: the client got this node's state packets.
+/// - `Credit`: how much this node may send to the client. A detach clears it and an attach grants a new window.
+///
+/// Everything else stays, above all `RPC`: the player's own actions. So does what comes in several parts.
+pub fn useless_after_detach(frame: &[u8], client_id: u64) -> bool {
+    use relay::frame::{GAME_CHANNEL, message, parse_game_frame};
+    match decode(frame) {
+        Ok(Envelope::Credit { client_id: id, .. }) => id == client_id,
+        Ok(Envelope::Relay { client_id: id, channel: GAME_CHANNEL, payload }) if id == client_id => {
+            parse_game_frame(payload).is_ok_and(|game| game.part_count == 1 && matches!(game.message_id, message::REPLICATION_READY | message::CLIENT_ACKS))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn game(client_id: u64, message: u8, parts: u8) -> Vec<u8> {
+        encode(&Envelope::Relay { client_id, channel: 2, payload: &[0xCE, 0, 0, 0, 0, 0, 0, parts, message, 0, 1, 2] }).unwrap()
+    }
+
+    #[test]
+    fn a_detach_drops_confirmations_of_that_client_only() {
+        for message in 2..=21 {
+            assert_eq!(useless_after_detach(&game(42, message, 1), 42), matches!(message, 10 | 17), "message {message}");
+            assert!(!useless_after_detach(&game(43, message, 1), 42), "another client on the same channel");
+            assert!(!useless_after_detach(&game(42, message, 2), 42), "a message in parts");
+        }
+        let kept = [
+            Envelope::Attach { client_id: 42, body: b"x" },
+            Envelope::Detach { client_id: 42 },
+            Envelope::Global { payload: b"x" },
+            Envelope::Plugin { payload: b"x" },
+            Envelope::Credit { client_id: 43, credit: 5 },
+            // Another channel than the game's: a plugin's bytes may look like a confirmation.
+            Envelope::Relay { client_id: 42, channel: 3, payload: &[0xCE, 0, 0, 0, 0, 0, 0, 1, 10, 0, 1] },
+        ];
+        for envelope in kept {
+            assert!(!useless_after_detach(&encode(&envelope).unwrap(), 42), "{envelope:?}");
+        }
+        assert!(useless_after_detach(&encode(&Envelope::Credit { client_id: 42, credit: 5 }).unwrap(), 42));
+    }
 
     #[test]
     fn round_trips_every_kind() {

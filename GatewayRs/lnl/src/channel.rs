@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::Output;
-use crate::consts::{DEFAULT_WINDOW_SIZE, DeliveryMethod, MAX_SEQUENCE, relative_sequence_number};
+use crate::consts::{CHANNELED_HEADER_SIZE, DEFAULT_WINDOW_SIZE, DeliveryMethod, MAX_SEQUENCE, relative_sequence_number};
 use crate::packet::{
     Pool, channel_id, is_fragmented, property, sequence, set_property, set_sequence,
 };
@@ -61,6 +61,24 @@ impl Channel {
             Channel::Reliable(c) => c.outgoing.len(),
             Channel::Sequenced(c) => c.outgoing.len(),
         }
+    }
+
+    /// Takes back what `drop` picks of the packets that wait for the window. They have no sequence number yet, so the
+    /// receiver sees no gap, and the others keep their order. Fragments stay: half a message helps nobody.
+    pub(crate) fn drop_waiting(&mut self, pool: &mut Pool, mut drop: impl FnMut(&[u8]) -> bool) -> usize {
+        let outgoing = match self {
+            Channel::Reliable(c) => &mut c.outgoing,
+            Channel::Sequenced(c) => &mut c.outgoing,
+        };
+        let before = outgoing.len();
+        outgoing.retain_mut(|(_, raw)| {
+            let taken = !is_fragmented(raw) && drop(&raw[CHANNELED_HEADER_SIZE..]);
+            if taken {
+                pool.put(std::mem::take(raw));
+            }
+            !taken
+        });
+        before - outgoing.len()
     }
 
     /// Packets sent but not acknowledged yet (reliable channels) or the retained last packet.
