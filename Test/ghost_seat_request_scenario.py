@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 import bench as bench_module
 from character_units_scenario import connected_at
 from cluster import wait_until
-from scenarios_core import _character_rows, _join, _move_unit, _unit_of
+from scenarios_core import _character_rows, _join, _level, _move_unit, _unit_of
 from scenarios_planet import CLIENT_ID, _poll, _try
 
 N1, N2 = "node-1", "node-2"
@@ -167,33 +167,6 @@ class Rig:
         _move_unit(self.bench, unit, N2)
         wait_until(lambda: self.row().get("Node") == N2, 75, "the body on node-2")
 
-    def level(self) -> None:
-        """Rolls the floating body upright, as a player does with Q and E. It keeps its tilt across a node change and
-        a ride in a seat, and every aim adds a little: from a lying body's eyes the look goes past a narrow seat.
-        """
-        key, last = "E", -2.0
-        for _ in range(60):
-            body = _try(self.api.get_character) or {}
-            if body.get("state") == "sitting" or body.get("up", [0, 1, 0])[1] > 0.97:
-                break
-            (x, y, z), (ahead, climb, side) = body["position"], body["forward"]
-            if abs(climb) > 0.1:
-                flat = math.hypot(ahead, side) or 1
-                _try(
-                    lambda: self.api.character_look_at(
-                        x + 100 * ahead / flat, y, z + 100 * side / flat, tolerance=2
-                    )
-                )
-                last = -2.0
-                continue
-            if body["up"][1] < last - 0.01:
-                key = "Q" if key == "E" else "E"
-            last = body["up"][1]
-            self.api.set_input_state(keys=[key], mode="override")
-            time.sleep(0.15)
-            self.api.clear_input_state()
-            time.sleep(0.15)
-
     def before(self, ship: dict, seat: dict, dz: float) -> None:
         """The body on node-2, dz meters before the seat, with the ship's ghost on the client."""
         self.place(seat, dz)
@@ -214,12 +187,12 @@ class Rig:
             60,
             "the client has the ship",
         )
-        self.level()
+        _try(lambda: _level(self.api))
 
     def again(self, seat: dict, turn: int) -> None:
         """After some presses beside the seat: upright before it once more, each time a bit lower or higher."""
         self.place(seat, 0, (0.8, 1.6, 0)[turn // 4 % 3])
-        self.level()
+        _try(lambda: _level(self.api))
 
     def press(self, seat: dict, turn: int) -> dict:
         """Aims at the seat and presses use once: whether it was at a seat, and the client's own answer."""
