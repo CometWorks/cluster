@@ -219,6 +219,7 @@ internal static partial class GhostGrids
                     + ": it is built again"
             );
             Interlocked.Increment(ref m_idGhostsRefreshed);
+            ghost.TooMany = grid.BlocksCount > blocks;
             Rebuild(ghost, Detail.Full, compare: false);
         }
         // Not fed yet: asked again soon and not only with the next renewal.

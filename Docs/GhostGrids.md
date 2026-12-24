@@ -525,6 +525,13 @@ copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view
    goes to the client as the game's own event, up to 500 a grid. The state groups are sent whole.
 4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it.
 
+A client frees the entity ids of a removed grid's blocks at the end of the frame, and refuses the same blocks in another
+grid before that, for good (SE-3114). After a split its copy of the whole station would so keep blocks out of the parts.
+The target therefore removes a grid that lost more than 500 blocks before it sends anything else, and gives the client
+the grids that bring blocks with ids only 2.5 s later: by then the Gateway has passed on what it held back during the
+change, and the two can't meet in one frame. Until then the parts look as the client had them. Not covered: a target
+that only has a ghost of the station, as it can't tell whose copy is the older one.
+
 A grid that stays loses the parts the client hasn't confirmed yet, one message each, and right after a large area has
 appeared these can be thousands. The Gateway holds 4,096 messages for a client during a change and reconnects it above
 that. So the grids with the fewest such parts stay first, until 1,000 removals are used up over all grids. The others go

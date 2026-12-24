@@ -71,6 +71,10 @@ internal static class KeptView
         /// held, or this node shows a shell of it, or a ghost that differs.</summary>
         public readonly Dictionary<long, GridBlocks> Blocks = new();
 
+        /// <summary>SE-3114: until then the client is given no blocks with ids of their own that it lacks
+        /// (<see cref="WaitsForIds"/>).</summary>
+        public long IdsFreeMs;
+
         /// <summary>Pilots on their way to the client as standing bodies: each sits down once the client has it.</summary>
         public readonly List<IMyReplicable> Seating = new();
 
@@ -509,6 +513,7 @@ internal static class KeptView
             );
         foreach (GridBlocks grid in grids)
             view.Blocks[grid.Grid] = grid;
+        DropShrunk(server, clientId, view);
         int roots = 0,
             claimed = 0;
         foreach (ClientReplicableState root in kept.Where(entry => entry.Key == entry.RootKey))
@@ -579,6 +584,8 @@ internal static class KeptView
             || !replicable.ShouldReplicate(new MyClientInfo(client))
         )
             return false;
+        if (WaitsForIds(clientId, view, replicable))
+            return true;
         ulong key = StableNetworkIds.KeyOf(replicable);
         if (key != 0 && view.ByKey.TryGetValue(key, out Held held))
         {
@@ -684,6 +691,55 @@ internal static class KeptView
             if (view.Ids.TryGetValue(id, out ulong other))
                 DestroyHeld(server, clientId, view, other, "id used by another object");
         }
+    }
+
+    /// <summary>
+    /// SE-3114: the grids that lost more blocks than are patched since the client got them, a station that split for
+    /// example, go before anything else is sent. The client frees the ids of their blocks only at the end of the frame
+    /// in which it removes them, and until then it refuses the same blocks in another grid, for good. So the grids that
+    /// bring such blocks wait <see cref="IdsWaitMs"/>.
+    /// </summary>
+    private static void DropShrunk(MyReplicationServer server, ulong clientId, View view)
+    {
+        foreach ((long id, GridBlocks had) in view.Blocks.ToArray())
+        {
+            if (
+                !MyEntities.TryGetEntityById(id, out MyEntity entity)
+                || entity is not MyCubeGrid { MarkedForClose: false } grid
+                // A plain ghost can be older than what the client has.
+                || GhostGrids.DamagedLately(grid) != null
+                || had.Count - grid.CubeBlocks.Count <= GridBlocks.MaxPatches
+            )
+                continue;
+            DestroyHeld(server, clientId, view, StableNetworkIds.KeyOfGrid(id), "shrunk");
+            view.Blocks.Remove(id);
+            view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
+        }
+    }
+
+    /// <summary>Longer than the Gateway holds back what the new node sends during a change: what comes out of that at
+    /// once is one frame for the client.</summary>
+    private const int IdsWaitMs = 2500;
+
+    /// <summary>The game isn't to give the client this grid yet; it asks again with every refresh. Not for the grid the
+    /// client sits in.</summary>
+    private static bool WaitsForIds(ulong clientId, View view, IMyReplicable replicable)
+    {
+        if (
+            view.IdsFreeMs == 0
+            || replicable is not MyCubeGridReplicable { Instance: { } grid }
+            || Environment.TickCount64 >= view.IdsFreeMs
+            || grid.GetFatBlocks<MyCockpit>().Any(seat => seat.Pilot?.ControlSteamId == clientId)
+        )
+            return false;
+        bool brings = view.Blocks.TryGetValue(grid.EntityId, out GridBlocks had)
+            ? GridBlocks
+                .Differences(had, grid)
+                ?.Build.Any(at => grid.GetCubeBlock(at)?.FatBlock != null) != false
+            : grid.GetFatBlocks().Count > 0;
+        if (brings)
+            Count("waitedForIds");
+        return brings;
     }
 
     private static IEnumerable<MyPropertySyncStateGroup> Properties(

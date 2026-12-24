@@ -77,6 +77,9 @@ internal static partial class GhostGrids
         /// <summary>SE-3116: its block count is still to be compared with the owner's, until this time with a
         /// subscription every half second; 0 when that is done.</summary>
         public long CompareMs;
+
+        /// <summary>It has more blocks than its grid.</summary>
+        public bool TooMany;
         public int Phase;
         public int Moves;
 
@@ -775,7 +778,10 @@ internal static partial class GhostGrids
             // Closed now, not at the end of the frame: until the close its ids are taken.
             if (ByEntity.TryRemove(old.EntityId, out _))
                 Interlocked.Decrement(ref m_count);
-            KeptView.Hold(old);
+            // SE-3116: a client that keeps a copy with blocks that are in other grids by now would refuse them there.
+            if (!ghost.TooMany)
+                KeptView.Hold(old);
+            ghost.TooMany = false;
             ClusterCloseScope.Run(() =>
             {
                 old.Close();

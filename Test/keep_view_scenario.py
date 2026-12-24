@@ -1180,6 +1180,23 @@ class Rig:
                 },
                 "lost": {g: owned[g] - n for g, n in here.items() if n != owned[g]},
             }
+            lacks: dict = {}
+
+            def complete() -> bool:
+                for client, probe in self.probes.items():
+                    shown_now = probe.grids()
+                    lacks[client % 10] = {
+                        g: there[g]["blocks"]
+                        - (len(probe.state(g)) if g in shown_now else 0)
+                        for g in owned
+                        if g in there
+                    }
+                return not any(any(each.values()) for each in lacks.values())
+
+            _poll(complete, 30, interval=2)
+            row["clients lack"] = {
+                c: {g: n for g, n in each.items() if n} for c, each in lacks.items()
+            }
             if text.endswith("w"):
                 time.sleep(140)  # unit.saveSeconds is 120
                 bench.cluster.kill(slot=N1)
@@ -1206,6 +1223,11 @@ class Rig:
                 f"split {row['round']}: every part has all its blocks on node-1",
                 row["arrived"] and bool(row["node-1 simulates"]) and not row["lost"],
                 json.dumps(row),
+            )
+            bench.check(
+                f"split {row['round']}: the clients show all blocks that node-1 has",
+                not any(row["clients lack"].values()),
+                json.dumps(row["clients lack"]),
             )
 
     def takebacks(self) -> None:
