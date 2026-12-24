@@ -225,8 +225,11 @@ def case_dock(bed: Bed) -> None:
         together and 40 < distance(ship) < before,
         {"where": bed.where(ship, bed.station), "from": round(before), "distance": round(distance(ship))},
     )
+    # Into the contact range before the short dwell of this test is over: outside of it the ship may go home
+    push(ship, 30)
+    bed.until(lambda: distance(ship) < 80, 60, 0.1)
     push(ship, 10)
-    bed.until(lambda: distance(ship) < 60, 120, 0.2)
+    bed.until(lambda: distance(ship) < 40, 60, 0.1)
     push(ship, 0)
     bed.stays("the station and the ship beside it stay home", HOME, bed.station, ship)
     seated = (bench.living_character(PILOT) or {}).get("state")
@@ -249,6 +252,8 @@ def case_dock(bed: Bed) -> None:
         {u: bed.units().get(u) for u in (pair["station"], pair["ship"])},
     )
     bed.node(node, f"/rich-test-act?grid={pair['ship']}&action=disconnect", "POST")
+    # The magnets of connectors this close hold the two in one group, so the ship lifts off
+    bed.node(node, f"/lifecycle-test-move?grid={pair['ship']}&dx=0&dy=10&dz=0", "POST")
     apart = bed.until(
         lambda: len(rows := [bed.units().get(pair[k]) or {} for k in ("station", "ship")]) == 2
         and rows[0].get("StayHome") is True
@@ -314,10 +319,11 @@ def case_restart(bed: Bed) -> None:
 
 def case_nohome(bed: Bed) -> None:
     cluster, host = bed.bench.cluster, bed.config.main.name
-    bed.join_far()
-    bed.bench.record("home-off", cluster.nodes_set(host, serving=0, reason="SE-3063: no home node"))
-    away = bed.until(lambda: bed.region(bed.owner(bed.station)) == FAR and not bed.active(HOME), 600)
-    bed.check("without a home node the station is in the far region", away, bed.where(bed.station))
+    bed.play_far()
+    # No node of its region takes over from the last one, so its units go offline at the end of the drain
+    last = bed.active(HOME)[0]
+    bed.bench.record("home-off", cluster.nodes_stop("remove", last, timeout=10, reason="SE-3063: no home node"))
+    bed.check("no home node serves", bed.until(lambda: not bed.active(HOME), 300), bed.hosts())
     bed.respawn("respawn without a home node", FAR)
     moves = len(bed.moves(bed.station))
     bed.bench.record("home-on", cluster.nodes_set(host, serving=1, reason="SE-3063: a home node again"))
