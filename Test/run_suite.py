@@ -64,10 +64,10 @@ from scenarios_region_storage import SCENARIOS_REGION_STORAGE  # noqa: E402
 from scenarios_region_hangar import SCENARIOS_REGION_HANGAR  # noqa: E402
 from scenarios_region_homes import SCENARIOS_REGION_HOMES  # noqa: E402
 from scenarios_region_gridbackups import SCENARIOS_REGION_GRIDBACKUPS  # noqa: E402
+from stay_home_scenario import SCENARIOS_STAY_HOME  # noqa: E402
 from scenarios_region_link_loss import SCENARIOS_REGION_LINK_LOSS  # noqa: E402
 from units_only_region_scenario import SCENARIOS_UNITS_ONLY_REGION  # noqa: E402
 from unit_contact_region_scenario import SCENARIOS_UNIT_CONTACT_REGION  # noqa: E402
-from stay_home_scenario import SCENARIOS_STAY_HOME  # noqa: E402
 from scenarios_region_voxel import SCENARIOS_REGION_VOXEL  # noqa: E402
 from scenarios_region_catchup import SCENARIOS_REGION_CATCHUP  # noqa: E402
 from scenarios_region_window_crash import SCENARIOS_REGION_WINDOW_CRASH  # noqa: E402
@@ -148,10 +148,10 @@ SCENARIOS = {
     **SCENARIOS_REGION_HANGAR,
     **SCENARIOS_REGION_HOMES,
     **SCENARIOS_REGION_GRIDBACKUPS,
+    **SCENARIOS_STAY_HOME,
     **SCENARIOS_REGION_LINK_LOSS,
     **SCENARIOS_UNITS_ONLY_REGION,
     **SCENARIOS_UNIT_CONTACT_REGION,
-    **SCENARIOS_STAY_HOME,
     **SCENARIOS_REGION_WINDOW_CRASH,
     **SCENARIOS_REGION_EARLY_LAPSE,
     **SCENARIOS_REGION_LINK_STALL,
