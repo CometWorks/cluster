@@ -61,13 +61,17 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Link(grid)));
             }
         );
-        // POST /keep-view-dock?grid=: once this node simulates the grid, its connector locks at once.
+        // POST /keep-view-dock?grid=&docked=: once this node simulates the grid, the small ship comes to its connector
+        // and locks at once.
         TestRoutes.Add(
             "POST",
             "/keep-view-dock",
             context =>
             {
-                m_dock = TestRoutes.Long(context, "grid");
+                (m_dock, m_docked) = (
+                    TestRoutes.Long(context, "grid"),
+                    TestRoutes.Long(context, "docked")
+                );
                 TestRoutes.Json(context, 200, new { });
             }
         );
@@ -91,6 +95,28 @@ internal static class KeepViewRoutes
             {
                 long grid = TestRoutes.Long(context, "grid");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(grid)));
+            }
+        );
+        // GET /keep-view-near?x=&y=&z=[&radius=15] -> what is solid there, as the client's probe lists it.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-near",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                double radius = double.Parse(TestRoutes.Query(context, "radius", "15"));
+                string rows = TestRoutes.OnGameThread(() =>
+                    KeepViewProbe.NearBodies.List(at, radius)
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    System.Text.Json.JsonSerializer.Deserialize<object>(rows)
+                );
             }
         );
         // POST /keep-view-sound?grid=&play=true|false: the jukebox and the sound block, as their buttons do it.
@@ -127,7 +153,8 @@ internal static class KeepViewRoutes
         );
     }
 
-    private static long m_dock;
+    private static long m_dock,
+        m_docked;
 
     /// <summary>Every frame: locks the connector of a grid that came here, in the first frame this node simulates it.</summary>
     public static void Update()
@@ -140,10 +167,19 @@ internal static class KeepViewRoutes
                 is not Sandbox.ModAPI.IMyShipConnector connector
         )
             return;
+        if (MyEntities.GetEntityById(m_docked) is MyCubeGrid small)
+        {
+            MatrixD at = MatrixD.CreateTranslation(Docked) * grid.WorldMatrix;
+            if (Vector3D.Distance(small.WorldMatrix.Translation, at.Translation) > 0.5)
+                small.PositionComp.SetWorldMatrix(at);
+        }
         connector.Connect();
         if (connector.Status == Sandbox.ModAPI.Ingame.MyShipConnectorStatus.Connected)
             m_dock = 0;
     }
+
+    /// <summary>Where the small ship's connector meets the floor's.</summary>
+    private static readonly Vector3D Docked = new(-7.5, 5.3, 7.5);
 
     private static object Spawn(
         Vector3D at,
@@ -257,7 +293,8 @@ internal static class KeepViewRoutes
         {
             var ship = new RichTestHarness.GridBuilder(
                 name + "-docked",
-                at + new Vector3D(-7.5, 5.3, 7.5),
+                // lower: apart, or both would be one unit from the start.
+                at + Docked + (lower ? new Vector3D(0, 60, 0) : Vector3D.Zero),
                 0
             );
             ship.Add<MyObjectBuilder_ShipConnector>("Connector", 0, 0, 0, Down);

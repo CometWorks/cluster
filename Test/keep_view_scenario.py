@@ -733,7 +733,7 @@ class Rig:
         self.stand(A, ship, x=0, z=0)
         _enter_nearest_cockpit(bench, bench.apis[A])
         begun = (_session_of(bench, A) or {}).get("connectedAt")
-        self.node(N2, f"/keep-view-dock?grid={ship}", "POST")
+        self.node(N2, f"/keep-view-dock?grid={ship}&docked={small}", "POST")
         begin = time.time()
         bench.cluster.post(f"/registry/units/pin?unit={ship}&node={N2}")
         switched = _poll(lambda: self.session(A) == N2, 60, interval=0.1)

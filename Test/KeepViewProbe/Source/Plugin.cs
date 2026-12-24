@@ -82,6 +82,24 @@ public class Plugin : IPlugin
         long now = Now;
         if (MySession.Static != null && MySession.Static.Ready)
             Sample(now);
+        if (MySession.Static?.LocalCharacter is { } self)
+        {
+            // PATH.pose, "x y z" + forward + up: the body stays in that pose for a second, whatever the server says, then
+            // a "posed" line tells what the use key would act on. PATH.ask, "x y z": what is solid on the way there.
+            if (Numbers(".pose") is { } pose)
+                (held, heldUntil) = (pose, now + 1000);
+            if (held != null)
+                self.PositionComp.SetWorldMatrix(
+                    MatrixD.CreateWorld(V(held, 0), (Vector3)V(held, 3), (Vector3)V(held, 6))
+                );
+            if (held != null && now > heldUntil)
+            {
+                Near("posed", self, V(held, 9));
+                held = null;
+            }
+            if (Numbers(".ask") is { } to)
+                Near("near", self, V(to, 0));
+        }
         if (now < nextFlush)
             return;
         nextFlush = now + 100;
@@ -91,6 +109,27 @@ public class Plugin : IPlugin
                 File.AppendAllText(path, Lines.ToString());
             Lines.Clear();
         }
+    }
+
+    private double[] held;
+    private long heldUntil;
+
+    private static Vector3D V(double[] numbers, int at) =>
+        new(numbers[at], numbers[at + 1], numbers[at + 2]);
+
+    private static void Near(string kind, MyCharacter self, Vector3D to) =>
+        Write(kind, $",\"rows\":{NearBodies.List(self.PositionComp.GetPosition(), 15, to)}");
+
+    private double[] Numbers(string suffix)
+    {
+        if (!File.Exists(path + suffix))
+            return null;
+        double[] numbers = File.ReadAllText(path + suffix)
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(each => double.Parse(each, System.Globalization.CultureInfo.InvariantCulture))
+            .ToArray();
+        File.Delete(path + suffix);
+        return numbers;
     }
 
     private void Sample(long now)
