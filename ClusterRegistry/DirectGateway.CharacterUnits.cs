@@ -601,8 +601,25 @@ internal sealed partial class DirectGateway
             await MoveSessionToBody(session, target, state, bind: keep, done: Done);
             switchedMs = watch.ElapsedMilliseconds;
         }
-        await PostNode(source, $"character-drop?client={follow.Client}", null);
+        await DropCopy(follow, source, switched: switchedMs >= 0);
         return (session != null && state != null ? "switched" : "moved", switchedMs);
+    }
+
+    /// <summary>SE-3135: the source lets go of its copy of the body. That may fail once the client has switched, when the
+    /// source stands still for longer than a node call may take: the player is on the target already. The source asks
+    /// again, and <see cref="RetryFollow"/> has the copy dropped.</summary>
+    private async Task DropCopy(CharacterFollow follow, NodeRegistration source, bool switched)
+    {
+        try
+        {
+            await PostNode(source, $"character-drop?client={follow.Client}", null);
+        }
+        catch (Exception late) when (switched)
+        {
+            Console.Error.WriteLine(
+                $"Character follow of client {follow.Client}: it is on {follow.Target}, and {follow.Source} still has its copy: {late.Message}"
+            );
+        }
     }
 
     /// <summary>The destination adopts the client with its body's handover state. For a dead player,

@@ -471,6 +471,34 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-3135: a source that doesn't drop its copy in time fails the follow, which costs the player its
+    /// connection, only while the client is still on the source.</summary>
+    private static void TestLateDrop()
+    {
+        using var bed = new UnitsOnlyGatewayBed();
+        bed.Answer = route =>
+            route.StartsWith("two/character-drop") ? (500, "the game thread is busy") : null;
+        object follow = Activator.CreateInstance(
+            typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
+            502UL,
+            "two",
+            "one",
+            7L,
+            2L,
+            DateTime.UtcNow,
+            false
+        )!;
+        NodeRegistration two = bed.Registry.Nodes().Single(x => x.Node == "two");
+        bool Fails(bool switched) =>
+            ((Task)bed.Call("DropCopy", follow, two, switched)!)
+                .ContinueWith(x => x.IsFaulted)
+                .Result;
+        if (Fails(switched: true) || !Fails(switched: false))
+            throw new InvalidOperationException(
+                "late-drop: a failed drop fails the follow before the switch, and only then"
+            );
+    }
+
     /// <summary>An offline player's body alone leaves a retiring node as the node's live body. The Registry's save, up to
     /// unit.saveMaxSeconds old, is loaded elsewhere only when no node holds the body (Models/CharacterUnits OfflineSend).
     /// Neither starts while a maintenance pause holds, and a body that died offline stays dead.</summary>
