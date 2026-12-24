@@ -538,6 +538,8 @@ class ObjectRig(Rig):
             fault(self.bench, N1, end=0)
 
     def leg_many(self) -> None:
+        for node in (N1, N2):
+            self.node(node, "/loose-limit?max=1000", "POST")
         for ore in (0, 200):
             self.home()
             loose = self.scatter(ore=ore, bags=0, dx=-14) if ore else {}

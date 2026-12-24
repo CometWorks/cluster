@@ -56,6 +56,22 @@ internal static class LooseRoutes
             "/loose-state",
             context => TestRoutes.Json(context, 200, TestRoutes.OnGameThread(State))
         );
+        // POST /loose-limit?max= - the world's floating object limit; the game deletes what is above it.
+        TestRoutes.Add(
+            "POST",
+            "/loose-limit",
+            context =>
+            {
+                short max = short.Parse(TestRoutes.Query(context, "max", "16"));
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        new { max = MySession.Static.Settings.MaxFloatingObjects = max }
+                    )
+                );
+            }
+        );
         // POST /loose-spawn?x=&y=&z=&count=[&spacing=3][&vy=][&loot=true] -> {ids}: ore, or a destroyed
         // container's loot bags, in rows of ten, at rest or moving up at vy.
         TestRoutes.Add(

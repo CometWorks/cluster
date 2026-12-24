@@ -530,8 +530,9 @@ the unit's boxes, and those within `unit.looseMeters` whose nearest unit on this
 is nearer than every player who goes. They close on the source, travel in the end marker with their speed, and the
 target builds them with the unit. The stop's save has them too, so they come back wherever the unit resumes. The target
 says in its answer to the announcement that it builds them; without that they stay on the source, as they did before. A
-client drops one that isn't on its new node after 3 s: it was picked up or merged, or it stayed with another unit. An
-object that appears on the source between the stop and the client's switch stays there. No node shows the floating
+client drops one that isn't on its new node after 3 s: it was picked up or merged, or it stayed with another unit. The
+world's `MaxFloatingObjects` counts on each node by itself, so a node that gets more than that deletes the excess, as the
+game does. An object that appears on the source between the stop and the client's switch stays there. No node shows the floating
 objects and bags of another one, so a player who stays on the source loses sight of those that went along.
 
 Other kinds are streamed as before. Meteors and missiles last seconds. Far broadcasters and waypoints have nothing to
