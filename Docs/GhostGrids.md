@@ -490,6 +490,9 @@ asteroids, safe zones, floating objects and bags get an id calculated from their
 the entity, so a ghost, a shadow and the simulated grid have the same id on every node and nothing is exchanged for it.
 The ids start at 2^28, above the blocks the Registry gives out. An id that is taken already is replaced by one of the
 Registry's, and that object is streamed again. The new ids take five bytes on the wire.
+A grid that is built again while a client still loads it has the id of the copy before it, so the client's message that
+it has the first copy can reach the node when the second is on its way. The node ignores such a message until the second
+copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view_ready_ignored`).
 
 **The switch.**
 
