@@ -379,9 +379,8 @@ internal static class KeptView
     }
 
     /// <summary>The entity of a grid closes here and another one of the same grid is to come: the clients that have it keep
-    /// it. Called before the close. <paramref name="ghost"/>: it is a plain ghost with all blocks.
-    /// <paramref name="shrinks"/>: the other one has fewer blocks, and the rest may be in new grids (see DropShrunk).</summary>
-    internal static void Hold(MyEntity entity, bool ghost = false, bool shrinks = false)
+    /// it. Called before the close. <paramref name="ghost"/>: it is a plain ghost with all blocks.</summary>
+    internal static void Hold(MyEntity entity, bool ghost = false)
     {
         if (
             !Enabled
@@ -420,16 +419,11 @@ internal static class KeptView
                 continue;
             }
             View view = ViewOf(id);
-            // This client knows the grid from its owner, and a ghost doesn't take blocks off such a copy: it gets a new one.
-            if (shrinks && view.Blocks.ContainsKey(grid.EntityId))
-                continue;
             if (!view.Blocks.ContainsKey(grid.EntityId))
             {
                 view.Blocks[grid.EntityId] = (blocks ??= GridBlocks.Of(grid)).Own();
                 view.Blocks[grid.EntityId].OfGhost = ghost;
             }
-            if (shrinks)
-                view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
             HoldTree(server, client, tree, Deadline);
         }
     }
@@ -637,7 +631,7 @@ internal static class KeptView
                     // A ghost shows what its grid was when it was built, plus damage. The client may come from the
                     // grid's owner and know better: it gets the damage of the last seconds, the rest is compared once
                     // the owner's state is here. A copy of the ghost before this one is older in every block.
-                    if ((damaged == null || blocks.OfGhost) && changes == null)
+                    if (damaged == null && changes == null)
                         refused = "blocks";
                     if (damaged != null && !blocks.OfGhost)
                         changes?.Only(damaged);

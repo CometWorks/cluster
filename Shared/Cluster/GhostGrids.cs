@@ -811,14 +811,9 @@ internal static partial class GhostGrids
             // Closed now, not at the end of the frame: until the close its ids are taken.
             if (ByEntity.TryRemove(old.EntityId, out _))
                 Interlocked.Decrement(ref m_count);
-            // SE-3116: a client that keeps a copy with blocks that are in other grids by now would refuse them there. A
-            // few go with the patch, before the other grids come.
-            bool plain = ghost.Unit == 0 && ghost.Built == Detail.Full;
-            if (
-                !ghost.TooMany
-                || plain && old.BlocksCount - builder.CubeBlocks.Count <= GridBlocks.MaxPatches
-            )
-                KeptView.Hold(old, plain, shrinks: ghost.TooMany);
+            // SE-3116: a client that keeps a copy with blocks that are in other grids by now would refuse them there.
+            if (!ghost.TooMany)
+                KeptView.Hold(old, ghost.Unit == 0 && ghost.Built == Detail.Full);
             ghost.TooMany = false;
             ClusterCloseScope.Run(() =>
             {
