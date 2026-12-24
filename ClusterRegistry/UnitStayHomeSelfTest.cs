@@ -314,6 +314,32 @@ internal static partial class SelfTest
                 Check(bed.At(yard) == (on ? "two" : "one"), bed, "a remote use of the shipyard");
             }
 
+            using (StayHomeBed bed = Bed("a player of the other home node respawns at the station"))
+            {
+                bed.Place(station, "two", 0, 50, stays);
+                bed.Place(yard, "two", 108, 50, stays);
+                bed.Bodies[us] = (station, 0, "", false);
+                bed.Pass();
+                (string node, DateTime? until) = ("", null);
+                bed.Logged(() => (node, until) = bed.Gateway.SummonHome(station, "three", ""));
+                Check(
+                    node == (on ? "two" : "three") && until != null,
+                    bed,
+                    "the summons goes to " + node
+                );
+                bed.Pass();
+                Check(
+                    bed.At(station) == (on ? "two" : "three")
+                        && bed.At(yard) == (on ? "two" : "three"),
+                    bed,
+                    "the station and its shipyard"
+                );
+                // A remote use still brings it inside the region.
+                bed.Logged(() => bed.Gateway.SummonHome(yard, "three", "remote use"));
+                bed.Pass();
+                Check(bed.At(yard) == "three", bed, "a remote use of the shipyard");
+            }
+
             using (StayHomeBed bed = Bed("a US player is aboard longer than confirm and dwell"))
             {
                 bed.Place(station, "two", 0, 50, stays);
