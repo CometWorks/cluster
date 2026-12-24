@@ -12,6 +12,7 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
+using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
 using VRage.Game;
 using VRage.Game.Components;
@@ -32,8 +33,8 @@ namespace ClusterPlugin;
 /// - A ghost of a unit keeps the source's entity ids and names, also when a detail switch rebuilds it, and remembers the
 ///   builder it shows. The first state of a shadow is applied to it as a delta on that builder (ApplyShadow).
 /// - At the end marker the shadow's entities become the simulated grids (<see cref="StartInPlace"/>): back into the
-///   Havok world at the final pose and velocities and into the update lists, the scripts made again from their
-///   storage.
+///   Havok world at the final pose and velocities and into the update lists, the scripts made again with
+///   the memory that came along (ScriptMemory), or from their storage.
 ///
 /// A change the appliers don't cover (a block added or removed, an armor block, damage) still builds the grid again, and
 /// so does a start the in-place path refuses (<see cref="InPlaceCause"/>): more than one grid, a locked landing gear or
@@ -275,11 +276,19 @@ internal static partial class GhostGrids
                 grid.Physics.LinearVelocity = builder.LinearVelocity;
                 grid.Physics.AngularVelocity = builder.AngularVelocity;
             }
+            Dictionary<long, MyObjectBuilder_TimerBlock> timers = builder
+                .CubeBlocks.OfType<MyObjectBuilder_TimerBlock>()
+                .ToDictionary(block => block.EntityId);
             foreach (MyEntity entity in Tree(grid))
             {
                 if (entity is MyProgrammableBlock pb)
                     RestartScript(pb);
                 MyEntities.RegisterForUpdate(entity);
+                if (
+                    entity is MyTimerBlock timer
+                    && timers.TryGetValue(timer.EntityId, out MyObjectBuilder_TimerBlock saved)
+                )
+                    DeltaAppliers.ResumeTimer(timer, saved);
             }
         }
         KeepAsleep(unit, builders, entities, neighbors, steady);
@@ -467,7 +476,7 @@ internal static partial class GhostGrids
     }
 
     /// <summary>The simulated grid's script is made again in the block's next update, as a build does: compiled from
-    /// the program and constructed with the storage.</summary>
+    /// the program and constructed with the storage, or filled with the memory that came along (ScriptMemory).</summary>
     private static void RestartScript(MyProgrammableBlock pb)
     {
         StopScript(pb);
