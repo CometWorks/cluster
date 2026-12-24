@@ -22,6 +22,8 @@ namespace ClusterTestPlugin;
 /// that is in the Havok world and in the grid's collision group, and how far it is from where the block has it.
 /// <c>POST /block-bodies-dock?grid=</c>: a second ship with a connector in front of the grid's connector.
 /// <c>POST /block-bodies-connect?grid=</c>: locks the grid's connector when something is in reach.
+/// <c>GET /block-bodies-door?grid=</c>: the grid's door and where the bodies of its leaves are, in the grid's frame;
+/// <c>POST /block-bodies-door?grid=&amp;open=0|1</c> moves it.
 /// <c>POST /block-bodies-callback?grid=&amp;arm=closed|nobody</c>: raises the connector's collision id event, then closes
 /// the connector's grid or takes the rigid body of its detector away, before the queued update runs.
 /// </summary>
@@ -32,6 +34,25 @@ internal static class BlockBodyTestRoutes
         Route("GET", "/block-bodies", Bodies);
         Route("POST", "/block-bodies-dock", Dock);
         Route("POST", "/block-bodies-connect", Connect);
+        Route("GET", "/block-bodies-door", Door);
+        TestRoutes.Add(
+            "POST",
+            "/block-bodies-door",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                bool open = TestRoutes.Query(context, "open", "1") == "1";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        Grid(grid).GetFatBlocks<MyAirtightDoorGeneric>().First().Open = open;
+                        return Door(Grid(grid));
+                    })
+                );
+            }
+        );
         TestRoutes.Add(
             "POST",
             "/block-bodies-callback",
@@ -158,6 +179,25 @@ internal static class BlockBodyTestRoutes
         if (MyEntities.CreateFromObjectBuilderAndAdd(builder, false) is not MyCubeGrid ship)
             throw new InvalidOperationException("The docking ship was not created");
         return new { grid = ship.EntityId };
+    }
+
+    private static object Door(MyCubeGrid grid)
+    {
+        MyAirtightDoorGeneric door = grid.GetFatBlocks<MyAirtightDoorGeneric>().First();
+        // Both rigid bodies, so a leaf that only looks right on its entity shows up.
+        Matrix frame = Matrix.Invert(grid.Physics.RigidBody.GetRigidBodyMatrix());
+        return new
+        {
+            ratio = Math.Round(door.OpenRatio, 3),
+            leaves = door
+                .Subparts.Values.Where(leaf => leaf.Physics?.RigidBody != null)
+                .Select(leaf => Vector3.Transform(leaf.Physics.RigidBody.Position, frame))
+                .Select(at =>
+                    new[] { Math.Round(at.X, 2), Math.Round(at.Y, 2), Math.Round(at.Z, 2) }
+                )
+                .OrderBy(at => at[0])
+                .ToArray(),
+        };
     }
 
     private static object Connect(MyCubeGrid grid)

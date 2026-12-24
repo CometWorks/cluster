@@ -85,7 +85,7 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    door, blocks with bodies of their own. On 0.4.39 node-1 stopped at the first resume: the stop took
                    the connector's rigid body away and its queued collision id update threw. After each resume every
                    body is there again, in the world and in the grid's collision group. Pushed off, the bodies stay
-                   with the ship, and another ship docks at its connector
+                   with the ship, its door opens and closes, and another ship docks at its connector
   overlap-refused-small-bodies  SE-3064: the same with a small ship that also has an ejector
   overlap-refused-locked-bodies  SE-3064: the same once with a ship docked at the unit's connector: the two are built
                    again, every body is there, and the connector is locked afterwards
@@ -128,6 +128,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
 import re
 import sys
@@ -1792,6 +1793,26 @@ def check_bodies(bench, case: Case, name: str, when: str, skip: tuple = ()) -> d
     return state
 
 
+def move_door(bench, case: Case) -> list:
+    """Opens and closes the unit's door on node-1; returns the places of its leaves' bodies, [open, closed]."""
+    places = []
+    for ratio in (1, 0):
+        node(bench, N1, f"/block-bodies-door?grid={case.grid}&open={ratio}", "POST")
+        wait_until(
+            lambda: node(bench, N1, f"/block-bodies-door?grid={case.grid}")["ratio"]
+            == ratio,
+            15,
+            f"{case.name}: the door moves to {ratio}",
+        )
+        time.sleep(0.5)
+        places.append(node(bench, N1, f"/block-bodies-door?grid={case.grid}")["leaves"])
+    return places
+
+
+def farthest(some: list, others: list) -> float:
+    return max(math.dist(one, other) for one, other in zip(some, others, strict=True))
+
+
 def case_overlap_refused_bodies(bench, case: Case) -> None:
     with_overlap_config(bench, case, lambda: overlap_refused_bodies(bench, case))
 
@@ -1800,6 +1821,8 @@ def overlap_refused_bodies(bench, case: Case, pilot: bool = True) -> None:
     # A neighbor keeps the Havok world: alone in it, the unit gets its old collision id back and no update is queued.
     node(bench, N1, f"/overlap-test-row?x={case.x}&y=150&z=0", "POST")
     groups = [check_bodies(bench, case, N1, "before the first stop")["group"]]
+    # The small ship has no door.
+    door = move_door(bench, case) if pilot else None
     obstacle(bench, case, 1.0, 0.6, 0.4)
     seated = take_seat(bench, case) if pilot else None
     before = last_runs(bench, N1, case.grid)
@@ -1828,6 +1851,16 @@ def overlap_refused_bodies(bench, case: Case, pilot: bool = True) -> None:
     time.sleep(3)
     check_bodies(bench, case, N1, "after 3 s of flight")
     node(bench, N1, f"/shadow-test-push?grids={case.grid}&mps=0", "POST")
+    if door:
+        now = move_door(bench, case)
+        case.check(
+            "the door opens and closes, its leaves where they were before the first stop",
+            len(now[0]) == 2
+            and farthest(*now) > 0.5
+            and farthest(door[0], now[0]) < 0.1
+            and farthest(door[1], now[1]) < 0.1,
+            json.dumps([door, now]),
+        )
     dock(bench, case)
     case.finish(N1, before, "the state before the first announcement")
 
