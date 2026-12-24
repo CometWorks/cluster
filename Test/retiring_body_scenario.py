@@ -7,7 +7,7 @@ Node control on, WA + node-1 + node-2 and a hot spare, one client. The client is
 unloaded for idleness before A retires. Then A is recycled. --login: the client is launched that long after the recycle;
 without it nobody logs in. --removed: the body is removed after the log-off, as a plugin does for a player away for
 long; the away check's grace is 3 s here, so that a client which still loads counts as one that takes longer than the
-grace. Checks: A closes within 90 s of the recycle, its last unit gone, and the client gets its body back (or the
+grace. Checks: A closes before the login (without one within 90 s of the recycle), its last unit gone, and the client gets its body back (or the
 respawn screen, --removed) without a forced reconnect.
 """
 
@@ -277,8 +277,12 @@ def scenario(bench, body: str, idle: bool, removed: bool, login: float | None) -
     late = [s for s in samples if units_gone and s["at"] > units_gone + 5]
     if late:
         print("  HELD " + json.dumps(late[0]), flush=True)
+    # A login brings the body to another node, which used to end the wait: the node has to close before it.
+    limit = login or 90
     bench.check(
-        f"{node} closes within 90 s", closed_at is not None and closed_at < 90, summary
+        f"{node} closes within {limit:.0f} s",
+        closed_at is not None and closed_at < limit,
+        summary,
     )
     if login is not None:
         bench.check("no forced reconnect", not forced, json.dumps(forced)[:500])
