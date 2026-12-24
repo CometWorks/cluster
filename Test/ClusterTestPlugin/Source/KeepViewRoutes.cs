@@ -175,6 +175,18 @@ internal static class KeepViewRoutes
                 );
             }
         );
+        // POST /keep-view-wound?grid=&what=build|hit|repair: two armor blocks under the floor. hit damages the first and
+        // destroys the second, repair makes both as build made them.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-wound",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                string what = TestRoutes.Query(context, "what", "hit");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Wound(grid, what)));
+            }
+        );
         // GET /keep-view-state?grid= -> the grid as this node has it, in the form of the client probe's "state".
         TestRoutes.Add(
             "GET",
@@ -478,6 +490,34 @@ internal static class KeepViewRoutes
         light.SetCustomName("Light " + step);
         light.CustomData = "step=" + step;
         return new { step, integrity };
+    }
+
+    private static object Wound(long id, string what)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        Vector3I hurt = new(-3, -1, -3),
+            gone = new(-2, -1, -3);
+        if (what == "hit")
+        {
+            foreach ((Vector3I at, float share) in new[] { (hurt, 0.4f), (gone, 10f) })
+            {
+                MySlimBlock block = grid.GetCubeBlock(at);
+                block.DoDamage(block.MaxIntegrity * share, MyDamageType.Bullet, true, null, 0);
+            }
+            return new { what };
+        }
+        Build(grid, hurt);
+        Build(grid, gone);
+        MySlimBlock first = grid.GetCubeBlock(hurt);
+        first?.IncreaseMountLevel(
+            first.MaxIntegrity,
+            0,
+            null,
+            0,
+            false,
+            MyOwnershipShareModeEnum.None
+        );
+        return new { what };
     }
 
     private static object Programmables(long id, int count)

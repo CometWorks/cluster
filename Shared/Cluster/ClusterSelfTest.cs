@@ -995,6 +995,23 @@ internal static partial class ClusterSelfTest
             "a renamed block, and not the one that is built with its name"
         );
 
+        // SE-3106: a ghost shows damage, the owner repairs it.
+        GridBlocks seen = had.Copy();
+        seen.Show(new Vector3I(-3, 0, 0), (0x20005, null));
+        seen.Show(new Vector3I(2, 0, 0), null);
+        remove.Clear();
+        build.Clear();
+        change.Clear();
+        Assert(
+            GridBlocks.Compare(seen.Now(), had, remove, build, change)
+                && remove.Count == 0
+                && build.SequenceEqual([new Vector3I(2, 0, 0)])
+                && change.SequenceEqual([new Vector3I(-3, 0, 0)])
+                && GridBlocks.Renamed(seen.Now(), had).Count == 0,
+            "a repaired and a rebuilt block go to a client that saw the damage"
+        );
+        Assert(had.Now() == had, "and the shared list stays as it is");
+
         string[] texts = ["", "a", "abcd", "abce", "abcda", "abcdb", "abcd\0"];
         Assert(
             texts.Select(GridBlocks.HashOfData).Distinct().Count() == texts.Length

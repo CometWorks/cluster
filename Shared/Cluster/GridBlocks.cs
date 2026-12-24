@@ -46,6 +46,10 @@ internal sealed class GridBlocks
     /// overwrites the newer one (SE-3107). Empty from a node that doesn't say.</summary>
     internal readonly Dictionary<Vector3I, uint> Names = new();
 
+    /// <summary>What the client was shown of this grid since the list was made (SE-3106): the block's hash and, for a
+    /// block that was built, its name's. Null for a cell that is empty now. Only in the list of one client.</summary>
+    private Dictionary<Vector3I, (uint Hash, uint? Name)?> m_shown;
+
     /// <summary>The grids hashed since the last update: several clients often leave together.</summary>
     private static readonly Dictionary<MyCubeGrid, GridBlocks> Hashed = new();
 
@@ -89,14 +93,80 @@ internal sealed class GridBlocks
             if (block.FatBlock is not MyTerminalBlock terminal)
                 continue;
             ulong text = StableNetworkIds.HashOf(terminal.CustomName?.ToString());
-            all.Names[block.Position] =
-                (uint)(StableNetworkIds.Mix(text) << 16)
-                | (uint)(HashOfData(terminal.CustomData) & 0xffff);
+            all.Names[block.Position] = NameOf(terminal);
             if (terminal is Sandbox.ModAPI.Ingame.IMyTextSurface screen)
                 text += StableNetworkIds.HashOf(screen.GetText());
             all.Texts += StableNetworkIds.Mix(text ^ (ulong)terminal.EntityId);
         }
         return all;
+    }
+
+    private static uint NameOf(MyTerminalBlock block) =>
+        (uint)(StableNetworkIds.Mix(StableNetworkIds.HashOf(block.CustomName?.ToString())) << 16)
+        | (uint)(HashOfData(block.CustomData) & 0xffff);
+
+    /// <summary>A list for one client, from one that is shared.</summary>
+    internal GridBlocks Copy() => (GridBlocks)MemberwiseClone();
+
+    /// <summary>The client now has the block at <paramref name="at"/> as <paramref name="grid"/> has it. Only its name may
+    /// be another one, unless it was <paramref name="built"/> for the client.</summary>
+    internal void Show(MyCubeGrid grid, Vector3I at, bool built)
+    {
+        MySlimBlock block = grid.GetCubeBlock(at);
+        Show(
+            at,
+            block?.Position == at
+                ? (
+                    HashOf(block),
+                    built && block.FatBlock is MyTerminalBlock terminal ? NameOf(terminal) : null
+                )
+                : null
+        );
+    }
+
+    internal void Show(Vector3I at, (uint Hash, uint? Name)? block)
+    {
+        m_shown ??= new();
+        // The name of a block built a moment ago stays known when the block is hit.
+        if (
+            block is { Name: null } hit
+            && m_shown.TryGetValue(at, out (uint Hash, uint? Name)? was)
+            && was?.Name is { } name
+        )
+            block = (hit.Hash, name);
+        m_shown[at] = block;
+    }
+
+    /// <summary>The list with what the client was shown since. Not done at each hit: a list can be long.</summary>
+    internal GridBlocks Now()
+    {
+        if (m_shown == null)
+            return this;
+        // Without its blocks the list equals no grid any more: the grid is streamed again.
+        if (Blocks == null)
+            return new GridBlocks
+            {
+                Grid = Grid,
+                Count = Count,
+                Sum = ~Sum,
+                Texts = Texts,
+                Blocks = null,
+            };
+        GridBlocks now = new GridBlocks { Grid = Grid, Texts = Texts };
+        foreach ((Vector3I at, uint hash) in Blocks)
+            if (!m_shown.ContainsKey(at))
+                now.Add(at, hash);
+        foreach ((Vector3I at, uint name) in Names)
+            if (!m_shown.TryGetValue(at, out (uint Hash, uint? Name)? shown) || shown != null)
+                now.Names[at] = name;
+        foreach ((Vector3I at, (uint Hash, uint? Name)? shown) in m_shown)
+            if (shown is { } block)
+            {
+                now.Add(at, block.Hash);
+                if (block.Name is { } name)
+                    now.Names[at] = name;
+            }
+        return now;
     }
 
     /// <summary>Eight bytes at a time: custom data can be long.</summary>

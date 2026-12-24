@@ -519,7 +519,8 @@ packed) in view and a round trip of 138 ms the pilot waited 1.5 to 2.1 s instead
 
 A ghost shows the grid as it was when the ghost was built, plus damage. If the client comes from the grid's owner it
 knows better, so it gets only the damage of the last 30 s from the ghost and is compared again once the owner's state
-is there.
+is there. Damage the ghost shows meanwhile goes into the client's list of blocks as well: a block that is repaired by then
+would otherwise count as one the client has whole (SE-3106).
 
 Seated pilots go to the client as standing bodies, and the seat's event puts them in: the game itself expects a pilot to
 come with the stream of its grid. A player's own standing body stays if its floor stays. Another player's body often

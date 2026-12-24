@@ -268,7 +268,7 @@ internal static class KeptView
             if (tree[0] is MyCubeGridReplicable { Instance: { } grid })
                 state.Grids.Add(
                     view != null && view.Blocks.TryGetValue(grid.EntityId, out GridBlocks unmatched)
-                        ? unmatched
+                        ? unmatched.Now()
                         : GridBlocks.Of(grid)
                 );
         }
@@ -291,7 +291,9 @@ internal static class KeptView
         // Held here since a grid was replaced or closed, or missing in this node's shell of a grid: it goes along.
         state.Replicables.AddRange(view.ByKey.Values.Select(held => held.State));
         HashSet<long> listed = state.Grids.Select(grid => grid.Grid).ToHashSet();
-        state.Grids.AddRange(view.Blocks.Values.Where(grid => !listed.Contains(grid.Grid)));
+        state.Grids.AddRange(
+            view.Blocks.Values.Where(grid => !listed.Contains(grid.Grid)).Select(grid => grid.Now())
+        );
         // The codec's order: a root, then what hangs under it.
         List<ClientReplicableState> ordered = state
             .Replicables.Where(entry => entry.Key == 0)
@@ -340,7 +342,7 @@ internal static class KeptView
             }
             View view = ViewOf(id);
             if (!view.Blocks.ContainsKey(grid.EntityId))
-                view.Blocks[grid.EntityId] = blocks ??= GridBlocks.Of(grid);
+                view.Blocks[grid.EntityId] = (blocks ??= GridBlocks.Of(grid)).Copy();
             HoldTree(server, client, tree, Deadline);
         }
     }
@@ -485,7 +487,7 @@ internal static class KeptView
                     Count("claimedShell");
                 else if (view.Blocks.TryGetValue(grid.EntityId, out GridBlocks blocks))
                 {
-                    changes = GridBlocks.Differences(blocks, grid);
+                    changes = GridBlocks.Differences(blocks.Now(), grid);
                     HashSet<Vector3I> damaged = GhostGrids.DamagedLately(grid);
                     // A ghost shows what its grid was when it was built, plus damage. The client may come from the
                     // grid's owner and know better: it gets the damage of the last seconds, the rest is compared once
@@ -497,7 +499,13 @@ internal static class KeptView
                     if (damaged == null || changes is { Same: true })
                         view.Blocks.Remove(grid.EntityId);
                     else
+                    {
                         Count("claimedOldGhost");
+                        foreach (Vector3I at in changes?.Remove.Concat(changes.Change) ?? [])
+                            blocks.Show(grid, at, false);
+                        foreach (Vector3I at in changes?.Build ?? [])
+                            blocks.Show(grid, at, true);
+                    }
                 }
             }
             if (refused == null)
@@ -855,6 +863,21 @@ internal static class KeptView
         }
     }
 
+    /// <summary>This node's ghost shows <paramref name="cells"/> anew, and so do the clients that have it. Their lists have
+    /// to say so, or the owner takes a block that was repaired since for one the client has whole (SE-3106).</summary>
+    internal static void Showed(MyCubeGrid grid, List<Vector3I> cells)
+    {
+        ulong key = StableNetworkIds.KeyOfGrid(grid.EntityId);
+        foreach (View view in Views.Values)
+            // One that is held gets it when it is taken over.
+            if (
+                view.Blocks.TryGetValue(grid.EntityId, out GridBlocks blocks)
+                && !view.ByKey.ContainsKey(key)
+            )
+                foreach (Vector3I at in cells)
+                    blocks.Show(grid, at, false);
+    }
+
     /// <summary>A grid the client kept over an old ghost or a shell, and the same entity now has its owner's state.</summary>
     private static void Match(MyReplicationServer server, ulong clientId, View view)
     {
@@ -870,7 +893,7 @@ internal static class KeptView
                 || !client.Replicables.ContainsKey(root)
             )
                 continue;
-            GridBlocks.Changes changes = GridBlocks.Differences(view.Blocks[id], grid);
+            GridBlocks.Changes changes = GridBlocks.Differences(view.Blocks[id].Now(), grid);
             view.Blocks.Remove(id);
             if (changes != null)
             {

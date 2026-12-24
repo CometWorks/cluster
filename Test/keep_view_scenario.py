@@ -30,6 +30,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              log off or die while the ship is stopped (run it alone or last: B is gone and A dead afterwards)
   takebacks  the ship speeds up and turns while node-1 takes it back, with a pilot and a passenger in a subgrid's seat,
              CLUSTER_TEST_KEEP_ROUNDS times (ask for it)
+  repairs    A sits and goes to the node that shows the station as an old copy. A block of the station is damaged there
+             and one destroyed, both are repaired on the owner, and A comes back (SE-3106)
   pace       A sits, twice there and back, while blocks, names and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
@@ -75,6 +77,7 @@ LEGS = (
     "aboard",
     "slow",
     "pace",
+    "repairs",
     "repeat",
 )
 ON_REQUEST = (
@@ -751,6 +754,65 @@ class Rig:
 
             ship = self.ship["grid"]
             self.leg("pace", ship, N2 if self.owner(ship) == N1 else N1, during)
+
+    def repairs(self) -> None:
+        ship, station = self.ship["grid"], self.station["grid"]
+        hurt, gone = "-3,-1,-3", "-2,-1,-3"
+
+        def wound(what: str) -> None:
+            self.node(
+                self.owner(station),
+                f"/keep-view-wound?grid={station}&what={what}",
+                "POST",
+            )
+
+        def blocks(node: str) -> dict:
+            return (
+                self.node(node, f"/keep-view-state?grid={station}").get("blocks") or {}
+            )
+
+        self.sit()
+        for grid in (station, ship):
+            if self.owner(grid) != N1:
+                self.leg("repairs-fetch", grid, N1)
+        # A copy gets new blocks only when it is built again: node-2 has the station once, then shows it with both.
+        wound("build")
+        self.pin(station, N2)
+        time.sleep(3)
+        self.pin(station, N1)
+        wait_until(
+            lambda: {hurt, gone} <= set(blocks(N2)), 60, "node-2 shows both blocks"
+        )
+        # What makes the copy older than what A has.
+        self.change(station)
+        wait_until(
+            lambda: blocks(N1) != blocks(N2) and not self.differs(A).get("station"),
+            30,
+            "A has the change and node-2 doesn't",
+        )
+        self.leg("repairs-there", ship, N2)
+        wound("hit")
+
+        def seen() -> bool:
+            state = self.probes[A].state(station)
+            return gone not in state and "|1.00|" not in state.get(hurt, "|1.00|")
+
+        self.bench.check(
+            "repairs: A sees the damage on node-2",
+            bool(_poll(seen, 20)),
+            json.dumps(
+                {at: self.probes[A].state(station).get(at) for at in (hurt, gone)}
+            ),
+        )
+        wound("repair")
+        time.sleep(3)
+        self.leg("repairs-back", ship, N1)
+        ours, theirs = blocks(N1), self.probes[A].state(station)
+        self.bench.check(
+            "repairs: A sees both blocks whole again",
+            all(ours.get(at) and ours.get(at) == theirs.get(at) for at in (hurt, gone)),
+            json.dumps({at: [ours.get(at), theirs.get(at)] for at in (hurt, gone)}),
+        )
 
     def repeat(self) -> None:
         self.sit()
