@@ -93,6 +93,10 @@ pub enum Event {
     AckBacklog,
     DuplicateServerData,
     Silent,
+    /// The end of a backend switch, unless no node packet came during it (SE-3098). `late_sent` and `late_held`:
+    /// reliable packets of the node being left that came after the switch began, passed on at once or held.
+    /// `held`: all packets held at the end, for `held_ms`.
+    SwitchPackets { late_sent: u32, late_held: u32, held: usize, held_ms: u64 },
 }
 
 /// The data plane under one session: the transport implements it per worker.
@@ -191,6 +195,10 @@ pub struct Session {
     attached: bool,
     routable: bool,
     switching: bool,
+    /// The link at the start of the current switch.
+    left_link: Option<LinkId>,
+    late_sent: u32,
+    late_held: u32,
     attach_pending: bool,
     buffer_server: bool,
     suppress_join: bool,
@@ -228,6 +236,9 @@ impl Session {
             attached: false,
             routable: false,
             switching: false,
+            left_link: None,
+            late_sent: 0,
+            late_held: 0,
             attach_pending: false,
             buffer_server: false,
             suppress_join: false,
@@ -392,6 +403,13 @@ impl Session {
                 self.event(io, Event::TargetReady { link: from });
             }
         }
+        if self.switching && self.left_link == Some(from) && !packet.unreliable() {
+            if self.buffer_server {
+                self.late_held += 1;
+            } else {
+                self.late_sent += 1;
+            }
+        }
         if self.buffer_server {
             if let Err(packet) = self.server_backlog.try_enqueue(packet, now) {
                 if packet.unreliable() {
@@ -435,6 +453,19 @@ impl Session {
 
     /// Applies a `SessionUpdate` from ClusterRegistry, then its flushes.
     pub fn apply(&mut self, update: &SessionUpdate, now: Instant, io: &mut impl Io) {
+        if update.switching == Some(true) && !self.switching {
+            self.left_link = self.link;
+            (self.late_sent, self.late_held) = (0, 0);
+        } else if update.switching == Some(false) && self.switching {
+            let held = self.server_backlog.len();
+            if held > 0 || self.late_sent > 0 || self.late_held > 0 {
+                let held_ms = self.server_backlog.age(now).as_millis() as u64;
+                self.event(
+                    io,
+                    Event::SwitchPackets { late_sent: self.late_sent, late_held: self.late_held, held, held_ms },
+                );
+            }
+        }
         if let Some(link) = update.link {
             self.link = link;
         }

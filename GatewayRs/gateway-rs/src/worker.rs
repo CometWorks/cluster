@@ -231,6 +231,10 @@ pub(crate) fn report(shared: &Shared, client_id: u64, session: u64, event: relay
         relay::Event::AckBacklog => ("ackBacklog", None),
         relay::Event::DuplicateServerData => ("duplicateServerData", None),
         relay::Event::Silent => ("silent", None),
+        relay::Event::SwitchPackets { late_sent, late_held, held, held_ms } => (
+            "switchPackets",
+            Some(format!("lateSent={late_sent} lateHeld={late_held} held={held} heldMs={held_ms}")),
+        ),
     };
     shared.ipc.send_json(types::CLIENT_EVENT, 0, &ClientEvent { client_id, session, event: name, detail });
 }
