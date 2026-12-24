@@ -12,10 +12,10 @@ stands on a station inside its safe zone; client B stands on a ship at rest on n
   waits      A waits for the new node longer than usual on the station, and nothing changes meanwhile
   resized    while A is on its way with the station, the zone gets another radius
   switched   the same, and the zone is switched off; then on again
-  crossing   the ship goes to node-2 while the ship at rest comes to node-1, with ore between the two
-  refused    node-2 never gets the final state: node-1 resumes the ship, which goes to node-2 later
   many       the ship alone and then with 200 pieces of ore: how long both nodes and the clients pause
   off        flip.carryLoose off: the ore and the bags stay on node-1, as before SE-3072
+  refused    node-2 never gets the final state: node-1 resumes the ship, which goes to node-2 later
+  crossing   the ship goes to node-2 while the ship at rest comes to node-1, with ore between the two
   crash      node-1 is killed after it stopped the ship and saved it, before node-2 has the state (ends A's session)
   crashed    node-2 is killed 5 s after it took the ship over
 
@@ -51,10 +51,11 @@ LEGS = (
     "waits",
     "resized",
     "switched",
-    "crossing",
-    "refused",
     "many",
     "off",
+    # Before crossing: after it, a refused change can cost the player its view (SE-3092).
+    "refused",
+    "crossing",
     "crash",
     "crashed",
 )
