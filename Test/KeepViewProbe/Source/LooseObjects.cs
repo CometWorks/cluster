@@ -11,7 +11,7 @@ namespace KeepViewProbe;
 /// SE-3072: the safe zones, floating objects and bags the client has. object+ / object- (one entered or left the scene;
 /// obj is the entity object) and object (what it is like and where, when that changed, at most once per 250 ms).
 /// </summary>
-internal static class Objects
+internal static class LooseObjects
 {
     private static readonly Dictionary<long, (MyEntity Entity, string State)> Known = new();
     private static long nextState;

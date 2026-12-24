@@ -30,7 +30,7 @@ namespace KeepViewProbe;
 /// destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250 ms),
 /// body (the player's own character object), bytes (received per second), move (the server's update of a moving grid
 /// arrived) and still (a moving grid stood still on the screen for more than 60 ms; step: how far it then jumped). Safe
-/// zones, floating objects and bags: <see cref="Objects"/>.
+/// zones, floating objects and bags: <see cref="LooseObjects"/>.
 /// </summary>
 public class Plugin : IPlugin
 {
@@ -153,7 +153,7 @@ public class Plugin : IPlugin
 
     private void Sample(long now)
     {
-        Objects.Sample(now);
+        LooseObjects.Sample(now);
         var seen = new HashSet<long>();
         foreach (MyCubeGrid grid in MyEntities.GetEntities().OfType<MyCubeGrid>())
         {
