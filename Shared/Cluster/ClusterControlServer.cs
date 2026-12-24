@@ -3291,6 +3291,7 @@ internal sealed partial class ClusterControlServer
 
     private static int AdoptClient(ulong client, ClientHandoverState snapshot)
     {
+        RemotePullService.ForgetLateRoom(client);
         int count = ReplicationServerPatch.Adopt(client, snapshot);
         RemotePlayerMirrorService.NoteArrival(client, snapshot.MirrorHeld); // SE-1192
         if (snapshot.ControlledEntityId != 0)

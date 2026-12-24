@@ -170,6 +170,45 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-3098: what the Gateway makes of the old node's answer about a room selected late. The client is held
+    /// meanwhile, so a node that hangs or is gone costs it 2 s at most.</summary>
+    private static void TestLateRoom()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("late-room: " + what);
+        }
+        using var release = new ManualResetEventSlim();
+        using var bed = new UnitsOnlyGatewayBed();
+        NodeRegistration two = bed.Registry.Nodes().Single(x => x.Node == "two");
+        string? Ask(NodeRegistration node) =>
+            ((Task<string?>)bed.Call("LateRoom", node, 501UL)!).GetAwaiter().GetResult();
+        bed.Answer = route =>
+            route == "two/character-late-room?client=501" ? (200, "{\"preview\":\"room\"}") : null;
+        Check(Ask(two) == "room", "the room selected late");
+        bed.Answer = _ => (200, "{\"preview\":null}");
+        Check(Ask(two) == null, "none was selected");
+        bed.Answer = null;
+        Check(Ask(two) == null, "an older node has no such route");
+        Check(
+            Ask(two with { ControlEndpoint = $"http://127.0.0.1:{FreeTcpPort()}/two" }) == null,
+            "the node is gone"
+        );
+        bed.Answer = _ =>
+        {
+            release.Wait(TimeSpan.FromSeconds(20));
+            return (200, "{\"preview\":\"room\"}");
+        };
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Check(Ask(two) == null, "the node hangs");
+        Check(
+            watch.Elapsed.TotalSeconds < 4,
+            $"a hanging node took {watch.Elapsed.TotalSeconds:f1} s"
+        );
+        release.Set();
+    }
+
     /// <summary>A dead player whose switch off the retiring node was refused, because it had respawned there, is switched
     /// when it dies there again.</summary>
     private static void TestRetiringBodylessAgain()

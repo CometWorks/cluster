@@ -656,6 +656,8 @@ internal sealed partial class DirectGateway
                 session.RegistryRouteValidated = false;
             }
             SwitchBackend(session, backend, out _, done: done);
+            if (deadSource != null)
+                preview = await LateRoom(deadSource, session.ClientId) ?? preview;
             AttachBackend(session);
             for (var asking = Stopwatch.StartNew(); ; )
                 try
@@ -712,6 +714,30 @@ internal sealed partial class DirectGateway
             }
             if (!healthy)
                 session.Client?.Disconnect();
+        }
+    }
+
+    /// <summary>How long a dead player's switch waits for <see cref="LateRoom"/>: its client is held meanwhile.</summary>
+    private static readonly TimeSpan LateRoomWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>SE-3098: the medical room a dead player selected after <paramref name="source"/> let it go and before
+    /// the Gateway held its packets. The source has them all: it acknowledged the detach, which came after them. Null
+    /// for none, and when the source doesn't answer: the player can select the room again.</summary>
+    private async Task<string?> LateRoom(NodeRegistration source, ulong client)
+    {
+        try
+        {
+            JsonElement late = await PostNode(source, $"character-late-room?client={client}", null)
+                .WaitAsync(LateRoomWait);
+            return late.TryGetProperty("preview", out JsonElement room) ? room.GetString() : null;
+        }
+        catch (Exception e)
+        {
+            // An older node has no such route.
+            Console.WriteLine(
+                $"Client {client}: no answer from {source.Node} about a room selected late: {e.Message}"
+            );
+            return null;
         }
     }
 

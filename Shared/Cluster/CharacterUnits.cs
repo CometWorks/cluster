@@ -1071,6 +1071,7 @@ internal static class CharacterUnits
                     "character-wake"
                     or "character-hop"
                     or "character-bodyless"
+                    or "character-late-room"
                     or "character-release"
                     or "character-arrive"
                     or "character-bind"
@@ -1190,6 +1191,16 @@ internal static class CharacterUnits
                 );
                 if (!WaitQueuedPacketsSent())
                     Log("bodyless client " + client + " leaves before its view's removals are out");
+                break;
+            }
+            case "character-late-room":
+            {
+                string late = ClusterControlServer.Invoke(() =>
+                    RemotePullService.TakeLateRoom(client)
+                );
+                if (late != null)
+                    Log("bodyless client " + client + " selected another room while it left");
+                answer = JsonSerializer.Serialize(new { preview = late });
                 break;
             }
             case "character-release":
