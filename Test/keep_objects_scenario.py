@@ -49,7 +49,6 @@ from scenarios_wa_ops import _poll
 
 LEGS = (
     "ship",
-    # Early: after it the player may not get back into the seat until a unit was moved again (SE-3092).
     "refused",
     "zone",
     "inside",
@@ -337,16 +336,7 @@ class ObjectRig(Rig):
         check = self.bench.check
         for who, seen in row["clients"].items():
             blinked = {n: ms for n, ms in seen["lost"].items() if n not in away}
-            if name in ("refused", "turned") and who == "A" and blinked:
-                # The resume puts the player out of the seat, and its client can lose the view for seconds. Not a check
-                # until that is fixed; what is there twice or not at all still fails below.
-                print(f"KNOWN SE-3092 {name}: {who} lost {json.dumps(blinked)}")
-            else:
-                check(
-                    f"{name}: {who} keeps every object",
-                    not blinked,
-                    json.dumps(blinked),
-                )
+            check(f"{name}: {who} keeps every object", not blinked, json.dumps(blinked))
             check(
                 f"{name}: {who} shows the objects as its node has them",
                 not seen["differs"] and not seen["phantoms"],
