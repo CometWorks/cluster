@@ -1061,6 +1061,8 @@ The medical rooms and survival kits of units are listed through the Registry (SE
   when the unit hasn't come for `respawns.unitWaitSeconds`, or when the World Authority has refused it ("Respawn point
   is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual
   pin wins over a summons.
+- A unit that stays in the home region isn't summoned to a node of another one: the player goes to it instead (see
+  "Units that stay home").
 
 ## Characters
 
@@ -1750,7 +1752,7 @@ Units at rest of two regions come together pair by pair, without groups: the cre
 keeper (aboard it or within `unit.contactMeters` of it, and no bot). That is the region tier's own test for leaving
 a carrier where it is. From any other unit the tier would take the ship home after its 600 s and the pair would
 bring it back, for as long as the ship is parked there. A unit with no player of its own node near follows its
-nearest player across regions as before. One that a player of its node keeps from 50 to 500 m away stays a ghost to
+nearest player across regions, unless it stays home. One that a player of its node keeps from 50 to 500 m away stays a ghost to
 the parked ship until the ship moves, and is then a pair on a contact course.
 
 `unit.contactRegionSeconds` = 0 turns this part off alone: units of two regions stay ghosts to each other, at rest
@@ -2108,6 +2110,42 @@ wait is off with `unit.contactRegionSeconds` or `unit.contactSeconds` at 0.
 connected players whose body (or carrier) is on a node of another region than their relay's, from the character rows,
 and `balancingPaused` is this tier's pause. Self-test: `regions-units`.
 
+### Units that stay home
+
+A station that belongs to one region can be declared to stay there (SE-3063, `ClusterRegistry/UnitStayHome.cs`). On a
+cluster of two regions a player of the far one took a station across the link by respawning there or standing at it,
+the next region move brought it back, and each move reloaded the view of every player at the station.
+
+A server plugin declares the grids. It sets `CometWorks.Cluster.StayHome.v1` in the AppDomain to a
+`Func<long, bool>`: true for the entity id of a grid that stays. The node asks for the grids it simulates, on the game
+thread, and reports a unit as staying when one of its grids does, so a ship docked at a station stays with it. The
+report travels with the unit's place. The unit row keeps it (`StayHome`), for an offline unit and over a restart of the
+Gateway; without a plugin that answers the row keeps what it had.
+
+Home is the Gateway's own region. Every rule that would put such a unit on a node of another region takes a home node
+instead: the unit's own, else the one with the fewest units.
+
+- Placement: a far player near the unit loads it at home and keeps it loaded there. A summons (a respawn, a use from
+  afar) that asks for it on a far node holds it at home.
+- A dead player of a far node who picks a medical room in the unit goes to it. The session moves to the unit's node with
+  the respawn it waits for, the way a dead player leaves a closing node.
+- The region tier leaves the unit, a carrier within `unit.contactMeters` of it and a body on foot beside it where they
+  are. Away from the unit the ship or the body goes home as always.
+- On a contact course of two regions the unit is the keeper, so the ship comes to it, also a ship that a summons holds
+  on a far node (see "A held ship docks").
+- Offline units that load together with it, the ones resting on it or under it, load at home too.
+- A drain or a server swap sends it to another home node. Inside the region it moves like every unit.
+- A unit that is abroad when it is declared, or when a home node comes back, is granted home once: `unit 9851 granted to
+  one at 7: it stays in the home region`.
+
+An administrator's pin wins, and so does the lobby's. While no home node serves that will stay, the declaration doesn't
+count and the unit runs where its players are. The price is a round trip of the region link on everything a far player
+does at the unit, and one region move of a ship on its way in and one on its way out. A far player who steers a ship by
+remote control has it on a far node, so that ship can't dock there and the two are ghosts to each other.
+
+`unit.stayHome` = false turns the rule off at run time. Self-test: `stay-home`; rigs: the `P2-STAYHOME-*` rows
+(`Test/stay_home_scenario.py`).
+
 ### Reports, roll gate and scale-in warning
 
 Each pass of the unit loop keeps the nodes' reports when every node answered, with a sim speed dip counted only once
@@ -2260,6 +2298,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactRegionTakeoverSeconds` | 3.5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
 | `unit.contactAtRest` | true | units at rest within `unit.contactMeters` of a ship that a player is aboard or beside come onto one node before anything moves; false: only a unit that moves is brought over (Registry) |
 | `unit.regionOnFoot` | true | players on foot beside a unit count for its region, and a body alone beside a unit isn't sent to another region (SE-3026); false: only players aboard count (Registry) |
+| `unit.stayHome` | true | a unit that a plugin declares to stay in the home region is never moved to another one, and players and ships of other regions come to it (see "Units that stay home", SE-3063); false: it follows its players like every unit (Registry) |
 | `unit.keepMoved` | true | a player aboard a unit that has moved counts on its new node before that node reports the player, and the region tier leaves a pinned or summoned unit alone (SE-3026); false: a nearby player of another node can win the unit in those seconds (Registry) |
 | `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
 | `unit.contactTakeoverSeconds` | 2.5 | what a takeover may take: a pair on a contact course whose boxes touch sooner than this plus the age of its places, and that closes in at `unit.contactWaitMps` or faster, is not brought onto one node, by any rule, until the units have passed or slowed down (Registry, SE-3029) |

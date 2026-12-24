@@ -121,6 +121,9 @@ and an admin token, and the rig also checks that no node refused a ghost call fo
 until placement asks for its unload, and come back: while the owner still prepares the park (the unload is withdrawn,
 the station is never parked and the client sees it in every sample) and once the owner has parked it (the offer is
 refused and the owner thaws it).
+The `P2-STAYHOME-*` rows (`Test/stay_home_scenario.py`, SE-3063) run on the two-region rig with the delay on. A player
+of the far region respawns at a station that stays home, docks at it, has its node recycled, finds it saved on a far
+node after a restart, and meets it with no home node serving and with `unit.stayHome` off.
 `python Test/unit_respawn_scenario.py [--cases ...]` (P2-UNIT-RESPAWN, SE-2911) has a player with no client respawn at
 the medical room of a unit: offline, simulated on the other node, switched off, and pinned to the other node. The
 first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
