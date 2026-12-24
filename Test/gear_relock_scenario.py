@@ -23,7 +23,7 @@ import time
 from datetime import datetime, timezone
 
 import bench as bench_module
-from cluster import wait_until
+from cluster import ClusterError, wait_until
 from flip_scenario import LEASE_SECONDS
 from ghost_characters_scenario import Site
 from scenarios_core import _lines
@@ -79,7 +79,12 @@ def spawn_locked(bench, at: list, label: str, above: float = 1.0, below: float =
         if locked(state) or not state.get("gears"):
             break
         path = f"/test-position?entity={grid}&relativeTo={grid}&x=0&y=-0.1&z=0"
-        node(bench, N1, path, "POST")
+        try:
+            node(bench, N1, path, "POST")
+        except ClusterError:
+            if (_try(lambda: ship_state(bench, N1, grid)) or {}).get("exists") is not False:
+                raise
+            return 0  # crushed since the last look at its gear
     if locked(state):
         time.sleep(3)  # a ship that touches a steep slope can still lose its gear
         state = _try(lambda: ship_state(bench, N1, grid)) or {}
