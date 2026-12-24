@@ -50,6 +50,7 @@ internal static class StableNetworkIds
             MySafeZoneReplicable zone => Key(zone, BlockZoneReplicas.ZoneId(zone.Instance)),
             MyFloatingObjectReplicable item => Key(item, item.Instance?.EntityId ?? 0),
             MyInventoryBagReplicable bag => Key(bag, bag.Instance?.EntityId ?? 0),
+            MyCargoContainerInventoryBagReplicable loot => Key(loot, loot.Instance?.EntityId ?? 0),
             MyTerminalReplicable block => Key(block, block.Instance?.EntityId ?? 0),
             MyInventoryReplicable { Instance: MyInventory { Owner: { } owner } inventory } items =>
                 Key(items, owner.EntityId, (ulong)(IndexOf(owner, inventory) + 1)),

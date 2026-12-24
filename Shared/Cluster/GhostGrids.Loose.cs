@@ -32,6 +32,10 @@ internal static partial class GhostGrids
     private static long m_looseSent;
     private static long m_looseArrived;
 
+    /// <summary>A floating object, a player's bag or the loot bag of a destroyed container.</summary>
+    internal static bool IsItemOrBag(MyEntity entity) =>
+        entity is MyFloatingObject or MyInventoryBagEntity or MyCargoContainerInventoryBagEntity;
+
     internal static bool CarriesLoose => LifecycleOn && ClusterConfig.GetBool("flip.carryLoose");
 
     /// <summary>Game thread, at T: takes what goes along with the unit and closes it here. Before the grids close or turn
@@ -40,11 +44,7 @@ internal static partial class GhostGrids
     {
         List<MyEntity> loose = MyEntities
             .GetEntities()
-            .Where(entity =>
-                entity is MyFloatingObject or MyInventoryBagEntity
-                && !entity.MarkedForClose
-                && entity.Save
-            )
+            .Where(entity => IsItemOrBag(entity) && !entity.MarkedForClose && entity.Save)
             .ToList();
         if (loose.Count == 0)
             return [];

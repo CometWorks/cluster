@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Definitions;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.World;
@@ -8,6 +9,7 @@ using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
 using VRageMath;
 
 namespace ClusterTestPlugin;
@@ -54,7 +56,8 @@ internal static class LooseRoutes
             "/loose-state",
             context => TestRoutes.Json(context, 200, TestRoutes.OnGameThread(State))
         );
-        // POST /loose-spawn?x=&y=&z=&count=[&spacing=3][&vy=] -> {ids}: ore in rows of ten, at rest or moving up at vy.
+        // POST /loose-spawn?x=&y=&z=&count=[&spacing=3][&vy=][&loot=true] -> {ids}: ore, or a destroyed
+        // container's loot bags, in rows of ten, at rest or moving up at vy.
         TestRoutes.Add(
             "POST",
             "/loose-spawn",
@@ -67,11 +70,12 @@ internal static class LooseRoutes
                 );
                 int count = int.Parse(TestRoutes.Query(context, "count", "1"));
                 double spacing = double.Parse(TestRoutes.Query(context, "spacing", "3"));
+                bool loot = TestRoutes.Query(context, "loot", "false") == "true";
                 float speed = float.Parse(TestRoutes.Query(context, "vy", "0"));
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => SpawnMany(at, count, spacing, speed))
+                    TestRoutes.OnGameThread(() => SpawnMany(at, count, spacing, speed, loot))
                 );
             }
         );
@@ -145,16 +149,19 @@ internal static class LooseRoutes
         );
     }
 
+    private static bool IsLoose(MyEntity entity) =>
+        entity is MyFloatingObject or MyInventoryBagEntity or MyCargoContainerInventoryBagEntity;
+
     private static object State() =>
         new
         {
             objects = MyEntities
                 .GetEntities()
-                .Where(x => x is MyFloatingObject or MyInventoryBagEntity && !x.MarkedForClose)
+                .Where(x => IsLoose(x) && !x.MarkedForClose)
                 .Select(x => new
                 {
                     id = x.EntityId,
-                    kind = x is MyFloatingObject ? "floating" : "bag",
+                    kind = x.GetType().Name,
                     amount = x is MyFloatingObject item
                         ? (double)item.Item.Amount
                         : x.GetInventory()?.GetItems().Sum(each => (double)each.Amount) ?? 0,
@@ -169,20 +176,15 @@ internal static class LooseRoutes
                 .ToArray(),
         };
 
-    private static object SpawnMany(Vector3D at, int count, double spacing, float speed)
+    private static object SpawnMany(Vector3D at, int count, double spacing, float speed, bool loot)
     {
         // The world's limit would remove the oldest ones.
         MySession.Static.Settings.MaxFloatingObjects = 1000;
         List<long> ids = new();
         for (int i = 0; i < count; i++)
         {
-            var ore = MyObjectBuilderSerializer.CreateNewObject<MyObjectBuilder_Ore>("Iron");
-            MyEntity made = MyFloatingObjects.Spawn(
-                new MyPhysicalInventoryItem((MyFixedPoint)10, ore),
-                at + new Vector3D(i % 10, 0, i / 10) * spacing,
-                Vector3D.Forward,
-                Vector3D.Up
-            );
+            Vector3D place = at + new Vector3D(i % 10, 0, i / 10) * spacing;
+            MyEntity made = loot ? LootBag(place) : Ore(place);
             if (made == null)
                 continue;
             if (made.Physics != null)
@@ -193,6 +195,40 @@ internal static class LooseRoutes
             ids.Add(made.EntityId);
         }
         return new { ids };
+    }
+
+    private static MyEntity Ore(Vector3D at) =>
+        MyEntities.CreateFromObjectBuilderAndAdd(
+            new MyObjectBuilder_FloatingObject
+            {
+                PositionAndOrientation = new MyPositionAndOrientation(
+                    MatrixD.CreateTranslation(at)
+                ),
+                PersistentFlags =
+                    MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.Enabled,
+                Item = new MyObjectBuilder_InventoryItem
+                {
+                    Amount = 10,
+                    PhysicalContent =
+                        MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Ore>("Iron"),
+                },
+            },
+            fadeIn: false
+        );
+
+    private static MyEntity LootBag(Vector3D at)
+    {
+        MyEntity bag = MyEntities.CreateFromComponentContainerDefinitionAndAdd(
+            MyDefinitionManager.Static.GetLootBagDefinition(MyCubeSize.Large).ContainerDefinition,
+            fadeIn: false
+        );
+        bag.PositionComp.SetPosition(at);
+        bag.GetInventory()
+            .AddItems(
+                (MyFixedPoint)1,
+                MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Ingot>("Iron")
+            );
+        return bag;
     }
 
     private static object Change(long id, string op, double value)

@@ -22,6 +22,7 @@ internal static class Objects
             MySafeZone => "zone",
             MyFloatingObject => "floating",
             MyInventoryBagEntity => "bag",
+            MyCargoContainerInventoryBagEntity => "loot",
             _ => null,
         };
 

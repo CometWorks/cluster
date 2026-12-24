@@ -173,8 +173,7 @@ internal static class KeptView
             if (
                 !(
                     root is MyCubeGridReplicable or MyCharacterReplicable or MySafeZoneReplicable
-                    || GhostGrids.CarriesLoose
-                        && root is MyFloatingObjectReplicable or MyInventoryBagReplicable
+                    || GhostGrids.CarriesLoose && IsLoose(root)
                 )
                 || root.GetParent() != null
             )
@@ -253,7 +252,7 @@ internal static class KeptView
                     );
                 }
                 else
-                    entry.IsLoose = one is MyFloatingObjectReplicable or MyInventoryBagReplicable;
+                    entry.IsLoose = IsLoose(one);
             }
             if (tree[0] is MyCubeGridReplicable { Instance: { } grid })
                 state.Grids.Add(
@@ -345,6 +344,12 @@ internal static class KeptView
             HoldTree(server, client, tree, Deadline);
         }
     }
+
+    private static bool IsLoose(IMyReplicable root) =>
+        root
+            is MyFloatingObjectReplicable
+                or MyInventoryBagReplicable
+                or MyCargoContainerInventoryBagReplicable;
 
     /// <summary>SE-3072: a safe zone, a floating object or a bag closes here, and it comes back or goes where the clients
     /// that <paramref name="goes"/> names go. Called before the close.</summary>
@@ -621,7 +626,7 @@ internal static class KeptView
             {
                 MyCubeGridReplicable => "claimedGrids",
                 MySafeZoneReplicable => "claimedZones",
-                MyFloatingObjectReplicable or MyInventoryBagReplicable => "claimedLoose",
+                _ when IsLoose(replicable) => "claimedLoose",
                 _ => "claimedParts",
             }
         );

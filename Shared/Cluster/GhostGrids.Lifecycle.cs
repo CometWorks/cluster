@@ -664,7 +664,7 @@ internal static partial class GhostGrids
 
     /// <summary>A loose entity: no grid, no character.</summary>
     internal static bool IsLooseEntity(MyEntity entity) =>
-        entity is MyFloatingObject or MyInventoryBagEntity or MyMeteor or MyMissile;
+        IsItemOrBag(entity) || entity is MyMeteor or MyMissile;
 
     /// <summary>The body a player's session controls: never closed with its unit (the session would lose it).</summary>
     private static bool IsControlledBody(MyEntity entity) =>
@@ -673,17 +673,17 @@ internal static partial class GhostGrids
 
     /// <summary>Loose entities that may be saved with a unit: a meteor or missile is gone in seconds.</summary>
     private static bool KeepsLoose(MyEntity entity) =>
-        entity
-            is MyFloatingObject
-                or MyInventoryBagEntity
-                or MyCharacter { IsDead: false, Parent: null }
+        (IsItemOrBag(entity) || entity is MyCharacter { IsDead: false, Parent: null })
         // SE-3032: a ghost character is another node's body.
         && !GhostCharacters.IsGhost(entity);
 
     private static UnitRegroupPlanner.LooseKind KindOf(MyEntity entity) =>
         entity switch
         {
-            MyFloatingObject => UnitRegroupPlanner.LooseKind.Floating,
+            // SE-3072: a destroyed container's loot bag counts as one, the game clears both away.
+            MyFloatingObject or MyCargoContainerInventoryBagEntity => UnitRegroupPlanner
+                .LooseKind
+                .Floating,
             MyInventoryBagEntity => UnitRegroupPlanner.LooseKind.Bag,
             MyCharacter => UnitRegroupPlanner.LooseKind.LoneBody,
             _ => UnitRegroupPlanner.LooseKind.Transient,

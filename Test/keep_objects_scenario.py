@@ -5,7 +5,7 @@
 WA + node-1 + node-2 and two clients, as keep_view_scenario.py. Client A sits in a ship with ore and bags beside it, or
 stands on a station inside its safe zone; client B stands on a ship at rest on node-2. A placement pin moves the units.
 
-  ship       the ship goes to node-2 and back with five pieces of ore and two bags
+  ship       the ship goes to node-2 and back with five pieces of ore, two bags and a loot bag
   zone       the station with the zone goes there and back while both clients stay where they are
   inside     A stands on the station, inside the zone, and goes with it there and back
   changes    while A is on its way, one piece of ore is picked up on the new node, one is moved and one gets more
@@ -190,7 +190,13 @@ class ObjectRig(Rig):
             made |= {
                 one: f"bag{n}" for n, one in enumerate(ids.get("ids") or ids["bags"])
             }
-        assert len(made) == ore + bags, made
+            ids = self.node(
+                N1,
+                f"/loose-spawn?x={x + dx}&y={y + 20}&z={z}&count=1&loot=true",
+                "POST",
+            )["ids"]
+            made |= {ids[0]: "loot"}
+        assert len(made) == ore + bags + bool(bags), made
         wait_until(
             lambda: set(made) <= set(self.seen[A].now()), 60, "A sees the objects"
         )
@@ -219,7 +225,7 @@ class ObjectRig(Rig):
         begin = time.time() * 1000
         time.sleep(0.5)
         move()
-        time.sleep(12)  # longer than what is given up is held
+        time.sleep(7)  # longer than what is given up is held (KeptView.ZoneHoldMs)
         end = time.time() * 1000
         time.sleep(0.5)
         places = self.loose()
@@ -505,7 +511,7 @@ class ObjectRig(Rig):
         try:
             loose = self.scatter()
             self.go(self.ship["grid"], N2)
-            time.sleep(12)
+            time.sleep(7)
             places = self.loose()
             print(
                 "OFF "
