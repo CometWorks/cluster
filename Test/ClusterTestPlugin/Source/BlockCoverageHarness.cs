@@ -1096,6 +1096,7 @@ internal static class BlockCoverageHarness
         MySafeZoneComponent component =
             block.Components.Get<MySafeZoneComponent>()
             ?? throw new InvalidOperationException("The block has no safe zone component");
+        block.Enabled = true;
         // Before the zone exists: with a zone, a chip arriving restarts its activation countdown.
         block.GetInventory()?.AddItems(5, MyObjectBuilderSerializerKeen.CreateNewObject(ZoneChip));
         component.m_upkeepTime = TimeSpan.FromMilliseconds(

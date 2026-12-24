@@ -48,8 +48,8 @@ internal static class KeptView
     /// the body, or the reverse) and that hasn't come yet. It stands still meanwhile.</summary>
     private const long BodyHoldMs = 3000;
 
-    /// <summary>SE-3072: how long a client that arrives keeps a safe zone, a floating object or a bag this node doesn't
-    /// have. What went with a unit is here before the client: such an object was picked up, merged or despawned, or
+    /// <summary>SE-3072: how long a client keeps a safe zone this node doesn't have, and one that arrives a floating object
+    /// or a bag. What went with a unit is here before the client: such an object was picked up, merged or despawned, or
     /// stayed behind.</summary>
     private const long ZoneHoldMs = 5000,
         LooseHoldMs = 3000;
@@ -367,7 +367,14 @@ internal static class KeptView
                 && goes?.Invoke(client.State.EndpointId.Id.Value) != false
                 && Whole(server, client, root, _ => true) is { } tree
             )
-                HoldTree(server, client, tree, Deadline);
+                HoldTree(
+                    server,
+                    client,
+                    tree,
+                    entity is MySafeZone
+                        ? Math.Min(Deadline, Environment.TickCount64 + ZoneHoldMs)
+                        : Deadline
+                );
     }
 
     private static void HoldTree(

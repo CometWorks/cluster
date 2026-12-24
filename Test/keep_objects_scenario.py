@@ -175,8 +175,14 @@ class ObjectRig(Rig):
                 self.pin(grid, node)
         if self.session(A) != N1:
             self.follow(A, N1)
-        if (_character(self.bench.apis[A]) or {}).get("state") != "sitting":
-            self.sit()
+        for attempt in range(3):
+            if (_character(self.bench.apis[A]) or {}).get("state") == "sitting":
+                break
+            try:
+                self.sit()
+            except Exception:  # noqa: BLE001 - a body that floats may miss the seat
+                if attempt == 2:
+                    raise
         self.follow(B, N2)
         time.sleep(3)
 
@@ -323,7 +329,12 @@ class ObjectRig(Rig):
             )
             check(f"{name}: {who} isn't reconnected", not seen["reconnected"])
         if nodes:
-            self.once(name, {o: n for o, n in loose.items() if n not in away}, places)
+            stay = {o: n for o, n in loose.items() if n not in away}
+            self.once(
+                name,
+                stay,
+                {o: at for o, at in places.items() if loose.get(o) not in away},
+            )
         return row
 
     def once(self, name: str, loose: dict[int, str], places=None) -> None:
