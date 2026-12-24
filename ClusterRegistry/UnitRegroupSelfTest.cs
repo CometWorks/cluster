@@ -86,6 +86,14 @@ internal static partial class SelfTest
                 .Ended.Single() == 9002,
             "a repeated merge is answered as before"
         );
+        // SE-3102: also when placement granted the kept unit before the repeat arrived.
+        bed.Registry.GrantUnit(9001, "two");
+        UnitAssert(
+            Regroup(bed, "one", [RegroupPart(9001, 1, 200, 3)], [new UnitRegroupEnd(9002, 1)])
+                .Kept.Single()
+                .Unit == 9001,
+            "a repeated merge is answered as before with a grant pending"
+        );
     }
 
     /// <summary>Split: a part of a unit comes apart and becomes a new unit; both saves are written together.</summary>

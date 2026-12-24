@@ -1498,7 +1498,14 @@ internal static partial class GhostGrids
             // SE-2939 (UnitLifecycle's HeldGuard): a unit this node already held at this epoch lost its grids here
             // (deleted, ground down, or its root grid closed): the unit pass ends or re-roots it. A resume would bring
             // the closed grids back from the auto-save.
-            if (Resuming.Contains(unit) || !ClusterRuntime.IsServing || HeldAt(unit, epoch))
+            // SE-3102: so does a unit the Registry made in a regroup whose answer is still out. The heartbeat names this
+            // node its owner first.
+            if (
+                Resuming.Contains(unit)
+                || !ClusterRuntime.IsServing
+                || HeldAt(unit, epoch)
+                || Regrouping.ContainsKey(unit)
+            )
                 return;
             Resume(unit, epoch);
             return;

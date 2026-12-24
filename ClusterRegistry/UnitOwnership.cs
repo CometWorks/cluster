@@ -153,21 +153,21 @@ internal sealed partial class GatewayRegistry
                     });
                     continue;
                 }
-                RequireRegroupable(row, part.Unit, part.Epoch, from);
-                if (_state.UnitSaves.TryGetValue(part.Unit, out UnitSave? same))
+                _state.UnitSaves.TryGetValue(part.Unit, out UnitSave? same);
+                // SE-3102: already done, also when the unit got a grant, or a new epoch from a withdrawn one, since: a
+                // refusal would tell the node that nothing of the request was written.
+                if (row?.Owner == from && same?.Stamp == part.Stamp)
                 {
-                    if (same.Stamp == part.Stamp)
-                    {
-                        kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
-                        continue;
-                    }
-                    // Review finding 2: a save newer than the pass (a final save of the old grouping) wins; the node
-                    // plans again from what it holds now. Overwriting it lost or duplicated grids.
-                    if (same.Stamp > part.Stamp)
-                        throw new RegistryConflictException(
-                            $"unit {part.Unit} has a newer save ({same.Stamp}) than the regroup ({part.Stamp})"
-                        );
+                    kept.Add(new UnitRegroupRow(part.Unit, row.Epoch));
+                    continue;
                 }
+                RequireRegroupable(row, part.Unit, part.Epoch, from);
+                // Review finding 2: a save newer than the pass (a final save of the old grouping) wins; the node
+                // plans again from what it holds now. Overwriting it lost or duplicated grids.
+                if (same?.Stamp > part.Stamp)
+                    throw new RegistryConflictException(
+                        $"unit {part.Unit} has a newer save ({same.Stamp}) than the regroup ({part.Stamp})"
+                    );
                 todo.Add(() =>
                 {
                     StoreRegroupSave(
