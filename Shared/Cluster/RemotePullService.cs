@@ -101,7 +101,8 @@ public static class RemotePullService
     }
 
     /// <summary>SE-3098: the Gateway holds a client's packets only once this node has let the client go. A room selected
-    /// in between came here for nobody, and the client's screen doesn't ask again.</summary>
+    /// in between came here for nobody, and the client's screen doesn't ask again. The game may still know the client: it
+    /// forgets it with the disconnect.</summary>
     private static void NoteLateRoom(Endpoint sender, long entity, long medical, byte flags)
     {
         lock (Sync)
