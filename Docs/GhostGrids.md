@@ -513,6 +513,11 @@ come with the stream of its grid. A player's own standing body stays if its floo
 becomes another entity (a body on one node, a puppet on the other); the client keeps the old one for up to 3 s until it
 has the new one.
 
+A client's packets name the entity it sees the world from. If the target doesn't accept it as the player's, for example
+the cockpit of a grid that was built a moment ago, the game has no position for the client and destroys everything on it
+that has a range. The client counts as being where its body is then (`KeepPosition`, SE-3092), logged once per arrival as
+`kept_view_position`.
+
 A node tells all clients about the end of an object, also those that don't have it from this node. With equal ids this
 would remove a kept copy, so a client that is on its way or holds the object is left out.
 
