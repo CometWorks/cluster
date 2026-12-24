@@ -393,7 +393,7 @@ public static class DirectTransportNodeLinkPatch
             Console.WriteLine(
                 $"[ClusterPlugin] node_link_queue_full client={remoteUser} limitBytes={NodeLinkState<NetPeer>.ReliableLimit} action=reconnect (SE-3131)"
             );
-            ControlReassertService.Reconnect(remoteUser, "node-link-queue-full");
+            ControlReassertService.ReconnectAfterLoss(remoteUser, "node-link-queue-full");
         }
         return true;
     }

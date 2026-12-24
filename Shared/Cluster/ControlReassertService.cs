@@ -416,12 +416,23 @@ public static class ControlReassertService
         Alarms.Add(alarm);
         if (Alarms.Count > 256)
             Alarms.RemoveAt(0);
-        Reconnect(client);
+        // SE-2943: the Gateway ignores the rescue of a client whose session is on another node.
+        Reconnect(
+            client,
+            "&node="
+                + Uri.EscapeDataString(
+                    Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? string.Empty
+                )
+        );
     }
 
+    /// <summary>SE-3131: a message for the client got lost here. Without a node: on whichever node the client is by now, it
+    /// has to load anew, because a change takes the gap along.</summary>
+    internal static void ReconnectAfterLoss(ulong client, string cause) =>
+        Reconnect(client, "&cause=" + cause);
+
     /// <summary>Asks the Gateway to send the client through the join again; from any thread.</summary>
-    /// <param name="cause">For the Gateway's log: letters, digits and dashes.</param>
-    internal static void Reconnect(ulong client, string cause = null)
+    private static void Reconnect(ulong client, string options)
     {
         string gateway = Environment
             .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
@@ -439,16 +450,7 @@ public static class ControlReassertService
                     // cooldown that would keep the stuck player out for minutes (Gateway KickTimeout).
                     Gateway
                         .PostAsync(
-                            gateway
-                                + "/admission/kick?reason=reconnect&user="
-                                + client
-                                + (cause == null ? "" : "&cause=" + cause)
-                                // SE-2943: the Gateway ignores the rescue of a client whose session is on another node.
-                                + "&node="
-                                + Uri.EscapeDataString(
-                                    Environment.GetEnvironmentVariable("CLUSTER_NODE_ID")
-                                        ?? string.Empty
-                                ),
+                            gateway + "/admission/kick?reason=reconnect&user=" + client + options,
                             null
                         )
                         .GetAwaiter()
