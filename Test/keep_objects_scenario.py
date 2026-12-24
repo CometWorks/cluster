@@ -691,6 +691,27 @@ class ObjectRig(Rig):
 
             self.undisturbed(name, {self.ship["grid"]: N1, other: N2}, move)
             self.moved(name, placed)
+            row = entity(self.bench, N2, other)["position"]
+            now = self.loose()
+            inside = [
+                one
+                for one, label in loose.items()
+                if label.startswith(what)
+                and one in now
+                and -1.2 < now[one][0][1]["at"][0] - row[0] < 38.7
+                and all(abs(now[one][0][1]["at"][i] - row[i]) < 1.2 for i in (1, 2))
+            ]
+            print(f"INSIDE {name} {len(inside)} of {len(loose)}", flush=True)
+
+            def wake() -> None:
+                # They may sleep where they were built.
+                for one in inside:
+                    self.node(N2, f"/loose-change?id={one}&op=move&value=0.1", "POST")
+                time.sleep(5)
+
+            self.undisturbed(f"{name}, woken", {self.ship["grid"]: N2, other: N2}, wake)
+            self.moved(f"{name}, woken", placed)
+            self.once(f"{name}, woken", loose)
             self.clear_of(other)
 
     def moved(self, name: str, placed: dict) -> None:
