@@ -1152,7 +1152,6 @@ internal static class CharacterUnits
             }
             case "character-bodyless":
             {
-                ClientHandoverState kept = null;
                 string state = null,
                     respawn = null,
                     preview = null;
@@ -1166,10 +1165,7 @@ internal static class CharacterUnits
                         return false;
                     ClusterControlServer.FinishPendingDeath(client);
                     preview = RemotePullService.TakePreview(client);
-                    if (KeptView.Enabled && context.Request.QueryString["keep"] == "true")
-                        kept = ClusterControlServer.DetachKeeping(client, null);
-                    else
-                        state = ClusterControlServer.DetachClientView(client);
+                    state = ClusterControlServer.DetachClientView(client);
                     respawn = RespawnRegistryService.TakePending(client);
                     return true;
                 });
@@ -1179,8 +1175,6 @@ internal static class CharacterUnits
                     answer = "{\"error\":\"the player has a living character\"}";
                     break;
                 }
-                if (kept != null)
-                    state = Encoded(client, kept);
                 answer = JsonSerializer.Serialize(
                     new
                     {

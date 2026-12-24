@@ -632,9 +632,11 @@ internal sealed partial class DirectGateway
                 EnsureCurrentClientSession(session);
                 if (!session.BackendEndpoint.Equals(BackendOf(deadSource)))
                     return;
+                // The source clears the client's view: the respawn screen asks only for a station the client doesn't
+                // have, and a kept one would go after flip.keepViewSeconds with the button off for good (SE-3104).
                 JsonElement left = await PostNode(
                     deadSource,
-                    $"character-bodyless?client={session.ClientId}{(await KeepsViews(target) ? "&keep=true" : "")}",
+                    $"character-bodyless?client={session.ClientId}",
                     null
                 );
                 state = left.GetProperty("state").GetString();
