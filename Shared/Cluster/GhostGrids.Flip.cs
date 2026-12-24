@@ -1498,14 +1498,7 @@ internal static partial class GhostGrids
             // SE-2939 (UnitLifecycle's HeldGuard): a unit this node already held at this epoch lost its grids here
             // (deleted, ground down, or its root grid closed): the unit pass ends or re-roots it. A resume would bring
             // the closed grids back from the auto-save.
-            // SE-3102: so does a unit the Registry made in a regroup whose answer is still out. The heartbeat names this
-            // node its owner first.
-            if (
-                Resuming.Contains(unit)
-                || !ClusterRuntime.IsServing
-                || HeldAt(unit, epoch)
-                || Regrouping.ContainsKey(unit)
-            )
+            if (Resuming.Contains(unit) || !ClusterRuntime.IsServing || HeldAt(unit, epoch))
                 return;
             Resume(unit, epoch);
             return;
@@ -1541,6 +1534,10 @@ internal static partial class GhostGrids
     /// <summary>Game thread: resume from the newest of the stopped copy, the shadow and the Registry's auto-save.</summary>
     private static void Resume(long unit, long epoch)
     {
+        // SE-3102 (UnitLifecycle's OutUnits): the Registry made this unit in a regroup whose answer is still out, and
+        // the heartbeat named its owner first. Its grids are here, or closed since.
+        if (Regrouping.ContainsKey(unit))
+            return;
         long ownStamp = StoppedUnits.TryGetValue(unit, out StoppedUnit stopped) ? stopped.Stamp : 0;
         long parkedStamp = ParkedStamp(unit);
         long shadowStamp = Shadows.TryGetValue(unit, out ShadowUnit shadow) ? shadow.Stamp : 0;
