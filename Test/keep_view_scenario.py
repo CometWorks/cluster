@@ -18,6 +18,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   giveup     as coast, and the target doesn't get ready at all: what the player gets when the Gateway gives up
   gateway    the Gateway is killed while the target isn't ready, and started again (coast, giveup, gateway: ask for them)
   crew       four clients aboard the ship, which changes its node and goes back 10, 3 and 0 s later (ask for it)
+  docks      A's ship docks in its first frame on the new node, so its unit ends there (ask for it)
   pace       A sits, once there and back, while blocks and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
@@ -51,7 +52,7 @@ N1, N2 = "node-1", "node-2"
 A, B, C, D = (CLIENT_ID + n for n in range(4))
 PROBE = Path(__file__).parent / "KeepViewProbe/KeepViewProbe.xml"
 LEGS = ("seated", "standing", "station", "aboard", "slow", "pace", "repeat")
-ON_REQUEST = ("coast", "giveup", "gateway", "rotate", "crew")
+ON_REQUEST = ("coast", "giveup", "gateway", "rotate", "crew", "docks")
 
 
 class Probe:
@@ -290,6 +291,7 @@ class Rig:
         x, y, z = _character(bench.apis[A])["position"]
         y += 400
         self.ship = self.spawn("ship", (x, y, z), gravity=True, docked=True)
+        self.ship["at"] = (x, y, z)
         self.station = self.spawn(
             "station",
             (x + 40, y - 30, z),
@@ -629,6 +631,55 @@ class Rig:
             for line in log.read_text(errors="replace").splitlines()[known:]:
                 if "character_follow client=" in line or "orce reconnect" in line:
                     print(f"CREW{seconds} {line[:260]}", flush=True)
+
+    def docks(self) -> None:
+        """A sits in a ship that comes to node-2 and docks there in its first frame: its unit is over before the Gateway
+        looks for it, and A is aboard the unit it docked to."""
+        bench = self.bench
+        x, y, z = self.ship["at"]
+        pair = self.node(
+            N1,
+            f"/keep-view-spawn?x={x}&y={y - 150}&z={z}&name=docks&docked=true&lower=true",
+            "POST",
+        )
+        ship, small = pair["grid"], pair["docked"]
+        for grid in (ship, small):
+            wait_until(lambda: self.owner(grid), 30, f"{grid} is a unit")
+            self.pin(grid, N1)
+        if self.owner(self.ship["grid"]) != N1:
+            self.pin(self.ship["grid"], N1)
+        self.follow(A, N1)
+        self.pin(small, N2)
+        self.stand(A, ship, x=0, z=0)
+        _enter_nearest_cockpit(bench, bench.apis[A])
+        begun = (_session_of(bench, A) or {}).get("connectedAt")
+        self.node(N2, f"/keep-view-dock?grid={ship}", "POST")
+        begin = time.time()
+        bench.cluster.post(f"/registry/units/pin?unit={ship}&node={N2}")
+        switched = _poll(lambda: self.session(A) == N2, 60, interval=0.1)
+        seconds = round(time.time() - begin, 1)
+        api = bench.apis[A]
+        api.set_input_state(keys=["Q"], mode="override")
+        rolls = _poll(
+            lambda: self.node(N2, f"/keep-view-state?grid={ship}")["spin"] > 0.01, 60
+        )
+        steered = round(time.time() - begin, 1)
+        api.clear_input_state()
+        rows = bench.cluster.get("/registry/units") or []
+        result = {
+            "switched": seconds if switched else None,
+            "steers": steered if rolls else None,
+            "reconnected": (_session_of(bench, A) or {}).get("connectedAt") != begun,
+            "ended": not any(r.get("Unit") == ship for r in rows),
+        }
+        bench.record("docks", result)
+        print("DOCKS " + json.dumps(result), flush=True)
+        bench.check("docks: the ship's unit ended on node-2", result["ended"])
+        bench.check(
+            "docks: the client follows, steers and isn't reconnected",
+            switched and rolls and not result["reconnected"],
+            json.dumps(result),
+        )
 
     def rotate(self) -> None:
         """A drain hands over the ship and the ship at rest, each with a player, and the station and the drifter."""

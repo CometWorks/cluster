@@ -45,6 +45,7 @@ public class Plugin : IPlugin
         PenetrationProbeRoutes.Update(); // SE-2906
         TrashArrivalWatch.Update(); // SE-2961
         VoxelFlipWatch.Update(); // SE-2849 the rock at a flip
+        KeepViewRoutes.Update(); // SE-3007 a ship that docks as it arrives
     }
 
     public void Dispose() { }

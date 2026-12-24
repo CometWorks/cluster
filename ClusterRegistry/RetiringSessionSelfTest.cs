@@ -347,6 +347,36 @@ internal static partial class SelfTest
             all == "two/character-release,one/character-die,two/character-drop",
             "another node has the body, only the death goes there: " + all
         );
+        // SE-3007: the unit docked on the target before the follow looked: the body goes there all the same.
+        registry.RegroupUnits(
+            "one",
+            one.Epoch,
+            new UnitRegroup([RegroupPart(3, 0, 100, 1)], [new UnitRegroupEnd(7, grant)])
+        );
+        Check(registry.UnitOwner(7) == null, "the unit ended");
+        string Follow(string source, string target)
+        {
+            asked.Clear();
+            object follow = Activator.CreateInstance(
+                typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
+                502UL,
+                source,
+                target,
+                7L,
+                grant,
+                DateTime.UtcNow,
+                false
+            )!;
+            ((Task)bed.Call("FollowBody", follow)!).Wait(10_000);
+            return string.Join(",", asked);
+        }
+        all = Follow("two", "one");
+        Check(
+            all.StartsWith("two/character-release") && all.EndsWith("two/character-drop"),
+            "the follow of a unit that docked on the target goes on: " + all
+        );
+        all = Follow("one", "two");
+        Check(all == "", "a unit that ended on the source leaves the body there: " + all);
     }
 
     /// <summary>An offline player's body alone leaves a retiring node as the node's live body. The Registry's save, up to

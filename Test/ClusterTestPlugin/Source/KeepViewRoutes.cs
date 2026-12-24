@@ -20,7 +20,7 @@ internal static class KeepViewRoutes
 {
     public static void Register()
     {
-        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&extra=N]
+        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&lower=true][&extra=N]
         //   -> {grid, docked, blocks:{NAME: ENTITY}}: a 7x7 floor with a seat, a container, a light, a text panel, a
         //   rotor, a jukebox and a sound block; docked: a small ship over its connector;
         //   extra: N more blocks in slabs under it, four in ten with a terminal.
@@ -45,7 +45,9 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(at, name, isStatic, gravity, docked, extra))
+                    TestRoutes.OnGameThread(() =>
+                        Spawn(at, name, isStatic, gravity, docked, extra, Has("lower"))
+                    )
                 );
             }
         );
@@ -57,6 +59,16 @@ internal static class KeepViewRoutes
             {
                 long grid = TestRoutes.Long(context, "grid");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Link(grid)));
+            }
+        );
+        // POST /keep-view-dock?grid=: once this node simulates the grid, its connector locks at once.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-dock",
+            context =>
+            {
+                m_dock = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, new { });
             }
         );
         // POST /keep-view-change?grid=&step=N: one of each kind of change a client has to see. N picks the armor
@@ -115,13 +127,32 @@ internal static class KeepViewRoutes
         );
     }
 
+    private static long m_dock;
+
+    /// <summary>Every frame: locks the connector of a grid that came here, in the first frame this node simulates it.</summary>
+    public static void Update()
+    {
+        if (
+            m_dock == 0
+            || MyEntities.GetEntityById(m_dock) is not MyCubeGrid { Physics: not null } grid
+            || ClusterPlugin.GhostGrids.IsGhost(grid)
+            || grid.GetFatBlocks<MyShipConnector>().FirstOrDefault()
+                is not Sandbox.ModAPI.IMyShipConnector connector
+        )
+            return;
+        connector.Connect();
+        if (connector.Status == Sandbox.ModAPI.Ingame.MyShipConnectorStatus.Connected)
+            m_dock = 0;
+    }
+
     private static object Spawn(
         Vector3D at,
         string name,
         bool isStatic,
         bool gravity,
         bool withDocked,
-        int extra
+        int extra,
+        bool lower
     )
     {
         var floor = new RichTestHarness.GridBuilder(name, at, 0) { IsStatic = isStatic };
@@ -219,9 +250,9 @@ internal static class KeepViewRoutes
                     break;
             }
         }
-        // First, so that the unit is named after it.
-        var grid = (MyCubeGrid)floor.Build();
         MyEntity docked = null;
+        // First, so that the unit is named after it. lower: the small ship's unit is the one that stays when both dock.
+        MyCubeGrid grid = lower ? null : (MyCubeGrid)floor.Build();
         if (withDocked)
         {
             var ship = new RichTestHarness.GridBuilder(
@@ -234,6 +265,7 @@ internal static class KeepViewRoutes
             ship.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 0, 2, 0);
             docked = ship.Build();
         }
+        grid ??= (MyCubeGrid)floor.Build();
         return new
         {
             grid = grid.EntityId,

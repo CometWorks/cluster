@@ -353,6 +353,16 @@ internal sealed partial class DirectGateway
                 UnitRow? row = registry.UnitOwner(follow.Unit);
                 if (row != null && row.Owner.Node == follow.Target && row.Epoch >= follow.Grant)
                     break;
+                // SE-3007: it started and docked before this look. Resuming would leave the client on the source, where
+                // nothing is left to control. A repeated follow knows already that the body is on the target.
+                if (
+                    row == null
+                    && (
+                        follow.Retry
+                        || registry.EndedAfterMove(follow.Unit, follow.Target, follow.Grant)
+                    )
+                )
+                    break;
                 // Resume: the target never started, and the source keeps the unit and the body.
                 if (
                     row == null
