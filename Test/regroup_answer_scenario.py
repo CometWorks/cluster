@@ -355,7 +355,9 @@ def run_stop(bench) -> None:
     )
     repeats = _lines(bench, here, "has no answer, sent again")
     bench.check(
-        "the node repeated the regroup until then", len(repeats) >= 10, len(repeats)
+        "the node repeated the regroup until then",
+        len(repeats) >= 10,
+        f"{len(repeats)} times",
     )
     for grid in (other.station, other.ship):
         bench.check(
