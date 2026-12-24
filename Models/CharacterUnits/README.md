@@ -324,6 +324,12 @@ A final transit sample can reach the Registry after cleanup (`LateReport`). Even
 already names the target, `SettleCarrierFollow` advances the report timestamp so the source's
 older sample cannot replace it. `LateTransit.cfg` reproduces the stale route without that check.
 
+`ReturnedPilot.tla` is the case in which the unit comes back to the source while the first follow still runs, because
+the target was not ready for the client. The pilot is in its seat on the source again, under the same entity id, and
+the source still has the entry of T. `Forget` is `KeepOrForget`, once a second. `Drop` is the Gateway's
+`character-drop`, which names only the client. With `CheckRole` it lets go of the entry alone once the unit is
+simulated here (`ReturnedPilot.cfg`); without it, it closes the pilot who came back (`LateDrop.cfg`).
+
 ### A sent body nobody took
 
 `SentSettles.tla` covers a flip that committed while the follow of its standing body failed: the Gateway gave up, or the
