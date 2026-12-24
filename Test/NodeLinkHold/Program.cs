@@ -335,6 +335,58 @@ byte[] Stream(uint group, bool statistics, byte part = 0, byte parts = 1, bool s
     state.Detach(1, peer, out PendingRelay[] held);
     Check(held.Length == 0, "nothing goes to a client that was held after a link loss");
 }
+
+// SE-3131: past 4 MiB only states are refused. Before, a "new object" or a removal got lost without a word.
+{
+    var state = new NodeLinkState<object>();
+    var peer = new object();
+    const int Megabyte = 1024 * 1024;
+    var big = new PendingRelay(new byte[Megabyte], 1, DeliveryMethod.ReliableOrdered);
+    var small = new PendingRelay(new byte[10], 1, DeliveryMethod.ReliableOrdered);
+    var states = new PendingRelay(new byte[10], 1, DeliveryMethod.Unreliable);
+    state.TryConnect(peer);
+    state.Attach(1, peer);
+    state.GrantCredit(1, 100, peer);
+    Check(
+        state.SendOrQueue(1, big, out _)
+            && state.SendOrQueue(1, small, out PendingRelay passed)
+            && passed.Data == null
+            && state
+                .GrantCredit(1, Megabyte, peer)
+                .Select(x => x.Data)
+                .SequenceEqual([big.Data, small.Data]),
+        "a small message with credit doesn't pass a large one that waits"
+    );
+    for (int i = 0; i < 4; i++)
+        state.SendOrQueue(1, big, out _);
+    Check(
+        !state.SendOrQueue(1, states, out _)
+            && state.SendOrQueue(1, small, out _)
+            && state.Use(1) == (1, 4 * Megabyte + 10, false),
+        "at 4 MiB a state is refused, a removal waits"
+    );
+    for (int i = 0; i < 27; i++)
+        state.SendOrQueue(1, big, out _);
+    Check(state.Use(1) == (28, 31 * Megabyte + 10, false), "up to 32 MiB");
+    Check(
+        !state.SendOrQueue(1, big, out _)
+            && state.Use(1).Lost
+            && !state.SendOrQueue(1, small, out _)
+            && state.GrantCredit(1, Megabyte, peer).Length == 0
+            && state.TotalUse() == (28, 31 * Megabyte + 10, 1),
+        "then the client is lost: nothing more goes out, it has to reconnect"
+    );
+    state.Detach(1, peer, out PendingRelay[] left);
+    state.Attach(1, peer);
+    state.GrantCredit(1, 100, peer);
+    Check(
+        left.Length == 0
+            && !state.Use(1).Lost
+            && state.SendOrQueue(1, small, out PendingRelay again)
+            && again.Data != null,
+        "a new attach starts anew"
+    );
+}
 NodeLinkQueue.Released(1, [Gone]);
 Check(NodeLinkQueue.DropNewObjects(link, 3, 1) == default, "a channel that was never used");
 node.Stop();

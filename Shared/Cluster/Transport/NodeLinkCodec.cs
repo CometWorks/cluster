@@ -275,6 +275,13 @@ internal static class NodeLinkCodec
 internal sealed class NodeLinkState<TPeer>
     where TPeer : class
 {
+    /// <summary>What may wait for a client's credit before states are refused: the next one is as good.</summary>
+    public const int StateLimit = 4 * 1024 * 1024;
+
+    /// <summary>What may wait before a message is refused that the game sends once (SE-3131): a "new object" or a
+    /// removal. A client that is so far behind has to reconnect, or it would miss that message for good.</summary>
+    public const int ReliableLimit = 32 * 1024 * 1024;
+
     /// <summary>More relays than any cluster has; a cap so a misbehaving peer cannot grow the set.</summary>
     public const int MaximumPeers = 16;
 
@@ -284,6 +291,15 @@ internal sealed class NodeLinkState<TPeer>
     private readonly Dictionary<ulong, Queue<PendingRelay>> m_pending =
         new Dictionary<ulong, Queue<PendingRelay>>();
     private readonly Dictionary<ulong, int> m_pendingBytes = new Dictionary<ulong, int>();
+
+    /// <summary>Per client since its attach: messages that waited only because <see cref="ReliableLimit"/> is above
+    /// <see cref="StateLimit"/>, the most bytes that waited, and whether one was refused.</summary>
+    private readonly Dictionary<ulong, (int Late, int Peak, bool Lost)> m_use =
+        new Dictionary<ulong, (int Late, int Peak, bool Lost)>();
+    private long m_lateMessages;
+    private long m_refusedStates;
+    private int m_peakBytes;
+
     private readonly Dictionary<TPeer, string> m_peers = new Dictionary<TPeer, string>();
 
     /// <summary>SE-2197: clients of a lost link held for the link-loss window; true once their queue overflowed.</summary>
@@ -344,6 +360,7 @@ internal sealed class NodeLinkState<TPeer>
                 m_pending.Remove(clientId);
                 m_pendingBytes.Remove(clientId);
             }
+            m_use.Remove(clientId);
             m_clients[clientId] = peer ?? SinglePeer();
             return true;
         }
@@ -380,6 +397,22 @@ internal sealed class NodeLinkState<TPeer>
 
     public bool Detach(ulong clientId, TPeer peer = null) => Detach(clientId, peer, out _);
 
+    /// <summary>How the client's queue was used since its attach; see <see cref="m_use"/>.</summary>
+    public (int Late, int Peak, bool Lost) Use(ulong clientId)
+    {
+        lock (m_sync)
+            return m_use.GetValueOrDefault(clientId);
+    }
+
+    /// <summary>The same over all clients since the start, with the states refused.</summary>
+    public (long Late, int Peak, long RefusedStates) TotalUse()
+    {
+        lock (m_sync)
+            return (m_lateMessages, m_peakBytes, m_refusedStates);
+    }
+
+    /// <summary>False: not attached, or too much waits. <paramref name="immediate"/> has data when there is credit and
+    /// nothing waits: nothing passes a message that does.</summary>
     public bool SendOrQueue(ulong clientId, PendingRelay relay, out PendingRelay immediate)
     {
         lock (m_sync)
@@ -387,26 +420,49 @@ internal sealed class NodeLinkState<TPeer>
             immediate = default(PendingRelay);
             if (!m_clients.ContainsKey(clientId))
                 return false;
+            (int late, int peak, bool lost) = m_use.GetValueOrDefault(clientId);
+            if (lost)
+                return false; // it reconnects; what comes after a lost message has no use
             int credit = m_credits.GetValueOrDefault(clientId);
-            if (credit >= relay.Data.Length)
-            {
-                m_credits[clientId] = credit - relay.Data.Length;
-                immediate = relay;
-                return true;
-            }
             if (!m_pending.TryGetValue(clientId, out Queue<PendingRelay> queue))
+            {
+                if (credit >= relay.Data.Length)
+                {
+                    m_credits[clientId] = credit - relay.Data.Length;
+                    immediate = relay;
+                    return true;
+                }
                 m_pending[clientId] = queue = new Queue<PendingRelay>();
+            }
             int pendingBytes = m_pendingBytes.GetValueOrDefault(clientId);
-            if (pendingBytes > 4 * 1024 * 1024 - relay.Data.Length)
+            if (pendingBytes > StateLimit - relay.Data.Length)
             {
                 // A held client cannot take more: it is let go when it comes back (Resume says overflowed).
-                if (!m_held.ContainsKey(clientId))
+                if (m_held.ContainsKey(clientId))
+                {
+                    m_held[clientId] = true;
+                    return true;
+                }
+                if (relay.Delivery != DeliveryMethod.ReliableOrdered)
+                {
+                    m_refusedStates++;
                     return false;
-                m_held[clientId] = true;
-                return true;
+                }
+                if (pendingBytes > ReliableLimit - relay.Data.Length)
+                {
+                    m_use[clientId] = (late, peak, true);
+                    m_pending.Remove(clientId);
+                    m_pendingBytes.Remove(clientId);
+                    return false;
+                }
+                late++;
+                m_lateMessages++;
             }
             queue.Enqueue(relay);
-            m_pendingBytes[clientId] = pendingBytes + relay.Data.Length;
+            pendingBytes += relay.Data.Length;
+            m_pendingBytes[clientId] = pendingBytes;
+            m_use[clientId] = (late, Math.Max(peak, pendingBytes), false);
+            m_peakBytes = Math.Max(m_peakBytes, pendingBytes);
             return true;
         }
     }

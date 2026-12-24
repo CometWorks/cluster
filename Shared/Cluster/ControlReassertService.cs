@@ -416,6 +416,13 @@ public static class ControlReassertService
         Alarms.Add(alarm);
         if (Alarms.Count > 256)
             Alarms.RemoveAt(0);
+        Reconnect(client);
+    }
+
+    /// <summary>Asks the Gateway to send the client through the join again; from any thread.</summary>
+    /// <param name="cause">For the Gateway's log: letters, digits and dashes.</param>
+    internal static void Reconnect(ulong client, string cause = null)
+    {
         string gateway = Environment
             .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
             ?.TrimEnd('/');
@@ -435,6 +442,7 @@ public static class ControlReassertService
                             gateway
                                 + "/admission/kick?reason=reconnect&user="
                                 + client
+                                + (cause == null ? "" : "&cause=" + cause)
                                 // SE-2943: the Gateway ignores the rescue of a client whose session is on another node.
                                 + "&node="
                                 + Uri.EscapeDataString(
