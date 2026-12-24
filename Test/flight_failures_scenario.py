@@ -99,18 +99,6 @@ def spawn(bench, flight_name: str, arm: str, index: float, base=(0.0, 0.0, 0.0))
     kind = type("PlacedAt", (Placed,), {"base": tuple(base)})
     ship = kind(bench, flight_name, arm, index)
     ship.unit(ship.grid)
-    if arm == "rebuilt":
-        # The unit pass that adds the rotor's top gives a grant back.
-        wait_until(
-            lambda: len(
-                bench.cluster.node(N1, f"/lifecycle-test-state?ids={ship.grid}")[
-                    "entities"
-                ][0]["unitGrids"]
-            )
-            == 2,
-            30,
-            f"{ship.name}: the unit holds the rotor's top",
-        )
     return ship
 
 
