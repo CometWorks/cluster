@@ -6,6 +6,6 @@
     <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Diagnostics.Runtime" Version="3.*" />
+    <PackageReference Include="Microsoft.Diagnostics.Runtime" Version="4.2.*" />
   </ItemGroup>
 </Project>
