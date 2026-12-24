@@ -229,6 +229,112 @@ Leaves(
         .Append((Game(1, Remove, 10_000), true))
         .ToArray()
 );
+
+// The game's stream message: the header is written bit by bit, as MyClient.WritePacketHeader does.
+byte[] Stream(uint group, bool statistics, byte part = 0, byte parts = 1, bool streaming = true)
+{
+    var bits = new List<bool>();
+    void Write(ulong value, int count)
+    {
+        for (int i = 0; i < count; i++)
+            bits.Add((value >> i & 1) != 0);
+    }
+    Write(streaming ? 1u : 0, 1);
+    Write(77, 8);
+    Write(statistics ? 1u : 0, 1);
+    for (int left = (statistics ? 208 : 0) + 3 * 64 + 3 * 32; left > 0; left -= 8)
+        Write(0xA5, 8);
+    Write(51385, 16);
+    for (; group > 0x7F; group >>= 7)
+        Write(group & 0x7F | 0x80, 8);
+    Write(group, 8);
+    byte[] body = new byte[1200];
+    (body[0], body[6], body[7], body[8]) = (0xCE, part, parts, 7);
+    for (int i = 0; i < bits.Count && part == 0; i++)
+        if (bits[i])
+            body[10 + i / 8] |= (byte)(1 << i % 8);
+    BitConverter.TryWriteBytes(body.AsSpan(1000), ++number);
+    return NodeLinkCodec.Write(NodeLinkMessage.Relay, 1, 2, body, body.Length);
+}
+
+// SE-3131: the node may send what it has credit for, the rest waits in NodeLinkState until the Detach.
+{
+    const uint GoneGroup = 70_000,
+        StaysGroup = 70_001;
+    var state = new NodeLinkState<object>();
+    var peer = new object();
+    byte[] ack = NodeLinkCodec.Write(NodeLinkMessage.DetachAck, 1);
+    void LeavesWaiting(string what, params (byte[] Frame, bool Stays, bool State)[] frames)
+    {
+        got.Clear();
+        state.TryConnect(peer);
+        state.Attach(1, peer);
+        state.GrantCredit(1, frames[0].Frame.Length, peer);
+        NodeLinkQueue.Released(1, [1, Gone, GoneGroup]);
+        int queued = 0;
+        foreach ((byte[] frame, _, bool isState) in frames)
+        {
+            var delivery = isState ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered;
+            if (state.SendOrQueue(1, new PendingRelay(frame, 1, delivery), out PendingRelay now))
+                if (now.Data != null)
+                    link.Send(now.Data, now.Channel, now.Delivery);
+                else
+                    queued++;
+        }
+        state.Detach(1, peer, out PendingRelay[] waiting);
+        NodeLinkQueue.Flush(link, 1, 1, waiting);
+        link.Send(ack, 1, DeliveryMethod.ReliableOrdered);
+        Until(() => got.Any(frame => frame.SequenceEqual(ack)));
+        string[] rest = frames
+            .Where(x => x.Stays)
+            .Select(x => x.Frame)
+            .Append(ack)
+            .Select(Convert.ToHexString)
+            .ToArray();
+        Check(
+            queued == frames.Length - 1
+                && waiting.Length == queued
+                && got.Select(Convert.ToHexString).SequenceEqual(rest),
+            $"{what}: {queued} waited, {got.Count} of {rest.Length} arrive in order"
+        );
+    }
+    LeavesWaiting(
+        "the rest goes out at the Detach (SE-3131)",
+        (Game(1, New, 1), false, false),
+        (Game(1, Event, Stays), true, false),
+        (Game(1, New, Gone), false, false),
+        (Game(1, Event, 1), false, false),
+        (Game(1, 7, Stays), false, true),
+        (Game(1, 11, Gone), true, false),
+        (Stream(GoneGroup, true), false, false),
+        (Stream(GoneGroup, false), false, false),
+        (Stream(StaysGroup, true), true, false),
+        (Stream(StaysGroup, false), true, false),
+        (Stream(GoneGroup, false, streaming: false), true, false),
+        (Game(1, Remove, Gone), true, false),
+        (Game(1, Remove, 1), true, false)
+    );
+    LeavesWaiting(
+        "a stream in parts",
+        (Stream(GoneGroup, false, 0, 3), true, false),
+        (Stream(0, false, 1, 3), true, false), // its first part has gone out
+        (Stream(0, false, 2, 3), true, false),
+        (Stream(GoneGroup, false, 0, 2), false, false),
+        (Stream(0, false, 1, 2), false, false),
+        (Stream(StaysGroup, false, 0, 2), true, false),
+        (Stream(0, false, 1, 2), true, false),
+        (Game(1, Remove, Gone), true, false)
+    );
+    state.Attach(1, peer);
+    state.SendOrQueue(
+        1,
+        new PendingRelay(Game(1, Remove, 1), 1, DeliveryMethod.ReliableOrdered),
+        out _
+    );
+    state.Hold(peer);
+    state.Detach(1, peer, out PendingRelay[] held);
+    Check(held.Length == 0, "nothing goes to a client that was held after a link loss");
+}
 NodeLinkQueue.Released(1, [Gone]);
 Check(NodeLinkQueue.DropNewObjects(link, 3, 1) == default, "a channel that was never used");
 node.Stop();

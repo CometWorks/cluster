@@ -673,7 +673,7 @@ public static class DirectTransportNodeLinkPatch
         else if (packet.Kind == NodeLinkMessage.Detach)
         {
             bool wasHeld = nodeLink.IsHeld(packet.ClientId);
-            if (nodeLink.Detach(packet.ClientId, peer))
+            if (nodeLink.Detach(packet.ClientId, peer, out PendingRelay[] waiting))
             {
                 if (wasHeld)
                 {
@@ -684,15 +684,25 @@ public static class DirectTransportNodeLinkPatch
                             + " held after link loss was detached by the Gateway; its next attach starts a new session"
                     );
                 }
-                (int objects, int events) = NodeLinkQueue.DropNewObjects(
+                (int objects, int events, int sent, int sentBytes) = NodeLinkQueue.Flush(
                     peer,
                     LinkChannel(packet.ClientId),
-                    packet.ClientId
+                    packet.ClientId,
+                    waiting
                 );
                 // The answer goes behind the rest, on the same channel.
                 log(
                     "Gateway detached client "
                         + packet.ClientId
+                        + " waitedForCredit="
+                        + waiting.Length
+                        + "/"
+                        + waiting.Sum(relay => relay.Data.Length)
+                        + "B sentWithoutCredit="
+                        + sent
+                        + "/"
+                        + sentBytes
+                        + "B"
                         + " droppedNewObjects="
                         + objects
                         + " droppedEvents="

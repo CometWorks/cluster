@@ -148,6 +148,58 @@ internal static class NodeLinkCodec
             && (!isNew || TryReadId(frame, ref at, out uint parent) && parent != 0);
     }
 
+    /// <summary>For the first part of a written frame that is the game's SERVER_STATE_SYNC (7) for this client with a
+    /// stream in it: the state group it is for. The header before the group (MyClient.WritePacketHeader) isn't aligned to
+    /// bytes; without its terminator in the right place the answer is false.</summary>
+    public static bool TryReadStream(ReadOnlySpan<byte> frame, ulong clientId, out uint groupId)
+    {
+        groupId = 0;
+        if (
+            frame.Length <= 20
+            || frame[0] != (byte)NodeLinkMessage.Relay
+            || BinaryPrimitives.ReadUInt64LittleEndian(frame[1..]) != clientId
+            || frame[9] != 2
+            || frame[10] != 0xCE
+            || frame[16] != 0
+            || frame[18] != 7
+        )
+            return false;
+        int bit = 20 * 8;
+        if (ReadBits(frame, ref bit, 1) == 0) // streaming
+            return false;
+        bit += 8; // packet id
+        if (ReadBits(frame, ref bit, 1) != 0)
+            bit += 208; // statistics
+        bit += 3 * 64 + 3 * 32; // times; simulation ratio and loads
+        if (ReadBits(frame, ref bit, 16) != 51385)
+            return false;
+        for (int shift = 0; shift < 35 && bit + 8 <= frame.Length * 8; shift += 7)
+        {
+            uint part = ReadBits(frame, ref bit, 8);
+            groupId |= (part & 0x7F) << shift;
+            if (part < 0x80)
+                return groupId != 0;
+        }
+        return false;
+    }
+
+    private static uint ReadBits(ReadOnlySpan<byte> frame, ref int bit, int count)
+    {
+        uint value = 0;
+        for (int i = 0; i < count; i++, bit++)
+            if (bit < frame.Length * 8)
+                value |= (uint)(frame[bit >> 3] >> (bit & 7) & 1) << i;
+        return value;
+    }
+
+    /// <summary>A later part of a game message of more than 1 MB: it has no message id.</summary>
+    public static bool IsLaterPart(ReadOnlySpan<byte> frame) =>
+        frame.Length > 18
+        && frame[0] == (byte)NodeLinkMessage.Relay
+        && frame[9] == 2
+        && frame[10] == 0xCE
+        && frame[16] != 0;
+
     private static bool TryReadId(ReadOnlySpan<byte> frame, ref int at, out uint id)
     {
         id = 0;
@@ -300,11 +352,13 @@ internal sealed class NodeLinkState<TPeer>
     /// <summary>Detaches a client. With <paramref name="peer"/>, only when it is attached through that
     /// link: a late Detach from the relay the client left does not detach it from the new one. A held
     /// client has no live link, so a Detach from any link ends its hold: the Gateway gave that binding
-    /// up, and a later Attach must start a new session, not resume the old one (SE-2199 freeze case 2).</summary>
-    public bool Detach(ulong clientId, TPeer peer = null)
+    /// up, and a later Attach must start a new session, not resume the old one (SE-2199 freeze case 2).
+    /// <paramref name="waiting"/>: what waited for credit, in order; nothing for a held client.</summary>
+    public bool Detach(ulong clientId, TPeer peer, out PendingRelay[] waiting)
     {
         lock (m_sync)
         {
+            waiting = Array.Empty<PendingRelay>();
             if (
                 peer != null
                 && !m_held.ContainsKey(clientId)
@@ -313,12 +367,18 @@ internal sealed class NodeLinkState<TPeer>
             )
                 return false;
             m_credits.Remove(clientId);
-            m_pending.Remove(clientId);
+            if (
+                m_pending.Remove(clientId, out Queue<PendingRelay> queue)
+                && !m_held.ContainsKey(clientId)
+            )
+                waiting = queue.ToArray();
             m_pendingBytes.Remove(clientId);
             m_held.Remove(clientId);
             return m_clients.Remove(clientId);
         }
     }
+
+    public bool Detach(ulong clientId, TPeer peer = null) => Detach(clientId, peer, out _);
 
     public bool SendOrQueue(ulong clientId, PendingRelay relay, out PendingRelay immediate)
     {

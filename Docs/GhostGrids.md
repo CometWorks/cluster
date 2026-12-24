@@ -533,8 +533,8 @@ copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view
    answer, and the Gateway attaches the target only after that. "New object" messages still queued on the node are
    dropped at the detach (`NodeLinkQueue`) for the parts of what the client has just been told to remove, with the
    events for them. One for a whole grid stays: the client needs it when it splits that piece off a grid it keeps, or
-   the blocks in the piece stay dead for it (SE-3129). Not covered: a client with more than 4 MiB unsent, whose queue
-   on the source is dropped at the detach.
+   the blocks in the piece stay dead for it (SE-3129). What waits on the node for the Gateway's credit, more than 4 MiB
+   ahead of the client, goes out at the detach as well (SE-3131).
 3. The target takes over what it has, as simulated grid or ghost. A block that was changed, built or removed in between
    goes to the client as the game's own event, up to 500 a grid. The state groups are sent whole.
 4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it.

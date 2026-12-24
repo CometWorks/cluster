@@ -689,7 +689,16 @@ public static class ReplicationClientViewPatch
             .Replicables.Keys.Where(replicable => !retained.Contains(replicable))
             .ToArray();
         HashSet<IMyReplicable> extraSet = extras.ToHashSet();
-        uint[] removed = extras.Select(extra => server.GetNetworkIdByObject(extra).Value).ToArray();
+        uint[] removed = extras
+            .SelectMany(extra =>
+                (
+                    server.m_replicableGroups.TryGetValue(extra, out List<IMyStateGroup> groups)
+                        ? groups
+                        : Enumerable.Empty<IMyNetObject>()
+                ).Append(extra)
+            )
+            .Select(netObject => server.GetNetworkIdByObject(netObject).Value)
+            .ToArray();
         suspended.Add(
             endpoint,
             client.PermanentReplicables.Where(pair => extraSet.Contains(pair.Key)).ToList()

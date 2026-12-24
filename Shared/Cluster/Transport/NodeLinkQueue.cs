@@ -20,6 +20,10 @@ namespace ClusterPlugin;
 /// SE-3129: only parts are taken back, never an object without a parent. A piece cut loose from a grid is announced that
 /// way, and the split itself is an event for the grid, which the client may keep: without the announcement it would split
 /// the piece off, but the piece's removal wouldn't reach the blocks in it.
+///
+/// SE-3131: what still waits for credit goes out at the Detach without any. The Gateway drops the credit that waits before a
+/// Detach, and the last messages here are the removals. An object whose removal gets lost stays with the client, under
+/// an id that the next node uses again.
 /// </summary>
 internal static class NodeLinkQueue
 {
@@ -42,7 +46,7 @@ internal static class NodeLinkQueue
         new ConcurrentDictionary<ulong, HashSet<uint>>();
 
     /// <summary>The client's view here has ended: <paramref name="removed"/> are the objects it was told to remove, with
-    /// everything below them. For any other object nothing is taken back, not even a "new object" message: the client
+    /// everything below them, and their state groups. For any other object nothing is taken back, not even a "new object" message: the client
     /// keeps it and the next node won't send it, and it may have confirmed an earlier copy only. Null: the view goes on.
     /// </summary>
     public static void Released(ulong clientId, IEnumerable<uint> removed)
@@ -51,6 +55,40 @@ internal static class NodeLinkQueue
             Removed.TryRemove(clientId, out _);
         else
             Removed[clientId] = removed.ToHashSet();
+    }
+
+    /// <summary>The Gateway has detached the client: sends what waited for credit, except states (the next node sends its
+    /// own) and streams of removed objects, then takes back what <see cref="DropNewObjects"/> says. The client drops an
+    /// object whose stream never came when its removal does.</summary>
+    public static (int Objects, int Events, int Sent, int SentBytes) Flush(
+        NetPeer peer,
+        byte channel,
+        ulong clientId,
+        PendingRelay[] waiting
+    )
+    {
+        Removed.TryGetValue(clientId, out HashSet<uint> removed);
+        int sent = 0,
+            bytes = 0;
+        bool dropped = false;
+        foreach (PendingRelay relay in waiting)
+        {
+            if (relay.Delivery != DeliveryMethod.ReliableOrdered)
+                continue;
+            // All parts of a message or none: the client puts them together.
+            if (!NodeLinkCodec.IsLaterPart(relay.Data))
+                dropped =
+                    removed != null
+                    && NodeLinkCodec.TryReadStream(relay.Data, clientId, out uint group)
+                    && removed.Contains(group);
+            if (dropped)
+                continue;
+            peer.Send(relay.Data, relay.Channel, relay.Delivery);
+            sent++;
+            bytes += relay.Data.Length;
+        }
+        (int objects, int events) = DropNewObjects(peer, channel, clientId);
+        return (objects, events, sent, bytes);
     }
 
     /// <summary>Takes back the "new object" messages of parts for <paramref name="clientId"/> that wait on the ordered
