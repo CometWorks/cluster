@@ -329,7 +329,7 @@ internal sealed partial class DirectGateway
         string outcome = "failed";
         long startedMs = -1,
             switchedMs = -1;
-        // When each step of the switch was done, all from the start of the follow.
+        // When each step of the switch was done, all from the start of the follow. A failed switch shows the ones it got to.
         var steps = new StringBuilder();
         // A hop the target never got a body of: the source keeps the body if the hop fails.
         bool hopKept = follow.Grant < 0;
@@ -598,7 +598,7 @@ internal sealed partial class DirectGateway
             else
                 state = (await PostNode(target, bind, state)).GetProperty("state").GetString()!;
             Done("bound");
-            await MoveSessionToBody(session, target, state, bind: keep);
+            await MoveSessionToBody(session, target, state, bind: keep, done: Done);
             switchedMs = watch.ElapsedMilliseconds;
         }
         await PostNode(source, $"character-drop?client={follow.Client}", null);
@@ -612,7 +612,8 @@ internal sealed partial class DirectGateway
         NodeRegistration target,
         string? state,
         NodeRegistration? deadSource = null,
-        bool bind = false
+        bool bind = false,
+        Action<string>? done = null
     )
     {
         IPEndPoint backend = EndpointParser.Parse(
@@ -650,7 +651,7 @@ internal sealed partial class DirectGateway
                 session.RegistryRoute = null;
                 session.RegistryRouteValidated = false;
             }
-            SwitchBackend(session, backend);
+            SwitchBackend(session, backend, out _, done: done);
             AttachBackend(session);
             for (var asking = Stopwatch.StartNew(); ; )
                 try

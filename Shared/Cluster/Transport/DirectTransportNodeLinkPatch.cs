@@ -683,6 +683,13 @@ public static class DirectTransportNodeLinkPatch
                             + " held after link loss was detached by the Gateway; its next attach starts a new session"
                     );
                 }
+                // The answer goes behind them, on the same channel.
+                log(
+                    "Gateway detached client "
+                        + packet.ClientId
+                        + " queuedPackets="
+                        + peer.GetPacketsCountInReliableQueue(LinkChannel(packet.ClientId), true)
+                );
                 AttachBindingRemoved?.Invoke(packet.ClientId);
                 connectionFailed(packet.ClientId, "Gateway detached client");
             }
