@@ -287,7 +287,12 @@ containers, lights and batteries, and the next save kept it that way. Now (`Shar
 - A grid simulated here keeps its blocks. While it has some of an arriving unit, the target answers the announcement
   and the end marker with 409 `ids`, like an overlap, and the unit stays with its owner.
 - A unit this node already owns waits for such a grid, one try per retry of the resume. After 10 tries it starts
-  without those blocks: they are in the world with the other grid, and the unit would never start otherwise.
+  without those blocks: they are in the world with the other grid, and the unit would never start otherwise. Before
+  that the node writes the unit with all its blocks as a blueprint into the folder `incomplete` of its unit copies,
+  where nothing deletes it, and logs a `WARNING` with the path, the other grid and the counts. If it can't write the
+  file, the unit isn't started.
+- A retiring node isn't held up for good: the drain waits 5 minutes for units that find no node, then the node closes
+  and saves them, and the next owner starts them as above.
 - A block the server can't build at all (an unknown type) is missing on every node and holds nothing up. The node logs
   the grid with both block counts.
 
