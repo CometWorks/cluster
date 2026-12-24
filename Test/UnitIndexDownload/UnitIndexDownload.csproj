@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SE-3073: a node's copy of the unit index goes straight to its file. Run with dotnet run -c Release; it needs no
+       game files and takes a few seconds. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Shared/Cluster/UnitIndexDownload.cs" Link="UnitIndexDownload.cs" />
+  </ItemGroup>
+</Project>
