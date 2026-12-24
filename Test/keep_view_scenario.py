@@ -1087,14 +1087,15 @@ class Rig:
         shown the station, or with an s in front how many ms ago node-2 has sent it: node-1 is still to build the ghost
         and to ask for its changes. WAIT is how long the parts stay on node-2. A k at the end kills node-2 instead of
         the move; with a w node-1 saves, dies, and node-2 goes on from the Registry's saves. With dMS the station splits
-        once more that long after the first time, and node-1's ghosts get right before the parts move. With a c the
-        parts stay and client A flies to node-2 instead, with what node-1 has shown it (SE-3114).
+        once more that long after the first time, or with dr while node-1 fetches the ghost for the second time, and
+        node-1's ghosts get right before the parts move. With a c the parts stay and client A flies to node-2 instead,
+        with what node-1 has shown it (SE-3114).
         """
         bench, rows = self.bench, []
         x, y, z = self.ship["at"]
         rounds = os.environ.get(
             "CLUSTER_TEST_KEEP_SPLITS",
-            "s0:0,s0:0,s0:5,s200:0,s500:0,s1000:0,s1500:0,s0:0d700,s0:0d1000,s0:0d1400,10:0,s0:0c,s0:2c,s0:4c,s0:0w",
+            "s0:0,s0:0,s0:5,s200:0,s500:0,s1000:0,s1500:0,s0:0d700,s0:0d1000,s0:0d1400,s0:0dr,s0:0dr,10:0,s0:0c,s0:2c,s0:4c,s0:0w",
         )
         for number, text in enumerate(rounds.split(",")):
             timing, _, again = text.partition("d")
@@ -1116,14 +1117,26 @@ class Rig:
                 path = f"/keep-view-change?grid={whole}&step={self.step}{more}"
                 self.node(N2, path, "POST")
 
+            def refreshed() -> int:
+                return self.node(N1, "/unit-flips")["idGhostsRefreshed"]
+
+            before = refreshed()
             change()  # builds a block
             # The next one takes that block off: the game looks for parts that hang on nothing.
             if shown.startswith("s"):
-                change(f"&served={shown[1:]}" + (f"&again={again}" if again else ""))
+                change(
+                    f"&served={shown[1:]}"
+                    + (f"&again={again}" if again.isdigit() else "")
+                )
             else:
                 wait_until(lambda: whole in self.grids(N1), 60, "node-1 shows it", 0.05)
                 time.sleep(float(shown))
                 change()
+            if again == "r":
+                wait_until(
+                    lambda: refreshed() > before, 30, "node-1 fetches it again", 0.02
+                )
+                self.node(N2, f"/keep-view-cut?grid={whole}", "POST")
             owned: dict[int, int] = {}
 
             def parts() -> bool:

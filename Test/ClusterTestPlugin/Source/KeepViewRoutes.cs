@@ -113,23 +113,27 @@ internal static class KeepViewRoutes
                         );
                         System.Threading.Thread.Sleep(int.Parse(served));
                         TestRoutes.OnGameThread(() => Change(grid, step));
-                        // again=MS: that long after it the floor loses its hold on the first slab, a second split.
+                        // again=MS: that long after it a second split, as /keep-view-cut makes it.
                         string again = TestRoutes.Query(context, "again", "");
                         if (again == "")
                             return;
                         System.Threading.Thread.Sleep(int.Parse(again));
-                        TestRoutes.OnGameThread(() =>
-                        {
-                            ((MyCubeGrid)MyEntities.GetEntityById(grid)).RazeBlock(
-                                new Vector3I(-3, -2, -3)
-                            );
-                            return true;
-                        });
+                        TestRoutes.OnGameThread(() => Cut(grid));
                     });
                     TestRoutes.Json(context, 200, new { waits = true });
                     return;
                 }
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Change(grid, step)));
+            }
+        );
+        // POST /keep-view-cut?grid=: the floor loses its hold on the first slab.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-cut",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Cut(grid)));
             }
         );
         // GET /keep-view-blocks -> every grid this node has: its blocks, and whether the node only shows it.
@@ -522,6 +526,13 @@ internal static class KeepViewRoutes
             grid.GetFatBlocks<MyShipConnector>().FirstOrDefault();
         connector?.Connect();
         return new { top = rotor.TopGrid?.EntityId ?? 0, connector = connector?.Status.ToString() };
+    }
+
+    private static object Cut(long id)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        grid.RazeBlock(new Vector3I(-3, -2, -3));
+        return new { blocks = grid.BlocksCount };
     }
 
     private static object Change(long id, int step)
