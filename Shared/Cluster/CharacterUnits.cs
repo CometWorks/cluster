@@ -1440,8 +1440,6 @@ internal static class CharacterUnits
                 // Its puppet is built at once: the Registry's next list names it.
                 GhostCharacters.Expect(sent.Target, sent.Character);
                 left.Close();
-                // The id is free at once: a seat built later in this frame would take the closing body as its pilot.
-                MyEntities.DeleteRememberedEntities();
                 closed = true;
             }
             Interlocked.Increment(ref m_dropped);
