@@ -35,7 +35,7 @@ import hostenv  # noqa: E402
 
 hostenv.activate(hostenv.HOST)
 
-from clients import REMOTE_PASSWORD, REMOTE_USER, Client, ClientError  # noqa: E402
+from clients import CRASHES, REMOTE_PASSWORD, REMOTE_USER, Client, ClientError  # noqa: E402
 from cluster import Cluster, ClusterError, Config, wait_until  # noqa: E402  (the package's cli/cluster.py)
 from se_remote import RemoteAPI  # noqa: E402
 import testplugin  # noqa: E402
@@ -103,6 +103,7 @@ class Bench:
                  regular_nodes: int = 2, world_template: Path | None = None, split_step: str = "to-split",
                  directory: str | None = None, administrators: list[int] | None = None,
                  node_control: bool = False, kick_timeout_seconds: int | None = None, spare_nodes: int = 0):
+        self.expects_client_crash = False
         self.scenario = scenario
         self.title = title
         self.tier = tier
@@ -393,6 +394,9 @@ class Bench:
         for client in list(self.clients.values()):
             client.stop()
         self.clients.clear()
+        crashes, CRASHES[:] = list(CRASHES), []
+        if crashes and not self.expects_client_crash:
+            self.check("no client crashed", False, " | ".join(crashes))
         self.cluster.kill()
         if self.log_mirror is not None:
             self.log_mirror.stop()
@@ -730,7 +734,7 @@ def run_scenario(function, scenario: str, title: str, tier: str, results_root: P
     # the declared-Survival template) declares it as a function attribute
     # (for example, `scenario.regular_nodes = 3`), so the registry tuple
     # keeps its shape. `administrators` lists Steam ids admitted as admins, `kick_timeout_seconds` shortens the
-    # Gateway's admin kick cooldown.
+    # Gateway's admin kick cooldown. `expects_client_crash` lets the run pass although a client crashed.
     bench = Bench(scenario, title, tier, results_root,
                   regular_nodes=getattr(function, "regular_nodes", 2),
                   world_template=getattr(function, "world_template", None),
@@ -739,6 +743,7 @@ def run_scenario(function, scenario: str, title: str, tier: str, results_root: P
                   node_control=getattr(function, "node_control", False),
                   kick_timeout_seconds=getattr(function, "kick_timeout_seconds", None),
                   spare_nodes=getattr(function, "spare_nodes", 0))
+    bench.expects_client_crash = getattr(function, "expects_client_crash", False)
     started = time.time()
     print(f"\n=== {scenario} - {title} ===")
     try:
