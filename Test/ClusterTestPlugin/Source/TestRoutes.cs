@@ -103,6 +103,7 @@ internal static class TestRoutes
         BotShipTestRoutes.Register(); // SE-1316 bot identities and a seated pilot for the bot ship cleanup
         UnitRespawnTestRoutes.Register(); // SE-2911 a respawn at a unit's medical room
         UnitLifecycleTestRoutes.Register(); // SE-2939 grids made by the game's own paths, and their units
+        StayHomeDeclaration.Register(); // SE-3063 grids that stay in the home region
         PilotTestRoutes.Register(); // SE-3032 a ship of seats and who sits in them
         OverlapTestRoutes.Register(); // SE-3029 a seated body and rows of thin blocks for the takeover guard
         IdentityListHold.Register(); // SE-2849 the identity list late at a starting node
