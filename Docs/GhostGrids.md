@@ -232,7 +232,12 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
   grid under the pilot: the game then puts the body beside the seat, and the copy in the builder has to go as a
   duplicate, which is how the first client test lost the seat. A unit of several grids, one with a locked landing
   gear or a connected connector, and one whose stop closed its grids (a safe zone block, `ghost.keepEntity` off) is
-  still built again, and its pilot stands beside the seat. `flip.resumeInPlace` = false builds every unit again.
+  still built again. Whoever sits in it at that moment, pilot or passenger, is put into the same seat of the new grid
+  (`SeatAgain`, SE-3085), and beside it when the seat is gone or taken. A client that has to get the grid anew loses
+  the standing body first and gets it back in its seat: with the body still there, the game client can crash. A body
+  that left its seat or died since T isn't put back, nor is one from a unit whose grids closed at the stop: that
+  already put it out.
+  `flip.resumeInPlace` = false builds every unit again.
 
 The owner can't be asked to wait at the end of a flip: it has stopped at T, and nobody simulates the unit until the
 target starts.
