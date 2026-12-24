@@ -71,13 +71,32 @@ internal static partial class GhostGrids
     /// Game thread: the ghost that a stop made of a grid still has a player: the body stays in its seat, or on its
     /// floor, and the player steers and sees the ship from this node until the Gateway has moved the client and has the
     /// body dropped, about 1.3 s after T. Until then nothing replaces the entity: the player would lose the seat, and
-    /// the client goes to the target without it.
+    /// the client goes to the target without it. After <see cref="LeaveLimitMs"/> only a connected player who sits in it
+    /// counts: a Gateway that restarted may never say that a client has moved, and the picture of a ship that has long
+    /// flown off would stay in the world.
     /// </summary>
     private static bool Occupied(MyEntity entity) =>
         entity is MyCubeGrid { MarkedForClose: false } grid
         && ByEntity.TryGetValue(grid.EntityId, out Ghost ghost)
         && ghost.Left != 0
-        && (CharacterUnits.Leaves(ghost.Left) || Pilots(grid).Any(IsPlayed));
+        && (
+            Environment.TickCount64 - ghost.LeftMs < LeaveLimitMs
+                && CharacterUnits.Leaves(ghost.Left)
+            || Pilots(grid).Any(IsPlayed)
+        );
+
+    private const int LeaveLimitMs = 60_000;
+
+    /// <summary>Game thread, within <see cref="ClusterCloseScope"/> and before the ghost that a stop left closes: the
+    /// bodies in it that nobody plays (an NPC, a player whose entry the Gateway never settled) close first. They are in
+    /// the unit's final state, and a seat that closes puts its pilot into the world.</summary>
+    private static void Vacate(MyCubeGrid grid, Ghost ghost)
+    {
+        if (ghost.Left == 0)
+            return;
+        foreach (MyCharacter pilot in Pilots(grid).Where(pilot => !IsPlayed(pilot)).ToArray())
+            pilot.Close();
+    }
 
     /// <summary>How long after T a unit or its shadow waits for the players of such a ghost. When the Gateway hasn't moved
     /// them by then, it may never do so, and this node may be the only one left for the unit.</summary>

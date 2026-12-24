@@ -1347,6 +1347,12 @@ internal static partial class GhostGrids
                     stream.States++;
                     stream.LastError = null;
                 }
+                else if (
+                    (int)response.StatusCode == 409
+                    && answer.Contains("\"players\"", StringComparison.Ordinal)
+                )
+                    // It waits for a player there and has applied nothing: what it holds is still the baseline.
+                    stream.LastError = "409 " + answer;
                 else
                 {
                     // The target holds another baseline or refuses this grant: the next state is a snapshot.

@@ -95,6 +95,9 @@ ON_REQUEST = (
     "taken",
     "armor",
     "leaving",
+    "offline",
+    "lost_gateway",
+    "dead_target",
     "toggle",
     "frames",
     "frames_crew",
@@ -1340,6 +1343,134 @@ class Rig:
                 json.dumps(row),
             )
 
+    def lost_ghost(self, name: str, during=None) -> dict:
+        """The ship goes from node-1 to node-2, where a part splits off at once; `during` runs as soon as node-2 has it.
+        What node-1 shows of it afterwards, until that is right or gone."""
+        ship = self.ship["grid"]
+        self.change(ship)
+        time.sleep(1)
+        blocks = self.grids(N1)[ship]["blocks"]
+        self.node(N2, f"/keep-view-start-cut?grid={ship}&step={self.step}", "POST")
+        (
+            self.pin(ship, N2)
+            if not during
+            else self.bench.cluster.post(f"/registry/units/pin?unit={ship}&node={N2}")
+        )
+        wait_until(
+            lambda: _try(lambda: self.grids(N1)[ship]["ghost"]), 60, "it left", 0.02
+        )
+        start = time.time()
+        if during:
+            during()
+        row: dict = {"before": blocks}
+
+        def right() -> bool:
+            there = _try(self.grids, N1)
+            row["ghost"] = (
+                None if there is None else there.get(ship, {}).get("blocks", 0)
+            )
+            here = _try(self.grids, N2) or {}
+            row["ship"] = here.get(ship, {}).get("blocks", 0)
+            sent = _try(self.node, N1, "/character-units") or {}
+            row["sent"] = [r.get("client") for r in sent.get("sent") or []]
+            return there is not None and row["ghost"] <= row["ship"] == blocks - 2
+
+        _poll(right, 120, interval=0.5)
+        row["s"] = round(time.time() - start, 1)
+        print(f"{name.upper()} " + json.dumps(row), flush=True)
+        self.bench.record(name, row)
+        return row
+
+    def offline(self) -> None:
+        """SE-3116: B logged off in the ship's cryo chamber. The ship goes to node-2 and node-1 has to fetch its ghost
+        again: B's body is on node-2, in its chamber and with all it carries, and nowhere on node-1.
+        """
+        cockpit, seats, who = self.both_seated()
+        self.seat(B, seats["cryo"])
+        time.sleep(3)
+        self.bench.kill_client(B)
+        self.logged_off.add(B)
+        time.sleep(15)
+        before = self.bodies(N1).get(who[B], [])
+        row = self.lost_ghost("offline")
+        time.sleep(5)
+        after = {name: self.bodies(name).get(who[B], []) for name in (N1, N2)}
+        detail = json.dumps({"before": before, "after": after, "ghost": row})
+        print("LOGGED_OFF " + detail, flush=True)
+        self.bench.check(
+            "logged off: the ghost has no block too many in the end",
+            row["ghost"] <= row["ship"],
+            json.dumps(row),
+        )
+        self.bench.check(
+            "logged off: one body, in its chamber on node-2, with all it carried",
+            len(before) == 1
+            and bool(before[0]["items"])
+            and after == {N1: [], N2: before},
+            detail,
+        )
+
+    def lost_gateway(self) -> None:
+        """SE-3116: the Gateway dies in the moment the ship has gone, before it has moved A. The ghost on node-1 is right
+        or gone a minute later, whatever the new Gateway knows of A."""
+        self.sit()
+
+        def restart() -> None:
+            self.killed.append(time.time() * 1000)
+            _kill_gateway(self.bench)
+            self.bench.cluster.post("/resume")
+
+        row = self.lost_ghost("lost_gateway", restart)
+        self.bench.check(
+            "lost gateway: the ghost has no block too many a minute later",
+            row["ghost"] is not None and row["ghost"] <= row["ship"] and row["s"] < 100,
+            json.dumps(row),
+        )
+        self.bench.check(
+            "lost gateway: A steers again",
+            bool(_poll(lambda: self.steers(A), 120, interval=1)),
+            json.dumps(self.body(A)),
+        )
+
+    def dead_target(self) -> None:
+        """SE-3116: node-2 dies right after it started the ship, while A still sits in the ghost on node-1. The ship
+        goes on there, with A in its seat."""
+        cockpit, ship = None, self.ship["grid"]
+        self.sit()
+        identity, before = next(
+            (k, row)
+            for k, rows in self.bodies(N1).items()
+            for row in rows
+            if row["grid"] == ship
+        )
+        self.bench.cluster.post(f"/registry/units/pin?unit={ship}&node={N2}")
+        wait_until(
+            lambda: _try(lambda: self.grids(N1)[ship]["ghost"]), 60, "it left", 0.02
+        )
+        start = time.time()
+        self.bench.cluster.kill(slot=N2)
+        back = _poll(
+            lambda: _try(lambda: not self.grids(N1)[ship]["ghost"]), 240, interval=0.5
+        )
+        took = round(time.time() - start, 1)
+        steers = bool(_poll(lambda: _try(self.steers, A), 60, interval=1))
+        after = self.bodies(N1).get(identity, [])
+        detail = json.dumps(
+            {
+                "back": back,
+                "s": took,
+                "steers": steers,
+                "before": before,
+                "after": after,
+            }
+        )
+        print("DEAD_TARGET " + detail, flush=True)
+        self.bench.check(
+            "dead target: the ship is back on node-1 with A in its seat",
+            bool(back) and steers and after == [before],
+            detail,
+        )
+
     def armor(self) -> None:
         """SE-3116: node-1 takes an armor block off its station and builds it again within a second, while node-2 fetches
         its ghost anew. B, who sees the ghost all the time, and A, who comes with a copy that has one block more than the
@@ -2029,8 +2160,8 @@ def run(bench, keep: str, legs: list[str]) -> None:
     if legs == ["split"]:
         rig.split()  # its last rounds kill nodes
         return
-    if legs == ["taken"]:
-        rig.taken()  # it closes a node
+    if legs in (["taken"], ["dead_target"]):
+        getattr(rig, legs[0])()  # it closes or kills a node
         return
     for name in legs:
         print(f"--- {name}", flush=True)

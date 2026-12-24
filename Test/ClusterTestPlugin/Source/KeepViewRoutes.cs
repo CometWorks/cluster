@@ -790,6 +790,12 @@ internal static class KeepViewRoutes
                 dead = body.IsDead,
                 seat = (body.Parent as MyCockpit)?.EntityId ?? 0,
                 grid = (body.Parent as MyCockpit)?.CubeGrid.EntityId ?? 0,
+                items = MyEntityExtensions
+                    .GetInventory(body)
+                    ?.GetItems()
+                    .Select(item => item.Content.SubtypeName + " " + (float)item.Amount)
+                    .OrderBy(item => item, StringComparer.Ordinal)
+                    .ToArray(),
             })
             .ToArray();
 

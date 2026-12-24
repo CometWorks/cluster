@@ -705,10 +705,15 @@ internal static partial class GhostGrids
             return;
         if (returns)
             KeptView.Hold(entity);
-        if (ByEntity.TryRemove(entity.EntityId, out _))
+        if (ByEntity.TryRemove(entity.EntityId, out Ghost ghost))
             Interlocked.Decrement(ref m_count);
         // SE-2994: the cluster's own close, of a picture.
-        ClusterCloseScope.Run(() => entity.Close());
+        ClusterCloseScope.Run(() =>
+        {
+            if (ghost != null)
+                Vacate(entity, ghost);
+            entity.Close();
+        });
     }
 
     private static byte[] FetchSnapshot(string source, long grid, Detail detail)
@@ -810,15 +815,9 @@ internal static partial class GhostGrids
             if (!ghost.TooMany)
                 KeptView.Hold(old, ghost.Unit == 0 && ghost.Built == Detail.Full);
             ghost.TooMany = false;
-            // A pilot nobody plays (a logged-off player, an NPC) stands in the unit's final state too: with its seat gone
-            // it would float here.
-            if (ghost.Left != 0)
-                foreach (
-                    MyCharacter pilot in Pilots(old).Where(pilot => !IsPlayed(pilot)).ToArray()
-                )
-                    pilot.Close();
             ClusterCloseScope.Run(() =>
             {
+                Vacate(old, ghost);
                 old.Close();
                 MyEntities.DeleteRememberedEntities();
             });

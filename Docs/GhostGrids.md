@@ -298,7 +298,8 @@ containers, lights and batteries, and the next save kept it that way. Now (`Shar
 - The ghost that a stop leaves behind has its player for another second or so: the body sits in it, or stands on it,
   and the player steers from this node until the Gateway has moved the client. Meanwhile nothing replaces that entity:
   it isn't fetched again and doesn't change its detail, and a shadow or a unit with ids of it waits, up to 15 s. The
-  player would lose the seat and couldn't steer on the new node.
+  player would lose the seat and couldn't steer on the new node. A Gateway that restarts may never say that the client
+  has moved, so after a minute only a connected player who still sits in it counts.
 - A block the server can't build at all (an unknown type) is missing on every node and holds nothing up. The node logs
   the grid with both block counts.
 

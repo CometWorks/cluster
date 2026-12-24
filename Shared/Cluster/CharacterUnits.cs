@@ -252,13 +252,14 @@ internal static class CharacterUnits
     internal static bool GoesWith(ulong client, long unit) =>
         Sent.TryGetValue(client, out SentBody sent) && sent.Unit == unit && sent.Online;
 
-    /// <summary>Game thread, SE-3116: a player who is online went with the unit, and the body and the client's view are
-    /// still here: the Gateway hasn't moved the client yet, or hasn't had the body dropped.</summary>
+    /// <summary>Game thread, SE-3116: a player's body went with the unit, and the body and the client's view are still
+    /// here: the Gateway hasn't moved the client yet, or hasn't had the body dropped. Not for good (<see cref="IsSent"/>):
+    /// the caller has to limit it.</summary>
     internal static bool Leaves(long unit)
     {
         // A handful of entries: walked in place, no snapshot.
         foreach (KeyValuePair<ulong, SentBody> pair in Sent)
-            if (pair.Value.Unit == unit && pair.Value.Online)
+            if (pair.Value.Unit == unit)
                 return true;
         return false;
     }
