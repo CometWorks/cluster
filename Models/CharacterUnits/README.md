@@ -282,7 +282,7 @@ has no epoch to tell the recycled slot by.
 | `Rotate(n)` | `ClusterRegistry/ManagedRotation.cs`: the spare is promoted and `n`'s slot registers again as the spare. The receiver adopts a connected dead player ([BodylessDrain](../BodylessDrain/README.md)) and takes `n`'s units |
 | `Join`, `Routes` | `ResolveCharacterRoute`, the dead row: the row's node. With `AvoidSpare` a hot spare is left out while another node serves: the join gets no route, and `DirectGateway.UnroutedBackend` picks a serving node |
 | `Logoff` | `DirectGateway.RemoveSession` |
-| `Summon` | `UnitRespawns.Summon` → `DirectGateway.SummonUnit`, every 5 s while the respawn is pending. A summons to a hot spare is refused. A respawn's summons also summons the unit's neighbors (`SummonRespawnNeighbors`, SE-3020); the model has one unit, so it leaves them out |
+| `Summon` | `UnitRespawns.Summon` → `DirectGateway.SummonUnit`, every 5 s while the respawn is pending. A summons to a hot spare is refused. A respawn's summons also summons the unit's neighbors (`SummonRespawnNeighbors`, SE-3020); the model has one unit, so it leaves them out. For a unit that stays in the home region `DirectGateway.SummonHome` summons it to a home node and moves the dead player there (SE-3063): the target is another node than the asking one, and the move is [BodylessDrain](../BodylessDrain/README.md)'s |
 | `Place` | `DirectGateway.PlaceUnits` with `PinOf` and `DecidePinned`. The unit pass runs over `ServedNodes`, which leaves the spare out, so a summons to it counts as none |
 | `Respawn` | `RespawnRegistryService.CompleteUnitRespawn` |
 

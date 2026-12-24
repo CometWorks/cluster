@@ -36,7 +36,7 @@ internal sealed partial class DirectGateway
     private readonly HashSet<ulong> _regionLoadingNoted = [];
 
     /// <summary>SE-3026: the carriers a region move leaves beside a unit, with that unit (0: the carrier is pinned or
-    /// summoned), and the clients whose body stays beside a unit, each logged once.</summary>
+    /// summoned, -1: it stays home), and the clients whose body stays beside a unit, each logged once.</summary>
     private HashSet<(long Carrier, long Partner)> _regionContactNoted = [];
 
     /// <summary>A unit, or a body alone, and the players with it changed region: their dwell starts
@@ -114,6 +114,9 @@ internal sealed partial class DirectGateway
             {
                 if (seen.Contains(row.Unit) || !Within(place!, at.X, at.Y, at.Z, at.Radius))
                     continue;
+                // SE-3063: what is at a unit that stays home stays with it.
+                if (StaysHere(row))
+                    return row.Unit;
                 if (!Leaves((ulong)row.Unit))
                 {
                     if (staying.Any(player => Within(place!, player.X, player.Y, player.Z, 0)))
@@ -280,6 +283,22 @@ internal sealed partial class DirectGateway
                         Console.WriteLine(
                             $"Region move: client {body.Client}'s body alone stays on {group.Node}, not to {preferred}: "
                                 + $"it is beside unit {unit.Unit}"
+                        );
+                    return true;
+                }
+                // SE-3063: placement brings such a unit home itself.
+                if (
+                    _homeNodes.Length > 0
+                    && units.Any(row => row.Unit == group.Carrier && row.StayHome)
+                )
+                {
+                    if (
+                        waiting.Add((group.Carrier, -1))
+                        && !_regionContactNoted.Contains((group.Carrier, -1))
+                    )
+                        Console.WriteLine(
+                            $"Region move: unit {group.Carrier} stays on {group.Node}, not to {preferred}: it stays in "
+                                + "the home region"
                         );
                     return true;
                 }

@@ -724,6 +724,7 @@ internal sealed partial class GatewayRegistry
             if (carrier.Offline)
             {
                 string load = CharacterLoadNode(row.Node, client);
+                load = HomeFor?.Invoke(carrier, load) ?? load;
                 LoadUnit(row.Carrier, load);
                 throw new RegistryBusyException(
                     $"Client {client} character is aboard offline unit {row.Carrier}: loading it on {load}"
@@ -1179,6 +1180,10 @@ internal sealed partial class GatewayRegistry
     /// <summary>SE-2943: the region of a client for the load of its body: where it connects, else its home region.
     /// Set by the Gateway; null leaves the region out.</summary>
     internal Func<ulong, string?>? ClientRegion { get; set; }
+
+    /// <summary>SE-3063: the node a unit goes to in place of the given one (<see cref="DirectGateway.HomeFor"/>). Set by
+    /// the Gateway.</summary>
+    internal Func<UnitRow, string, string>? HomeFor { get; set; }
 
     /// <summary>Where a join loads the offline unit its body is aboard, or its saved body alone: the node it was on,
     /// else a serving node in the client's region (SE-2943: a body alone of a lost node loaded on whichever node had the
