@@ -19,6 +19,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   gateway    the Gateway is killed while the target isn't ready, and started again (coast, giveup, gateway: ask for them)
   crew       four clients aboard the ship, which changes its node and goes back 10, 3 and 0 s later (ask for it)
   docks      A's ship docks in its first frame on the new node, so its unit ends there (ask for it)
+  scripts    A sits in the ship with eight running scripts that hold much memory and storage, three times there and
+             back (ask for it)
   pace       A sits, once there and back, while blocks and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
@@ -41,6 +43,7 @@ from pathlib import Path
 
 import bench as bench_module
 from cluster import wait_until
+from scenarios_ai import _post_json
 from scenarios_core import CLIENT_ID, _character, _enter_nearest_cockpit
 from scenarios_wa import _session as _session_of
 from scenarios_region_window_crash import _kill_gateway
@@ -61,7 +64,31 @@ ON_REQUEST = (
     "docks",
     "passes",
     "wall",
+    "scripts",
 )
+# Fills its memory with 2000 objects, 100 per run, and writes 30 kB of storage at each save.
+SCRIPT = """
+class Thing { public string Name; public Vector3D At; public double[] Past = new double[8]; }
+List<Thing> things = new List<Thing>();
+Dictionary<string, Thing> byName = new Dictionary<string, Thing>();
+List<IMyTerminalBlock> blocks = new List<IMyTerminalBlock>();
+int runs;
+public Program() { Runtime.UpdateFrequency = UpdateFrequency.Update10; Me.CustomName = "pbw-" + Me.EntityId; }
+public void Save() {
+  var text = new StringBuilder();
+  for (int i = 0; i < things.Count && i < 1000; i++) text.Append(things[i].Name).Append(';').Append(i * 7919).Append('\\n');
+  Storage = text.ToString();
+}
+public void Main(string argument, UpdateType source) {
+  runs++;
+  if (runs % 10 == 1) GridTerminalSystem.GetBlocks(blocks);
+  for (int i = 0; i < 100 && things.Count < 2000; i++) {
+    var thing = new Thing { Name = "thing number " + things.Count, At = new Vector3D(things.Count, runs, i) };
+    things.Add(thing); byName[thing.Name] = thing;
+  }
+  Me.CustomData = things.Count + " " + Storage.Length + " " + runs;
+}
+"""
 
 
 class Probe:
@@ -686,6 +713,42 @@ class Rig:
             "passes: node-2 never had the clients",
             sum("outcome=moved-on" in line for line in lines) == len(self.clients),
         )
+
+    def scripts(self) -> None:
+        """What stopping and starting the ship's scripts adds to the player's pause: once without them, then with them."""
+        self.sit()
+        ship = self.ship["grid"]
+        self.there_and_back("no-scripts", ship, 3)
+        owner = self.owner(ship)
+        for _ in range(8):
+            block = self.node(owner, f"/igc-test-add-pb?grid={ship}", "POST")["address"]
+            status, answer = _post_json(
+                self.bench, owner, f"/pb-test-program?block={block}", SCRIPT
+            )
+            if status != 200:
+                raise RuntimeError(f"program {block}: {answer}")
+
+        def ran() -> list[list[int]]:
+            rows = self.node(self.owner(ship), "/pb-test-state")["pbs"]
+            texts = [row["customData"] for row in rows if row["grid"] == ship]
+            print(f"SCRIPTS {texts}", flush=True)
+            return [[int(n) for n in text.split()] for text in texts if text]
+
+        full = lambda: len(r := ran()) == 8 and all(
+            x[0] == 2000 for x in r
+        )  # noqa: E731
+        wait_until(full, 60, "eight scripts have filled their memory")
+        for _ in range(3):
+            for _ in range(2):
+                self.leg("scripts", ship, N2 if self.owner(ship) == N1 else N1)
+                before = ran()
+                time.sleep(2)
+                self.bench.check(
+                    "scripts: all eight run on",
+                    len(before) == 8
+                    and all(b[2] > a[2] for a, b in zip(sorted(before), sorted(ran()))),
+                    json.dumps(before),
+                )
 
     def wall(self) -> None:
         """A ship without dampeners flies at a station 300 m ahead when its node changes, and the target is not ready

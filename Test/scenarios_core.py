@@ -273,7 +273,8 @@ def _enter_nearest_cockpit(bench, api, speed: str = "walk") -> dict:
             break
         floats = (_character(api) or {}).get("jetpack")
         move = api.character_move_to(
-            x, y, z, speed="fly" if floats else speed, timeout=30, reach=2.7 if floats else 2.0)
+            x, y, z, speed="fly" if floats else speed, timeout=30, reach=2.7 if floats else 2.0
+        )
         bench.record("cockpit-move", move)
     else:
         sits()
