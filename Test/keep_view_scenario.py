@@ -17,6 +17,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   coast      A flies the ship forward, and the target isn't ready for 12 s: who steers, how far does the ship go
   giveup     as coast, and the target doesn't get ready at all: what the player gets when the Gateway gives up
   gateway    the Gateway is killed while the target isn't ready, and started again (coast, giveup, gateway: ask for them)
+  crew       four clients aboard the ship, which changes its node and goes back 10, 3 and 0 s later (ask for it)
   pace       A sits, once there and back, while blocks and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
@@ -47,10 +48,10 @@ from character_units_scenario import CONFIG, unit_owner
 from rotation_aboard_scenario import node_at
 
 N1, N2 = "node-1", "node-2"
-A, B = CLIENT_ID, CLIENT_ID + 1
+A, B, C, D = (CLIENT_ID + n for n in range(4))
 PROBE = Path(__file__).parent / "KeepViewProbe/KeepViewProbe.xml"
 LEGS = ("seated", "standing", "station", "aboard", "slow", "pace", "repeat")
-ON_REQUEST = ("coast", "giveup", "gateway", "rotate")
+ON_REQUEST = ("coast", "giveup", "gateway", "rotate", "crew")
 
 
 class Probe:
@@ -178,6 +179,7 @@ class Rig:
         self.bench, self.keep = bench, keep
         self.legs: list[dict] = []
         self.step = 0
+        self.clients = [A, B]
 
     # -- helpers ------------------------------------------------------
 
@@ -320,12 +322,14 @@ class Rig:
         self.pin(self.rest["grid"], N2)
         self.follow(B, N2)
         self.stand(A, self.ship["grid"])
+        for number, client in enumerate(self.clients[2:]):
+            self.stand(client, self.ship["grid"], x=-1 - number, z=1)
         self.node(N1, f"/shadow-test-push?grids={self.drift['grid']}&mps=1", "POST")
         for made in (self.ship, self.station):
             self.node(N1, f"/keep-view-sound?grid={made['grid']}&play=true", "POST")
         self.probes = {
             client: Probe(bench.clients[client].data / "keep-view-probe.jsonl")
-            for client in (A, B)
+            for client in self.clients
         }
         for client, probe in self.probes.items():
             wait_until(
@@ -339,12 +343,13 @@ class Rig:
 
     def leg(self, name: str, grid: int, target: str, during=None, move=None) -> dict:
         travelers = (
-            [A, B]
+            self.clients
             if move
-            else [c for c in (A, B) if self.body(c).get("Carrier") == grid]
+            else [c for c in self.clients if self.body(c).get("Carrier") == grid]
         )
         connected = {
-            c: (_session_of(self.bench, c) or {}).get("connectedAt") for c in (A, B)
+            c: (_session_of(self.bench, c) or {}).get("connectedAt")
+            for c in self.clients
         }
         begin = time.time() * 1000
         time.sleep(1)
@@ -373,7 +378,7 @@ class Rig:
             row["differs"] = self.differs(client)
             there = probe.grids()
             row["missing"] = [n for g, n in self.watched.items() if g not in there]
-            leg["clients"]["A" if client == A else "B"] = row
+            leg["clients"]["ABCD"[self.clients.index(client)]] = row
         follow = [
             line
             for line in (self.bench.run_root / "gateway.log")
@@ -595,6 +600,31 @@ class Rig:
         self.sit()
         self.there_and_back("repeat", self.ship["grid"], 10)
 
+    def crew(self) -> None:
+        """Everybody aboard one ship, which changes its node and does so again some seconds later. Nothing is held back:
+        the times are what a switch costs when several clients come together and when they come twice.
+        """
+        ship = self.ship["grid"]
+        self.sit()
+        self.leg("crew-fetch", ship, N2)
+        self.stand(B, ship, x=-1, z=2.5)
+        log = self.bench.run_root / "gateway.log"
+        for seconds in (10, 10, 3, 3, 0, 0):
+            known = len(log.read_text(errors="replace").splitlines())
+
+            def twice() -> None:
+                home = self.owner(ship)
+                self.pin(ship, N1 if home == N2 else N2)
+                time.sleep(seconds)
+                self.pin(ship, home)
+                for client in self.clients:
+                    self.follow(client, home)
+
+            self.leg(f"crew{seconds}", ship, "there and back", move=twice)
+            for line in log.read_text(errors="replace").splitlines()[known:]:
+                if "character_follow client=" in line or "orce reconnect" in line:
+                    print(f"CREW{seconds} {line[:260]}", flush=True)
+
     def rotate(self) -> None:
         """A drain hands over the ship and the ship at rest, each with a player, and the station and the drifter."""
         cluster = self.bench.cluster
@@ -678,7 +708,7 @@ class Rig:
                     :700
                 ],
             )
-        for client in (A, B):
+        for client in self.clients:
             text = "".join(
                 p.read_text(errors="replace") for p in bench.clients[client].game_logs()
             )
@@ -692,17 +722,25 @@ class Rig:
                     str(text.count(bad)),
                 )
         for name in sorted({self.session(A), self.session(B), N1, N2} - {None}):
-            status = _try(self.node, name, "/keep-view")
-            bench.record(f"keep-view-{name}", status or {})
+            status: dict = {}
+
+            def empty() -> bool:
+                status.clear()
+                status.update(_try(self.node, name, "/keep-view") or {})
+                # What an old ghost lacks waits for the owner's state.
+                return not any(
+                    n and not status["shells"].get(c)
+                    for c, n in (status.get("waiting") or {}).items()
+                )
+
+            # The last leg may have ended less than flip.keepViewSeconds ago.
+            left = _poll(empty, 15)
+            bench.record(f"keep-view-{name}", status)
             print(f"KEEP {name} {json.dumps(status)}", flush=True)
-            if isinstance(status, dict) and status.get("keeps"):
+            if status.get("keeps"):
                 bench.check(
                     f"{name} holds nothing back",
-                    # What an old ghost lacks waits for the owner's state.
-                    not any(
-                        n and not status["shells"].get(c)
-                        for c, n in status["waiting"].items()
-                    ),
+                    bool(left),
                     json.dumps(status)[:300],
                 )
                 result = self.node(name, "/self-test?section=keep-view")
@@ -745,9 +783,11 @@ def run(bench, keep: str, legs: list[str]) -> None:
     else:
         bench.start_cluster(nodes=[N1, N2, "wa-1"])
     bench.record("config", bench.cluster.handover_config(config))
-    for number, client in enumerate((A, B)):
+    if "crew" in legs:
+        rig.clients += [C, D]
+    for number, client in enumerate(rig.clients):
         bench.launch_client(client, 24158 + number, dev_plugins=(PROBE,))
-    for client in (A, B):
+    for client in rig.clients:
         bench.attach_api(client)
         bench.wait_spawned(client)
         bench.ensure_gameplay_focus(client)
