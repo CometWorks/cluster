@@ -192,6 +192,8 @@ Where the code differs from the model:
   rules from granting a unit for a quiet time, and every rule from granting a unit to the node of one it touches
   before the takeover would be over (SE-3029); both only withhold a `RegGrant`. It reads the reports the nodes send
   already and changes neither a report nor the flip.
+  A unit that belongs with another one (SE-3060, `UnitPairs.cs`) is granted to that one's node the way a pinned
+  unit is; the node's report only gains the declaration.
 - `RegUnload` is placement's and has no fairness, like `RegWithdraw`. A grant drops a pending unload, so the owner
   never meets both; the model lets both exist and has the owner refuse to park in a flip. Placement grants a
   unit with a pending unload in one case (SE-2981): a retiring node's unit that a player, a pin or a summons of

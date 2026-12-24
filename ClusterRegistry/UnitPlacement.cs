@@ -24,7 +24,9 @@ namespace ClusterRegistry;
 ///   down;
 /// - SE-3026: two units of different nodes on a contact course come onto one node before they touch
 ///   (<see cref="ContactPairs"/>), and no rule above grants one of them away until
-///   <c>unit.contactQuietSeconds</c> after that course ended.
+///   <c>unit.contactQuietSeconds</c> after that course ended;
+/// - SE-3060: a unit that a plugin declares to belong to another one goes where that one is
+///   (<c>UnitPairs.cs</c>), ahead of every rule above but the drain's.
 ///
 /// SE-2940: the players are the online characters the nodes report (<see cref="GatewayRegistry.CharacterPlaces"/>).
 ///
@@ -216,6 +218,7 @@ internal sealed partial class DirectGateway
         int cap = Math.Max(1, (int)HandoverSetting("unit.maxPendingMoves", 8));
         var retiring = registry.RetiringNodes().ToHashSet();
         UnitRow[] rows = registry.Units();
+        ReadUnitPairs(registry, rows, now);
         _nearbyGrids = NearbyGrids(rows, registry.UnitPlaceOf, players, served, wake);
         DiscoverCharacters(registry, rows, served);
         var pending = rows.Where(row => row.Grant != null)
@@ -656,7 +659,7 @@ internal sealed partial class DirectGateway
                 }
                 if (pair.Course != null)
                 {
-                    if (Pinned(pair.Keeper.Unit))
+                    if (Pinned(pair.Keeper.Unit) && LeaderOf(pair.Keeper.Unit) == pair.Keeper.Unit)
                         _unitHeldMoves[pair.Mover.Unit] = (pair.Keeper.Node, now, false);
                     // The mover left the partners this rule brought it to before.
                     foreach (
@@ -944,7 +947,10 @@ internal sealed partial class DirectGateway
         if (heldDocks)
             foreach (((long a, long b) key, (long mover, _)) in _unitContacts.ToArray())
                 if (
-                    pinned(mover == key.a ? key.b : key.a)
+                    (mover == key.a ? key.b : key.a) is var holder
+                    && pinned(holder)
+                    // SE-3060: a shipyard stays with its station for good, which holds no ship beside it.
+                    && LeaderOf(holder) == holder
                     && placed.TryGetValue(key.a, out UnitPlace? one)
                     && placed.TryGetValue(key.b, out UnitPlace? two)
                     && BodyGap(one, two.X, two.Y, two.Z) - two.Radius <= meters
@@ -1141,7 +1147,7 @@ internal sealed partial class DirectGateway
             )
             : DecideUnit(
                 row,
-                registry.UnitPlaceOf(row.Unit),
+                WithFollowers(registry, row.Unit, registry.UnitPlaceOf(row.Unit)),
                 registry.UnitGrantAge(row.Unit),
                 players,
                 served,
@@ -1541,6 +1547,14 @@ internal sealed partial class DirectGateway
             );
             return null;
         }
+        // SE-3060: a unit that belongs with another one goes only where that one is, so the leader is summoned.
+        if (LeaderOf(unit) is var leader && leader != unit)
+        {
+            Console.WriteLine(
+                $"Unit placement: the summons of unit {unit} goes to unit {leader}, which it belongs with"
+            );
+            unit = leader;
+        }
         DateTime until = DateTime.UtcNow.AddSeconds(HandoverSetting("unit.summonSeconds", 90));
         _unitSummons[unit] = (node, until);
         Console.WriteLine(
@@ -1674,6 +1688,9 @@ internal sealed partial class DirectGateway
         // lobbyUnit=v1: lobby mode keeps the lobby unit online on a serving node (AdminLobby.cs).
         if (LobbyPinOf(unit) is { } lobby)
             return lobby;
+        // SE-3060: ahead of a summons, which goes to the leader.
+        if (_unitLeaders.ContainsKey(unit))
+            return LeaderNodeOf(unit, served, retiring);
         if (!_unitSummons.TryGetValue(unit, out (string Node, DateTime Until) summons))
             return null;
         if (summons.Until > now)

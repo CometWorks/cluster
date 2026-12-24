@@ -28,7 +28,8 @@ internal static partial class GhostGrids
         double[][] GridBoxes,
         bool AtRest,
         bool Static,
-        string BlockedBy = null
+        string BlockedBy = null,
+        long KeepWith = 0
     );
 
     /// <summary>SE-2943: what placement needs to keep units that rest on each other on one node: the unit's world box
@@ -100,6 +101,38 @@ internal static partial class GhostGrids
         return null;
     }
 
+    /// <summary>SE-3060: the AppDomain slot in which a plugin declares which grids belong together, a
+    /// <c>Func&lt;long, long&gt;</c>: for a grid's id the id of a grid on whose node it has to be, 0 for none. Called on
+    /// the game thread once a second for each grid simulated here. The other grid need not be on this node.</summary>
+    internal const string KeepWithSlot = "CometWorks.Cluster.KeepWith.v1";
+
+    private static bool m_keepWithFailed;
+
+    /// <summary>The grid that <paramref name="unit"/> belongs with: the plugin's answer for the first of its grids that
+    /// has one outside the unit.</summary>
+    private static long KeepWithOf(long unit)
+    {
+        if (AppDomain.CurrentDomain.GetData(KeepWithSlot) is not Func<long, long> declared)
+            return 0;
+        try
+        {
+            foreach (MyCubeGrid grid in UnitGrids(unit))
+                if (
+                    declared(grid.EntityId) is not 0 and var other
+                    && UnitService.UnitOf(other) != unit
+                )
+                    return other;
+            m_keepWithFailed = false;
+        }
+        catch (Exception error)
+        {
+            if (!m_keepWithFailed)
+                Console.WriteLine("[ClusterPlugin] " + KeepWithSlot + " threw: " + error);
+            m_keepWithFailed = true;
+        }
+        return 0;
+    }
+
     /// <summary>Any thread: the last measured place of a unit simulated here.</summary>
     internal static UnitPlace? PlaceOf(long unit) =>
         Places.TryGetValue(unit, out UnitPlace place) ? place : null;
@@ -146,7 +179,8 @@ internal static partial class GhostGrids
                 rest.GridBoxes,
                 rest.AtRest,
                 rest.Static,
-                UnitBlocker(unit)
+                UnitBlocker(unit),
+                KeepWithOf(unit)
             );
             simulated.Add(unit);
         }

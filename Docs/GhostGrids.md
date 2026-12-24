@@ -1427,6 +1427,23 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   keeps the running build (its queue and slots are at the World Authority), and a plugin that keeps state in memory
   hands it over with the grid handover hooks (SE-2949). Placement logs the reason once per unit until it clears.
   Self-test `units-blocked-place`, rig `Test/flip_scenario.py --cases job-state,job-state-rotor`.
+- A unit that a plugin declares to belong to another one goes where that one is (SE-3060, `UnitPairs.cs`). A plugin
+  runs on one node, so what it does with both units stops while they are on two: a station and its shipyard on two
+  servers left the Shipyard Console refusing everything. The plugin puts a `Func<long, long>` into the AppDomain slot
+  `CometWorks.Cluster.KeepWith.v1` of each node: for a grid's id the id of a grid it belongs with, 0 for none. The
+  owner asks it once a second for each grid and reports the answer with the unit's place (`KeepWith`), and the
+  Gateway looks up which loaded unit has that grid, so the pair survives regroups and new unit ids.
+  - The follower is held on its leader's node like a pinned unit, or on the node the leader is granted to, so both
+    flip at about the same time. No other rule moves it: a bot parked 42 m from the shipyard kept it in the EU after
+    the region tier had taken the station to the US. Bots count as players for placement, but not for the region tier.
+  - A summons of the follower (a respawn, a remote use) goes to the leader. In the region tier, the players aboard the
+    follower count as aboard the leader. The leader is not unloaded for idleness while the follower has a `blockedBy`.
+  - An administrator's pin and the lobby's win. While the leader is offline, unloading or on a retiring node without a
+    grant, the follower goes by the rules for any other unit. It joins its leader once that has a node.
+  - One level only: a unit whose leader has a leader itself is on its own, as are two units that name each other.
+  - The Gateway logs a pair that has been apart for a minute, once: `WARNING: Unit placement: unit 9702 on two has been
+    apart from unit 9701 on one, which it belongs with, for 61 s`, and a line when the two are together again.
+  - `unit.keepWith` false turns all of it off. Self-test `unit-pairs`.
 - A fast player counts for none of these until it slows down (SE-2899): one moving at `unit.fastMps` (500 m/s) or
   more, on foot or riding (a seated or standing player moves with its ship). A ship in a trade lane so wakes no unit
   along its way and pulls none to its node.
@@ -2240,6 +2257,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `character.hopAtSeconds` | 0 | that hop's wait; 0: at the body's next report (Registry) |
 | `unit.summonSeconds` | 90 | a unit summoned for a respawn stays on the player's node this long, like a pin (Registry) |
 | `unit.respawnNeighborMeters` | 50 | a respawn's summons takes the loaded units this near the summoned unit along, at most 16; 0: none (Registry) |
+| `unit.keepWith` | true | a unit that a plugin declares to belong to another one goes where that one is (Registry, SE-3060, see "Placement"); false: such units are placed each on its own |
 | `respawns.unitWaitSeconds` | 60 | a respawn waiting for its unit to come to the node is given up after this |
 | `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
 | `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |

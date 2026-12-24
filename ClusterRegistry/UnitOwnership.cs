@@ -1618,7 +1618,8 @@ internal sealed record UnitReport(
 }
 
 /// <summary>The owner's placement report for a simulated unit. BlockedBy names a plugin's reason to prevent
-/// idle unload, spread and region balancing. A nearby player can still pull the unit to their node.</summary>
+/// idle unload, spread and region balancing. A nearby player can still pull the unit to their node. KeepWith
+/// (SE-3060) is a grid whose unit this one belongs with, by a plugin's declaration, 0 for none.</summary>
 internal sealed record UnitPlace(
     double X,
     double Y,
@@ -1633,7 +1634,8 @@ internal sealed record UnitPlace(
     bool Static = false,
     double[][]? GridBoxes = null,
     string? BlockedBy = null,
-    long[]? ViewGrids = null
+    long[]? ViewGrids = null,
+    long KeepWith = 0
 );
 
 /// <summary>SE-2943: a parked unit's box [minX, minY, minZ, maxX, maxY, maxZ], rest flags and grid boxes, sent with its
