@@ -2547,6 +2547,9 @@ internal static class UnitFaults
     /// <summary>SE-2965: a reconcile reaches the game thread this much later: the test merges the unit meanwhile.</summary>
     internal static int ReconcileDelayMs;
 
+    /// <summary>SE-3102: answers to a regroup to lose after the Registry took it, as a timeout does.</summary>
+    internal static int DropRegroup;
+
     /// <summary>SE-3029: the target acks an announcement without looking for an overlap (1), so the test reaches the
     /// check at the end marker.</summary>
     internal static int BlindAnnounce;

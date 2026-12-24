@@ -148,7 +148,7 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
-        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs=&holdOffer=&resumeHoldMs=&reconcileDelayMs=&blindAnnounce= (SE-2852, SE-2854, SE-2880, SE-2942, SE-2965, SE-3029): drops to make on this node, a held
+        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs=&holdOffer=&resumeHoldMs=&reconcileDelayMs=&blindAnnounce=&regroup= (SE-2852, SE-2854, SE-2880, SE-2942, SE-2965, SE-3029, SE-3102): drops to make on this node, a held
         // ack and a cut link to the other nodes; each one given replaces what it was.
         TestRoutes.Add(
             "POST",
@@ -174,6 +174,7 @@ public void Main(string argument, UpdateType updateSource) {
                 Set(context, "resumeHoldMs", ref UnitFaults.ResumeHoldMs);
                 Set(context, "reconcileDelayMs", ref UnitFaults.ReconcileDelayMs);
                 Set(context, "blindAnnounce", ref UnitFaults.BlindAnnounce);
+                Set(context, "regroup", ref UnitFaults.DropRegroup);
                 TestRoutes.Json(
                     context,
                     200,
@@ -192,6 +193,7 @@ public void Main(string argument, UpdateType updateSource) {
                         resumeHoldMs = UnitFaults.ResumeHoldMs,
                         reconcileDelayMs = UnitFaults.ReconcileDelayMs,
                         blindAnnounce = UnitFaults.BlindAnnounce,
+                        regroup = UnitFaults.DropRegroup,
                     }
                 );
             }

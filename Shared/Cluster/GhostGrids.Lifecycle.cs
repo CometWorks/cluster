@@ -569,6 +569,8 @@ internal static partial class GhostGrids
             string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException((int)response.StatusCode + " " + answer.Trim());
+            if (UnitFaults.Take(ref UnitFaults.DropRegroup))
+                throw new HttpRequestException("test fault: the answer is lost");
             Dictionary<long, long> created = UnitRegroupPlanner.CreatedOf(answer);
             // SE-2942 test seam (unit.regroupHoldMs, default 0): the Registry took the regroup, the node applies it
             // that much later, for the rig that stops the cluster in between.
