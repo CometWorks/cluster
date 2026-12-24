@@ -26,6 +26,10 @@ public static class RemotePullService
     private static readonly Dictionary<(Endpoint, long), Demand> Pending = new();
     private static readonly Dictionary<(ulong, long), long> LastDemand = new();
     private static readonly Dictionary<ulong, Queue<long>> WakeTimes = new();
+
+    // The dead players who left this node: when, and the room they asked it for since then, if any.
+    private static readonly Dictionary<ulong, (Preview Room, long At)> Left = new();
+    private const long LeftMs = 60000;
     private static readonly Dictionary<string, long> Counters = new();
     private static readonly HttpClient Gateway = ClusterHttp.Client(TimeSpan.FromSeconds(120));
     private static readonly string Node =
@@ -48,6 +52,7 @@ public static class RemotePullService
     {
         ClusterRuntime.AuthorizeRegistryClient(Gateway);
         ClusterReplicationDemand.Request = Request;
+        ClusterReplicationDemand.LateRoom = NoteLateRoom;
     }
 
     private static void Count(string outcome)
@@ -73,6 +78,14 @@ public static class RemotePullService
     {
         lock (Sync)
         {
+            long now = Environment.TickCount64;
+            foreach (
+                ulong gone in Left.Where(x => now - x.Value.At >= LeftMs)
+                    .Select(x => x.Key)
+                    .ToArray()
+            )
+                Left.Remove(gone);
+            Left[user] = (null, now);
             Demand preview = Pending.Values.FirstOrDefault(x =>
                 x.Sender.Id.Value == user && x.Medical != 0 && !x.Cancelled
             );
@@ -85,6 +98,39 @@ public static class RemotePullService
                 new Preview(preview.Entity, preview.Medical, preview.Flags)
             );
         }
+    }
+
+    /// <summary>SE-3098: the Gateway holds a client's packets only once this node has let the client go. A room selected
+    /// in between came here for nobody, and the client's screen doesn't ask again.</summary>
+    private static void NoteLateRoom(Endpoint sender, long entity, long medical, byte flags)
+    {
+        lock (Sync)
+            if (Left.TryGetValue(sender.Id.Value, out var left))
+                Left[sender.Id.Value] = (new Preview(entity, medical, flags), left.At);
+    }
+
+    /// <summary>The room <paramref name="user"/> asked for after <see cref="TakePreview"/>, null for none. The Gateway
+    /// asks once the client is detached: its last packets came before that.</summary>
+    internal static string TakeLateRoom(ulong user)
+    {
+        lock (Sync)
+        {
+            if (
+                !Left.Remove(user, out var left)
+                || left.Room == null
+                || Environment.TickCount64 - left.At >= LeftMs
+            )
+                return null;
+            Count("preview-late");
+            return JsonSerializer.Serialize(left.Room);
+        }
+    }
+
+    /// <summary><paramref name="user"/> is here again: what it asked for on its last way out is void.</summary>
+    internal static void ForgetLateRoom(ulong user)
+    {
+        lock (Sync)
+            Left.Remove(user);
     }
 
     /// <summary>Goes on with a preview another node held for a client that came here.</summary>

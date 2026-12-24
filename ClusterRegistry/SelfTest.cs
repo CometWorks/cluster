@@ -93,6 +93,7 @@ internal static partial class SelfTest
         ("character-hop-refused", TestCharacterHopRefused),
         ("character-hop-wakes", TestCharacterHopWakes),
         ("retiring-bodyless-again", TestRetiringBodylessAgain),
+        ("late-room", TestLateRoom),
         ("character-follow-retry", TestCharacterFollowRetry),
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967

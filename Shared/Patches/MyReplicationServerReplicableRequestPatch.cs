@@ -34,6 +34,8 @@ public static class MyReplicationServerReplicableRequestPatch
         stream.SetBitPositionRead(position);
         // ClusterPlugin patch point: ClusterReplicationDemand.Request
         bool ghost = add && !hasMedicalRoom && GhostGrids.IsGhostGrid(entityId);
+        if (add && hasMedicalRoom && !__instance.m_clientStates.ContainsKey(packet.Sender))
+            ClusterReplicationDemand.LateRoom?.Invoke(packet.Sender, entityId, medicalRoom, flags);
         if (
             __instance.m_clientStates.ContainsKey(packet.Sender)
             && (!add || ghost || __instance.m_callback.GetReplicableByEntityId(entityId) == null)
