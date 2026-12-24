@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using ZstdSharp;
+using ZstdSharp.Unsafe;
 
 namespace ClusterPlugin;
 
@@ -177,10 +178,43 @@ public static class ClientHandoverCodec
             return Convert.ToBase64String(stream.ToArray());
         // The blocks of a large base are more than a megabyte, several round trips between regions.
         using Compressor compressor = new Compressor(1);
-        return Convert.ToBase64String([
+        byte[] packed =
+        [
             .. BitConverter.GetBytes(PackedMagic),
             .. compressor.Wrap(stream.ToArray()),
-        ]);
+        ];
+        byte[] names = Names(state);
+        // Without the names they are only not compared.
+        return Convert.ToBase64String(
+            packed.Length + names.Length > MaxPayloadBytes ? packed : [.. packed, .. names]
+        );
+    }
+
+    /// <summary>SE-3107: the names and custom data of the kept blocks, as a skippable zstd frame behind the state. A node
+    /// from before it passes over the frame.</summary>
+    private const uint NamesMagic = 0x184D2A53;
+
+    private static byte[] Names(ClientHandoverState state)
+    {
+        using MemoryStream stream = new MemoryStream();
+        using BinaryWriter writer = new BinaryWriter(stream);
+        writer.Write(NamesMagic);
+        writer.Write(0); // the length, below
+        foreach (GridBlocks grid in state.Grids.Where(grid => grid.Names.Count != 0))
+        {
+            writer.Write(grid.Grid);
+            writer.Write(grid.Names.Count);
+            foreach ((VRageMath.Vector3I at, uint hash) in grid.Names)
+            {
+                writer.Write((short)at.X);
+                writer.Write((short)at.Y);
+                writer.Write((short)at.Z);
+                writer.Write(hash);
+            }
+        }
+        writer.Seek(4, SeekOrigin.Begin);
+        writer.Write((int)stream.Length - 8);
+        return stream.ToArray();
     }
 
     private const int MaxGridBlocks = 200000;
@@ -303,6 +337,42 @@ public static class ClientHandoverCodec
         }
     }
 
+    private static unsafe int FrameLength(ReadOnlySpan<byte> frame)
+    {
+        fixed (byte* start = frame)
+        {
+            nuint length = Methods.ZSTD_findFrameCompressedSize(start, (nuint)frame.Length);
+            return Methods.ZSTD_isError(length)
+                ? throw new InvalidDataException("Malformed client handover state")
+                : (int)length;
+        }
+    }
+
+    private static void ReadNames(ArraySegment<byte> frame, ClientHandoverState state)
+    {
+        if (frame.Count == 0)
+            return;
+        using MemoryStream stream = new MemoryStream(frame.Array, frame.Offset, frame.Count, false);
+        using BinaryReader reader = new BinaryReader(stream);
+        if (reader.ReadUInt32() != NamesMagic || reader.ReadInt32() != frame.Count - 8)
+            throw new InvalidDataException("Malformed names in client handover state");
+        while (stream.Position != stream.Length)
+        {
+            long id = reader.ReadInt64();
+            GridBlocks grid =
+                state.Grids.Find(one => one.Grid == id)
+                ?? throw new InvalidDataException("Names of an unknown grid " + id);
+            for (int i = ReadCount(reader, MaxGridBlocks); i > 0; i--)
+                grid.Names[
+                    new VRageMath.Vector3I(
+                        reader.ReadInt16(),
+                        reader.ReadInt16(),
+                        reader.ReadInt16()
+                    )
+                ] = reader.ReadUInt32();
+        }
+    }
+
     public static ClientHandoverState Read(string encoded)
     {
         if (string.IsNullOrEmpty(encoded) || encoded.Length > ((MaxPayloadBytes + 2) / 3) * 4)
@@ -316,11 +386,14 @@ public static class ClientHandoverCodec
         {
             throw new InvalidDataException("Malformed client handover Base64", e);
         }
+        ArraySegment<byte> names = default;
         if (bytes.Length > 4 && BitConverter.ToUInt32(bytes) == PackedMagic)
             try
             {
+                int state = 4 + FrameLength(bytes.AsSpan(4));
+                names = new ArraySegment<byte>(bytes, state, bytes.Length - state);
                 using Decompressor decompressor = new Decompressor();
-                bytes = decompressor.Unwrap(bytes.AsSpan(4), MaxPayloadBytes).ToArray();
+                bytes = decompressor.Unwrap(bytes.AsSpan(4, state - 4), MaxPayloadBytes).ToArray();
             }
             catch (ZstdException e)
             {
@@ -510,6 +583,7 @@ public static class ClientHandoverCodec
             }
             if (stream.Position != stream.Length)
                 ReadKept(reader, state);
+            ReadNames(names, state);
             if (stream.Position != stream.Length)
                 throw new InvalidDataException("Trailing bytes in client handover state");
             return state;

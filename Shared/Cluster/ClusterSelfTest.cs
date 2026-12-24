@@ -985,6 +985,16 @@ internal static partial class ClusterSelfTest
             "the client takes the next node's value of a property"
         );
 
+        had.Names[new Vector3I(0, 0, 0)] = 1;
+        had.Names[new Vector3I(-3, 0, 0)] = 2;
+        now.Names[new Vector3I(0, 0, 0)] = 1;
+        now.Names[new Vector3I(-3, 0, 0)] = 3;
+        now.Names[new Vector3I(4, 0, 0)] = 4;
+        Assert(
+            GridBlocks.Renamed(had, now).SequenceEqual([new Vector3I(-3, 0, 0)]),
+            "a renamed block, and not the one that is built with its name"
+        );
+
         ClientHandoverState state = new();
         state.Replicables.Add(new ClientReplicableState { NetworkId = 7 });
         state.Replicables.Add(
@@ -1031,8 +1041,10 @@ internal static partial class ClusterSelfTest
         Assert(
             read.Grids.Count == 1
                 && read.Grids[0].Sum == had.Sum
-                && read.Grids[0].Blocks.SequenceEqual(had.Blocks),
-            "the blocks survive the codec"
+                && read.Grids[0].Blocks.SequenceEqual(had.Blocks)
+                && read.Grids[0].Names.Count == 2
+                && GridBlocks.Renamed(had, read.Grids[0]).Count == 0,
+            "the blocks and their names survive the codec"
         );
 
         // As much as a client may keep: the state is written, and only the largest grids go without their blocks.

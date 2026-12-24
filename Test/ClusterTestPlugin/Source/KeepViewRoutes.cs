@@ -475,6 +475,8 @@ internal static class KeepViewRoutes
             .AddItems(1 + step % 3, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
         MyFunctionalBlock light = grid.GetFatBlocks<MyInteriorLight>().First();
         light.Enabled = !light.Enabled;
+        light.SetCustomName("Light " + step);
+        light.CustomData = "step=" + step;
         return new { step, integrity };
     }
 
@@ -656,7 +658,7 @@ internal static class KeepViewRoutes
             blocks = grid.CubeBlocks.ToDictionary(
                 block => $"{block.Position.X},{block.Position.Y},{block.Position.Z}",
                 block =>
-                    $"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}"
+                    $"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}|{(block.FatBlock as MyTerminalBlock)?.CustomName}|{(block.FatBlock as MyTerminalBlock)?.CustomData}"
             ),
         };
     }

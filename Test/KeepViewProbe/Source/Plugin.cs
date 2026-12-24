@@ -292,7 +292,7 @@ public class Plugin : IPlugin
         string state = string.Join(
             ",",
             grid.CubeBlocks.Select(block =>
-                $"\"{block.Position.X},{block.Position.Y},{block.Position.Z}\":\"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}\""
+                $"\"{block.Position.X},{block.Position.Y},{block.Position.Z}\":\"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}|{(block.FatBlock as MyTerminalBlock)?.CustomName}|{(block.FatBlock as MyTerminalBlock)?.CustomData}\""
             )
         );
         if (states.TryGetValue(grid.EntityId, out string was) && was == state)

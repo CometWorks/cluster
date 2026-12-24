@@ -17,8 +17,8 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-3007: the blocks of a grid as a client holds them, as a hash per block. The node that takes over a client's copy
 /// of a grid (<see cref="KeptView"/>) compares it with its own grid and sends that one client the differences as the
-/// game's own block events: removed, built, integrity, paint, owner. Bone deformation is not compared. A changed name or
-/// screen text is only counted.
+/// game's own block events: removed, built, integrity, paint, owner, name, custom data. Bone deformation is not compared.
+/// A changed screen text is only counted.
 /// </summary>
 internal sealed class GridBlocks
 {
@@ -35,6 +35,10 @@ internal sealed class GridBlocks
     /// <summary>Per block position its hash: the upper half says what block it is, the lower half its state. Null when
     /// the view had too many blocks to list: then a difference means a new stream.</summary>
     internal List<(Vector3I At, uint Hash)> Blocks = new();
+
+    /// <summary>Per terminal block the hash of its name (upper half) and custom data. A player who edits an old text
+    /// overwrites the newer one (SE-3107). Empty from a node that doesn't say.</summary>
+    internal readonly Dictionary<Vector3I, uint> Names = new();
 
     /// <summary>The grids hashed since the last update: several clients often leave together.</summary>
     private static readonly Dictionary<MyCubeGrid, GridBlocks> Hashed = new();
@@ -75,6 +79,10 @@ internal sealed class GridBlocks
             if (block.FatBlock is not MyTerminalBlock terminal)
                 continue;
             ulong text = StableNetworkIds.HashOf(terminal.CustomName?.ToString());
+            ulong data = StableNetworkIds.HashOf(terminal.CustomData);
+            all.Names[block.Position] =
+                (uint)(StableNetworkIds.Mix(text) << 16)
+                | (uint)(StableNetworkIds.Mix(data) & 0xffff);
             if (terminal is Sandbox.ModAPI.Ingame.IMyTextSurface screen)
                 text += StableNetworkIds.HashOf(screen.GetText());
             all.Texts += StableNetworkIds.Mix(text ^ (ulong)terminal.EntityId);
@@ -158,6 +166,13 @@ internal sealed class GridBlocks
         return remove.Count + build.Count + change.Count <= MaxPatches;
     }
 
+    /// <summary>The blocks whose name or custom data the client has otherwise. One it doesn't have comes with its own.</summary>
+    internal static List<Vector3I> Renamed(GridBlocks had, GridBlocks now) =>
+        now
+            .Names.Where(one => had.Names.TryGetValue(one.Key, out uint old) && old != one.Value)
+            .Select(one => one.Key)
+            .ToList();
+
     /// <summary>The only client an event raised on this thread goes to; 0 for all.</summary>
     [field: ThreadStatic]
     internal static ulong OnlyClient { get; private set; }
@@ -173,11 +188,12 @@ internal sealed class GridBlocks
         internal readonly List<Vector3I> Remove = new(),
             Build = new(),
             Change = new();
-        internal int Count => Remove.Count + Build.Count + Change.Count;
+        internal List<Vector3I> Renamed;
+        internal int Count => Remove.Count + Build.Count + Change.Count + Renamed.Count;
 
         internal void Only(HashSet<Vector3I> cells)
         {
-            foreach (List<Vector3I> list in new[] { Remove, Build, Change })
+            foreach (List<Vector3I> list in new[] { Remove, Build, Change, Renamed })
                 list.RemoveAll(cell => !cells.Contains(cell));
         }
     }
@@ -190,9 +206,11 @@ internal sealed class GridBlocks
         {
             Grid = grid,
             Texts = had.Texts != now.Texts,
-            Same = had.Sum == now.Sum,
+            Renamed = Renamed(had, now),
         };
-        return Compare(had, now, changes.Remove, changes.Build, changes.Change) ? changes : null;
+        bool few = Compare(had, now, changes.Remove, changes.Build, changes.Change);
+        changes.Same = few && changes.Count == 0;
+        return few ? changes : null;
     }
 
     /// <summary>Game thread: sends <paramref name="client"/> the changes.</summary>
@@ -279,6 +297,29 @@ internal sealed class GridBlocks
                 );
         }
     }
+
+    /// <summary>Game thread. An event of a block reaches only a client that has the block's own replicable.</summary>
+    internal static void SendNames(ulong client, Changes changes) =>
+        Only(
+            client,
+            () =>
+            {
+                foreach (Vector3I at in changes.Renamed)
+                    if (changes.Grid.GetCubeBlock(at)?.FatBlock is MyTerminalBlock block)
+                    {
+                        MyMultiplayer.RaiseEvent(
+                            block,
+                            x => x.SetCustomNameEvent,
+                            block.CustomName.ToString()
+                        );
+                        MyMultiplayer.RaiseEvent(
+                            block,
+                            x => x.OnCustomDataChanged,
+                            block.CustomData
+                        );
+                    }
+            }
+        );
 
     /// <summary>Raises an event for one client only.</summary>
     internal static void Only(ulong client, Action raise)

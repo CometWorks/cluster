@@ -520,6 +520,8 @@ internal static class KeptView
                         || view.ByKey.ContainsKey(StableNetworkIds.KeyOf(child))
                     )
                         server.AddForClient(child, client.State.EndpointId, client, true);
+                if (changes != null)
+                    GridBlocks.SendNames(clientId, changes);
                 return true;
             }
             DestroyHeld(server, clientId, view, key, refused);
@@ -602,7 +604,7 @@ internal static class KeptView
         }
         if (changes.Count > 0 || changes.Texts)
             Log(
-                $"kept_view_patch client={clientId} grid={changes.Grid.EntityId} removed={changes.Remove.Count} built={changes.Build.Count} changed={changes.Change.Count} texts={changes.Texts}"
+                $"kept_view_patch client={clientId} grid={changes.Grid.EntityId} removed={changes.Remove.Count} built={changes.Build.Count} changed={changes.Change.Count} renamed={changes.Renamed.Count} texts={changes.Texts}"
             );
     }
 
@@ -871,7 +873,10 @@ internal static class KeptView
             GridBlocks.Changes changes = GridBlocks.Differences(view.Blocks[id], grid);
             view.Blocks.Remove(id);
             if (changes != null)
+            {
                 PatchBlocks(clientId, changes);
+                GridBlocks.SendNames(clientId, changes);
+            }
             else
             {
                 // Too much to patch: the game streams the grid again.

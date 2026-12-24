@@ -30,7 +30,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              log off or die while the ship is stopped (run it alone or last: B is gone and A dead afterwards)
   takebacks  the ship speeds up and turns while node-1 takes it back, with a pilot and a passenger in a subgrid's seat,
              CLUSTER_TEST_KEEP_ROUNDS times (ask for it)
-  pace       A sits, once there and back, while blocks and inventories change before, during and after the change
+  pace       A sits, twice there and back, while blocks, names and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
 and every pause in the state updates. A leg passes when no grid of the scene left it on any client, no grid is another
@@ -524,8 +524,9 @@ class Rig:
 
     def differs(self, client: int) -> dict:
         """Per grid the blocks the client shows neither as the grid's node has them nor as its own node does: a ghost
-        shows new blocks and paint only once it is built again, with the key off as well. The paint of a ghost doesn't
-        count, as the client may have a newer one than its node and still not the owner's.
+        shows new blocks, paint and names only once it is built again, with the key off as well. The paint of a ghost
+        and the names and custom data in it don't count, as the client may have newer ones than its node and still not
+        the owner's.
         """
         probe = self.probes[client]
         result: dict = {}
@@ -552,7 +553,7 @@ class Rig:
 
                 def shown(block: str | None) -> list[str] | None:
                     parts = block.split("|") if block else None
-                    return parts[:2] + parts[3:] if parts and ghost else parts
+                    return parts[:2] + parts[3:5] if parts and ghost else parts
 
                 result[name] = {
                     at: [ours.get(at), theirs.get(at)]
