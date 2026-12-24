@@ -129,6 +129,7 @@ name = "lnl-interop"
 version = "0.1.0"
 dependencies = [
  "lnl",
+ "relay",
 ]
 
 [[package]]

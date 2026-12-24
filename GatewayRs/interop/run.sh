@@ -111,6 +111,26 @@ scenario lossy-heavy_rs-client_cs-server cs "--end await-close --timeout-ms 1000
 scenario move_cs-client_rs-server rs "--allow-address-change --expect-address-change --end await-close" cs "--end close" "--rebind-after-ms 300"
 scenario move_rs-client_cs-server cs "--allow-address-change --expect-address-change --end await-close" rs "--end close" "--rebind-after-ms 300"
 
+# A large grid loading on a far node (SE-3103): 7,000 blocks at a 138 ms round trip queue for about 16 s in the direction
+# of the node. With a client's limits (--limits client) the link drops after 10 s. Takes about 40 s.
+if [[ -z "$filter" || link_far-grid == *"$filter"* ]]; then
+    $CS link --port $port --blocks 7000 >"$logs/link.node.log" 2>&1 &
+    npid=$!
+    "$RS" proxy --listen 127.0.0.1:$((port + 1)) --target 127.0.0.1:$port --delay-ms 69 >"$logs/link.proxy.log" 2>&1 &
+    ppid=$!
+    sleep 1
+    if "$RS" link --connect 127.0.0.1:$((port + 1)) --deadline-s 90 >"$logs/link.gateway.log" 2>&1 && wait "$npid"; then
+        passed=$((passed + 1))
+        echo "PASS link_far-grid"
+    else
+        failed=$((failed + 1))
+        failures+=(link_far-grid)
+        echo "FAIL link_far-grid"
+        tail -n 5 "$logs/link.gateway.log" "$logs/link.node.log" | sed 's/^/    /'
+    fi
+    kill "$npid" "$ppid" 2>/dev/null
+fi
+
 echo
 echo "interop: $passed passed, $failed failed"
 if ((failed > 0)); then

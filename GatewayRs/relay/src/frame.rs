@@ -7,7 +7,9 @@ pub mod message {
     pub const TARGET_READY: u8 = 7;
     pub const CLIENT_READY: u8 = 8;
     pub const CLIENT_UPDATE: u8 = 9;
+    pub const REPLICATION_READY: u8 = 10;
     pub const CLIENT_CONNECTED: u8 = 14;
+    pub const CLIENT_ACKS: u8 = 17;
     /// Join-sequence messages a node re-sends after a switch; dropped under join suppression.
     pub const JOIN_SEQUENCE: [u8; 4] = [2, 12, 13, 20];
 }

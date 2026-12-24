@@ -121,12 +121,17 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
   same client and session are still switching on that source link and received a packet from it in the last
   five seconds. It allows up to three extensions. Each status query has a two-second timeout. The target
   still needs the source acknowledgment before it can attach.
-- LiteNetLib allows 8,192 datagrams per channel including fragments and the send window. A Direct
+- LiteNetLib allows 8,192 datagrams per client channel including fragments and the send window. A Direct
   client that overflows its reliable channel disconnects. Reliable overflow and timeout on a
   shared node channel reset that link for all its players. The client whose send hit the limit
   might have contributed only one packet. The relay reports capacity resets as `QueueOverflow`
   and logs the channel backlog, attempted frame size and whether the frame carries global state.
-  A timeout still reports `Timeout`.
+  A reliable packet that stays unacknowledged for 10 seconds reports `ReliableStall`, and 30 seconds
+  of silence report `Timeout`.
+- Node links allow 65,536 datagrams per channel and count the 10 seconds from a packet's first
+  transmission. A channel carries 64 packets per round trip whatever their size, about 420 messages
+  a second at 140 ms, and a large grid means one small reliable message per replicated block and its
+  confirmation from the client. The queue for such a grid can take most of a minute while it moves.
 - Standing conditions (`backlogOverflow`, `backlogExpired`, `ackBacklog`) are re-reported at most once
   a second while they hold, because C# may legitimately ignore one: a join still waiting for its
   ticket verdict is exempt from the age bound (`Credential == null`).

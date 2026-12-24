@@ -41,7 +41,11 @@ pub struct Config {
 pub struct SendLimits {
     pub packets: usize,
     pub unreliable_age: Duration,
+    /// The peer is given up when the oldest reliable packet of a channel is this old and not acknowledged.
     pub reliable_age: Duration,
+    /// Count that age from the packet's first transmission instead of from `send`: a long queue that keeps moving is
+    /// then no reason to give the peer up.
+    pub reliable_age_from_transmit: bool,
     pub disconnect_on_overflow: bool,
 }
 
@@ -293,6 +297,20 @@ impl Endpoint {
                 p.channel_queue_len(idx) + p.channel_in_flight(idx)
             }
         })
+    }
+
+    /// Not in LiteNetLib: takes back the messages that `drop` picks among those of a channel that were never sent, and
+    /// returns how many. The rest keeps its order.
+    pub fn drop_waiting(&mut self, peer: PeerId, channel: u8, method: DeliveryMethod, drop: impl FnMut(&[u8]) -> bool) -> usize {
+        if method == DeliveryMethod::Unreliable {
+            return 0;
+        }
+        let Endpoint { peers, pool, .. } = self;
+        peers
+            .get_mut(peer.id as usize)
+            .and_then(|p| p.as_mut())
+            .filter(|p| p.handle == peer)
+            .map_or(0, |p| p.drop_waiting(channel as usize * CHANNEL_TYPE_COUNT + method as usize, pool, drop))
     }
 
     /// `GetMaxSinglePacketSize`.
