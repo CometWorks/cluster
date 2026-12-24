@@ -1,0 +1,694 @@
+"""SE-3072: a client keeps the safe zones, floating objects and bags around it when its node changes.
+
+    python Test/keep_objects_scenario.py [--legs ship,zone,...]   (Test/'s venv, host.env)
+
+WA + node-1 + node-2 and two clients, as keep_view_scenario.py. Client A sits in a ship with ore and bags beside it, or
+stands on a station inside its safe zone; client B stands on a ship at rest on node-2. A placement pin moves the units.
+
+  ship       the ship goes to node-2 and back with five pieces of ore and two bags
+  zone       the station with the zone goes there and back while both clients stay where they are
+  inside     A stands on the station, inside the zone, and goes with it there and back
+  changes    while A is on its way, one piece of ore is picked up on the new node, one is moved and one gets more
+  resized    while A is on its way with the station, the zone gets another radius
+  switched   the same, and the zone is switched off; then on again
+  crossing   the ship goes to node-2 while the ship at rest comes to node-1, with ore between the two
+  refused    node-2 never gets the final state: node-1 resumes the ship, which goes to node-2 later
+  many       the ship alone and then with 200 pieces of ore: how long both nodes and the clients pause
+  off        flip.carryLoose off: the ore and the bags stay on node-1, as before SE-3072
+  crash      node-1 is killed after it stopped the ship and saved it, before node-2 has the state (ends A's session)
+  crashed    node-2 is killed 5 s after it took the ship over
+
+A leg passes when nothing that is still there left a client's scene or became another entity, the clients show every
+object as its node has it, and each object is on one node, once. Prints an OBJECTS line per leg, then PASS or FAIL.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import threading
+import time
+from datetime import datetime, timezone
+
+import bench as bench_module
+from cluster import wait_until
+from character_units_scenario import CONFIG
+from flip_scenario import fault, flips, wait_up
+from keep_view_scenario import A, B, N1, N2, PROBE, Probe, Rig
+from scenarios_core import _character
+from scenarios_wa import _session as _session_of
+from scenarios_wa_ops import _poll
+
+LEGS = (
+    "ship",
+    "zone",
+    "inside",
+    "changes",
+    "resized",
+    "switched",
+    "crossing",
+    "refused",
+    "many",
+    "off",
+    "crash",
+    "crashed",
+)
+TITLE = "SE-3072: a client keeps zones, floating objects and bags when its node changes"
+
+
+def near(a: list, b: list, meters: float) -> bool:
+    return math.dist(a, b) <= meters
+
+
+class Objects:
+    """What a client's probe wrote about zones, floating objects and bags."""
+
+    def __init__(self, probe: Probe):
+        self.probe = probe
+
+    def now(self) -> dict[int, dict]:
+        there: dict[int, dict] = {}
+        for row in self.probe.events():
+            if row["e"] in ("object+", "object"):
+                there[row["id"]] = there.get(row["id"], {}) | row
+            elif row["e"] == "object-":
+                there.pop(row["id"], None)
+        return there
+
+    def lost(self, begin: float, end: float, watched: dict[int, str]) -> dict:
+        """{name: ms it was away, -1: it never came back} between two times (Unix ms)."""
+        gone: dict[int, float] = {}
+        result: dict[str, int] = {}
+        for row in self.probe.events():
+            if row.get("id") not in watched or not begin <= row["t"] <= end:
+                continue
+            if row["e"] == "object-":
+                gone[row["id"]] = row["t"]
+            elif row["e"] == "object+" and row["id"] in gone:
+                name = watched[row["id"]]
+                away = round(row["t"] - gone.pop(row["id"]))
+                result[name] = max(result.get(name, 0), away)
+        return result | {watched[one]: -1 for one in gone}
+
+
+class ObjectRig(Rig):
+    def build(self) -> None:
+        bench = self.bench
+        x, y, z = _character(bench.apis[A])["position"]
+        y += 400
+        self.at = (x, y, z)
+        self.ship = self.spawn("ship", self.at)
+        self.rest = self.spawn("rest", (x - 60, y - 20, z))
+        self.zoned = self.node(
+            N1,
+            f"/shadow-test-spawn?x={x + 200}&y={y}&z={z}&owner=0&pb=0&static=1&safezone=1&gravity=1&name=zoned",
+            "POST",
+        )
+        wait_until(lambda: self.owner(self.zoned["grid"]), 30, "the station is a unit")
+        self.pin(self.zoned["grid"], N1)
+        self.switch_on(N1)
+        self.stand(B, self.rest["grid"], z=0.5)
+        self.pin(self.rest["grid"], N2)
+        self.follow(B, N2)
+        self.sit()
+        self.seen = {
+            client: Objects(Probe(bench.clients[client].data / "keep-view-probe.jsonl"))
+            for client in self.clients
+        }
+        bench.record("scene", {"ship": self.ship, "zoned": self.zoned})
+        for client in self.clients:
+            self.sees_zone(client)
+
+    # -- helpers ------------------------------------------------------
+
+    def switch_on(self, node: str) -> None:
+        answer = self.node(
+            node, f"/block-test-safezone-on?block={self.zoned['safezone']}", "POST"
+        )
+        self.bench.check("the zone is on", bool(answer["enabled"]), json.dumps(answer))
+        self.zone = answer["zone"]
+
+    def sees_zone(self, client: int) -> None:
+        wait_until(
+            lambda: any(o["kind"] == "zone" for o in self.seen[client].now().values()),
+            60,
+            f"{client} sees the zone",
+        )
+
+    def loose(self) -> dict[int, list[tuple[str, dict]]]:
+        """Every loose object by id, with each node that has it."""
+        rows: dict[int, list] = {}
+        for node in (N1, N2):
+            for one in self.node(node, "/loose-state")["objects"]:
+                rows.setdefault(one["id"], []).append((node, one))
+        return rows
+
+    def zones(self, node: str) -> list[dict]:
+        rows = self.node(node, "/block-test-safezones")["zones"]
+        return [r for r in rows if r["block"] == self.zoned["safezone"]]
+
+    def clear(self) -> None:
+        for one, places in self.loose().items():
+            for node, _ in places:
+                self.node(node, f"/loose-change?id={one}&op=close", "POST")
+
+    def home(self) -> None:
+        """A sits in the ship on node-1, B is on node-2, nothing lies around."""
+        self.clear()
+        for grid, node in (
+            (self.ship["grid"], N1),
+            (self.zoned["grid"], N1),
+            (self.rest["grid"], N2),
+        ):
+            if self.owner(grid) != node:
+                self.pin(grid, node)
+        if self.session(A) != N1:
+            self.follow(A, N1)
+        if (_character(self.bench.apis[A]) or {}).get("state") != "sitting":
+            self.sit()
+        self.follow(B, N2)
+        time.sleep(3)
+
+    def scatter(self, ore: int = 5, bags: int = 2, dx: float = -8) -> dict[int, str]:
+        x, y, z = self.at
+        made: dict[int, str] = {}
+        if ore:
+            ids = self.node(
+                N1,
+                f"/loose-spawn?x={x + dx}&y={y + 12}&z={z}&count={ore}",
+                "POST",
+            )["ids"]
+            made |= {one: f"ore{n}" for n, one in enumerate(ids)}
+        if bags:
+            ids = self.node(
+                N1,
+                f"/bag-test-spawn?x={x + dx}&y={y + 16}&z={z}&count={bags}",
+                "POST",
+            )
+            made |= {
+                one: f"bag{n}" for n, one in enumerate(ids.get("ids") or ids["bags"])
+            }
+        assert len(made) == ore + bags, made
+        wait_until(
+            lambda: set(made) <= set(self.seen[A].now()), 60, "A sees the objects"
+        )
+        time.sleep(2)
+        return made
+
+    # -- a leg --------------------------------------------------------
+
+    def watch(
+        self,
+        name: str,
+        move,
+        loose: dict[int, str],
+        away: tuple = (),
+        clients: tuple = (A, B),
+        zone: bool = True,
+        nodes: bool = True,
+    ) -> dict:
+        """Runs ``move`` and compares. ``away``: the names that shall be gone at the end."""
+        watched = dict(loose) | ({self.zone: "zone"} if zone else {})
+        # What a client had before: B may be on a node that doesn't have the objects.
+        had = {c: set(self.seen[c].now()) for c in clients}
+        connected = {
+            c: (_session_of(self.bench, c) or {}).get("connectedAt") for c in clients
+        }
+        begin = time.time() * 1000
+        time.sleep(0.5)
+        move()
+        time.sleep(12)  # longer than what is given up is held
+        end = time.time() * 1000
+        time.sleep(0.5)
+        places = self.loose()
+        row: dict = {"leg": name, "clients": {}}
+        row["nodes"] = {
+            label: [node for node, _ in places.get(one, [])]
+            for one, label in loose.items()
+        }
+        for client in clients:
+            mine = {one: n for one, n in watched.items() if one in had[client]}
+            lost = self.seen[client].lost(begin, end, mine)
+            there = self.seen[client].now()
+            differs = {}
+            for one, places_of in places.items():
+                on = next(
+                    (o for node, o in places_of if node == self.session(client)), None
+                )
+                shown = there.get(one)
+                if on is None:
+                    continue
+                if (
+                    shown is None
+                    or not near(shown["at"], on["at"], 1.5)
+                    or "amount" in shown
+                    and abs(shown["amount"] - on["amount"]) > 0.01
+                ):
+                    differs[loose.get(one, str(one))] = [shown, on]
+            phantoms = [
+                loose.get(one, str(one))
+                for one, shown in there.items()
+                if shown["kind"] != "zone"
+                and self.session(client)
+                not in [node for node, _ in places.get(one, [])]
+            ]
+            zones = [
+                [z["enabled"], round(z["radius"], 1)]
+                for z in self.zones(self.session(client))
+            ]
+            shows = [
+                [z["enabled"], z["radius"]]
+                for z in there.values()
+                if z["kind"] == "zone"
+            ]
+            row["clients"]["AB"[client - A]] = {
+                "watched": len(mine),
+                "lost": lost,
+                "differs": differs,
+                "phantoms": phantoms,
+                "zones": [zones, shows],
+                "reconnected": (_session_of(self.bench, client) or {}).get(
+                    "connectedAt"
+                )
+                != connected[client],
+            }
+        self.bench.record(f"objects-{name}", row)
+        print("OBJECTS " + json.dumps(row), flush=True)
+        check = self.bench.check
+        for who, seen in row["clients"].items():
+            blinked = {n: ms for n, ms in seen["lost"].items() if n not in away}
+            check(f"{name}: {who} keeps every object", not blinked, json.dumps(blinked))
+            check(
+                f"{name}: {who} shows the objects as its node has them",
+                not seen["differs"] and not seen["phantoms"],
+                json.dumps([seen["differs"], seen["phantoms"]])[:400],
+            )
+            check(
+                f"{name}: {who} shows the zone as its node has it",
+                sorted(zones := seen["zones"][0]) == sorted(seen["zones"][1]),
+                json.dumps([zones, seen["zones"][1]]),
+            )
+            check(f"{name}: {who} isn't reconnected", not seen["reconnected"])
+        if nodes:
+            self.once(name, {o: n for o, n in loose.items() if n not in away}, places)
+        return row
+
+    def once(self, name: str, loose: dict[int, str], places=None) -> None:
+        places = places or self.loose()
+        wrong = {
+            label: [node for node, _ in places.get(one, [])]
+            for one, label in loose.items()
+            if len(places.get(one, [])) != 1
+        }
+        extra = [one for one in places if one not in loose]
+        self.bench.check(
+            f"{name}: each object is on one node, once",
+            not wrong and not extra,
+            json.dumps([wrong, extra])[:400],
+        )
+
+    def go(self, grid: int, target: str, during=None, traveler: bool = True) -> None:
+        """Pins the unit to the node. ``during``: runs when the unit is there and A isn't yet."""
+        if during:
+            self.node(target, "/debug/hold-adopt?on=true", "POST")
+        try:
+            self.pin(grid, target)
+            if during:
+                wait_until(
+                    lambda: not flips(self.bench, self.other(target))["stopped"],
+                    20,
+                    "the old node let go",
+                )
+                during()
+        finally:
+            if during:
+                self.node(target, "/debug/hold-adopt?on=false", "POST")
+        if traveler:
+            self.follow(A, target)
+
+    @staticmethod
+    def other(node: str) -> str:
+        return N2 if node == N1 else N1
+
+    # -- cases --------------------------------------------------------
+
+    def leg_ship(self) -> None:
+        loose = self.scatter()
+        for target in (N2, N1):
+            self.watch(
+                f"ship>{target}", lambda: self.go(self.ship["grid"], target), loose
+            )
+
+    def leg_zone(self) -> None:
+        for target in (N2, N1):
+            self.watch(
+                f"zone>{target}",
+                lambda: self.go(self.zoned["grid"], target, traveler=False),
+                {},
+            )
+
+    def on_station(self) -> None:
+        self.stand(A, self.zoned["grid"], x=30, z=0)
+
+    def leg_inside(self) -> None:
+        self.on_station()
+        for target in (N2, N1):
+            self.watch(
+                f"inside>{target}", lambda: self.go(self.zoned["grid"], target), {}
+            )
+
+    def leg_changes(self) -> None:
+        loose = self.scatter()
+        ids = {name: one for one, name in loose.items()}
+
+        def change() -> None:
+            for name, op in (
+                ("ore0", "op=close"),
+                ("bag0", "op=close"),
+                ("ore1", "op=move&value=-6"),
+                ("bag1", "op=move&value=-6"),
+                ("ore2", "op=amount&value=5"),
+            ):
+                self.node(N2, f"/loose-change?id={ids[name]}&{op}", "POST")
+
+        self.watch(
+            "changes",
+            lambda: self.go(self.ship["grid"], N2, change),
+            loose,
+            away=("ore0", "bag0"),
+        )
+        shown = self.seen[A].now()
+        self.bench.check(
+            "changes: A shows neither the ore nor the bag that was picked up",
+            not {ids["ore0"], ids["bag0"]} & set(shown),
+        )
+        self.bench.check(
+            "changes: A shows the new amount",
+            shown.get(ids["ore2"], {}).get("amount") == 15,
+            json.dumps(shown.get(ids["ore2"])),
+        )
+
+    def leg_resized(self) -> None:
+        self.on_station()
+        block = self.zoned["safezone"]
+        self.watch(
+            "resized",
+            lambda: self.go(
+                self.zoned["grid"],
+                N2,
+                lambda: self.node(
+                    N2, f"/loose-zone-radius?block={block}&radius=32", "POST"
+                ),
+            ),
+            {},
+        )
+        shows = [
+            o["radius"] for o in self.seen[A].now().values() if o["kind"] == "zone"
+        ]
+        self.bench.check(
+            "resized: A shows the new radius", shows == [32], json.dumps(shows)
+        )
+
+    def leg_switched(self) -> None:
+        self.on_station()
+        block = self.zoned["safezone"]
+        self.watch(
+            "switched",
+            lambda: self.go(
+                self.zoned["grid"],
+                N2,
+                lambda: self.node(
+                    N2, f"/block-test-safezone-off?block={block}", "POST"
+                ),
+            ),
+            {},
+            away=("zone",),
+        )
+        self.bench.check(
+            "switched: A shows no zone",
+            not any(o["kind"] == "zone" for o in self.seen[A].now().values()),
+        )
+        self.switch_on(N2)
+        for client in self.clients:
+            self.sees_zone(client)
+
+    def leg_crossing(self) -> None:
+        loose = self.scatter(ore=5, bags=1, dx=-30)
+
+        def cross() -> None:
+            moves = [
+                threading.Thread(target=self.pin, args=(grid, node))
+                for grid, node in ((self.ship["grid"], N2), (self.rest["grid"], N1))
+            ]
+            for move in moves:
+                move.start()
+            for move in moves:
+                move.join()
+            self.follow(A, N2)
+            self.follow(B, N1)
+
+        # Whoever ends up without them on its node loses them, so only the nodes and the final picture count here.
+        self.watch("crossing", cross, loose, away=tuple(loose.values()), zone=False)
+        self.once("crossing", loose)
+
+    def leg_refused(self) -> None:
+        loose = self.scatter()
+        fault(self.bench, N1, end=1000)
+        resumes = flips(self.bench, N1)["resumes"]
+
+        def refuse() -> None:
+            self.bench.cluster.post(
+                f"/registry/units/pin?unit={self.ship['grid']}&node={N2}"
+            )
+            wait_until(
+                lambda: flips(self.bench, N1)["resumes"] > resumes,
+                90,
+                "node-1 resumes the ship",
+            )
+            self.once("refused, resumed", loose)
+            fault(self.bench, N1, end=0)
+            wait_until(lambda: self.owner(self.ship["grid"]) == N2, 90, "it goes later")
+            self.follow(A, N2)
+
+        try:
+            self.watch("refused", refuse, loose)
+        finally:
+            fault(self.bench, N1, end=0)
+
+    def leg_many(self) -> None:
+        for ore in (0, 200):
+            self.home()
+            loose = self.scatter(ore=ore, bags=0, dx=-14) if ore else {}
+            for node in (N1, N2):
+                self.node(node, "/unit-flips?reset=true")
+            begin = time.time() * 1000
+            self.watch(f"many{ore}", lambda: self.go(self.ship["grid"], N2), loose)
+            gaps = [
+                row["gap"]
+                for row in self.seen[A].probe.events()
+                if row["e"] == "sync" and row["t"] >= begin
+            ]
+            result = {
+                "ore": ore,
+                "stopMs": round(flips(self.bench, N1)["stopMaxUs"] / 1000, 1),
+                "startMs": round(flips(self.bench, N2)["startMaxUs"] / 1000, 1),
+                "clientGapMs": max(gaps, default=0),
+            }
+            self.bench.record(f"pause-{ore}", result)
+            print("PAUSE " + json.dumps(result), flush=True)
+
+    def leg_off(self) -> None:
+        self.bench.cluster.handover_config({"flip.carryLoose": "false"})
+        time.sleep(3)
+        try:
+            loose = self.scatter()
+            self.go(self.ship["grid"], N2)
+            time.sleep(12)
+            places = self.loose()
+            print(
+                "OFF "
+                + json.dumps(
+                    {n: [p for p, _ in places.get(o, [])] for o, n in loose.items()}
+                )
+            )
+            self.once("off", loose, places)
+            self.bench.check(
+                "off: they stay on node-1",
+                all([p for p, _ in places.get(one, [])] == [N1] for one in loose),
+            )
+            self.bench.check(
+                "off: A has none of them left", not set(loose) & set(self.seen[A].now())
+            )
+        finally:
+            self.bench.cluster.handover_config({"flip.carryLoose": "true"})
+            time.sleep(3)
+
+    def back(self, loose: dict[int, str], name: str) -> None:
+        """After a crash: the ship runs somewhere and each object is there once."""
+        wait_until(
+            lambda: self.owner(self.ship["grid"]) in (N1, N2),
+            120,
+            "the ship has a node",
+        )
+        found = _poll(
+            lambda: all(len(self.loose().get(one, [])) == 1 for one in loose), 60
+        )
+        time.sleep(15)  # a second copy would come late
+        print(
+            f"{name.upper()} "
+            + json.dumps(
+                {n: [p for p, _ in self.loose().get(o, [])] for o, n in loose.items()}
+            )
+        )
+        self.once(f"{name} (found: {bool(found)})", loose)
+
+    def leg_crash(self) -> None:
+        loose = self.scatter()
+        fault(self.bench, N1, end=1000)
+        self.bench.cluster.post(
+            f"/registry/units/pin?unit={self.ship['grid']}&node={N2}"
+        )
+        wait_until(
+            lambda: any(
+                s["unit"] == self.ship["grid"] and s["saved"]
+                for s in flips(self.bench, N1)["stopped"]
+            ),
+            60,
+            "node-1 stopped the ship and saved it",
+            interval=0.1,
+        )
+        self.bench.cluster.restart_node(N1)
+        wait_up(self.bench, N1)
+        self.back(loose, "crash")
+
+    def leg_crashed(self) -> None:
+        # The crash before took A's session along: the ship goes alone from here.
+        self.clear()
+        self.pin(self.ship["grid"], N1)
+        x, y, z = self.at
+        ids = self.node(N1, f"/loose-spawn?x={x - 8}&y={y + 12}&z={z}&count=5", "POST")[
+            "ids"
+        ]
+        loose = {one: f"ore{n}" for n, one in enumerate(ids)}
+        self.pin(self.ship["grid"], N2)
+        time.sleep(5)
+        self.once("crashed, before", loose)
+        self.bench.cluster.restart_node(N2)
+        wait_up(self.bench, N2)
+        self.back(loose, "crashed")
+
+    def verdict(self) -> None:
+        for name in (N1, N2):
+            status = self.node(name, "/keep-view")
+            print(f"KEEP {name} {json.dumps(status)}", flush=True)
+            result = self.node(name, "/self-test?section=keep-view")
+            self.bench.check(
+                f"{name}: self-test keep-view",
+                result.get("ok") is True,
+                json.dumps(result)[:300],
+            )
+        for client in self.clients:
+            text = "".join(
+                p.read_text(errors="replace")
+                for p in self.bench.clients[client].game_logs()
+            )
+            for bad in (
+                "Replicated object already exists",
+                "Invalid stream terminator",
+            ):
+                self.bench.check(
+                    f"client {client % 10}: no '{bad}'",
+                    bad not in text,
+                    str(text.count(bad)),
+                )
+
+
+def run(bench, legs: list[str]) -> None:
+    rig = ObjectRig(bench, "default")
+    config = dict(CONFIG)
+
+    def configure() -> None:
+        # Before the nodes register their first object: the ids are given then.
+        while True:
+            try:
+                bench.cluster.handover_config(config)
+                return
+            except Exception:  # noqa: BLE001 - not up yet
+                time.sleep(0.3)
+
+    threading.Thread(target=configure, daemon=True).start()
+    bench.start_cluster(nodes=[N1, N2, "wa-1"])
+    bench.record("config", bench.cluster.handover_config(config))
+    for number, client in enumerate(rig.clients):
+        bench.launch_client(client, 24158 + number, dev_plugins=(PROBE,))
+    for client in rig.clients:
+        bench.attach_api(client)
+        bench.wait_spawned(client)
+        bench.ensure_gameplay_focus(client)
+        wait_until(lambda: rig.body(client).get("Character"), 60, "the body's row")
+        if rig.session(client) != N1:
+            bench.cluster.post(
+                f"/registry/character-units/follow?client={client}&source={N2}&target={N1}&unit=0&grant=-1"
+            )
+            rig.follow(client, N1)
+    rig.build()
+    for name in legs:
+        print(f"--- {name}", flush=True)
+        try:
+            if name != "crashed":
+                rig.home()
+            getattr(rig, f"leg_{name}")()
+        except Exception as error:  # noqa: BLE001 - the other legs still tell something
+            bench.check(
+                f"{name}: ran to the end",
+                False,
+                f"{type(error).__name__}: {error}"[:400],
+            )
+    rig.verdict()
+
+
+def p2_keep_objects(bench) -> None:
+    """The suite's entry; CLUSTER_TEST_KEEP_OBJECT_LEGS=a,b chooses the legs."""
+    legs = os.environ.get("CLUSTER_TEST_KEEP_OBJECT_LEGS", ",".join(LEGS))
+    run(bench, legs.split(","))
+
+
+p2_keep_objects.regular_nodes = 2
+SCENARIOS_KEEP_OBJECTS = {"P2-KEEP-OBJECTS": (p2_keep_objects, TITLE, "2")}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--legs", default=",".join(LEGS))
+    legs = [name for name in parser.parse_args().legs.split(",") if name]
+    if unknown := [name for name in legs if name not in LEGS]:
+        parser.error(f"unknown legs {unknown}")
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-keep-objects")
+    results = bench_module.HOST.results / label
+    results.mkdir(parents=True, exist_ok=True)
+
+    def scenario(bench):
+        run(bench, legs)
+
+    scenario.regular_nodes = 2
+    outcome = bench_module.run_scenario(
+        scenario, "P2-KEEP-OBJECTS", TITLE, "2", results
+    )
+    for c in outcome.checks:
+        detail = f"  [{c.detail[:500]}]" if c.detail and not c.passed else ""
+        print(("PASS " if c.passed else "FAIL ") + c.label + detail)
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    return 0 if outcome.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

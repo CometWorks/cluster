@@ -996,6 +996,15 @@ internal static partial class ClusterSelfTest
                 Stamp = 12.5,
             }
         );
+        state.Replicables.Add(new ClientReplicableState { Key = 100, IsLoose = true });
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                Key = 101,
+                IsZone = true,
+                Stamp = StableNetworkIds.HashOf("settings") >> 11,
+            }
+        );
         state.Grids.Add(had);
         ClientHandoverState read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
         Assert(
@@ -1016,6 +1025,13 @@ internal static partial class ClusterSelfTest
                 && above == grid,
             "what the client keeps survives the codec"
         );
+        Assert(
+            read.Replicables[3] is { Key: 100, IsLoose: true, IsZone: false, IsBody: false }
+                && read.Replicables[4] is { Key: 101, IsZone: true, IsLoose: false } zone
+                && zone.Stamp == StableNetworkIds.HashOf("settings") >> 11,
+            "a loose object and a zone with the hash of its settings survive the codec"
+        );
+        Assert(GhostGrids.LooseSurvivesTheWire(), "loose entities survive the end marker");
         Assert(
             read.Grids.Count == 1
                 && read.Grids[0].Sum == had.Sum

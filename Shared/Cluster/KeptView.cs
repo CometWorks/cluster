@@ -3,12 +3,14 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using HarmonyLib;
+using Sandbox.Common.ObjectBuilders;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Replication;
 using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.World;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -29,7 +31,8 @@ namespace ClusterPlugin;
 /// client sees. The old copy leaves the client's view here without a destroy (<see cref="Release"/>, <see cref="Hold"/>)
 /// and is held for the client. When the game is about to create the new copy for the client, the client's copy is taken
 /// over instead (<see cref="Claim"/>): both have the same network ids (<see cref="StableNetworkIds"/>), the changed blocks
-/// go as the game's own events (<see cref="GridBlocks"/>), the state groups are sent whole.
+/// go as the game's own events (<see cref="GridBlocks"/>), the state groups are sent whole. SE-3072: safe zones, floating
+/// objects and bags as well.
 /// <para>
 /// What the new node does not have after <c>flip.keepViewSeconds</c> is destroyed on the client, as everything was before.
 /// Each fallback is for one grid, is logged as <c>kept_view_*</c> and counted (<see cref="Status"/>).
@@ -44,6 +47,12 @@ internal static class KeptView
     /// <summary>How long a client keeps another player's body that this node has as another entity (a puppet instead of
     /// the body, or the reverse) and that hasn't come yet. It stands still meanwhile.</summary>
     private const long BodyHoldMs = 3000;
+
+    /// <summary>SE-3072: how long a client that arrives keeps a safe zone, a floating object or a bag this node doesn't
+    /// have. What went with a unit is here before the client: such an object was picked up, merged or despawned, or
+    /// stayed behind.</summary>
+    private const long ZoneHoldMs = 5000,
+        LooseHoldMs = 3000;
 
     private sealed class Held
     {
@@ -162,7 +171,11 @@ internal static class KeptView
         foreach (IMyReplicable root in client.Replicables.Keys.ToArray())
         {
             if (
-                root is not (MyCubeGridReplicable or MyCharacterReplicable)
+                !(
+                    root is MyCubeGridReplicable or MyCharacterReplicable or MySafeZoneReplicable
+                    || GhostGrids.CarriesLoose
+                        && root is MyFloatingObjectReplicable or MyInventoryBagReplicable
+                )
                 || root.GetParent() != null
             )
                 continue;
@@ -232,6 +245,15 @@ internal static class KeptView
                     entry.IsBody = true;
                     entry.Identity = body.GetPlayerIdentityId();
                 }
+                else if (one is MySafeZoneReplicable { Instance: { } zone })
+                {
+                    entry.IsZone = true;
+                    entry.Stamp = BlockZoneReplicas.SettingsOf(
+                        (MyObjectBuilder_SafeZone)zone.GetObjectBuilder()
+                    );
+                }
+                else
+                    entry.IsLoose = one is MyFloatingObjectReplicable or MyInventoryBagReplicable;
             }
             if (tree[0] is MyCubeGridReplicable { Instance: { } grid })
                 state.Grids.Add(
@@ -289,6 +311,17 @@ internal static class KeptView
             || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root
         )
             return;
+        // The zones of its blocks close with it.
+        foreach (MySafeZoneBlock block in grid.GetFatBlocks<MySafeZoneBlock>())
+            if (
+                MyEntities.TryGetEntityById(
+                    block.m_safeZoneManager?.SafeZoneEntityId ?? 0,
+                    out MySafeZone zone,
+                    false
+                )
+                && zone.SafeZoneBlockId == block.EntityId
+            )
+                HoldWhole(zone);
         GridBlocks blocks = null;
         foreach (MyClient client in server.m_clientStates.Values.ToArray())
         {
@@ -311,6 +344,25 @@ internal static class KeptView
                 view.Blocks[grid.EntityId] = blocks ??= GridBlocks.Of(grid);
             HoldTree(server, client, tree, Deadline);
         }
+    }
+
+    /// <summary>SE-3072: a safe zone, a floating object or a bag closes here, and it comes back or goes where the clients
+    /// that <paramref name="goes"/> names go. Called before the close.</summary>
+    internal static void HoldWhole(MyEntity entity, Func<ulong, bool> goes = null)
+    {
+        if (
+            !Enabled
+            || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || MyExternalReplicable.FindByObject(entity) is not IMyReplicable root
+        )
+            return;
+        foreach (MyClient client in server.m_clientStates.Values.ToArray())
+            if (
+                client.IsReady
+                && goes?.Invoke(client.State.EndpointId.Id.Value) != false
+                && Whole(server, client, root, _ => true) is { } tree
+            )
+                HoldTree(server, client, tree, Deadline);
     }
 
     private static void HoldTree(
@@ -363,7 +415,12 @@ internal static class KeptView
         View view = ViewOf(clientId);
         long deadline = Deadline;
         foreach (ClientReplicableState entry in kept)
-            view.Add(entry, deadline);
+            view.Add(
+                entry,
+                entry.IsZone ? Math.Min(deadline, Environment.TickCount64 + ZoneHoldMs)
+                    : entry.IsLoose ? Math.Min(deadline, Environment.TickCount64 + LooseHoldMs)
+                    : deadline
+            );
         foreach (GridBlocks grid in grids)
             view.Blocks[grid.Grid] = grid;
         int roots = 0,
@@ -425,6 +482,24 @@ internal static class KeptView
                 : server.m_replicableGroups[replicable].Count != held.State.Groups ? "groups"
                 : RootKeyOf(replicable) != held.State.RootKey ? "root"
                 : null;
+            // What a restored zone lacks until its block has power again comes then (BlockSafeZones.Restore).
+            MySafeZone zone = (replicable as MySafeZoneReplicable)?.Instance;
+            MyObjectBuilder_SafeZone settings = (MyObjectBuilder_SafeZone)zone?.GetObjectBuilder();
+            if (
+                settings != null
+                && (
+                    BlockZoneReplicas.SettingsOf(settings) == held.State.Stamp
+                    || MyEntities.TryGetEntityById(
+                        zone.SafeZoneBlockId,
+                        out MySafeZoneBlock block,
+                        false
+                    ) && BlockSafeZones.AwaitingPower(block)
+                )
+            )
+                settings = null;
+            // The client would not take them.
+            if (settings != null && BlockZoneReplicas.Overlaps(zone, settings))
+                refused ??= "zones overlap";
             GridBlocks.Changes changes = null;
             MyCubeGrid grid = (replicable as MyCubeGridReplicable)?.Instance;
             if (refused == null && grid != null)
@@ -451,6 +526,16 @@ internal static class KeptView
             if (refused == null)
             {
                 TakeOver(server, replicable, client, view.Forget(key));
+                if (settings != null)
+                    GridBlocks.Only(
+                        clientId,
+                        () =>
+                            MyMultiplayer.RaiseStaticEvent(
+                                (IMyEventOwner x) =>
+                                    MySessionComponentSafeZones.UpdateSafeZone_Broadcast,
+                                settings
+                            )
+                    );
                 if (grid != null)
                 {
                     view.Kept.Add(grid.EntityId);
@@ -531,7 +616,15 @@ internal static class KeptView
         data.IsPending = false;
         data.IsStreaming = false;
         client.PendingReplicables--;
-        Count(replicable is MyCubeGridReplicable ? "claimedGrids" : "claimedParts");
+        Count(
+            replicable switch
+            {
+                MyCubeGridReplicable => "claimedGrids",
+                MySafeZoneReplicable => "claimedZones",
+                MyFloatingObjectReplicable or MyInventoryBagReplicable => "claimedLoose",
+                _ => "claimedParts",
+            }
+        );
     }
 
     private static void PatchBlocks(ulong clientId, GridBlocks.Changes changes)

@@ -171,7 +171,8 @@ internal static partial class GhostGrids
         Dictionary<long, GridState> grids,
         Dictionary<long, GridState> baseline,
         bool end = false,
-        string pluginStates = null
+        string pluginStates = null,
+        LooseState[] loose = null
     )
     {
         using MemoryStream memory = new MemoryStream();
@@ -230,6 +231,9 @@ internal static partial class GhostGrids
                 writer.Write(grid);
             if (end && pluginStates != null)
                 writer.Write(pluginStates);
+            // Only for a target that said it reads them (TakesLooseField). StopUnitNow always gives plugin states.
+            if (end && pluginStates != null && loose is { Length: > 0 })
+                WriteLoose(writer, loose);
         }
         return Zip(memory.ToArray());
     }
@@ -253,6 +257,7 @@ internal static partial class GhostGrids
         /// <summary>SE-2852: the source's final state, the end marker: the target starts on it.</summary>
         public bool End;
         public string PluginStates;
+        public LooseState[] Loose;
         public bool Snapshot => BaseStamp == 0;
     }
 
@@ -294,6 +299,8 @@ internal static partial class GhostGrids
             message.Gone.Add(reader.ReadInt64());
         if (message.End && reader.BaseStream.Position < reader.BaseStream.Length)
             message.PluginStates = reader.ReadString();
+        if (message.End && reader.BaseStream.Position < reader.BaseStream.Length)
+            message.Loose = ReadLoose(reader);
         return message;
     }
 
@@ -1402,6 +1409,9 @@ internal static partial class GhostGrids
         public Dictionary<long, GridState> Grids = new();
         public long States;
         public string PluginStates;
+
+        /// <summary>SE-3072: what came along with the end marker; null before it.</summary>
+        public LooseState[] Loose;
         public long Patched;
         public long Rebuilt;
 
@@ -1600,6 +1610,7 @@ internal static partial class GhostGrids
         shadow.Stamp = message.Stamp;
         shadow.WallTicks = message.WallTicks;
         shadow.PluginStates = message.PluginStates;
+        shadow.Loose = message.Loose;
         shadow.LastStateMs = Environment.TickCount64;
         shadow.States++;
         shadow.Patched += patched;

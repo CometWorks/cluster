@@ -73,6 +73,13 @@ public sealed class ClientReplicableState
     public double Stamp;
     public bool IsBody;
 
+    /// <summary>SE-3072: a floating object or a bag.</summary>
+    public bool IsLoose;
+
+    /// <summary>SE-3072: a safe zone. It has no synced properties: <see cref="Stamp"/> is the hash of the settings the
+    /// client has (<see cref="BlockZoneReplicas.SettingsOf"/>).</summary>
+    public bool IsZone;
+
     /// <summary>The identity of a body: another node may have the same player as another entity.</summary>
     public long Identity;
 }

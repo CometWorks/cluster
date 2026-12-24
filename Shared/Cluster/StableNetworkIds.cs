@@ -13,8 +13,8 @@ using VRage.Network;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-3007: the network ids of grids, bodies and asteroids are calculated from what the object is (its type, its entity
-/// id, which part of the entity), so every copy of it on every node, ghost, shadow or simulated, has the same ids and
+/// SE-3007, SE-3072: the network ids of grids, bodies, asteroids, safe zones, floating objects and bags are calculated
+/// from what the object is (its type, its entity id, which part of the entity), so every copy of it on every node, ghost, shadow or simulated, has the same ids and
 /// nothing has to be sent for it. A client knows an object by its network id alone, so it can keep its copy when another
 /// node takes the client over (<see cref="KeptView"/>).
 /// <para>
@@ -47,6 +47,9 @@ internal static class StableNetworkIds
             MyCubeGridReplicable grid => Key(grid, grid.Instance?.EntityId ?? 0),
             MyCharacterReplicable body => Key(body, body.Instance?.EntityId ?? 0),
             MyVoxelReplicable voxel => Key(voxel, voxel.Instance?.EntityId ?? 0),
+            MySafeZoneReplicable zone => Key(zone, BlockZoneReplicas.ZoneId(zone.Instance)),
+            MyFloatingObjectReplicable item => Key(item, item.Instance?.EntityId ?? 0),
+            MyInventoryBagReplicable bag => Key(bag, bag.Instance?.EntityId ?? 0),
             MyTerminalReplicable block => Key(block, block.Instance?.EntityId ?? 0),
             MyInventoryReplicable { Instance: MyInventory { Owner: { } owner } inventory } items =>
                 Key(items, owner.EntityId, (ulong)(IndexOf(owner, inventory) + 1)),

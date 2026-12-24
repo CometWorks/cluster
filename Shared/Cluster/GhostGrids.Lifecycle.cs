@@ -1111,5 +1111,7 @@ internal static partial class GhostGrids
             newGrids = UnitService.NewGrids().Length,
             regrouping = Regrouping.Keys.ToArray(),
             adoptedLoose = Adopted.Count,
+            looseSent = m_looseSent,
+            looseArrived = m_looseArrived,
         };
 }

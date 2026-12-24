@@ -25,7 +25,8 @@ namespace KeepViewProbe;
 /// grid+ / grid- (a grid entered or left the scene; obj is the entity object), block+ / block- (counts per frame),
 /// sound (an emitter started or stopped), sync (more than 60 ms between two state updates from the server), create /
 /// destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250 ms),
-/// body (the player's own character object) and bytes (received per second).
+/// body (the player's own character object) and bytes (received per second). Safe zones, floating objects and bags:
+/// <see cref="Objects"/>.
 /// </summary>
 public class Plugin : IPlugin
 {
@@ -134,6 +135,7 @@ public class Plugin : IPlugin
 
     private void Sample(long now)
     {
+        Objects.Sample(now);
         var seen = new HashSet<long>();
         foreach (MyCubeGrid grid in MyEntities.GetEntities().OfType<MyCubeGrid>())
         {

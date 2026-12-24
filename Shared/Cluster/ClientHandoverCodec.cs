@@ -181,7 +181,15 @@ public static class ClientHandoverCodec
             writer.Write(item.Key);
             if (item.Key == 0)
                 continue;
-            writer.Write((byte)((item.Key == item.RootKey ? 1 : 0) | (item.IsBody ? 2 : 0)));
+            // An older reader skips the bits it doesn't know.
+            writer.Write(
+                (byte)(
+                    (item.Key == item.RootKey ? 1 : 0)
+                    | (item.IsBody ? 2 : 0)
+                    | (item.IsLoose ? 4 : 0)
+                    | (item.IsZone ? 8 : 0)
+                )
+            );
             writer.Write(item.Groups);
             writer.Write(item.Stamp);
             if (item.IsBody)
@@ -231,6 +239,8 @@ public static class ClientHandoverCodec
                 continue;
             byte flags = reader.ReadByte();
             item.IsBody = (flags & 2) != 0;
+            item.IsLoose = (flags & 4) != 0;
+            item.IsZone = (flags & 8) != 0;
             if ((flags & 1) != 0)
                 root = item.Key;
             else if (root == 0)

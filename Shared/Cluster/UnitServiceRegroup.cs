@@ -278,6 +278,22 @@ internal static class UnitRegroupPlanner
         return kind == LooseKind.Floating ? LooseRide.Held : LooseRide.Far;
     }
 
+    /// <summary>
+    /// SE-3072: whether a floating object or bag goes along when a unit leaves for another node. What lies in the unit's
+    /// own boxes does. Elsewhere it goes when the unit is the nearest one here, unless a player who stays is nearer to it
+    /// than every player who goes, within <paramref name="reach"/>. Distances are to the boxes; infinity: there is none.
+    /// </summary>
+    internal static bool GoesAlong(
+        double toUnit,
+        double toOtherUnits,
+        double toPlayersGoing,
+        double toPlayersStaying,
+        double reach
+    ) =>
+        toUnit <= 0
+        || toUnit < toOtherUnits
+            && (toPlayersStaying > reach || toPlayersGoing <= toPlayersStaying);
+
     /// <summary>A unit's far riders as the Registry keeps them: positions rounded to a decimeter, sorted, so the node
     /// reports again only when one appeared, went or moved.</summary>
     internal static double[][] FarRiders(IEnumerable<(double X, double Y, double Z)> positions) =>

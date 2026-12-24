@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using Sandbox.Common.ObjectBuilders;
@@ -26,10 +27,14 @@ internal static class BlockZoneReplicas
         string Xml
     );
 
-    private sealed record Copy(MySafeZone Entity, Image Source);
+    private sealed record Copy(MySafeZone Entity, Image Source, long Zone);
 
     private static readonly Dictionary<long, Copy> Copies = new();
     private static readonly Dictionary<long, (string Settings, Image Image)> Published = new();
+
+    /// <summary>SE-3072: the entity id of a copy here, and the id its zone has on the owner. The clients know the zone by
+    /// the owner's id wherever they are, so they keep it when they change nodes (<see cref="KeptView"/>).</summary>
+    private static readonly ConcurrentDictionary<long, long> OwnersIds = new();
     private static volatile Image[] received = Array.Empty<Image>();
     private static Image[] applied;
     private static double nextCheck;
@@ -65,15 +70,38 @@ internal static class BlockZoneReplicas
         zone.InitInternal(builder);
         if (zone.Save)
             Changed = true;
-        if (
-            MySessionComponentSafeZones.IsSafeZoneColliding(
-                zone.EntityId,
-                zone.PositionComp.WorldMatrixRef,
-                builder.Shape,
-                builder.Radius,
-                builder.Size
-            ) && MyExternalReplicable.FindByObject(zone) is { } replica
-        )
+        builder.EntityId = ZoneId(zone);
+        Announce(zone, builder);
+    }
+
+    /// <summary>The id every client knows the zone by.</summary>
+    internal static long ZoneId(MySafeZone zone) =>
+        zone == null ? 0
+        : OwnersIds.TryGetValue(zone.EntityId, out long owners) ? owners
+        : zone.EntityId;
+
+    /// <summary>Game thread: the zone is another node's, and only its copy is here. A client's change would reach the
+    /// other clients and not the owner.</summary>
+    internal static bool IsCopied(long zone) => Copies.Values.Any(copy => copy.Zone == zone);
+
+    /// <summary>The zone's settings as a number that a double holds exactly.</summary>
+    internal static double SettingsOf(MyObjectBuilder_SafeZone zone) =>
+        StableNetworkIds.HashOf(zone.Enabled + ";" + BlockSafeZones.Settings(zone)) >> 11;
+
+    /// <summary>Vanilla leaves a zone's settings alone, on the server and on every client, while it overlaps another
+    /// one.</summary>
+    internal static bool Overlaps(MySafeZone zone, MyObjectBuilder_SafeZone builder) =>
+        MySessionComponentSafeZones.IsSafeZoneColliding(
+            zone.EntityId,
+            zone.PositionComp.WorldMatrixRef,
+            builder.Shape,
+            builder.Radius,
+            builder.Size
+        );
+
+    internal static void Announce(MySafeZone zone, MyObjectBuilder_SafeZone builder)
+    {
+        if (Overlaps(zone, builder) && MyExternalReplicable.FindByObject(zone) is { } replica)
             MyMultiplayer.GetReplicationServer()?.ResetForClients(replica);
         else
             MyMultiplayer.RaiseStaticEvent(
@@ -157,10 +185,18 @@ internal static class BlockZoneReplicas
             .Select(g => g.OrderByDescending(x => x.Epoch).First())
             .ToArray();
 
-    internal static void Forget(long block)
+    /// <param name="returns">The block's own zone is about to be here: the clients keep theirs until then.</param>
+    internal static void Forget(long block, bool returns = false)
     {
-        if (Copies.Remove(block, out var copy) && !copy.Entity.MarkedForClose)
+        if (!Copies.Remove(block, out var copy))
+            return;
+        if (!copy.Entity.MarkedForClose)
+        {
+            if (returns)
+                KeptView.HoldWhole(copy.Entity);
             copy.Entity.Close();
+        }
+        OwnersIds.TryRemove(copy.Entity.EntityId, out _);
     }
 
     internal static void Update()
@@ -203,17 +239,27 @@ internal static class BlockZoneReplicas
                 )
                     continue;
 
+                long zone = builder.EntityId;
+                // The block's zone was switched off and on: it is another one.
+                if (copy != null && copy.Zone != zone)
+                {
+                    Forget(image.Block);
+                    copy = null;
+                }
+
                 // A shadow may use the owner's real zone id before promotion. Its teardown must never remove the copy.
                 if (copy == null || copy.Entity.MarkedForClose)
                 {
                     builder.EntityId = MyEntityIdentifier.AllocateId();
+                    // Before it exists: its network id is given while it is created.
+                    OwnersIds[builder.EntityId] = zone;
                     creating = true;
                     try
                     {
                         var entity = (MySafeZone)
                             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false);
                         entity.Save = false;
-                        Copies[image.Block] = new Copy(entity, image);
+                        Copies[image.Block] = new Copy(entity, image, zone);
                     }
                     finally
                     {
@@ -225,7 +271,7 @@ internal static class BlockZoneReplicas
                     builder.EntityId = copy.Entity.EntityId;
                     // The vanilla request path could also write the settings into a shadow.
                     Apply(copy.Entity, builder);
-                    Copies[image.Block] = new Copy(copy.Entity, image);
+                    Copies[image.Block] = new Copy(copy.Entity, image, zone);
                 }
                 keep.Add(image.Block);
             }

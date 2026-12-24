@@ -68,6 +68,7 @@ from scenarios_region_link_loss import SCENARIOS_REGION_LINK_LOSS  # noqa: E402
 from units_only_region_scenario import SCENARIOS_UNITS_ONLY_REGION  # noqa: E402
 from unit_contact_region_scenario import SCENARIOS_UNIT_CONTACT_REGION  # noqa: E402
 from scenarios_region_voxel import SCENARIOS_REGION_VOXEL  # noqa: E402
+from keep_objects_scenario import SCENARIOS_KEEP_OBJECTS  # noqa: E402
 from keep_view_scenario import SCENARIOS_KEEP_VIEW  # noqa: E402
 from scenarios_region_catchup import SCENARIOS_REGION_CATCHUP  # noqa: E402
 from scenarios_region_window_crash import SCENARIOS_REGION_WINDOW_CRASH  # noqa: E402
@@ -159,6 +160,7 @@ SCENARIOS = {
     **SCENARIOS_REGION_LINK_HOLD,
     **SCENARIOS_REGION_LINK_MODEL,
     **SCENARIOS_REGION_VOXEL,
+    **SCENARIOS_KEEP_OBJECTS,
     **SCENARIOS_KEEP_VIEW,
     **SCENARIOS_REGION_CATCHUP,
     **SCENARIOS_REGION_SOAK,

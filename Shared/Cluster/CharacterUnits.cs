@@ -247,6 +247,10 @@ internal static class CharacterUnits
     private static readonly ConcurrentDictionary<ulong, long> Leaving = new();
     private static readonly ConcurrentDictionary<ulong, long> Arriving = new();
 
+    /// <summary>Game thread: the client's body went with the unit, and the client follows it.</summary>
+    internal static bool GoesWith(ulong client, long unit) =>
+        Sent.TryGetValue(client, out SentBody sent) && sent.Unit == unit && sent.Online;
+
     /// <summary>The client's body left with a unit, or alone, and the Gateway hasn't said yet that its session followed.
     /// Not for good: a Gateway that restarted, or whose answer got lost, may never say it.</summary>
     internal static bool IsSent(ulong client) =>

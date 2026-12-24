@@ -97,7 +97,7 @@ internal static partial class BlockSafeZones
             if (
                 state.PendingPower && (zoneId == 0 || !block.Enabled || Zone(block, zoneId) == null)
             )
-                state.PendingPower = false;
+                StaysOff(state, Zone(block, zoneId));
             if (zoneId == 0)
                 state.Value = null;
             else if (state.PendingPower)
@@ -142,8 +142,9 @@ internal static partial class BlockSafeZones
     {
         if (!Active || GhostGrids.IsGhost(block.CubeGrid))
             return;
-        BlockZoneReplicas.Forget(block.EntityId);
-        if (!States.TryGetValue(block, out State state) || state.Value == null)
+        bool restores = States.TryGetValue(block, out State state) && state.Value != null;
+        BlockZoneReplicas.Forget(block.EntityId, returns: restores);
+        if (!restores)
             return;
         MySandboxGame.Static?.Invoke(() => Restore(block), "SE1-0231 safe zone");
     }
@@ -171,7 +172,7 @@ internal static partial class BlockSafeZones
                 || !block.CubeGrid.IsStatic
             )
             {
-                state.PendingPower = false;
+                StaysOff(state, pending);
                 return;
             }
             block.m_safeZoneManager.m_upkeepTime = TimeSpan.FromMilliseconds(
@@ -285,6 +286,15 @@ internal static partial class BlockSafeZones
                     + error.Message
             );
         }
+    }
+
+    /// <summary>The restored zone is not switched on again. A client that kept it over the change (SE-3072) still shows
+    /// it on.</summary>
+    private static void StaysOff(State state, MySafeZone zone)
+    {
+        state.PendingPower = false;
+        if (zone != null)
+            BlockZoneReplicas.Announce(zone, (MyObjectBuilder_SafeZone)zone.GetObjectBuilder());
     }
 
     private static bool CanSupplyRestoredZone(MySafeZoneBlock block)

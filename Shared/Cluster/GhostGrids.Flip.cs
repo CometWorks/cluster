@@ -71,6 +71,9 @@ internal static partial class GhostGrids
         /// it looked; written by the announcement's answer.</summary>
         public int HeldForCuts;
         public int Looked;
+
+        /// <summary>SE-3072: the attempt whose ack says that the target builds the loose entities that come along.</summary>
+        public int TakesLoose;
     }
 
     /// <summary>A stopped owner's final state, held until the target started and the state is saved.</summary>
@@ -86,6 +89,9 @@ internal static partial class GhostGrids
         public Dictionary<long, GridState> Baseline;
         public long BaseStamp;
         public string PluginStates;
+
+        /// <summary>SE-3072: the floating objects and bags that went with it; closed here.</summary>
+        public LooseState[] Loose = [];
         public int Saved;
         public int Started;
 
@@ -533,6 +539,7 @@ internal static partial class GhostGrids
                     stopped.Stamp,
                     stopped.WallTicks,
                     kept => OnStopSaved(stopped, kept),
+                    loose: BuildersOf(stopped.Loose),
                     pluginStates: stopped.PluginStates
                 );
             }
@@ -770,6 +777,8 @@ internal static partial class GhostGrids
                 {
                     if (answer.Contains(LookedField, StringComparison.Ordinal))
                         Raise(ref flip.Looked, attempt);
+                    if (answer.Contains(TakesLooseField, StringComparison.Ordinal))
+                        Raise(ref flip.TakesLoose, attempt);
                     Raise(ref flip.Acked, attempt);
                 }
                 // SE-3029: "overlap" is an answer for this T too (OnHeld), and so is "voxels".
@@ -909,6 +918,10 @@ internal static partial class GhostGrids
         // SE-2861: the bodies aboard go with the final state, and their clients follow once the target started.
         CharacterUnits.AtStop(flip.Unit, flip.Target, flip.Grant, grids);
         IgcDeliveryService.UnitStopped(flip.Unit, grids);
+        LooseState[] loose =
+            CarriesLoose && Volatile.Read(ref flip.TakesLoose) == flip.Attempt
+                ? TakeLoose(flip.Unit, grids)
+                : [];
         // A block's safe zone is a separate entity. Closing the block removes it at the source.
         List<(MyCubeGrid, int)> kept = null;
         if (
@@ -935,6 +948,7 @@ internal static partial class GhostGrids
             Target = flip.Target,
             Builders = builders,
             PluginStates = pluginStates,
+            Loose = loose,
             Stamp = stamp,
             WallTicks = DateTime.UtcNow.Ticks,
             StoppedMs = nowMs,
@@ -960,7 +974,9 @@ internal static partial class GhostGrids
                 + stamp
                 + ", "
                 + builders.Length
-                + " grids)"
+                + " grids, "
+                + loose.Length
+                + " loose)"
         );
         if (Saving.TryAdd(flip.Unit, true))
             WriteUnitSave(
@@ -969,6 +985,7 @@ internal static partial class GhostGrids
                 stamp,
                 stopped.WallTicks,
                 kept => OnStopSaved(stopped, kept),
+                loose: BuildersOf(loose),
                 pluginStates: stopped.PluginStates
             );
         stopped.NextEndMs = nowMs;
@@ -1004,7 +1021,8 @@ internal static partial class GhostGrids
                     grids,
                     stopped.Baseline,
                     end: true,
-                    pluginStates: stopped.PluginStates
+                    pluginStates: stopped.PluginStates,
+                    loose: stopped.Loose
                 );
                 UnitFaults.LinkDelay();
                 string control = SpawnDirectorService.ResolveNodeControl(stopped.Target).Control;
@@ -1165,6 +1183,7 @@ internal static partial class GhostGrids
                 ack = true,
                 attempt,
                 voxels = true,
+                loose = CarriesLoose,
             }
         );
     }
@@ -1461,6 +1480,7 @@ internal static partial class GhostGrids
                 "its shadow at the end marker",
                 steady
             );
+        BuildLoose(shadow.Unit, shadow.Loose, shadow.WallTicks);
         PluginHandoverService.Arrived(builders.Select(grid => grid.EntityId), shadow.PluginStates);
         IgcDeliveryService.UnitArriving(
             shadow.Unit,
@@ -1669,14 +1689,16 @@ internal static partial class GhostGrids
                     ownStamp >= shadowStamp
                     && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
                 )
-                    (final.Builders, final.PluginStates, final.Wall) = (
+                    (final.Builders, final.Loose, final.PluginStates, final.Wall) = (
                         own.Builders,
+                        BuildersOf(own.Loose),
                         own.PluginStates,
                         own.WallTicks
                     );
                 else if (Shadows.TryGetValue(unit, out ShadowUnit held))
-                    (final.Builders, final.PluginStates, final.Wall) = (
+                    (final.Builders, final.Loose, final.PluginStates, final.Wall) = (
                         held.Grids.Values.Select(Assemble).ToArray(),
+                        BuildersOf(held.Loose),
                         held.PluginStates,
                         held.WallTicks
                     );
@@ -1696,6 +1718,7 @@ internal static partial class GhostGrids
                 MyObjectBuilder_CubeGrid[] builders;
                 long stamp;
                 VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] loose = null;
+                LooseState[] carried = null;
                 bool resumedParked = false;
                 string pluginStates = null;
                 bool copy = true;
@@ -1752,6 +1775,7 @@ internal static partial class GhostGrids
                 )
                 {
                     (from, builders, stamp) = ("its final state", own.Builders, own.Stamp);
+                    carried = own.Loose;
                     savedTicks = own.WallTicks;
                 }
                 else if (Shadows.TryGetValue(unit, out ShadowUnit held))
@@ -1762,6 +1786,7 @@ internal static partial class GhostGrids
                         held.Stamp
                     );
                     pluginStates = held.PluginStates;
+                    carried = held.Loose;
                     savedTicks = held.WallTicks;
                     copy = false;
                 }
@@ -1794,7 +1819,10 @@ internal static partial class GhostGrids
                 foreach (var pilot in Pilots(builders))
                     ContractLedger.CharacterBuilt(pilot, savedTicks);
                 if (LifecycleOn)
+                {
                     BuildLoose(unit, loose, savedTicks);
+                    BuildLoose(unit, carried, savedTicks);
+                }
                 if (returning != null)
                     PluginHandoverService.Stayed(returning.Builders.Select(grid => grid.EntityId));
                 else if (resumedParked)

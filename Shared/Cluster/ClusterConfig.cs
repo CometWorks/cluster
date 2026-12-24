@@ -209,6 +209,10 @@ public static class ClusterConfig
         // streamed again. Read when an object is registered, so change it with a restart of the nodes.
         ["flip.keepView"] = "true",
         ["flip.keepViewSeconds"] = "10",
+        // SE-3072: the floating objects and bags near a unit go with it in a flip, and the clients that go along keep them.
+        // false: they stay on the old node, and those clients lose them. The node the unit leaves reads it at each flip,
+        // the new one when it answers the announcement: the old way unless both have it on.
+        ["flip.carryLoose"] = "true",
         // SE-3032: true: a body on foot that changes nodes stays on its player's client. false: the client loses it at
         // the change and gets it streamed again by the new node. The node the body leaves reads it at each change. Turn
         // it on once every node runs a build with this key.
