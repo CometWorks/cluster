@@ -120,8 +120,9 @@ def scenario(bench, body: str, idle: bool, removed: bool, login: float | None) -
     if body in SEAT:
         # Looks at the seat and presses use, as a player does: a client that a test route seated crashed.
         seat = seats[SEAT[body]]["position"]
-        move(*(a - b + r for a, b, r in zip(seat, ship["position"], REACH)))
         for height in HEIGHTS * 3:
+            # Again each time: a body on its jetpack drifts off.
+            move(*(a - b + r for a, b, r in zip(seat, ship["position"], REACH)))
             _try(
                 lambda: api.character_look_at(
                     seat[0], seat[1] + height, seat[2], tolerance=1
