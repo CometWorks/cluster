@@ -209,7 +209,10 @@ internal static partial class GhostGrids
             Builders = builders,
             Loose = CaptureLoose(unit, controlled: false),
             Profiles = profiles,
-            PluginStates = PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)),
+            PluginStates = ScriptMemory.Leaving(
+                grids,
+                PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)) ?? "{}"
+            ),
             Sphere = sphere,
             Rest = RestOf(grids),
             GridRows = rows,
@@ -276,6 +279,7 @@ internal static partial class GhostGrids
     {
         if (!ParkedUnits.TryRemove(unit, out ParkedUnit parked))
             return;
+        ScriptMemory.Arrived(parked.PluginStates);
         Materialize(
             unit,
             parked.Builders,

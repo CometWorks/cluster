@@ -23,8 +23,9 @@ namespace ClusterPlugin;
 /// only, so it came up idle while its thrust overrides stayed on, and the ship flew off.
 ///
 /// At T the source writes each running script's memory (<see cref="ScriptMemoryCodec"/>) into the plugin states of the
-/// final state. The target fills the new instance with it in place of running the constructor. A script that can't be
-/// carried starts from its storage and the log says why. <c>flip.scriptMemory</c>=false turns it off.
+/// final state, or of the save when the unit unloads. The target fills the new instance with it in place of running
+/// the constructor. A script that can't be carried starts from its storage and the log says why.
+/// <c>flip.scriptMemory</c>=false turns it off.
 /// </summary>
 internal static class ScriptMemory
 {

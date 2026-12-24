@@ -360,8 +360,10 @@ network ids` or the reason why not. Rig: case `keepbody` of `Test/character_unit
 programmable block's script nor all of an autopilot's course. A script made again from its storage has lost its mode,
 its route and its timers, but the thrust and gyro overrides it set are still on: a miner flown by its script turned
 back and hit the ground seconds after a server change. Both now travel with the final state, in its plugin states,
-to a target that starts the unit in place and to one that builds it again. A node that doesn't know the entries
-ignores them, and the script starts from its storage as before.
+to a target that starts the unit in place and to one that builds it again. They also go into the save of a unit that
+unloads, as every unit does whose node retires or that is idle with no player near: loaded again, the ship flies on. A
+node that doesn't know the entries ignores them, and the script starts from its storage as before. So does every
+script after a stop of the whole cluster and after a node crash: those saves hold no script memory.
 
 - Script memory (`Shared/Cluster/ScriptMemory.cs`, `ScriptMemoryCodec.cs`; key `cluster.script:<block id>`). At the
   stop, after `Save()`, the owner writes the script's fields and all they reach: numbers, texts, collections, the

@@ -28,8 +28,9 @@ within TOLERANCE of its path and within LATE seconds of its times, and lost no b
 How the unit changes nodes:
 
   --by flip      granted and flipped by the rig, twice (the default)
-  --by rotation  node-1 is recycled 8 s into the flights: its drain hands the ships over, once. The ships that stay
-                 wait on node-2 from the start
+  --by rotation  node-1 is recycled 8 s into the flights. Nobody is near, so it unloads the ships; each is loaded on
+                 the spare at once, and the time between is not counted. The ships that stay are
+                 on node-2 from the start
   --by contact   only the dock flight: the station is pinned to node-2 and the Gateway's contact course grants the ship
                  to its node
 
@@ -348,6 +349,27 @@ class Ship:
         self.owner = target
         self.flips.append({"grant": grant, "to": target, "at": int(time.time() * 1000)})
 
+    def offline(self) -> bool:
+        return bool(row(self.bench, self.grid).get("Offline"))
+
+    def load(self, node: str) -> None:
+        """Nobody is near, so the retiring node unloaded the unit. A player who comes by would have it loaded."""
+        path = f"/registry/units/load?unit={self.grid}&node={node}"
+        try:
+            self.bench.cluster.post(path)
+        except (
+            Exception
+        ) as exception:  # noqa: BLE001 - asked again until the spare serves
+            print(f"{self.name}: load on {node}: {exception}", flush=True)
+
+    def away(self, until: int) -> int:
+        """The milliseconds before a time that the unit spent unloaded in a rotation."""
+        return sum(
+            b[0] - a[0]
+            for a, b in zip(self.samples, self.samples[1:])
+            if a[7] != b[7] and b[0] <= until
+        )
+
     def aim(self) -> tuple[str, float]:
         """What it flies to now, and for how many seconds."""
         last = self.samples[-1]
@@ -368,6 +390,8 @@ class Ship:
             if self.over():
                 break
             aim, seconds = self.aim()
+            if by == "rotation" and self.arm in MOVING and self.offline():
+                self.load("node-3")
             if waiting and waiting[0] == "detour" and not granted:
                 granted = self.grant()  # a detour can be shorter than the grant takes
             if waiting and aim == waiting[0] and seconds > (0.3 if granted else 2):
@@ -421,8 +445,9 @@ def judge(bench, stay: Ship, ship: Ship, by: str) -> None:
     )
     if not want or not got:
         return
+    gap = ship.away if by == "rotation" else lambda _: 0
     late = [
-        round((b[1] - got[0][1] - a[1] + want[0][1]) / 1000, 1)
+        round((b[1] - gap(b[1]) - got[0][1] - a[1] + want[0][1]) / 1000, 1)
         for a, b in zip(want, got)
     ]
     check(f"on time within {LATE} s", order and max(map(abs, late)) <= LATE, late)
@@ -478,6 +503,7 @@ def run(bench, flights: list[str], by: str, proxies: bool, off: bool = False) ->
             "unit.placement": "true",
             "unit.spread": "false",
             "unit.idleSeconds": "3600",
+            "offline.compensate": "false",  # its profiling holds an unload back for a minute
         }
         bench.record("placement", bench.cluster.handover_config(placement))
     if by == "contact":

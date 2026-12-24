@@ -1747,6 +1747,7 @@ internal static partial class GhostGrids
                     (from, builders, stamp) = ("its parked state", parkedBuilders, parkedStamp);
                     savedTicks = parkedTicks;
                     loose = parkedLoose;
+                    pluginStates = kept?.PluginStates;
                     resumedParked = true;
                 }
                 else if (
