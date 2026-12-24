@@ -33,9 +33,13 @@ UnitsCloseEnds.cfg            UnitLifecycle.tla pass                ci
 UnitsCloseRefused.cfg         UnitLifecycle.tla violates:NoEndRefused ci
 UnitsReconcile.cfg            UnitLifecycle.tla pass                ci
 UnitsStaleReconcile.cfg       UnitLifecycle.tla violates:NoLostGrid ci
+UnitsAnswerLost.cfg           UnitLifecycle.tla pass                ci
+UnitsAnswerReplanned.cfg      UnitLifecycle.tla violates:NoLostGrid ci
+UnitsAnswerReplannedHome.cfg  UnitLifecycle.tla violates:OneHome    ci
 UnitsValidatedFour.cfg        UnitLifecycle.tla pass                manual
 UnitsValidatedThreeNodes.cfg  UnitLifecycle.tla pass                manual
 UnitsReconcileCrash.cfg       UnitLifecycle.tla pass                manual
+UnitsAnswerLostCrash.cfg      UnitLifecycle.tla pass                manual
 UnitsRestIgnored.cfg          UnitLifecycle.tla violates:RestTogether ci
 UnitsNoHysteresis.cfg         UnitLifecycle.tla violates:NoFlap     ci
 MailValidated.cfg             FlipMail.tla pass                     ci

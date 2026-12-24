@@ -582,10 +582,11 @@ internal static partial class GhostGrids
 
     /// <summary>
     /// Off the game thread (SE-3102, UnitLifecycle's <c>AnswerLost</c>): sends a regroup until the Registry answers it.
-    /// One without an answer (a timeout, a lost connection, a proxy error) may have been applied. The same request
-    /// again, with the same stamps, finds that done and gets the answer. A new plan can't repeat it: a ship that docked
-    /// and left again meanwhile is in none, so the node would simulate a unit the Registry has ended, which no save
-    /// takes. The units in it stay in <see cref="Regrouping"/> until then, and the node starts no other regroup.
+    /// One without an answer (a timeout, a lost connection, a 5xx) may have been applied. The same request again, with
+    /// the same stamps, finds that done and gets the answer. A new plan can't repeat it: a ship that docked and left
+    /// again meanwhile is in none, so the node would simulate a unit the Registry has ended, which no save takes. The
+    /// units in it stay in <see cref="Regrouping"/> until then, and the node starts no other regroup. A refusal ends
+    /// it, also the one for a node that is not live at the epoch of the request.
     /// </summary>
     private static string PostRegroup(string body, string why)
     {
@@ -612,7 +613,7 @@ internal static partial class GhostGrids
                 if (response.IsSuccessStatusCode)
                     return answer;
                 lost = (int)response.StatusCode + " " + answer.Trim();
-                if ((int)response.StatusCode is not (502 or 503 or 504))
+                if ((int)response.StatusCode < 500)
                     throw new InvalidOperationException(lost);
             }
             catch (Exception exception)
