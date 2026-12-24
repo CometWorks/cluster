@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
@@ -8,6 +9,7 @@ using Sandbox.Game.Entities;
 using Shared.Tools;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.ObjectBuilders.Private;
 
 namespace ClusterPlugin;
 
@@ -25,7 +27,7 @@ internal static partial class GhostGrids
 {
     /// <summary>How often a unit that this node owns waits for a grid simulated here to give up the ids, one try per
     /// retry of the resume. After that it starts without those blocks, as they are in the world, and saved, with the other
-    /// grid. It would never start otherwise.</summary>
+    /// grid (<see cref="KeepComplete"/>). It would never start otherwise.</summary>
     private const int HeldStartTries = 10;
     private static readonly Dictionary<long, int> HeldStarts = new();
 
@@ -120,16 +122,51 @@ internal static partial class GhostGrids
         int tries = HeldStarts[unit] = HeldStarts.TryGetValue(unit, out int before)
             ? before + 1
             : 1;
-        bool waits = tries <= HeldStartTries;
+        string path = tries > HeldStartTries ? KeepComplete(unit, builders) : null;
         Log(
-            "unit "
-                + unit
-                + (waits ? " is not built yet (try " + tries + "): " : " starts without them: ")
-                + held
+            path == null
+                ? "unit " + unit + " is not built yet (try " + tries + "): " + held
+                : "WARNING: unit "
+                    + unit
+                    + " starts without them: "
+                    + held
+                    + ". The unit with all its "
+                    + builders.Sum(builder => builder.CubeBlocks.Count)
+                    + " blocks is kept as a blueprint in "
+                    + path
         );
-        if (!waits)
+        if (path != null)
             HeldStarts.Remove(unit);
-        return waits;
+        return path == null;
+    }
+
+    /// <summary>Game thread, once: the unit's next save lacks the blocks, so the state it starts from stays as a file
+    /// that nothing overwrites or deletes. Null when it can't be written: then the unit isn't started.</summary>
+    private static string KeepComplete(long unit, MyObjectBuilder_CubeGrid[] builders)
+    {
+        try
+        {
+            string folder = Path.Combine(UnitCopies.Folder, "incomplete");
+            Directory.CreateDirectory(folder);
+            string path = Path.Combine(folder, "U-" + unit + "-" + DateTime.UtcNow.Ticks + ".sbc");
+            var file = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Definitions>();
+            var blueprint =
+                MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_ShipBlueprintDefinition>();
+            blueprint.Id = new MyDefinitionId(
+                typeof(MyObjectBuilder_ShipBlueprintDefinition),
+                "U-" + unit
+            );
+            blueprint.CubeGrids = builders;
+            file.ShipBlueprints = [blueprint];
+            if (MyObjectBuilderSerializerKeen.SerializeXML(path, false, file))
+                return path;
+            Log("the state of unit " + unit + " can't be written to " + path);
+        }
+        catch (Exception exception)
+        {
+            Log("the state of unit " + unit + " can't be kept: " + exception);
+        }
+        return null;
     }
 
     /// <summary>Game thread, after the build: says which grid lacks blocks, and why. With the ids freed before it, these

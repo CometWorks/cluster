@@ -54,7 +54,7 @@ from pathlib import Path
 import bench as bench_module
 from cluster import wait_until
 from scenarios_ai import _post_json
-from scenarios_core import CLIENT_ID, _character, _enter_nearest_cockpit
+from scenarios_core import CLIENT_ID, _character, _enter_nearest_cockpit, _lines
 from scenarios_wa import _session as _session_of
 from scenarios_region_window_crash import _kill_gateway
 from scenarios_wa_ops import _poll, _try
@@ -1230,6 +1230,77 @@ class Rig:
                 json.dumps(row["clients lack"]),
             )
 
+    def taken(self) -> None:
+        """SE-3116: a grid simulated on node-1 has the entity id of a block of node-2's station. node-1 refuses the
+        station, which stays whole on node-2. Then node-2 closes and there is no other node: the station starts on node-1
+        without that block, and the whole state is kept as a file."""
+        bench = self.bench
+        x, y, z = self.ship["at"]
+        spot = f"x={x}&y={y + 90}&z={z}"
+        made = self.node(
+            N2, f"/keep-view-spawn?{spot}&name=taken&static=true&extra=600", "POST"
+        )
+        unit, light = made["grid"], made["blocks"]["light"]
+        blocks = self.grids(N2)[unit]["blocks"]
+        wait_until(lambda: self.owner(unit) == N2, 60, "the station is a unit")
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N2}")
+        spot = f"x={x + 60}&y={y + 90}&z={z}"
+        taker = self.node(N1, f"/keep-view-take?block={light}&{spot}", "POST")["grid"]
+        wait_until(lambda: self.owner(taker) == N1, 60, "the taker is a unit")
+        bench.cluster.post(f"/registry/units/pin?unit={taker}&node={N1}")
+        begin, seen = time.time(), []
+
+        def look() -> dict:
+            row = {"s": round(time.time() - begin, 1), "owner": self.owner(unit)}
+            for name in (N1, N2):
+                grids = _try(self.grids, name) or {}
+                row |= {
+                    f"{name} {what}": grids[grid]["blocks"]
+                    for what, grid in (("station", unit), ("taker", taker))
+                    if grid in grids and not grids[grid]["ghost"]
+                }
+            if not seen or {**row, "s": 0} != {**seen[-1], "s": 0}:
+                seen.append(row)
+                print("TAKEN " + json.dumps(row), flush=True)
+            return row
+
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N1}")
+        while time.time() - begin < 60:
+            look()
+            time.sleep(0.5)
+        bench.check(
+            "taken: node-1 refuses the station for a minute, it stays whole on node-2",
+            all(row.get(f"{N2} station") == blocks for row in seen)
+            and not any(f"{N1} station" in row for row in seen),
+            json.dumps(seen),
+        )
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node=")
+        begin = time.time()
+        bench.record(
+            "recycle", bench.cluster.nodes_stop("recycle", N2, reason="SE-3116")
+        )
+
+        def over() -> bool:
+            _try(bench.cluster.actualize_step)
+            return f"{N1} station" in look()
+
+        started = _poll(over, 600, interval=1)
+        last = seen[-1]
+        bench.check(
+            "taken: node-2 closes, and the station starts on node-1 but for the taken block",
+            bool(started) and last[f"{N1} station"] == blocks - 1,
+            json.dumps(seen),
+        )
+        lines = _lines(bench, N1, rf"WARNING: unit {unit} starts without them")
+        path = Path(lines[-1].rsplit(" in ", 1)[1].strip()) if lines else None
+        kept = path.read_text().count("<MyObjectBuilder_CubeBlock") if path else 0
+        bench.check(
+            "taken: the whole station is kept in a file",
+            kept == blocks,
+            json.dumps({"blocks": blocks, "kept": kept, "lines": lines[-1:]}),
+        )
+        bench.record("taken", seen)
+
     def takebacks(self) -> None:
         """node-1 takes the ship back again and again, with a pilot and a passenger, while it speeds up and turns."""
         ship = self.ship["grid"]
@@ -1754,7 +1825,7 @@ def run(bench, keep: str, legs: list[str]) -> None:
             time.sleep(0.3)
 
     threading.Thread(target=configure, daemon=True).start()
-    if "rotate" in legs:
+    if {"rotate", "taken"} & set(legs):
         bench.start_cluster()  # all of it, or node control stays off
     else:
         bench.start_cluster(nodes=[N1, N2, "wa-1"])
@@ -1778,6 +1849,9 @@ def run(bench, keep: str, legs: list[str]) -> None:
     rig.build()
     if legs == ["split"]:
         rig.split()  # its last rounds kill nodes
+        return
+    if legs == ["taken"]:
+        rig.taken()  # it closes a node
         return
     for name in legs:
         print(f"--- {name}", flush=True)
@@ -1813,6 +1887,8 @@ def main() -> int:
     scenario.regular_nodes = 2
     if "rotate" in legs:
         scenario.node_control, scenario.spare_nodes = True, 1
+    if "taken" in legs:
+        scenario.node_control = True
     outcome = bench_module.run_scenario(
         scenario,
         "P2-KEEP-VIEW",

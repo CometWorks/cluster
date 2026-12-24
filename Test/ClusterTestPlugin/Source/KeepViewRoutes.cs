@@ -143,6 +143,38 @@ internal static class KeepViewRoutes
                     )
                 )
         );
+        // POST /keep-view-take?block=&x=&y=&z= -> {grid}: a grid simulated here whose light has the entity id of a block
+        // of another node's unit.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-take",
+            context =>
+            {
+                long block = TestRoutes.Long(context, "block");
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        // This node's ghost of the unit has it so far.
+                        GhostGrids.FreeIds("keep-view-take", [block], []);
+                        var taker = new RichTestHarness.GridBuilder("taker", at, 0)
+                        {
+                            IsStatic = true,
+                        };
+                        taker.Armor(0, 0, 0);
+                        taker.Add<MyObjectBuilder_InteriorLight>("SmallLight", 0, 1, 0).EntityId =
+                            block;
+                        return new { grid = ((MyCubeGrid)taker.Build()).EntityId };
+                    })
+                );
+            }
+        );
         // POST /keep-view-seats?grid= -> {passenger, cryo}: a passenger seat on the rotor's top, which is a grid of its
         // own, and a cryo chamber on the floor.
         TestRoutes.Add(
