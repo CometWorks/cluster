@@ -98,6 +98,9 @@ internal static class KeptView
 
     private static readonly SortedDictionary<string, long> Counters = new();
 
+    /// <summary>Clients whose position was their body's at least once since they arrived (<see cref="KeepPosition"/>).</summary>
+    private static readonly HashSet<ulong> AtBody = new();
+
     private static void Count(string name, long by = 1)
     {
         lock (Counters)
@@ -356,6 +359,7 @@ internal static class KeptView
     {
         // Whatever was held here from an earlier visit, the client's copies of now are in this list.
         Views.Remove(clientId);
+        AtBody.Remove(clientId);
         MyReplicationServer server = Server();
         if (kept.Count == 0 || !TryClient(server, clientId, out MyClient client))
             return;
@@ -395,6 +399,25 @@ internal static class KeptView
         Log(
             $"kept_view_arrive client={clientId} replicables={kept.Count} roots={roots} claimed={claimed} waiting={view.ByKey.Count}"
         );
+    }
+
+    /// <summary>SE-3092: a client's packet names the entity it sees the world from. When that isn't its player's here (the
+    /// pilot isn't in the control system of a grid that was just built), the game leaves the client without a position,
+    /// and the next pass destroys all it sees. It is where its body is then.</summary>
+    internal static void KeepPosition(MyClientState state)
+    {
+        if (
+            state.Position.HasValue
+            || !Enabled
+            || state.GetPlayer()?.Character is not { MarkedForClose: false, Closed: false } body
+        )
+            return;
+        state.m_positionEntityServer = body;
+        Count("positions");
+        if (AtBody.Add(state.EndpointId.Id.Value))
+            Log(
+                $"kept_view_position client={state.EndpointId.Id.Value} gate={state.ClusterLastGate}"
+            );
     }
 
     /// <summary>The game is about to create <paramref name="replicable"/> for the client. True: the client has its copy
