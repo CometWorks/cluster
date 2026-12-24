@@ -667,12 +667,27 @@ internal sealed partial class DirectGateway
             {
                 started = true;
                 session.SwitchingBackend = true;
-                session.BufferServerPackets = true;
+                // SE-3098: a dead player's client gets the source's last removals at once. Held until the switch ends,
+                // they can leave it a grid that its respawn screen then doesn't ask for. Its packets are held from the
+                // detach on: the acknowledgment comes after the removals, and the target is attached after it.
+                session.BufferServerPackets =
+                    deadSource == null || session.Link?.Endpoint.Equals(backend) != false;
                 session.SuppressJoinMessages = true;
                 session.RegistryRoute = null;
                 session.RegistryRouteValidated = false;
             }
-            SwitchBackend(session, backend, out _, done: done);
+            SwitchBackend(
+                session,
+                backend,
+                out _,
+                done: step =>
+                {
+                    if (step == "detached")
+                        lock (session.RelayLock)
+                            session.BufferServerPackets = true;
+                    done?.Invoke(step);
+                }
+            );
             if (deadSource != null)
                 preview = await LateRoom(deadSource, session.ClientId) ?? preview;
             AttachBackend(session);
