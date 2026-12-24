@@ -8,9 +8,14 @@ node-1 runs on the main host (region ``home``), node-2 on the remote host (regio
 grid whose name starts with ``stay-home`` (StayHomeDeclaration.cs). The client joins through the far relay, so its
 region is far, and nobody plays from home. The region tier's confirm and dwell are cut to 10 s and 30 s.
 
-  P2-STAYHOME-RESPAWN  the player dies on node-2 and selects the station's medical room on the respawn screen: the
-                       button is enabled and, pressed, the player is alive on node-1, within 15 s each. It walks around the station for 70 s: no unit and no player changes the node. 10 km away its
-                       body goes to node-2.
+  P2-STAYHOME-RESPAWN  the player asks for the station's terminal from node-2 and is told to come closer. It dies and
+                       selects the station's medical room on the respawn screen: the button is enabled and, pressed, the
+                       player is alive on node-1, within 15 s each. It walks around the station for 70 s: no unit and no
+                       player changes the node. 10 km away its body goes to node-2.
+  P2-STAYHOME-QUICK    station A on node-1, station B on node-2, both at home, and a clinic in the player's region: the
+                       dead player selects several of them quickly, or changes its mind while its session is under way,
+                       and respawns. Each time it is alive at the last one selected, with one body and no reconnect.
+                       CLUSTER_TEST_QUICK=name,... runs some of the sequences (QUICK below).
   P2-STAYHOME-DOCK     the player's ship flies at the station: both are on node-1 before they touch, with the pilot.
                        The ship stands beside the station for 70 s and stays. A docked pair, station and ship, is one
                        unit that stays home; undocked, the ship is a unit of its own that may leave. 400 m away the
@@ -35,8 +40,10 @@ import os
 import time
 
 import remote as multiregion
+from bench import survival_template
 from cluster import wait_until
 from scenarios_core import _enter_nearest_cockpit, _lines
+from scenarios_wa import _session
 from scenarios_wa_ops import _medical_click, _points
 from units_only_region_scenario import Run, _try
 
@@ -88,7 +95,7 @@ class Bed(Run):
         self.check("one node serves in each region", [len(home), len(far)] == [1 + spares, 1], [home, far])
         spawned = self.node(
             home[0],
-            f"/shadow-test-spawn?x={STATION_X}&y=0&z=0&owner=0&pb=0&medbay={int(medbay)}&name=stay-home-station",
+            f"/shadow-test-spawn?x={STATION_X}&y=0&z=0&owner=0&pb=0&antenna=1&medbay={int(medbay)}&name=stay-home-station",
             "POST",
         )
         self.station, self.room = spawned["grid"], spawned["medbay"]
@@ -151,26 +158,29 @@ class Bed(Run):
         here, body = wait_until(lambda: self.bound_body(PILOT), 60, "the player's body bound on a node")
         self.node(here, f"/test-position?entity={body}&relativeTo={relative_to}&x={x}&y={y}&z={z}", "POST")
 
-    def respawn(self, what: str, region: str) -> None:
-        """The player dies, selects the station's medical room on the respawn screen and presses Respawn. The game
-        enables the button once its client has the room."""
+    def points(self, *rooms: int) -> list[str]:
+        """The names of the medical rooms on the respawn screen, once the World Authority lists them all"""
+
+        def listed():
+            points = _points(self.bench, "wa-1").get("points") or []
+            names = {p.get("RespawnEntityId"): p["Name"] for p in points if p.get("Working")}
+            return all(room in names for room in rooms) and [names[room] for room in rooms]
+
+        return wait_until(listed, 60, "the World Authority lists the rooms")
+
+    def die(self) -> tuple[str, int]:
         here, body = wait_until(lambda: self.bound_body(PILOT), 60, "the player's body bound on a node")
         self.node(here, f"/respawn-test-kill?userId={PILOT}", "POST")
         wait_until(lambda: self.row(PILOT).get("Dead") or not self.character(here, PILOT), 30, "the player is dead")
-        here = self.row(PILOT).get("Node") or here
-        point = self.until(
-            lambda: next(
-                (
-                    p
-                    for p in _points(self.bench, "wa-1").get("points") or []
-                    if p.get("RespawnEntityId") == self.room and p.get("Working")
-                ),
-                None,
-            ),
-            60,
-        )
+        return self.row(PILOT).get("Node") or here, body
+
+    def respawn(self, what: str, region: str) -> None:
+        """The player dies, selects the station's medical room on the respawn screen and presses Respawn. The game
+        enables the button once its client has the room."""
+        here, body = self.die()
+        (name,) = self.points(self.room)
         api = self.bench.apis[PILOT]
-        screen = _medical_click(self.bench, api, point["Name"])
+        screen = _medical_click(self.bench, api, name)
         asked = time.monotonic()
 
         def ready():
@@ -213,6 +223,17 @@ class Bed(Run):
 
 def case_respawn(bed: Bed) -> None:
     bed.play_far()
+    # The station's antenna is in every node's list within a few seconds
+    api, seen = bed.bench.apis[PILOT], []
+
+    def told():
+        bed.node(bed.row(PILOT)["Node"], f"/stay-home-demand?userId={PILOT}&grid={bed.station}", "POST")
+        time.sleep(3)
+        seen[:] = [n.get("text") for n in api.get_hud_notifications().get("notifications") or []]
+        return any("runs on another server. Come closer" in (text or "") for text in seen)
+
+    bed.check("a terminal request from the far region is told to come closer", bed.until(told, 60, 10), seen[-5:])
+    bed.check("the station stays home", bed.region(bed.owner(bed.station)) == HOME, bed.where(bed.station))
     bed.respawn("respawn", HOME)
     bed.stays("the station and the player who walks around it stay home", HOME, bed.station, every=bed.walk)
     character = bed.bench.living_character(PILOT)
@@ -221,6 +242,161 @@ def case_respawn(bed: Bed) -> None:
     left = bed.until(lambda: bed.where()["player"] == FAR, 180)
     bed.check("10 km away the player goes to its own region", left, bed.where(bed.station))
     bed.check("the station stays home", bed.region(bed.owner(bed.station)) == HOME, bed.where(bed.station))
+
+
+# What a dead player does on the respawn screen: a station to select, seconds to wait, "ready" for an enabled button, or
+# "press" for the Respawn button, enabled or not. Each sequence ends with waiting for the button and pressing it. The
+# game asks for a room 0.5 s after its selection.
+QUICK = {
+    "three": ["a", 0.5, "clinic", 0.5, "b"],
+    "three-slow": ["a", 1.0, "clinic", 1.0, "b"],
+    "back-early": ["a", 0.7, "clinic"],
+    "back-under-way": ["a", 1.0, "clinic"],
+    "back-late": ["a", 1.6, "clinic"],
+    "back-after": ["a", "ready", "clinic"],
+    "again": ["a", 0.8, "clinic", 0.8, "a"],
+    "to-and-fro": ["a", 1.0, "b", 1.0, "a"],
+    "press-early": ["b", "ready", "a", "press"],
+    "press-under-way": ["a", 1.0, "press"],
+    "fast": ["a", 0.6, "b", 0.6, "a"],
+    # The same room a second time within the 10 s in which the node drops a repeated request
+    "undecided": ["a", 1.0, "b", 1.0, "a", 1.0, "b"],
+    "pod-back": ["pod", 1.0, "a"],
+    "pod-late": ["a", "ready", "pod"],
+    "pod-early": ["a", 1.0, "pod"],
+}
+# From then on the game respawns the player at its own pod without a respawn screen, so a run has one of them, the last
+LAST = ("pod-late", "pod-early")
+
+
+def case_quick(bed: Bed) -> None:
+    bench = bed.bench
+    home, far = bed.active(HOME), bed.active(FAR)
+    grids, rooms = {"a": bed.station}, {"a": bed.room}
+    for key, node, y, name in (("b", home[1], 3000, "stay-home-other"), ("clinic", far[0], 10000, "far-clinic")):
+        path = f"/shadow-test-spawn?x={STATION_X}&y={y}&z=0&owner=0&pb=0&medbay=1&name={name}"
+        spawned = bed.node(node, path, "POST")
+        grids[key], rooms[key] = spawned["grid"], spawned["medbay"]
+        bench.cluster.post(f"/registry/units/create?unit={grids[key]}&node={node}")
+    placed = bed.until(lambda: [bed.owner(grids[k]) for k in grids] == [home[0], home[1], far[0]], 30)
+    bed.check("station A, station B and the clinic are on a node each", placed, {k: bed.owner(grids[k]) for k in grids})
+    bed.join_far()
+    api = bench.apis[PILOT]
+    names = dict(zip(rooms, bed.points(*rooms.values())), pod="Space Pod")
+    chosen = [n for n in os.environ.get("CLUSTER_TEST_QUICK", "").split(",") if n] or [n for n in QUICK if n != LAST[0]]
+
+    if any(label in LAST for label in chosen[:-1]):
+        raise ValueError(f"only the last sequence can be one of {LAST}")
+
+    def state() -> dict:
+        found = _try(api.get_respawn_state)
+        return found if isinstance(found, dict) else {}
+
+    def ready():
+        return state().get("respawnButtonEnabled") is True
+
+    def connected():
+        return (_session(bench, PILOT) or {}).get("connectedAt")
+
+    def bodies() -> dict:
+        found = {n: _try(bed.node, n, f"/respawn-test-player?userId={PILOT}") or {} for n in home + far}
+        return {n: p["character"] for n, p in found.items() if p.get("character") and p.get("dead") is not True}
+
+    def go(height: float) -> None:
+        """60 m beside the stations' line. The node the player is on need not have any of the three."""
+        here, living = wait_until(lambda: bed.bound_body(PILOT), 60, "the player's body bound on a node")
+        x, y, z = bed.node(here, f"/fast-test-velocity?entity={living}")["position"]
+        bed.place(living, STATION_X + 60 - x, height - y, -z)
+
+    for label in chosen:
+        steps = QUICK[label]
+        target = [step for step in steps if step in names][-1]
+        # Away from everything, so its body goes to the far region. Then beside the clinic there, which its client has
+        # therefore. A body beside a unit doesn't change the region without it.
+        go(20000)
+        bed.until(lambda: bed.where()["player"] == FAR, 180)
+        if bed.owner(grids["clinic"]) != far[0]:
+            bed.pin(grids["clinic"], far[0], "the clinic on the far node")
+        go(10000)
+        time.sleep(5)
+        settled = bed.until(lambda: list(bed.where(*grids.values()).values()) == [HOME, HOME, FAR, FAR], 60)
+        bed.check(f"{label}: the player is by the clinic in the far region", settled, bed.where(*grids.values()))
+        before = connected()
+        _, body = bed.die()
+        screen = _medical_click(bench, api, names[steps[0]])
+        took = []
+        for step in steps[1:]:
+            at = time.monotonic()
+            if step in names:
+                api.control_click(text=names[step], screen=screen)
+            elif step == "ready":
+                time.sleep(0.6)
+                bed.until(ready, 60, 0.05)
+            elif step == "press":
+                api.control_click(text="Respawn", screen=screen)
+            else:
+                time.sleep(step)
+            took.append([step, round(time.monotonic() - at, 2)])
+        asked = time.monotonic()
+
+        def done():
+            found = bed.bound_body(PILOT)
+            return found and found[1] != body and found
+
+        time.sleep(0.6)  # the button is enabled until the game asks for the room
+        enabled = bed.until(lambda: done() or ready(), 60, 0.05)
+        waited = round(time.monotonic() - asked, 1)
+        shown = state()
+        bed.check(
+            f"{label}: the respawn button is enabled within {BUTTON_SECONDS} s",
+            enabled and waited <= BUTTON_SECONDS,
+            {"seconds": waited, "steps": took, "where": bed.where(*grids.values()), "node": bed.row(PILOT).get("Node")},
+        )
+        if not done():
+            _try(api.control_click, text="Respawn", screen=screen)
+        alive = bed.until(done, 60, 0.25)
+        seconds = round(time.monotonic() - asked, 1)
+
+        def there():
+            carrier = bed.row(PILOT).get("Carrier")
+            return carrier and (carrier == grids[target] if target in grids else carrier not in grids.values())
+
+        at_target = bed.until(there, 15)
+        row = bed.row(PILOT)
+        bed.check(
+            f"{label}: alive at the last one selected, {target}",
+            alive and at_target,
+            {
+                "seconds": seconds,
+                "alive": alive,
+                "carrier": row.get("Carrier"),
+                "target": grids.get(target),
+                "node": row.get("Node"),
+            },
+        )
+        if not alive:
+            bed.snapshot(f"stuck-{label}")
+            bench.record(f"stuck-{label}-screen", shown)
+            # What a player can do about it: another room, and this one again
+            other = next(k for k in ("b", "a") if k != target)
+            for key in (other, target):
+                _try(api.control_click, text=names[key], screen=screen)
+                time.sleep(12)
+            helped = bed.until(ready, 30)
+            _try(api.control_click, text="Respawn", screen=screen)
+            helped = bed.until(done, 60) and helped
+            bench.record(f"stuck-{label}-selected-again", {"helped": bool(helped), "row": bed.row(PILOT)})
+            if not bed.bound_body(PILOT):
+                raise RuntimeError(f"{label}: the player can't respawn any more")
+        time.sleep(2)
+        screens = [s.get("type") for s in _try(api.list_screens) or [] if isinstance(s, dict)]
+        bed.check(
+            f"{label}: one body, no respawn screen, no reconnect",
+            len(found := bodies()) == 1 and "MyGuiScreenMedicals" not in screens and connected() == before,
+            {"bodies": found, "screens": screens, "connected": [before, connected()]},
+        )
+        homes = [bed.owner(grids["a"]), bed.owner(grids["b"])]
+        bed.check(f"{label}: both stations are where they were", homes == home[:2], homes)
 
 
 def case_dock(bed: Bed) -> None:
@@ -380,30 +556,34 @@ def case_off(bed: Bed) -> None:
     bed.check("the client is still in the game", bed.bench.living_character(PILOT), bed.row(PILOT))
 
 
-def scenario(case, spares: int = 0):
+def scenario(case, spares: int = 0, nodes: int = 2):
     def run(bench) -> None:
         ready = multiregion.regions() and os.environ.get("CLUSTER_MR_DELAYED") == "1"
         bench.check("runs on the two-region rig with the delay on", bool(ready), str(multiregion.regions()))
         if not ready:
             return
+        if case is case_quick:
+            # The respawn screen lists no pods in Creative
+            bench.cluster.config.world_template = survival_template(bench)
         bed = Bed(bench)
         # Without a room at the station the player starts in the fixture ship
-        bed.start(case is not case_dock, spares)
+        bed.start(case is not case_dock, spares + nodes - 2)
         case(bed)
         bed.snapshot("done")
         bench.record("timings", bed.timings)
         bench.exercised(station=bed.station, timings=bed.timings)
 
     run.__name__ = "p2_stayhome_" + case.__name__.removeprefix("case_")
-    run.regular_nodes = 2
+    run.regular_nodes = nodes
     run.spare_nodes = spares
     return run
 
 
 SCENARIOS_STAY_HOME = {
-    f"P2-STAYHOME-{name}": (scenario(case, spares), f"SE-3063: {title}", "2")
+    f"P2-STAYHOME-{name}": (scenario(case, spares, 3 if case is case_quick else 2), f"SE-3063: {title}", "2")
     for name, case, spares, title in (
         ("RESPAWN", case_respawn, 0, "a far player respawns at a home station: it stays, the player comes to it"),
+        ("QUICK", case_quick, 0, "a dead far player changes its mind on the respawn screen: alive at its last choice"),
         ("DOCK", case_dock, 0, "a far player's ship visits a home station: it stays, the ship comes and goes"),
         ("SWAP", case_swap, 1, "the node of a home station is recycled: the station stays in the home region"),
         ("RESTART", case_restart, 0, "a home station saved on a far node loads at home after a restart"),

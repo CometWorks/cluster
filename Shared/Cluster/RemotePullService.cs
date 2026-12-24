@@ -66,15 +66,6 @@ public static class RemotePullService
             };
     }
 
-    /// <summary>SE-1124: a client taken back after a failed preview switch asks for the same spawn point again at once
-    /// (its new medical screen selects it), inside the cooldown that would drop the request.</summary>
-    internal static void ForgetDemands(ulong user)
-    {
-        lock (Sync)
-            foreach (var key in LastDemand.Keys.Where(x => x.Item1 == user).ToArray())
-                LastDemand.Remove(key);
-    }
-
     /// <summary>SE-3063: ends the preview of a medical room that dead <paramref name="user"/> waits for and gives it to
     /// the node its session goes to (<see cref="AddPreview"/>): the client's screen asks once per selected room. Null
     /// for none.</summary>
@@ -100,7 +91,6 @@ public static class RemotePullService
     internal static void AddPreview(ulong user, string taken)
     {
         Preview preview = JsonSerializer.Deserialize<Preview>(taken);
-        ForgetDemands(user);
         Count("preview-came");
         Request(
             new Endpoint(new EndpointId(user), 0),
@@ -143,16 +133,35 @@ public static class RemotePullService
                     cancelled.Cancelled = true;
                 return;
             }
-            if (Pending.ContainsKey(key))
+            if (
+                Pending.TryGetValue(key, out Demand same)
+                && (medical == 0 || same.Medical == medical)
+            )
                 return;
-            if (Pending.Values.Any(x => x.Sender.Id.Value == sender.Id.Value))
+            // The respawn screen asks once for the room a dead player selects and keeps its button disabled until the
+            // client has it. So a room is never refused: it replaces what the player waited for before, however soon.
+            if (medical != 0)
+                foreach (
+                    Demand old in Pending
+                        .Values.Where(x => x.Sender.Id.Value == sender.Id.Value)
+                        .ToArray()
+                )
+                {
+                    old.Cancelled = true;
+                    Pending.Remove((old.Sender, old.Entity));
+                }
+            else if (Pending.Values.Any(x => x.Sender.Id.Value == sender.Id.Value))
             {
                 Count("refused-rate");
                 return;
             }
             long now = Environment.TickCount64;
             var cooldownKey = (sender.Id.Value, entity);
-            if (LastDemand.TryGetValue(cooldownKey, out long last) && now - last < 10000)
+            if (
+                medical == 0
+                && LastDemand.TryGetValue(cooldownKey, out long last)
+                && now - last < 10000
+            )
                 return;
             foreach (
                 var old in LastDemand

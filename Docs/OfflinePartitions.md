@@ -336,6 +336,8 @@ pending work. Proxy relay reach and friendly ownership/remote sharing are checke
 moderators bypass those checks, never rate limits. Cluster moderator bypasses read the replicated
 promotion map; vanilla OFFLINE backend Owner shortcuts do not grant a bypass. The service permits
 one pending request per client, a 10-second entity cooldown and six offline admissions per minute.
+The medical room a dead player selects on the respawn screen replaces the client's pending request and
+has no cooldown: the screen asks once and keeps its button disabled until the client has the room.
 
 A directed request loads onto the caller's node and reasserts while pending; an unavailable caller
 is refused without redirecting. A same-node approach refresh preserves the reservation. A second

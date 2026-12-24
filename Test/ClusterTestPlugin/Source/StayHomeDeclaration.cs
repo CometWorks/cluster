@@ -1,5 +1,6 @@
 using System;
 using Sandbox.Game.Entities;
+using VRage.Network;
 
 namespace ClusterTestPlugin;
 
@@ -24,6 +25,26 @@ internal static class StayHomeDeclaration
                         && grid.DisplayName?.StartsWith("stay-home", StringComparison.Ordinal)
                             == true
             )
+        );
+        // POST /stay-home-demand?userId=&grid=: what this node does when the client's terminal asks for a grid that another
+        // node simulates.
+        TestRoutes.Add(
+            "POST",
+            "/stay-home-demand",
+            context =>
+            {
+                var client = new Endpoint(
+                    new EndpointId((ulong)TestRoutes.Long(context, "userId")),
+                    0
+                );
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.OnGameThread(() =>
+                {
+                    ClusterReplicationDemand.Request(client, grid, true, 0, 0, 0);
+                    return 0;
+                });
+                TestRoutes.Json(context, 200, new { grid });
+            }
         );
     }
 }

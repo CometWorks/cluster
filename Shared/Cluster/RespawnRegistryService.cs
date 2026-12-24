@@ -648,9 +648,6 @@ public static class RespawnRegistryService
                 continue;
             lock (Sync)
                 m_restores.Remove(restore);
-            // SE-1199: either way the client asks for the preview again, back here or after its rejoin, and the 10 s demand
-            // cooldown of the failed request silently dropped the rejoined client's first one, which its screen never repeats.
-            RemotePullService.ForgetDemands(restore.UserId);
             if (notReady != null)
             {
                 // Last resort: a client this node cannot take in rejoins.
