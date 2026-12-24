@@ -8,12 +8,15 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Replication;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Network;
 using VRage.ObjectBuilders;
 using VRageMath;
 
@@ -664,7 +667,7 @@ internal static partial class GhostGrids
 
     /// <summary>A loose entity: no grid, no character.</summary>
     internal static bool IsLooseEntity(MyEntity entity) =>
-        entity is MyFloatingObject or MyInventoryBagEntity or MyMeteor or MyMissile;
+        IsItemOrBag(entity) || entity is MyMeteor or MyMissile;
 
     /// <summary>The body a player's session controls: never closed with its unit (the session would lose it).</summary>
     private static bool IsControlledBody(MyEntity entity) =>
@@ -673,17 +676,17 @@ internal static partial class GhostGrids
 
     /// <summary>Loose entities that may be saved with a unit: a meteor or missile is gone in seconds.</summary>
     private static bool KeepsLoose(MyEntity entity) =>
-        entity
-            is MyFloatingObject
-                or MyInventoryBagEntity
-                or MyCharacter { IsDead: false, Parent: null }
+        (IsItemOrBag(entity) || entity is MyCharacter { IsDead: false, Parent: null })
         // SE-3032: a ghost character is another node's body.
         && !GhostCharacters.IsGhost(entity);
 
     private static UnitRegroupPlanner.LooseKind KindOf(MyEntity entity) =>
         entity switch
         {
-            MyFloatingObject => UnitRegroupPlanner.LooseKind.Floating,
+            // SE-3072: a destroyed container's loot bag counts as one, the game clears both away.
+            MyFloatingObject or MyCargoContainerInventoryBagEntity => UnitRegroupPlanner
+                .LooseKind
+                .Floating,
             MyInventoryBagEntity => UnitRegroupPlanner.LooseKind.Bag,
             MyCharacter => UnitRegroupPlanner.LooseKind.LoneBody,
             _ => UnitRegroupPlanner.LooseKind.Transient,
@@ -987,6 +990,80 @@ internal static partial class GhostGrids
         return kept.ToArray();
     }
 
+    /// <summary>Game thread, SE-3085: the living bodies in the unit's seats now, in the grids that a rebuild closes.</summary>
+    private static List<(long Seat, MyCharacter Body)> SeatedIn(
+        MyObjectBuilder_CubeGrid[] builders
+    ) =>
+        builders
+            .SelectMany(grid => grid.CubeBlocks)
+            .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
+            .Select(seat =>
+                (seat.EntityId, (MyEntities.GetEntityById(seat.EntityId) as MyCockpit)?.Pilot)
+            )
+            .Where(seat =>
+                seat.Pilot is { MarkedForClose: false, IsDead: false }
+                && !GhostCharacters.IsGhost(seat.Pilot)
+            )
+            .ToList();
+
+    /// <summary>
+    /// Game thread, SE-3085: a unit was built again here. Closing its old grids put the bodies beside their seats, and
+    /// <see cref="CleanResume"/> took their copies out of the builders. They sit down again in the seats built now. Left
+    /// standing, a pilot loses the ship, and its client is shown next to nothing for some seconds. A body stays where it
+    /// is when its seat is gone or taken.
+    /// A client that has to get the grid anew loses the standing body first and gets it back in its seat, as at a flip.
+    /// With the body still there, the game client controls a seat whose grid isn't in its scene yet, and crashes: its HUD
+    /// reads the power system the grid doesn't have.
+    /// </summary>
+    private static void SeatAgain(long unit, List<(long Seat, MyCharacter Body)> seated)
+    {
+        foreach ((long id, MyCharacter body) in seated)
+        {
+            if (
+                body.MarkedForClose
+                || body.IsDead
+                || body.Parent is MyCockpit
+                || MyEntities.GetEntityById(id) is not MyCockpit { Pilot: null } seat
+            )
+                continue;
+            int resent = 0;
+            if (
+                MyMultiplayer.Static?.ReplicationLayer is MyReplicationServer server
+                && MyExternalReplicable.FindByObject(body) is IMyReplicable character
+            )
+            {
+                IMyReplicable grid = MyExternalReplicable.FindByObject(seat.CubeGrid);
+                server.RemoveForClients(
+                    character,
+                    client =>
+                    {
+                        if (
+                            !client.HasReplicable(character)
+                            || grid != null && client.IsReplicableReady(grid)
+                        )
+                            return false;
+                        resent++;
+                        return true;
+                    },
+                    true
+                );
+            }
+            seat.AttachPilot(body, seat.m_sitAnimation);
+            Log(
+                "unit "
+                    + unit
+                    + ": body "
+                    + body.EntityId
+                    + (seat.Pilot == body ? " sits" : " could not sit down")
+                    + " again in seat "
+                    + id
+                    + ", "
+                    + resent
+                    + " clients get it with the grid"
+            );
+        }
+    }
+
     /// <summary>Off the game thread: a unit is built only once this node has the World Authority's identities, for the
     /// bodies aboard. After a cluster start units can load before the list arrives.</summary>
     private static async Task AwaitIdentities(long unit, Func<bool> wanted)
@@ -1132,5 +1209,7 @@ internal static partial class GhostGrids
             newGrids = UnitService.NewGrids().Length,
             regrouping = Regrouping.Keys.ToArray(),
             adoptedLoose = Adopted.Count,
+            looseSent = m_looseSent,
+            looseArrived = m_looseArrived,
         };
 }

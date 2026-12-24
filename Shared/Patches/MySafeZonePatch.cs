@@ -5,6 +5,7 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.EntityComponents.Blocks;
+using VRage.Network;
 using VRage.ObjectBuilders;
 
 namespace Shared.Patches;
@@ -15,6 +16,21 @@ namespace Shared.Patches;
 /// </summary>
 public static class MySafeZonePatch
 {
+    /// <summary>SE-3072: a client names a zone by its owner's id at every node. False where only a copy of it is: the
+    /// request ends here and doesn't go on to the other clients.</summary>
+    private static bool Begin(long zone, out string settings)
+    {
+        settings = null;
+        if (BlockZoneReplicas.IsCopied(zone))
+        {
+            MyEventContext.ValidationFailed();
+            return false;
+        }
+        if (zone != 0)
+            settings = BlockSafeZones.Editing(zone);
+        return true;
+    }
+
     [HarmonyPatch(typeof(MySafeZone), nameof(MySafeZone.InitInternal))]
     private static class InitInternal
     {
@@ -27,8 +43,11 @@ public static class MySafeZonePatch
     private static class GetObjectBuilder
     {
         [HarmonyPostfix]
-        private static void Postfix(MySafeZone __instance, MyObjectBuilder_EntityBase __result) =>
+        private static void Postfix(MySafeZone __instance, MyObjectBuilder_EntityBase __result)
+        {
             SafeZoneFactions.Saved(__instance, __result as MyObjectBuilder_SafeZone);
+            __result.EntityId = BlockZoneReplicas.ZoneId(__instance);
+        }
     }
 
     [HarmonyPatch(typeof(MyFactionCollection), "Add", typeof(MyFaction))]
@@ -45,8 +64,8 @@ public static class MySafeZonePatch
     private static class AdminUpdate
     {
         [HarmonyPrefix]
-        private static void Prefix(MyObjectBuilder_SafeZone ob, out string __state) =>
-            __state = ob == null ? null : BlockSafeZones.Editing(ob.EntityId);
+        private static bool Prefix(MyObjectBuilder_SafeZone ob, out string __state) =>
+            Begin(ob?.EntityId ?? 0, out __state);
 
         [HarmonyPostfix]
         private static void Postfix(MyObjectBuilder_SafeZone ob, string __state) =>
@@ -60,8 +79,8 @@ public static class MySafeZonePatch
     private static class FilterUpdate
     {
         [HarmonyPrefix]
-        private static void Prefix(MyObjectBuilder_SafeZone ob, out string __state) =>
-            __state = ob == null ? null : BlockSafeZones.Editing(ob.EntityId);
+        private static bool Prefix(MyObjectBuilder_SafeZone ob, out string __state) =>
+            Begin(ob?.EntityId ?? 0, out __state);
 
         [HarmonyPostfix]
         private static void Postfix(MyObjectBuilder_SafeZone ob, string __state) =>
@@ -75,8 +94,8 @@ public static class MySafeZonePatch
     private static class PlayerUpdate
     {
         [HarmonyPrefix]
-        private static void Prefix(MyObjectBuilder_SafeZone ob, out string __state) =>
-            __state = ob == null ? null : BlockSafeZones.Editing(ob.EntityId);
+        private static bool Prefix(MyObjectBuilder_SafeZone ob, out string __state) =>
+            Begin(ob?.EntityId ?? 0, out __state);
 
         [HarmonyPostfix]
         private static void Postfix(MyObjectBuilder_SafeZone ob, string __state) =>
@@ -90,8 +109,8 @@ public static class MySafeZonePatch
     private static class RadiusUpdate
     {
         [HarmonyPrefix]
-        private static void Prefix(long safezoneId, out string __state) =>
-            __state = BlockSafeZones.Editing(safezoneId);
+        private static bool Prefix(long safezoneId, out string __state) =>
+            Begin(safezoneId, out __state);
 
         [HarmonyPostfix]
         private static void Postfix(long safezoneId, string __state) =>

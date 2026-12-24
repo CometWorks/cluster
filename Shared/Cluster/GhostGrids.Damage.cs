@@ -236,6 +236,13 @@ internal static partial class GhostGrids
         // SE-2916: the ghost no longer shows the builder it remembers.
         ghost.State = null;
         ghost.Revision++;
+        if (KeptView.Enabled)
+        {
+            long now = Environment.TickCount64;
+            ghost.Damaged.RemoveAll(x => now - x.At >= DamagedKeepMs);
+            foreach (int[] flat in new[] { message.Changed, message.Destroyed, message.Removed })
+                ghost.Damaged.AddRange(Cells(flat).Select(cell => (now, cell)));
+        }
         int applied = 0;
         int same = 0;
         int index = 0;

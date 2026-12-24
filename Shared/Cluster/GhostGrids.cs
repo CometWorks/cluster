@@ -92,6 +92,9 @@ internal static partial class GhostGrids
         /// null when unknown. The first state of a shadow is applied to the ghost as a delta on it.</summary>
         public GridState State;
 
+        /// <summary>SE-3007: the cells the source's damage changed here lately, and when (ms).</summary>
+        public readonly List<(long At, Vector3I Cell)> Damaged = new();
+
         /// <summary>SE-2916: bumped by every change to the ghost's blocks; a state encoded for an older revision is
         /// dropped.</summary>
         public int Revision;
@@ -638,10 +641,30 @@ internal static partial class GhostGrids
         return new { closed };
     }
 
-    private static void Drop(MyCubeGrid entity)
+    /// <summary>The grid is a ghost with its outer blocks only.</summary>
+    internal static bool IsShell(MyCubeGrid grid) =>
+        ByEntity.TryGetValue(grid.EntityId, out Ghost ghost) && ghost.Built == Detail.Shell;
+
+    /// <summary>SE-3007: null when the grid is simulated here or is its owner's full state (a shadow). For a plain ghost,
+    /// which shows nothing of what changed since it was built but damage: the cells damaged within the last
+    /// <see cref="DamagedKeepMs"/>.</summary>
+    internal static HashSet<Vector3I> DamagedLately(MyCubeGrid grid) =>
+        ByEntity.TryGetValue(grid.EntityId, out Ghost ghost) && ghost.Unit == 0
+            ? ghost
+                .Damaged.Where(x => Environment.TickCount64 - x.At < DamagedKeepMs)
+                .Select(x => x.Cell)
+                .ToHashSet()
+            : null;
+
+    private const long DamagedKeepMs = 30_000;
+
+    /// <param name="returns">SE-3007: another ghost of the grid is about to come: the clients keep their copy.</param>
+    private static void Drop(MyCubeGrid entity, bool returns = false)
     {
         if (entity == null)
             return;
+        if (returns)
+            KeptView.Hold(entity);
         if (ByEntity.TryRemove(entity.EntityId, out _))
             Interlocked.Decrement(ref m_count);
         // SE-2994: the cluster's own close, of a picture.
@@ -735,6 +758,7 @@ internal static partial class GhostGrids
             // Closed now, not at the end of the frame: until the close its ids are taken.
             if (ByEntity.TryRemove(old.EntityId, out _))
                 Interlocked.Decrement(ref m_count);
+            KeptView.Hold(old);
             ClusterCloseScope.Run(() =>
             {
                 old.Close();

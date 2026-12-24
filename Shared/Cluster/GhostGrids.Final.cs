@@ -264,7 +264,7 @@ internal static partial class GhostGrids
             foreach (
                 Action close in new Action[]
                 {
-                    () => CloseWithPilots(grids),
+                    () => CloseWithPilots(grids, returns: true),
                     () => PluginHandoverService.Left(gridIds),
                     () => CloseLoose(unit),
                 }

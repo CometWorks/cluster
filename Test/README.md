@@ -215,7 +215,8 @@ proposed option defaults.
 `python Test/ghost_seat_request_scenario.py` (P2-GHOST-SEAT-REQUEST, SE-3032) has one client press use at the seats of
 a ship that another node simulates. With the hop off, each seat is refused and the player stays free to move. With the
 hop on, the player ends up in the seat on the ship's node and flies the ship. A player beside their own parked ship
-gets the seat once the ship and the station are on one node. The times until then are printed.
+gets the seat once the ship and the station are on one node. The times until then are printed. While an administrator
+pins the station to its node, each press is refused and the player is told that the seat is on another server.
 `python Test/gear_relock_scenario.py` (P2-GEAR-RELOCK, SE-2432) needs no client. Ships locked to the ground and to a
 generated asteroid go offline and are loaded on the other node, twice, then flip with their grids built again, then come
 back from a clean restart. After each start they are locked to the same body and have not moved, and a ship whose gear

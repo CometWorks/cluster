@@ -157,6 +157,8 @@ internal static partial class SelfTest
                 context.Response.StatusCode = json == "{}" ? 404 : 200;
                 if (
                     path is [var asked, "cluster", var route]
+                    // A question that changes nothing, asked beside the calls the tests count: 404, as from an old node.
+                    && route != "keep-view"
                     && Answer?.Invoke($"{asked}/{route}{context.Request.Url.Query}") is { } answer
                 )
                     (context.Response.StatusCode, json) = answer;

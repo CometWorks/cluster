@@ -347,6 +347,10 @@ class Client:
                 "--no-audio",
                 "--client-id", str(self.client_id), "--client-name", self.name,
                 "--connect", self.connect]
+        # SE-3007: CLUSTER_TEST_AUDIO=1 gives the clients sound, mixed into a file of their own.
+        if os.environ.get("CLUSTER_TEST_AUDIO") == "1":
+            argv[argv.index("--no-audio"):argv.index("--no-audio") + 1] = [
+                "--audio-file", str(self.data / "audio.wav")]
         if not self.render:
             argv += ["--no-render", "--bare-bones"]
         return argv
@@ -363,6 +367,7 @@ class Client:
             "NUGET_PACKAGES": str(NUGET_PACKAGES),
             "SPACE_ENGINEERS_ROOT": str(self.host.client),
             "SE_DIRECT_NAME": self.name,
+            "CLUSTER_KEEP_VIEW_PROBE": str(self.data / "keep-view-probe.jsonl"),
         }
         if not self.render:
             env["PULSAR_NO_RENDER"] = "true"

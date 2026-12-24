@@ -11,7 +11,8 @@ hop on (the normal setting): the body appears before the seat, or comes in from 
 again from the first moment. It must end up in the seat on node-1 and fly the ship. The presses before the hop is over
 are listed with their times: that is the window in which a press is refused.
 parked ship: the player's own ship of node-2 stands before the seats of a node-1 station. The player beside it doesn't
-hop alone; the run measures how long the seat is refused until the ship and the station are on one node.
+hop alone; the run measures how long the seat is refused until the ship and the station are on one node. With the
+station pinned to node-1 that never happens: each press is refused, and the player reads why.
 --expect-old only prints the results of a build without the refusal, and always ends with PASS.
 """
 
@@ -26,7 +27,7 @@ from datetime import datetime, timezone
 import bench as bench_module
 from character_units_scenario import connected_at
 from cluster import wait_until
-from scenarios_core import _character_rows, _join, _move_unit, _unit_of
+from scenarios_core import _character_rows, _join, _level, _move_unit, _unit_of
 from scenarios_planet import CLIENT_ID, _poll, _try
 
 N1, N2 = "node-1", "node-2"
@@ -51,6 +52,9 @@ REACH = (0.0, 1.6, 2.6)
 PATIENCE_SECONDS = 20
 # The parked ship: how long the player may be refused, and how long the run waits to measure it.
 PARKED_SECONDS, PARKED_WAIT_SECONDS = 15, 120
+# A pinned station never gets the ship: how long the player presses in vain, several times what it takes without the pin.
+PINNED_SECONDS = 30
+REFUSAL = "That seat is on another server right now."
 
 
 class Rig:
@@ -107,18 +111,32 @@ class Rig:
 
     def move(self, x: float, y: float, z: float) -> None:
         """The body to a place on the node it is on, at rest: who leaves a flying ship keeps the ship's speed."""
-        row = self.row()
+
+        def teleport() -> dict | None:
+            # The row follows the body with the node's next report, some 2 s after a switch.
+            row = self.row()
+            try:
+                self.node(
+                    row["Node"],
+                    f"/teleport?client={CLIENT_ID}&x={x}&y={y}&z={z}",
+                    "POST",
+                )
+            except Exception as error:  # noqa: BLE001
+                if "Online player" not in str(error):
+                    raise
+                return None
+            return row
+
+        row = wait_until(teleport, 10, "the body is on the node of its row")
         body = row["Character"]
-        self.node(
-            row["Node"], f"/teleport?client={CLIENT_ID}&x={x}&y={y}&z={z}", "POST"
-        )
         self.node(
             row["Node"], f"/test-position?entity={body}&relativeTo={body}", "POST"
         )
 
-    def place(self, seat: dict, dz: float) -> None:
+    def place(self, seat: dict, dz: float, down: float = 0) -> None:
         """The body in front of the seat, dz meters further out than arm's reach, on the node it is on now."""
         x, y, z = (a + b for a, b in zip(seat["position"], REACH))
+        y -= down
         try:
             self.move(x, y, z + dz)
         except (
@@ -173,6 +191,12 @@ class Rig:
             60,
             "the client has the ship",
         )
+        _try(lambda: _level(self.api))
+
+    def again(self, seat: dict, turn: int) -> None:
+        """After some presses beside the seat: upright before it once more, each time a bit lower or higher."""
+        self.place(seat, 0, (0.8, 1.6, 0)[turn // 4 % 3])
+        _try(lambda: _level(self.api))
 
     def press(self, seat: dict, turn: int) -> dict:
         """Aims at the seat and presses use once: whether it was at a seat, and the client's own answer."""
@@ -223,6 +247,8 @@ def hop_off(rig: Rig) -> None:
             time.sleep(0.6)
             if rig.state() == "sitting":
                 break
+            if turn % 4 == 3 and not any(p["used"] for p in presses):
+                rig.again(seat, turn)
         ghost, real = rig.seat(N2, ship, subtype), rig.seat(N1, ship, subtype)
         rig.check(
             f"hop off, {subtype}: the ghost's seat is refused, the player stays on foot and no seat is taken",
@@ -299,7 +325,7 @@ def hop_on(rig: Rig, subtype: str, approach: bool, label: str) -> None:
         turn += 0 if presses[-1]["used"] else 1
         if turn % 4 == 3 and not presses[-1]["used"]:
             # A step of the approach is lost while the body changes nodes.
-            rig.place(seat, 0)
+            rig.again(seat, turn)
         if hopped is None and rig.row().get("Node") == N1:
             hopped = time.monotonic()
         time.sleep(0.25)
@@ -342,8 +368,9 @@ def hop_on(rig: Rig, subtype: str, approach: bool, label: str) -> None:
 def parked(rig: Rig, pinned: bool) -> None:
     """The player's own ship on node-2 is parked before the seats of a station node-1 simulates. The player gets out of
     it and presses use on the station's seat. The body is within 3 m of its own ship, so it doesn't hop alone: the
-    ship at rest and the station have to come to one node first. `pinned` keeps the station on node-1, as other
-    players aboard would; else either may move."""
+    ship at rest and the station have to come to one node first. `pinned` keeps the station on node-1, as an
+    administrator's pin does: every press is refused and the player is told so. Else either may move.
+    """
     label = "parked ship, station " + ("held on node-1" if pinned else "free")
     rig.to_node2()
     station = rig.ship(N1, station=True)
@@ -390,8 +417,10 @@ def parked(rig: Rig, pinned: bool) -> None:
     if not pinned:
         rig.bench.cluster.post(f"/registry/units/pin?unit={station['unit']}&node=")
     rig.bench.cluster.handover_config(HOP_ON)
+    told = rig.api.get_hud_notifications().get("latest", 0)
     start, together, turn, presses = time.monotonic(), None, 0, []
-    while time.monotonic() - start < PARKED_WAIT_SECONDS and rig.state() != "sitting":
+    limit = PINNED_SECONDS if pinned else PARKED_WAIT_SECONDS
+    while time.monotonic() - start < limit and rig.state() != "sitting":
         at = round(time.monotonic() - start, 2)
         presses.append({"at": at, **rig.press(seat, turn)})
         turn += 0 if presses[-1]["used"] else 1
@@ -399,6 +428,8 @@ def parked(rig: Rig, pinned: bool) -> None:
             together = round(time.monotonic() - start, 2)
         time.sleep(0.25)
     seated = round(time.monotonic() - start, 2) if rig.state() == "sitting" else None
+    # The registry's row follows the body with the node's next report.
+    _poll(lambda: rig.row().get("Node") == rig.owner(station["unit"]), 10, 0.2)
     home = rig.row().get("Node") or N1
     real = rig.seat(home, station, SEATS[0])
     window = {
@@ -423,14 +454,36 @@ def parked(rig: Rig, pinned: bool) -> None:
         and before["aboardOwnShip"],
         window,
     )
-    rig.check(
-        f"{label}: within {PARKED_SECONDS} s the player sits in the station's seat, on the node that simulates it",
-        seated is not None
-        and seated <= PARKED_SECONDS
-        and home == window["station"]
-        and real.get("pilot") == rig.row().get("Character"),
-        {**window, "real": real, "last": presses[-3:]},
-    )
+    if pinned:
+        texts = [
+            n.get("text") or ""
+            for n in rig.api.get_hud_notifications(after=told).get("notifications")
+            or []
+        ]
+        at_seat = sum(p["used"] for p in presses)
+        rig.check(
+            f"{label}: every press is refused and the player stays on foot on node-2",
+            seated is None
+            and at_seat > 0
+            and window["refused"] == at_seat
+            and home == N2
+            and not real.get("pilot"),
+            {**window, "atSeat": at_seat, "real": real},
+        )
+        rig.check(
+            f"{label}: the player is told that the seat is on another server",
+            any(REFUSAL in text for text in texts),
+            {"texts": sorted(set(texts))[:5]},
+        )
+    else:
+        rig.check(
+            f"{label}: within {PARKED_SECONDS} s the player sits in the station's seat, on the node that simulates it",
+            seated is not None
+            and seated <= PARKED_SECONDS
+            and home == window["station"]
+            and real.get("pilot") == rig.row().get("Character"),
+            {**window, "real": real, "last": presses[-3:]},
+        )
     rig.check(
         f"{label}: the client was never reconnected",
         connected_at(rig.bench) == connected,

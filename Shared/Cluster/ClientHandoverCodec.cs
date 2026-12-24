@@ -1,13 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
+using ZstdSharp;
 
 namespace ClusterPlugin;
 
 public static class ClientHandoverCodec
 {
     private const uint Magic = 0x31564843; // CHV1
+
+    /// <summary>SE-3007: a zstd frame with the state follows. Only for a node that said it takes a kept view.</summary>
+    private const uint PackedMagic = 0x32564843; // CHV2
     private const int MaxPayloadBytes = 4 * 1024 * 1024;
     private const int MaxReplicables = 100000;
     private const int MaxStrings = 100000;
@@ -81,7 +86,9 @@ public static class ClientHandoverCodec
         List<ClientReplicableState> withHeld = state.Replicables.FindAll(x =>
             x.InventoryHeld.Count != 0
         );
-        bool held = withHeld.Count != 0;
+        // SE-3007: what the client keeps, a fifth optional trailing section. Only for a node that said it reads it.
+        bool kept = state.Replicables.Exists(x => x.Key != 0);
+        bool held = withHeld.Count != 0 || kept;
         if (withInventory.Count != 0 || withVoxel.Count != 0 || mirror || held)
         {
             WriteCount(writer, withInventory.Count, MaxReplicables);
@@ -162,9 +169,148 @@ public static class ClientHandoverCodec
                 }
             }
         }
+        if (kept)
+            WriteKept(writer, state);
         if (stream.Length > MaxPayloadBytes)
             throw new InvalidDataException("Client handover state exceeds limit");
-        return Convert.ToBase64String(stream.ToArray());
+        if (!kept)
+            return Convert.ToBase64String(stream.ToArray());
+        // The blocks of a large base are more than a megabyte, several round trips between regions.
+        using Compressor compressor = new Compressor(1);
+        return Convert.ToBase64String([
+            .. BitConverter.GetBytes(PackedMagic),
+            .. compressor.Wrap(stream.ToArray()),
+        ]);
+    }
+
+    private const int MaxGridBlocks = 200000;
+
+    /// <summary>The most that what a client keeps may take, without the lists of blocks. The rest of the state and the
+    /// names of held items need little of what is left.</summary>
+    internal const int MaxKeptBytes = 3 * 1024 * 1024;
+
+    /// <summary>At least what these take in the state, without the names of held items.</summary>
+    internal static long KeptBytes(IEnumerable<ClientReplicableState> kept) =>
+        kept.Sum(one =>
+            48L
+            + (one.InventoryMessageIds.Count == 0 ? 0 : 8 + 4 * one.InventoryMessageIds.Count)
+            + (one.InventoryHeld.Count == 0 ? 0 : 8)
+            + one.InventoryHeld.Sum(held =>
+                13L + 20 * held.Items.Count + held.Unsent.Sum(delta => 4L + delta.Length)
+            )
+        );
+
+    private static void WriteKept(BinaryWriter writer, ClientHandoverState state)
+    {
+        // A root stands before what hangs under it, so its key is not repeated.
+        foreach (ClientReplicableState item in state.Replicables)
+        {
+            writer.Write(item.Key);
+            if (item.Key == 0)
+                continue;
+            // An older reader skips the bits it doesn't know.
+            writer.Write(
+                (byte)(
+                    (item.Key == item.RootKey ? 1 : 0)
+                    | (item.IsBody ? 2 : 0)
+                    | (item.IsLoose ? 4 : 0)
+                    | (item.IsZone ? 8 : 0)
+                )
+            );
+            writer.Write(item.Groups);
+            writer.Write(item.Stamp);
+            if (item.IsBody)
+                writer.Write(item.Identity);
+        }
+        WriteCount(writer, state.Grids.Count, MaxReplicables);
+        long free = MaxPayloadBytes - writer.BaseStream.Position - 40L * state.Grids.Count;
+        long left = Math.Min(MaxGridBlocks, free / 10);
+        HashSet<GridBlocks> lists = new HashSet<GridBlocks>();
+        // The largest go without a list when there is no room for all: a changed block means a new stream then.
+        foreach (
+            GridBlocks grid in state
+                .Grids.Where(grid => grid.Blocks != null)
+                .OrderBy(grid => grid.Count)
+        )
+            if ((left -= grid.Blocks.Count) >= 0)
+                lists.Add(grid);
+        foreach (GridBlocks grid in state.Grids)
+        {
+            writer.Write(grid.Grid);
+            writer.Write(grid.Count);
+            writer.Write(grid.Sum);
+            writer.Write(grid.Texts);
+            bool listed =
+                lists.Contains(grid)
+                && grid.Blocks.TrueForAll(block =>
+                    block.At
+                    == new VRageMath.Vector3I(
+                        (short)block.At.X,
+                        (short)block.At.Y,
+                        (short)block.At.Z
+                    )
+                );
+            writer.Write(listed);
+            if (!listed)
+                continue;
+            WriteCount(writer, grid.Blocks.Count, MaxGridBlocks);
+            foreach ((VRageMath.Vector3I at, uint hash) in grid.Blocks)
+            {
+                writer.Write((short)at.X);
+                writer.Write((short)at.Y);
+                writer.Write((short)at.Z);
+                writer.Write(hash);
+            }
+        }
+    }
+
+    private static void ReadKept(BinaryReader reader, ClientHandoverState state)
+    {
+        ulong root = 0;
+        foreach (ClientReplicableState item in state.Replicables)
+        {
+            item.Key = reader.ReadUInt64();
+            if (item.Key == 0)
+                continue;
+            byte flags = reader.ReadByte();
+            item.IsBody = (flags & 2) != 0;
+            item.IsLoose = (flags & 4) != 0;
+            item.IsZone = (flags & 8) != 0;
+            if ((flags & 1) != 0)
+                root = item.Key;
+            else if (root == 0)
+                throw new InvalidDataException("Kept replicable without a root " + item.NetworkId);
+            item.RootKey = root;
+            item.Groups = reader.ReadByte();
+            item.Stamp = reader.ReadDouble();
+            if (item.IsBody)
+                item.Identity = reader.ReadInt64();
+        }
+        for (int i = ReadCount(reader, MaxReplicables); i > 0; i--)
+        {
+            GridBlocks grid = new GridBlocks
+            {
+                Grid = reader.ReadInt64(),
+                Count = reader.ReadInt32(),
+                Sum = reader.ReadUInt64(),
+                Texts = reader.ReadUInt64(),
+            };
+            if (reader.ReadBoolean())
+                for (int j = ReadCount(reader, MaxGridBlocks); j > 0; j--)
+                    grid.Blocks.Add(
+                        (
+                            new VRageMath.Vector3I(
+                                reader.ReadInt16(),
+                                reader.ReadInt16(),
+                                reader.ReadInt16()
+                            ),
+                            reader.ReadUInt32()
+                        )
+                    );
+            else
+                grid.Blocks = null;
+            state.Grids.Add(grid);
+        }
     }
 
     public static ClientHandoverState Read(string encoded)
@@ -180,6 +326,16 @@ public static class ClientHandoverCodec
         {
             throw new InvalidDataException("Malformed client handover Base64", e);
         }
+        if (bytes.Length > 4 && BitConverter.ToUInt32(bytes) == PackedMagic)
+            try
+            {
+                using Decompressor decompressor = new Decompressor();
+                bytes = decompressor.Unwrap(bytes.AsSpan(4), MaxPayloadBytes).ToArray();
+            }
+            catch (ZstdException e)
+            {
+                throw new InvalidDataException("Malformed or too large client handover state", e);
+            }
         if (bytes.Length > MaxPayloadBytes)
             throw new InvalidDataException("Client handover state exceeds limit");
         using MemoryStream stream = new MemoryStream(bytes, writable: false);
@@ -362,6 +518,8 @@ public static class ClientHandoverCodec
                     }
                 }
             }
+            if (stream.Position != stream.Length)
+                ReadKept(reader, state);
             if (stream.Position != stream.Length)
                 throw new InvalidDataException("Trailing bytes in client handover state");
             return state;

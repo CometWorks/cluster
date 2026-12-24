@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Specialized;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -246,6 +247,31 @@ internal static class CharacterUnits
 
     private static readonly ConcurrentDictionary<ulong, long> Leaving = new();
     private static readonly ConcurrentDictionary<ulong, long> Arriving = new();
+
+    /// <summary>Game thread: the client's body went with the unit, and the client follows it.</summary>
+    internal static bool GoesWith(ulong client, long unit) =>
+        Sent.TryGetValue(client, out SentBody sent) && sent.Unit == unit && sent.Online;
+
+    /// <summary>The client's body left with a unit, or alone, and the Gateway hasn't said yet that its session followed.
+    /// Not for good: a Gateway that restarted, or whose answer got lost, may never say it.</summary>
+    internal static bool IsSent(ulong client) =>
+        Sent.TryGetValue(client, out SentBody sent) && WallMs - sent.SentMs < SwitchLimitMs;
+
+    /// <summary>Longer than the Gateway follows a unit before it reconnects the client: 30 s for the unit's start, 20 s for
+    /// a target that isn't ready, 10 s for each node call between.</summary>
+    private const long SwitchLimitMs = 90_000;
+
+    /// <summary>Game thread: the state with this node's own network ids of the body and what the client controls. The adopt
+    /// checks the client's bindings against them.</summary>
+    internal static void Bind(ClientHandoverState snapshot)
+    {
+        snapshot.ControlledReplicableId = ReplicationServerPatch.NetworkIdOf(
+            snapshot.ControlledEntityId
+        );
+        snapshot.CharacterReplicableId = ReplicationServerPatch.NetworkIdOf(
+            snapshot.CharacterEntityId
+        );
+    }
 
     /// <summary>The client's session leaves this node with its body (a flip's follow, a hop or a send).</summary>
     internal static bool IsLeaving(ulong client) =>
@@ -1125,44 +1151,61 @@ internal static class CharacterUnits
             }
             case "character-bodyless":
             {
-                answer = ClusterControlServer.Invoke(() =>
+                ClientHandoverState kept = null;
+                string state = null,
+                    respawn = null,
+                    preview = null;
+                bool bodyless = ClusterControlServer.Invoke(() =>
                 {
                     // The client may have respawned since the Gateway read its dead row.
                     if (
                         MySession.Static.Players.TryGetPlayerBySteamId(client, out MyPlayer player)
                         && player.Character is { IsDead: false }
                     )
-                        return null;
+                        return false;
                     ClusterControlServer.FinishPendingDeath(client);
-                    string preview = RemotePullService.TakePreview(client);
-                    return JsonSerializer.Serialize(
-                        new
-                        {
-                            state = ClusterControlServer.DetachClientView(client),
-                            respawn = RespawnRegistryService.TakePending(client),
-                            preview,
-                        }
-                    );
+                    preview = RemotePullService.TakePreview(client);
+                    if (KeptView.Enabled && context.Request.QueryString["keep"] == "true")
+                        kept = ClusterControlServer.DetachKeeping(client, null);
+                    else
+                        state = ClusterControlServer.DetachClientView(client);
+                    respawn = RespawnRegistryService.TakePending(client);
+                    return true;
                 });
-                if (answer == null)
+                if (!bodyless)
                 {
                     status = 409;
                     answer = "{\"error\":\"the player has a living character\"}";
+                    break;
                 }
-                else if (!WaitQueuedPacketsSent())
+                if (kept != null)
+                    state = Encoded(client, kept);
+                answer = JsonSerializer.Serialize(
+                    new
+                    {
+                        state,
+                        respawn,
+                        preview,
+                    }
+                );
+                if (!WaitQueuedPacketsSent())
                     Log("bodyless client " + client + " leaves before its view's removals are out");
                 break;
             }
             case "character-release":
             {
                 bool online = context.Request.QueryString["online"] == "true";
-                answer = ClusterControlServer.Invoke(() =>
+                ClientHandoverState kept = null;
+                string state = null,
+                    body = null,
+                    death = null;
+                bool released = ClusterControlServer.Invoke(() =>
                 {
                     if (!Sent.TryGetValue(client, out SentBody sent))
-                        return null;
+                        return false;
                     // A body alone (a hop or a send) that rides a flip now: the flip's follow moves it.
                     if (context.Request.QueryString["alone"] == "true" && sent.Unit != 0)
-                        return null;
+                        return false;
                     // A standing body, still live here, that died meanwhile stays here: the next report says so. So
                     // does a body alone that sat down (the model's HopFail). A logged-off body was taken already
                     // (Builder).
@@ -1182,45 +1225,61 @@ internal static class CharacterUnits
                     {
                         Sent.TryRemove(client, out _);
                         Interlocked.Increment(ref m_kept);
-                        return null;
+                        return false;
                     }
                     if (standing != null && sent.Death != null)
                         // At no health the target would let it die unseen as soon as its player takes control.
                         standing.StatComp.Health.Value = 1;
                     sent.Released = true;
                     bool switches = online && ReplicationServerPatch.HasClient(client);
-                    List<IMyReplicable> carried = switches
-                        ? CarriedBody.Of(client, standing)
-                        : null;
-                    string state = switches
-                        ? WithBody(ClusterControlServer.DetachClientView(client, carried), sent)
-                        : null;
-                    string body =
-                        standing == null ? sent.Builder : Serialize(standing, sent, carried);
+                    // SE-3007: the Gateway asks for it when the target takes a kept view.
+                    bool keep = KeptView.Enabled && context.Request.QueryString["keep"] == "true";
+                    List<IMyReplicable> carried =
+                        switches && !keep ? CarriedBody.Of(client, standing) : null;
+                    if (switches && keep)
+                    {
+                        kept = ClusterControlServer.DetachKeeping(client, standing);
+                        kept.CharacterEntityId = sent.Character;
+                        kept.ControlledEntityId = sent.Controlled;
+                    }
+                    else if (switches)
+                        state = WithBody(
+                            ClusterControlServer.DetachClientView(client, carried),
+                            sent
+                        );
+                    body = standing == null ? sent.Builder : Serialize(standing, sent, carried);
                     Interlocked.Increment(ref m_released);
                     // The Gateway passes it on to character-die as it is. A copy of a body that arrived elsewhere
                     // (settle) took the late hit alone.
-                    string death =
+                    death =
                         sent.Death is MyDamageInformation hit
                         && !(sent.DeathLate && context.Request.QueryString["settle"] == "true")
                             ? $"character={sent.Character}&cause={Uri.EscapeDataString(hit.Type.String)}&attacker={hit.AttackerId}"
                             : null;
-                    return JsonSerializer.Serialize(
-                        new
-                        {
-                            state,
-                            body,
-                            death,
-                        }
-                    );
+                    return true;
                 });
-                if (answer == null)
+                if (!released)
                 {
                     status = 409;
                     answer = "{\"error\":\"no body of this client was sent from here\"}";
+                    break;
                 }
-                else if (online)
+                if (kept != null)
+                    state = Encoded(client, kept);
+                answer = JsonSerializer.Serialize(
+                    new
+                    {
+                        state,
+                        body,
+                        death,
+                    }
+                );
+                if (online)
+                {
                     Leaving[client] = WallMs;
+                    if (!WaitQueuedPacketsSent())
+                        Log("client " + client + " leaves before its view's removals are out");
+                }
                 break;
             }
             case "character-send":
@@ -1298,23 +1357,22 @@ internal static class CharacterUnits
             }
             case "character-bind":
             {
-                // The target's own network ids of the body and what the client controls: the adopt checks the
-                // client's bindings against them.
+                // First: with an empty state the Gateway doesn't wait for the answer, and the client comes right behind.
+                Arriving[client] = WallMs;
                 string state = new StreamReader(context.Request.InputStream).ReadToEnd();
-                answer = ClusterControlServer.Invoke(() =>
+                answer = "{}";
+                if (state != "")
                 {
                     ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
-                    snapshot.ControlledReplicableId = ReplicationServerPatch.NetworkIdOf(
-                        snapshot.ControlledEntityId
-                    );
-                    snapshot.CharacterReplicableId = ReplicationServerPatch.NetworkIdOf(
-                        snapshot.CharacterEntityId
-                    );
-                    return JsonSerializer.Serialize(
+                    ClusterControlServer.Invoke(() =>
+                    {
+                        Bind(snapshot);
+                        return true;
+                    });
+                    answer = JsonSerializer.Serialize(
                         new { state = ClientHandoverCodec.Write(snapshot) }
                     );
-                });
-                Arriving[client] = WallMs;
+                }
                 break;
             }
             default:
@@ -1368,7 +1426,12 @@ internal static class CharacterUnits
         if (!Sent.TryRemove(client, out SentBody sent))
             return false;
         if (MyEntities.GetEntityById(sent.Character) is MyCharacter left && !left.MarkedForClose)
+        {
+            KeptView.HoldBody(left);
+            // Its puppet is built at once: the Registry's next list names it.
+            GhostCharacters.Expect(sent.Target, sent.Character);
             left.Close();
+        }
         Interlocked.Increment(ref m_dropped);
         return true;
     }
@@ -1447,6 +1510,16 @@ internal static class CharacterUnits
 
     /// <summary>The client's view as the target adopts it. The body was closed here at T, so the view taken now names
     /// no character and no controlled entity: the target would leave the player without its body.</summary>
+    private static string Encoded(ulong client, ClientHandoverState kept)
+    {
+        Stopwatch watch = Stopwatch.StartNew();
+        string state = ClientHandoverCodec.Write(kept);
+        Log(
+            $"client {client} takes a state of {state.Length} bytes along, encoded in {watch.ElapsedMilliseconds} ms"
+        );
+        return state;
+    }
+
     private static string WithBody(string state, SentBody sent)
     {
         ClientHandoverState snapshot = ClientHandoverCodec.Read(state);

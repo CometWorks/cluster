@@ -56,10 +56,20 @@ internal static partial class GhostGrids
                     continue;
                 Watched.TryRemove(id, out _);
                 Ghosts.Remove(id);
-                Drop(ghost.Entity);
+                // Another node has it now: its ghost comes with the next fetch.
+                Drop(ghost.Entity, returns: next.ContainsKey(id));
                 Interlocked.Exchange(ref m_nextSubscribeMs, 0);
             }
         });
+    }
+
+    /// <summary>Game thread (SE-3007): a client arrived. While it was on its way nobody was near the ghosts here for the
+    /// Registry, so their leases may run out before its next view names them again.</summary>
+    internal static void RenewLeases()
+    {
+        long now = Environment.TickCount64;
+        foreach (Ghost ghost in Ghosts.Values)
+            ghost.LastNear = now;
     }
 
     private static long[] m_silent;
@@ -113,6 +123,7 @@ internal static partial class GhostGrids
             bool dropped = false;
             foreach (long id in gone)
             {
+                KeptView.Gone(id);
                 if (!Ghosts.TryGetValue(id, out Ghost ghost) || ghost.Unit != 0)
                     continue;
                 Watched.TryRemove(id, out _);

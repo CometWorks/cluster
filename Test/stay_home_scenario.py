@@ -11,7 +11,8 @@ region is far, and nobody plays from home. The region tier's confirm and dwell a
   P2-STAYHOME-RESPAWN  the player asks for the station's terminal from node-2 and is told to come closer. It dies and
                        selects the station's medical room on the respawn screen: the button is enabled and, pressed, the
                        player is alive on node-1, within 15 s each. It walks around the station for 70 s: no unit and no
-                       player changes the node. 10 km away its body goes to node-2.
+                       player changes the node. 10 km away its body goes to node-2, and back at the station to
+                       node-1, where the client shows the station.
   P2-STAYHOME-QUICK    station A on node-1, station B on node-2, both at home, and a clinic in the player's region: the
                        dead player selects several of them quickly, or changes its mind while its session is under way,
                        and respawns. Each time it is alive at the last one selected, with one body and no reconnect.
@@ -248,6 +249,15 @@ def case_respawn(bed: Bed) -> None:
     left = bed.until(lambda: bed.where()["player"] == FAR, 180)
     bed.check("10 km away the player goes to its own region", left, bed.where(bed.station))
     bed.check("the station stays home", bed.region(bed.owner(bed.station)) == HOME, bed.where(bed.station))
+    # SE-3007: the view of a client that respawned in another region goes along like any other.
+    # Its node doesn't have the station: the way back is from where the body is.
+    bed.place(bed.bound_body(PILOT)[1], x=12, y=8 - 10000)
+    back = bed.until(lambda: bed.where()["player"] == HOME, 180)
+    bed.check("back at the station the player is home again", back, bed.where(bed.station))
+    grids = bed.until(lambda: [g for g in bed.bench.apis[PILOT].list_grids() if g.get("entityId") == bed.station], 30)
+    bed.check("the client shows the station", grids, grids)
+    character = bed.bench.living_character(PILOT)
+    bed.check("the client is still alive", character, character)
 
 
 # What a dead player does on the respawn screen: a station to select, seconds to wait, "ready" for an enabled button, or

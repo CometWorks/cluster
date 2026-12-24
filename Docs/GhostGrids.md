@@ -232,7 +232,12 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
   grid under the pilot: the game then puts the body beside the seat, and the copy in the builder has to go as a
   duplicate, which is how the first client test lost the seat. A unit of several grids, one with a locked landing
   gear or a connected connector, and one whose stop closed its grids (a safe zone block, `ghost.keepEntity` off) is
-  still built again, and its pilot stands beside the seat. `flip.resumeInPlace` = false builds every unit again.
+  still built again. Whoever sits in it at that moment, pilot or passenger, is put into the same seat of the new grid
+  (`SeatAgain`, SE-3085), and beside it when the seat is gone or taken. A client that has to get the grid anew loses
+  the standing body first and gets it back in its seat: with the body still there, the game client can crash. A body
+  that left its seat or died since T isn't put back, nor is one from a unit whose grids closed at the stop: that
+  already put it out.
+  `flip.resumeInPlace` = false builds every unit again.
   The order of the bodies matters at the stop and at the resume (`DisableBodies`, `EnableBodies`): the blocks' bodies
   leave the Havok world before the grid's and return after it. The other way around a connector or a door loses its
   rigid body for good, and a connector then throws in the next frame and ends the game loop (SE-3064).
@@ -353,8 +358,8 @@ asked for again every `character.followRetrySeconds` while the source still mark
 since T is dropped, and a standing body of an offline unit stays where it is. The CharacterUnits model checks these rules
 (`Models/CharacterUnits`).
 
-The release empties the client's view on the source, and the target streams everything again. With
-`character.keepBody` = true (default false, SE-3032, `CarriedBody`) a body on foot stays on the client. The client knows
+Without `flip.keepView` (see "Keeping the client's view") the release empties the client's view on the source, and the
+target streams everything again. With `character.keepBody` = true (default false, SE-3032, `CarriedBody`) a body on foot stays on the client. The client knows
 an object by its network id, so the target's new body takes over the ids of the source's body, its inventory and its
 other parts, in the frame it is created. The ids go behind the body's builder in an XML comment. If the parts differ,
 the target keeps its own ids, tells the client to destroy the old body and streams the new one. These bodies are always
@@ -471,6 +476,101 @@ The grid is still built again where its entity can't be kept:
 `GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place.
 The flip rig's `keep-entity` case counts the grid adds and removes on both nodes over four flips (`/entity-churn` of the
 test plugin).
+
+### Keeping the client's view
+
+Keeping the entity helps a client that stays on its node. A player who changes nodes with a flip, a hop or a region move
+used to lose every grid: the source ended its view and the target streamed it all again, so ships and stations vanished
+for a moment and a playing Jukebox went silent. With `flip.keepView` on, the client keeps its copies and the target takes
+them over (SE-3007, `KeptView`, `StableNetworkIds`, `GridBlocks`). The same happens on a node that has to build a grid's
+entity again while clients see it. No client plugin is needed.
+
+**One id for all copies.** A client knows an object by its network id alone. Grids, blocks, inventories, bodies,
+asteroids, safe zones, floating objects and bags get an id calculated from their type, their entity id and the part of
+the entity, so a ghost, a shadow and the simulated grid have the same id on every node and nothing is exchanged for it.
+The ids start at 2^28, above the blocks the Registry gives out. An id that is taken already is replaced by one of the
+Registry's, and that object is streamed again. The new ids take five bytes on the wire.
+
+**The switch.**
+
+1. The Gateway asks the target whether it keeps views (`GET /cluster/keep-view`) and tells the source in its release.
+2. The source lists every grid, living body, safe zone, floating object and bag the client has whole, with a hash per
+   block, and removes them from the client's view without a destroy. The rest, antenna markers for example, gets one.
+   The source answers only once these are sent, with `flip.keepView` off too: the Gateway detaches the client right
+   after, and what the client missed would stay on its screen. They reach the Gateway ahead of the source's detach
+   answer, and the Gateway attaches the target only after that. Not covered: a client with more than 4 MiB unsent,
+   whose queue on the source is dropped at the detach.
+3. The target takes over what it has, as simulated grid or ghost. A block that was changed, built or removed in between
+   goes to the client as the game's own event, up to 500 a grid. The state groups are sent whole.
+4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it.
+
+The state the source hands over has 10 bytes for each block and about 50 for each object, and is compressed. Its limit
+is 4 MB before that: when it gets fuller, the largest grids go without their blocks (one changed block then means a new
+stream of that grid), and with more than 60,000 objects or 3 MB of them the rest is streamed again. The blocks are hashed
+on the game thread, about 2 ms per 10,000, once for all clients that leave in the same update; the state is written and
+read off it. The node logs the times and the size (`client-view detach ... ms=`, `takes a state of ... bytes`), and
+`GET /cluster/keep-view` has the time spent hashing.
+
+Between regions the state's way adds to the player's pause: with a station of 100,000 blocks (19,642 objects, 527 KB
+packed) in view and a round trip of 138 ms the pilot waited 1.5 to 2.1 s instead of 0.3 to 0.4 s.
+
+A ghost shows the grid as it was when the ghost was built, plus damage. If the client comes from the grid's owner it
+knows better, so it gets only the damage of the last 30 s from the ghost and is compared again once the owner's state
+is there.
+
+Seated pilots go to the client as standing bodies, and the seat's event puts them in: the game itself expects a pilot to
+come with the stream of its grid. A player's own standing body stays if its floor stays. Another player's body often
+becomes another entity (a body on one node, a puppet on the other); the client keeps the old one for up to 3 s until it
+has the new one.
+
+A client's packets name the entity it sees the world from. If the target doesn't accept it as the player's, for example
+the cockpit of a grid that was built a moment ago, the game has no position for the client and destroys everything on it
+that has a range. The client counts as being where its body is then (`KeepPosition`, SE-3092), logged once per arrival as
+`kept_view_position`.
+
+A node tells all clients about the end of an object, also those that don't have it from this node. With equal ids this
+would remove a kept copy, so a client that is on its way or holds the object is left out.
+
+**Fallbacks** are for one grid each: more than 500 changed blocks, another number of state groups, a taken id, a copy
+the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
+/cluster/keep-view` counts them, and the node logs `kept_view_drop ... reason=`. Not covered: the deformation of blocks.
+An LCD text changed during the switch isn't patched, only counted (`textsDiffer`).
+
+A unit can move on while a client aboard is still switching. The Gateway remembers the follow its source then asks for
+(only the newest) and starts it as soon as the one under way ends, for the node that has the unit by then. A target the
+body has left again is not waited for, and the view the client brought goes on to the next node. Until then the source of
+each step marks the body as sent, so no control check reconnects the client.
+
+The control check (`ControlReassertService`) leaves a client alone until the Gateway has confirmed its switch or given it
+up, for at most 90 s. A target that isn't ready for the client is asked again for up to 20 s; it was 5 s, and
+then the client was reconnected. The Gateway's `character_follow` line says when each step was done, in ms from the start
+of the follow: `startedMs` (the target runs the unit), `releasedMs` (the source let the client go), `boundMs` (the target
+has the body), `switchedMs`. The target logs `adopt-ready ... readyMs= adoptedMs=` for the last step.
+
+**Safe zones** (SE-3072). The copy of a block's zone on the other nodes has an entity id of its own, but clients always
+get the zone under the owner's id (`BlockZoneReplicas.ZoneId`). A zone has no synced properties, so the source sends a
+hash of its settings along and the target sends the current settings to the client if they differ. A zone that is gone
+from the target is removed from the client after 5 s. A zone that overlaps another one is still streamed again, because
+the game ignores a settings change on such a zone. A client's request to change a zone is refused on a node that has
+only the copy.
+
+**Floating objects and bags** (SE-3072), a destroyed container's loot bag among them, exist on one node, so with
+`flip.carryLoose` on they go along with the unit. `GhostGrids.TakeLoose` takes them when the unit stops: those inside
+the unit's boxes, and those within `unit.looseMeters` whose nearest unit on this node it is, unless a player who stays
+is nearer than every player who goes. They close on the source, travel in the end marker with their speed, and the
+target builds them with the unit. The stop's save has them too, so they come back wherever the unit resumes. The target
+says in its answer to the announcement that it builds them; without that they stay on the source, as they did before. A
+client drops one that isn't on its new node after 3 s: it was picked up or merged, or it stayed with another unit. The
+world's `MaxFloatingObjects` counts on each node by itself, so a node that gets more than that deletes the excess, as the
+game does. An object that appears on the source between the stop and the client's switch stays there. No node shows the floating
+objects and bags of another one, so a player who stays on the source loses sight of those that went along.
+
+Other kinds are streamed as before. Meteors and missiles last seconds. Far broadcasters and waypoints have nothing to
+see. A forageable plant belongs to the planet's surface, and the client puts it back there by itself when a node removes
+it from its view. A dead body is left out on purpose, since it turns into a bag soon.
+
+Rig: `Test/keep_objects_scenario.py` for zones, floating objects and bags, and `Test/keep_view_scenario.py` for the
+rest, with a probe plugin on the clients that records every grid entering or leaving the scene. Self-test: `keep-view`.
 
 ## Hits on ghosts
 
@@ -2031,15 +2131,16 @@ Rules the model found:
 
 Loose entities ride units (`UnitRegroupPlanner.Ride`). Each pass, the nearest unit the node simulates adopts:
 
-- every floating object and inventory bag within `unit.looseMeters` of the unit's sphere;
-- beyond that, bags (a dead player's items) at any distance. These are the unit's far riders.
+- every floating object, inventory bag and loot bag of a destroyed container within `unit.looseMeters` of the unit's
+  sphere;
+- beyond that, inventory bags (a dead player's items) at any distance. These are the unit's far riders.
   Their positions go to the Registry (`POST /registry/units/riders`, read with `GET /registry/units/riders`), so the
   voxel reset can keep clear of them while the unit is online or offline.
 
-An adopted entity is saved with the unit's grids, parked with it and built back on resume and thaw. A floating object
-beyond `unit.looseMeters`, and anything on a node that simulates no unit, is held by that node and not saved: a
-restart or a node loss drops it, as the game's own floating object cleanup would. Meteors and missiles are gone in
-seconds and are never saved.
+An adopted entity is saved with the unit's grids, parked with it and built back on resume and thaw. In a flip it goes
+along (`flip.carryLoose`, see "Keeping the client's view"). A floating object beyond `unit.looseMeters`, and anything on
+a node that simulates no unit, is held by that node and not saved: a restart or a node loss drops it, as the game's own
+floating object cleanup would. Meteors and missiles are gone in seconds and are never saved.
 
 A logged-off player's body rides only the unit it stands on: inside one of the unit's grid boxes grown by 3 m, the
 same rule as SE-2940's `CharacterUnits.CarrierOf`. A flip takes exactly those bodies along, and the Registry names that
@@ -2313,6 +2414,9 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
 | `flip.overlapShapes` | true | a pair at rest is decided by the shapes of the blocks that share cells, in the game's placement query (SE-3029); `false` = at rest only a full armor cube inside a full armor cube counts |
 | `flip.overlapWaitSeconds` | 30 | for this long after the target's first `overlap` answer such answers are not counted among `flip.attempts`, and the owner announces again at once; `0` = each one counts |
+| `flip.keepView` | true | a client keeps its grids when its node changes (see "Keeping the client's view"); false: the target streams them again. Works at once, without a restart; switched on again, a node still streams what it registered while the key was off |
+| `flip.keepViewSeconds` | 10 | what the target doesn't have after this long is removed from the client |
+| `flip.carryLoose` | true | the floating objects and bags near a unit go with it in a flip (see "Keeping the client's view"); false: they stay on the old node and the players who leave lose them. Works live, and only between two nodes that both have it on |
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
 | `ghost.softWallMps` | 0 | above 0 (15 is the speed it was written for), a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts and the overlap guard alone holds a takeover |
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
@@ -2388,6 +2492,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, `stale` (SE-3033: moving ghosts held because their feed stopped for `ghost.maxExtrapolationMs`), and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `rebuiltStarts` by cause); `fullRangeMeters` and `syncMeters` are the detail range in force and the game's sync distance, and each ghost has `highPriority` (its movement goes out at the game's high priority now); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
 | `GET /cluster/ghost-snapshot?grid=&detail=` | source, peer | the grid's gzip'd builder |
 | `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
+| `GET /cluster/keep-view` | target, operator | whether this node keeps views, the calculated and taken ids, what waits per client, and the counters |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
 | `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
 | `POST /cluster/voxel-applied` | target, peer | body `{storage: sequence}`: `true` once this node has applied the voxel journal up to there |
@@ -2497,7 +2602,8 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
   Large units will need the apply spread over frames.
 - A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player
   joins.
-- Loose entities stay on the node in a flip; the target's unit pass adopts what is near it there.
+- With `flip.carryLoose` off, floating objects and bags stay on the node in a flip; the target's unit pass adopts what
+  is near it there.
 - Characters, floating objects and voxels are never ghosted.
 - Offline units keep their whole state in the Registry's store as base64; the converter's dry run
   ([SE-2883](https://tasks.cometworks.se/tasks/SE-2883)) measures what that costs for a live world.

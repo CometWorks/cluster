@@ -540,8 +540,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         StartUnitControl();
     }
 
-    /// <summary>SE-2237: how long the target holds an adopt-ready request for a client that is not ready yet.</summary>
-    internal static readonly TimeSpan AdoptReadyWait = TimeSpan.FromSeconds(5);
+    /// <summary>SE-2237: how long the target holds an adopt-ready request for a client that is not ready yet. Short, so
+    /// that a client whose body has left the target again doesn't wait there (SE-3007).</summary>
+    internal static readonly TimeSpan AdoptReadyWait = TimeSpan.FromSeconds(1);
+
+    /// <summary>SE-3007: a target that says "not ready" is asked again for this long. Then the client is reconnected, which
+    /// costs its player more than a minute: some more seconds of standing still are the smaller harm.</summary>
+    internal static readonly TimeSpan AdoptReadyLimit = TimeSpan.FromSeconds(20);
 
     /// <summary>A node the unit loop serves: registered active regular,
     /// or one side of the configured pair when running without a registry.</summary>
@@ -2776,7 +2781,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         ClientSession session,
         IPEndPoint backend,
         out bool routeChangeStarted,
-        CancellationToken abandon = default
+        CancellationToken abandon = default,
+        Action<string>? done = null
     )
     {
         routeChangeStarted = false;
@@ -2824,6 +2830,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // attach on the same reliable ordered link, so the node drops the binding in order, and a late attach
                 // ack finds no attaching link and is ignored: the switch does not wait for an ack a silent node cannot
                 // send. Any other link acks first, so the client is never bound to two backends.
+                done?.Invoke("detaching");
                 bool unconfirmed;
                 lock (session.RelayLock)
                     unconfirmed =
@@ -2843,6 +2850,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     throw new DetachTimeoutException(
                         "Timed out detaching source backend " + source.Endpoint
                     );
+                done?.Invoke("detached");
                 source.Clients.TryRemove(
                     new KeyValuePair<ulong, ClientSession>(session.ClientId, session)
                 );
@@ -7271,6 +7279,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     {
         /// <summary>SE-2199: the links this session sent its first Attach on, each after a Detach (SendAttach).</summary>
         public readonly HashSet<NodeLink> DetachedBeforeAttach = [];
+
+        /// <summary>SE-3007: the client's view (ClientHandoverState) between a node that never took it over, because the
+        /// body had left again, and the next one.</summary>
+        public string? UnadoptedView;
 
         /// <summary>T-0357: why the last Attach was not sent (null = sent or nothing to say); logged on change.</summary>
         public string? AttachSkipped;

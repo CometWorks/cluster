@@ -537,7 +537,7 @@ internal sealed partial class DirectGateway
             if (moving)
                 EndBodyMove();
             registry.CharacterMoveEnded(follow.Client, arrived.Value ? follow.Target : null);
-            _characterFollows.TryRemove(follow.Client, out _);
+            EndFollow(follow.Client);
             _characterFollowLog.Enqueue(
                 new
                 {
