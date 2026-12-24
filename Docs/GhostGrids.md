@@ -532,8 +532,8 @@ copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view
 
 A client frees the entity ids of a removed grid's blocks at the end of the frame, and refuses the same blocks in another
 grid before that, for good (SE-3114). After a split its copy of the whole station would so keep blocks out of the parts.
-The target therefore removes a grid that lost more than 500 blocks before it sends anything else, and gives the client
-the grids that bring blocks with ids only 2.5 s later: by then the Gateway has passed on what it held back during the
+The target therefore removes a grid that lost more than 500 blocks before it sends anything else, and after any loss it
+gives the client the grids that bring blocks with ids only 2.5 s later: by then the Gateway has passed on what it held back during the
 change, and the two can't meet in one frame. Until then the parts look as the client had them. Not covered: a target
 that only has a ghost of the station, as it can't tell whose copy is the older one.
 

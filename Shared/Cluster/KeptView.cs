@@ -694,10 +694,10 @@ internal static class KeptView
     }
 
     /// <summary>
-    /// SE-3114: the grids that lost more blocks than are patched since the client got them, a station that split for
-    /// example, go before anything else is sent. The client frees the ids of their blocks only at the end of the frame
-    /// in which it removes them, and until then it refuses the same blocks in another grid, for good. So the grids that
-    /// bring such blocks wait <see cref="IdsWaitMs"/>.
+    /// SE-3114: a grid that lost more blocks than are patched since the client got it, a station that split for example,
+    /// goes before anything else is sent. The client frees the ids of their blocks only at the end of the frame
+    /// in which it removes them, and until then it refuses the same blocks in another grid, for good. So after any
+    /// loss the grids that bring blocks with ids wait <see cref="IdsWaitMs"/>.
     /// </summary>
     private static void DropShrunk(MyReplicationServer server, ulong clientId, View view)
     {
@@ -708,12 +708,14 @@ internal static class KeptView
                 || entity is not MyCubeGrid { MarkedForClose: false } grid
                 // A plain ghost can be older than what the client has.
                 || GhostGrids.DamagedLately(grid) != null
-                || had.Count - grid.CubeBlocks.Count <= GridBlocks.MaxPatches
+                || had.Count <= grid.CubeBlocks.Count
             )
                 continue;
+            view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
+            if (had.Count - grid.CubeBlocks.Count <= GridBlocks.MaxPatches)
+                continue; // Its lost blocks go with the patch, at once.
             DestroyHeld(server, clientId, view, StableNetworkIds.KeyOfGrid(id), "shrunk");
             view.Blocks.Remove(id);
-            view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
         }
     }
 
