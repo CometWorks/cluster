@@ -16,6 +16,10 @@ stands on a station inside its safe zone; client B stands on a ship at rest on n
   many       the ship alone and then with 200 pieces of ore: how long both nodes and the clients pause
   off        flip.carryLoose off: the ore and the bags stay on node-1, as before SE-3072
   crossing   the ship goes to node-2 while the ship at rest comes to node-1, with ore between the two
+  overlap    a station of node-2 stands in the ship: node-2 answers "overlap" until it is moved away
+  turned     the same, and node-2 finds the overlap only at the start: node-1 takes the ship and the objects back
+  buried     the ore, then the bags, are inside a station of node-2 when they are built there
+  rock       ore and bags are inside rock that only node-2 has yet; the game itself removes ore from rock
   crash      node-1 is killed after it stopped the ship and saved it, before node-2 has the state (ends A's session)
   crashed    node-2 is killed 5 s after it took the ship over
 
@@ -37,7 +41,7 @@ from datetime import datetime, timezone
 import bench as bench_module
 from cluster import wait_until
 from character_units_scenario import CONFIG
-from flip_scenario import fault, flips, wait_up
+from flip_scenario import entity, fault, flips, station, wait_up
 from keep_view_scenario import A, B, N1, N2, PROBE, Probe, Rig
 from scenarios_core import _character
 from scenarios_wa import _session as _session_of
@@ -56,6 +60,10 @@ LEGS = (
     "many",
     "off",
     "crossing",
+    "overlap",
+    "turned",
+    "buried",
+    "rock",
     "crash",
     "crashed",
 )
@@ -329,7 +337,7 @@ class ObjectRig(Rig):
         check = self.bench.check
         for who, seen in row["clients"].items():
             blinked = {n: ms for n, ms in seen["lost"].items() if n not in away}
-            if name == "refused" and who == "A" and blinked:
+            if name in ("refused", "turned") and who == "A" and blinked:
                 # The resume puts the player out of the seat, and its client can lose the view for seconds. Not a check
                 # until that is fixed; what is there twice or not at all still fails below.
                 print(f"KNOWN SE-3092 {name}: {who} lost {json.dumps(blinked)}")
@@ -546,6 +554,199 @@ class ObjectRig(Rig):
             self.watch("refused", refuse, loose)
         finally:
             fault(self.bench, N1, end=0)
+
+    # node-2's station: a row of armor 40 m along +x from where it is put, 1 m around its center line.
+    def obstacle(self, dx: float, dy: float, dz: float = 0) -> int:
+        x, y, z = self.at
+        return self.node(
+            N2,
+            f"/shadow-test-spawn?x={x + dx}&y={y + dy}&z={z + dz}&owner=0&pb=0&static=0&name=obstacle",
+            "POST",
+        )["grid"]
+
+    def clear_of(self, grid: int) -> None:
+        self.node(N2, f"/lifecycle-test-move?grid={grid}&dx=0&dy=600&dz=0", "POST")
+
+    def apart(self, body) -> None:
+        """Grids at rest side by side stay two units: with the default they would join."""
+        self.bench.cluster.handover_config(
+            {"unit.restJoinMeters": "0", "flip.overlapWaitSeconds": "3"}
+        )
+        time.sleep(2)
+        try:
+            body()
+        finally:
+            self.bench.cluster.handover_config(
+                {"unit.restJoinMeters": None, "flip.overlapWaitSeconds": None}
+            )
+
+    def ask(self) -> None:
+        self.bench.cluster.post(
+            f"/registry/units/pin?unit={self.ship['grid']}&node={N2}"
+        )
+
+    def leg_overlap(self) -> None:
+        self.apart(self.overlap)
+
+    def overlap(self) -> None:
+        loose = self.scatter()
+        placed = self.loose()
+        other = self.obstacle(-10, 0.6, 0.4)
+        holds, resumes = (
+            flips(self.bench, N2)["overlapHolds"],
+            flips(self.bench, N1)["resumes"],
+        )
+
+        def held() -> None:
+            self.ask()
+            wait_until(
+                lambda: flips(self.bench, N2)["overlapHolds"] > holds + 5,
+                60,
+                "node-2 answers overlap",
+            )
+            time.sleep(6)
+            now = self.loose()
+            self.once("overlap, held", loose, now)
+            self.bench.check(
+                "overlap, held: the ship and every object stay on node-1, where they were",
+                self.owner(self.ship["grid"]) == N1
+                and flips(self.bench, N1)["resumes"] == resumes
+                and all(
+                    [n for n, _ in now[one]] == [N1]
+                    and near(now[one][0][1]["at"], placed[one][0][1]["at"], 0.5)
+                    for one in loose
+                ),
+                json.dumps(now)[:400],
+            )
+            self.clear_of(other)
+            self.pin(self.ship["grid"], N2)
+            self.follow(A, N2)
+
+        self.watch("overlap", held, loose)
+
+    def leg_turned(self) -> None:
+        self.apart(self.turned)
+
+    def turned(self) -> None:
+        loose = self.scatter()
+        other = self.obstacle(-10, 0.6, 0.4)
+        refusals = flips(self.bench, N2)["overlapRefusals"]
+        resumes = flips(self.bench, N1)["resumes"]
+
+        def turn() -> None:
+            fault(self.bench, N2, blindAnnounce=1)
+            try:
+                self.ask()
+                wait_until(
+                    lambda: flips(self.bench, N2)["overlapRefusals"] > refusals,
+                    60,
+                    "node-2 doesn't start the ship",
+                    interval=0.1,
+                )
+            finally:
+                fault(self.bench, N2, blindAnnounce=0)
+            wait_until(
+                lambda: flips(self.bench, N1)["resumes"] > resumes,
+                60,
+                "node-1 resumes the ship",
+            )
+            time.sleep(1)
+            self.once("turned, resumed", loose)
+            self.clear_of(other)
+            self.pin(self.ship["grid"], N2)
+            self.follow(A, N2)
+
+        self.watch("turned", turn, loose)
+
+    def undisturbed(self, name: str, grids: dict[int, str], move) -> None:
+        """Nothing that is built with the ship pushes one of the grids."""
+        before = {g: station(self.bench, on, g)["blocks"] for g, on in grids.items()}
+        at = {g: entity(self.bench, on, g)["position"] for g, on in grids.items()}
+        move()
+        for grid in grids:
+            now = entity(self.bench, N2, grid)
+            moved = round(math.dist(now["position"], at[grid]), 2)
+            blocks = station(self.bench, N2, grid)["blocks"]
+            label = "ship" if grid == self.ship["grid"] else "station"
+            self.bench.check(
+                f"{name}: the {label} isn't pushed or damaged",
+                moved < 0.5 and now["speed"] < 0.1 and blocks == before[grid],
+                json.dumps([moved, now["speed"], now["spin"], before[grid], blocks]),
+            )
+
+    def leg_buried(self) -> None:
+        self.apart(self.buried)
+
+    def buried(self) -> None:
+        # Its armor lies over the row of ore, then over the bags.
+        for what, dy in (("ore", 12), ("bag", 16)):
+            self.home()
+            loose = self.scatter()
+            placed = self.loose()
+            other = self.obstacle(-18, dy)
+            name = f"buried {what}"
+
+            def move() -> None:
+                self.watch(name, lambda: self.go(self.ship["grid"], N2), loose)
+
+            self.undisturbed(name, {self.ship["grid"]: N1, other: N2}, move)
+            self.moved(name, placed)
+            self.clear_of(other)
+
+    def moved(self, name: str, placed: dict) -> None:
+        """Where the objects went: those that were inside something can't have stayed."""
+        now = self.loose()
+        far = {
+            one: round(math.dist(now[one][0][1]["at"], rows[0][1]["at"]), 1)
+            for one, rows in placed.items()
+            if one in now
+        }
+        print(f"MOVED {name} " + json.dumps(list(far.values())), flush=True)
+
+    def leg_rock(self) -> None:
+        x, y, z = self.at
+        rock = (x - 2, y + 40, z)
+        name = self.node(
+            "wa-1",
+            f"/voxel-test-spawn-asteroid?x={rock[0]}&y={rock[1]}&z={rock[2]}&radius=33",
+            "POST",
+        )["name"]
+
+        def there(node: str) -> list[dict]:
+            path = (
+                f"/voxel-test-asteroids?x={rock[0]}&y={rock[1]}&z={rock[2]}&radius=50"
+            )
+            return [
+                r for r in self.node(node, path)["asteroids"] if r["storage"] == name
+            ]
+
+        wait_until(lambda: there(N1) and there(N2), 90, "both nodes have the asteroid")
+        row = there(N2)[0]
+        half = row["halfExtent"] / math.sqrt(3)
+        # 16 m of rock around the ore and the bags; the ship is 8 m under it.
+        low = [
+            max(0, round(p - 8 - (c - half)))
+            for p, c in zip((x - 2, y + 16, z), row["center"])
+        ]
+        box = f"/voxel-test-write?storage={name}&x={low[0]}&y={low[1]}&z={low[2]}&size=16&material=1"
+        loose = self.scatter()
+        placed = self.loose()
+        self.node("wa-1", "/voxel-test-append-delay?ms=20000", "POST")
+        try:
+            self.node(N2, box + "&content=255", "POST")
+
+            def move() -> None:
+                # The game takes ore out of rock, with or without a cluster: the bags have to be there.
+                ore = tuple(n for n in loose.values() if n.startswith("ore"))
+                self.watch(
+                    "rock", lambda: self.go(self.ship["grid"], N2), loose, away=ore
+                )
+
+            self.undisturbed("rock", {self.ship["grid"]: N1}, move)
+            self.moved("rock", placed)
+        finally:
+            self.node("wa-1", "/voxel-test-append-delay?ms=0", "POST")
+            self.node(N2, box + "&content=0", "POST")
 
     def leg_many(self) -> None:
         for node in (N1, N2):
