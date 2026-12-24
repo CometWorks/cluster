@@ -17,6 +17,12 @@ Registry took the regroup, as a timeout does; the node tries again 5 s later.
 Then the player's node is killed. The other node must load the ships of the first three cases from their saves, the
 player's body in the seat of the second.
 
+    python Test/regroup_answer_scenario.py --stop
+
+P2-REGROUP-ANSWER-STOP. No answer to a regroup gets through, a ship docks and leaves, and the cluster stops cleanly. The
+stop waits for the answer no longer than for its final saves (120 s), a unit outside the regroup gets its final save,
+and after the start station and ship are there, once each.
+
 Prints a line per check and PASS or FAIL.
 """
 
@@ -326,16 +332,86 @@ def run(bench, selected: list[str]) -> None:
     bench.exercised(cases=selected)
 
 
+def run_stop(bench) -> None:
+    api = _join(bench)
+    bench.record("config", bench.cluster.handover_config(CONFIG))
+    wait_until(lambda: body_row(bench).get("Node"), 30, "the player's body has a row")
+    here = node_of(bench)
+    x, y, z = _character(api)["position"]
+    other = Pair(bench, "other", here, (x + 150, y, z + 100))
+    pair = Pair(bench, "stop", here, (x + 250, y, z + 100))
+    bench.stop_client(CLIENT_ID)
+    pair.node("/unit-fault?regroup=1000", "POST")
+    pair.dock()
+    wait_until(lambda: not pair.row(pair.ship), 30, "stop: the Registry ended the ship")
+    pair.leave()
+    began = time.monotonic()
+    stopped = bench.cluster.stop(grace=240)
+    took = time.monotonic() - began
+    bench.check(
+        "the stop goes on after the 120 s it gives the final saves",
+        took < 170,
+        f"{took:.0f} s, clean {stopped}",
+    )
+    repeats = _lines(bench, here, "has no answer, sent again")
+    bench.check(
+        "the node repeated the regroup until then", len(repeats) >= 10, len(repeats)
+    )
+    for grid in (other.station, other.ship):
+        bench.check(
+            f"unit {grid} outside the regroup got its final save",
+            _lines(bench, here, rf"final state of unit {grid} taken"),
+        )
+    bench.cluster.start()
+    bench.cluster.wait_ready(serving=True)
+    where = _poll(
+        lambda: (
+            lambda found: all(len(nodes) == 1 for nodes in found.values()) and found
+        )(present(bench, pair, other)),
+        120,
+    )
+    bench.check(
+        "after the start stations and ships are there, once each",
+        where,
+        json.dumps(present(bench, pair, other)),
+    )
+
+
+def present(bench, *pairs: Pair) -> dict:
+    """The nodes that simulate each grid."""
+    grids = [grid for pair in pairs for grid in (pair.station, pair.ship)]
+    found = {grid: [] for grid in grids}
+    for node in (N1, N2):
+        for state in bench.cluster.node(
+            node, "/lifecycle-test-state?ids=" + ",".join(map(str, grids))
+        )["entities"]:
+            if state["exists"] and state["unit"]:
+                found[state["id"]].append(node)
+    return found
+
+
 def p2_regroup_answer(bench) -> None:
     run(bench, CASES)
 
 
 p2_regroup_answer.regular_nodes = 2
 
+
+def p2_regroup_answer_stop(bench) -> None:
+    run_stop(bench)
+
+
+p2_regroup_answer_stop.regular_nodes = 2
+
 SCENARIOS_REGROUP_ANSWER = {
     "P2-REGROUP-ANSWER": (
         p2_regroup_answer,
         "SE-3102: a ship keeps its row and save when the answer to its docking is lost and it leaves before the retry",
+        "2",
+    ),
+    "P2-REGROUP-ANSWER-STOP": (
+        p2_regroup_answer_stop,
+        "SE-3102: a clean stop ends in its time and loses no ship while no answer to a regroup gets through",
         "2",
     ),
 }
@@ -344,7 +420,9 @@ SCENARIOS_REGROUP_ANSWER = {
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cases", default=",".join(CASES))
-    selected = [name for name in parser.parse_args().cases.split(",") if name]
+    parser.add_argument("--stop", action="store_true")
+    args = parser.parse_args()
+    selected = [name for name in args.cases.split(",") if name]
     if unknown := [name for name in selected if name not in CASES]:
         parser.error(f"unknown cases {unknown}")
     results = bench_module.HOST.results / datetime.now(timezone.utc).strftime(
@@ -353,13 +431,12 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
 
     def scenario(bench):
-        run(bench, selected)
+        run_stop(bench) if args.stop else run(bench, selected)
 
     scenario.regular_nodes = 2
-    _, title, tier = SCENARIOS_REGROUP_ANSWER["P2-REGROUP-ANSWER"]
-    outcome = bench_module.run_scenario(
-        scenario, "P2-REGROUP-ANSWER", title, tier, results
-    )
+    row = "P2-REGROUP-ANSWER-STOP" if args.stop else "P2-REGROUP-ANSWER"
+    _, title, tier = SCENARIOS_REGROUP_ANSWER[row]
+    outcome = bench_module.run_scenario(scenario, row, title, tier, results)
     print(json.dumps({"error": outcome.error, "results": str(results)}))
     for item in outcome.checks:
         print(

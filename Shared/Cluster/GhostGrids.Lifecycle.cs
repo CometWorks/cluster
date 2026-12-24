@@ -586,7 +586,8 @@ internal static partial class GhostGrids
     /// the same stamps, finds that done and gets the answer. A new plan can't repeat it: a ship that docked and left
     /// again meanwhile is in none, so the node would simulate a unit the Registry has ended, which no save takes. The
     /// units in it stay in <see cref="Regrouping"/> until then, and the node starts no other regroup. A refusal ends
-    /// it, also the one for a node that is not live at the epoch of the request.
+    /// it, also the one for a node that is not live at the epoch of the request. A stop waits for it no longer than
+    /// for its final saves (<see cref="FinalSavesWritten"/>).
     /// </summary>
     private static string PostRegroup(string body, string why)
     {
@@ -621,9 +622,6 @@ internal static partial class GhostGrids
             {
                 lost = exception.Message;
             }
-            // A stopping node needs the rest of its patience for the final saves, which wait for this.
-            if (FinalPassStarted && WallMs - m_finalsSinceMs > NewGridsPatienceMs)
-                throw new InvalidOperationException("no answer, the node stops: " + lost);
             Interlocked.Increment(ref m_regroupErrors);
             m_lastRegroupError = lost;
             Log("unit pass (" + why + ") has no answer, sent again: " + lost);
