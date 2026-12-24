@@ -4,11 +4,14 @@ using System.Linq;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Network;
 using VRage.Utils;
 using VRageMath;
 
@@ -18,6 +21,8 @@ namespace ClusterTestPlugin;
 /// that change (keep_view_scenario.py).</summary>
 internal static class KeepViewRoutes
 {
+    private static Action s_pause;
+
     public static void Register()
     {
         // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&lower=true][&extra=N]
@@ -85,6 +90,74 @@ internal static class KeepViewRoutes
                 long grid = TestRoutes.Long(context, "grid");
                 int step = (int)TestRoutes.Long(context, "step");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Change(grid, step)));
+            }
+        );
+        // POST /keep-view-seats?grid= -> {passenger, cryo}: a passenger seat on the rotor's top, which is a grid of its
+        // own, and a cryo chamber on the floor.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-seats",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Seats(grid)));
+            }
+        );
+        // POST /keep-view-seat?client=[&block=]: puts the client's body into that seat, or without one out of its seat.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-seat",
+            context =>
+            {
+                ulong client = (ulong)TestRoutes.Long(context, "client");
+                long block = long.Parse(TestRoutes.Query(context, "block", "0"));
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Seat(client, block)));
+            }
+        );
+        // POST /keep-view-fly?grid=&on=: the grid speeds up and turns until it is switched off, then it stands still.
+        // Returns {speed, spin} it had.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-fly",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                bool on = bool.Parse(TestRoutes.Query(context, "on", "true"));
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Fly(grid, on)));
+            }
+        );
+        // GET /keep-view-bodies -> every body on this node that is no ghost: {id, identity, dead, seat, grid}.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-bodies",
+            context => TestRoutes.Json(context, 200, TestRoutes.OnGameThread(Bodies))
+        );
+        // POST /keep-view-sender?ms=N: the thread that sends the game's packets pauses that long after each round, 0 for
+        // not at all. Whatever is queued last before a client leaves waits as it does on a busy host.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-sender",
+            context =>
+            {
+                int pause = int.Parse(TestRoutes.Query(context, "ms", "0"));
+                // By name: to the compiler the event and its field are both visible here.
+                System.Reflection.EventInfo tick =
+                    typeof(Sandbox.Engine.Networking.MyNetworkMonitor).GetEvent("OnTick");
+                tick.RemoveEventHandler(null, s_pause);
+                s_pause = () => System.Threading.Thread.Sleep(pause);
+                if (pause > 0)
+                    tick.AddEventHandler(null, s_pause);
+                TestRoutes.Json(context, 200, new { });
+            }
+        );
+        // GET /keep-view-ids?client= -> the network ids of what this node has given that client.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-ids",
+            context =>
+            {
+                ulong client = (ulong)TestRoutes.Long(context, "client");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Ids(client)));
             }
         );
         // POST /keep-view-programmable?grid=&count=N: programmable blocks under the floor, built as a player builds them.
@@ -428,8 +501,122 @@ internal static class KeepViewRoutes
         return new { blocks };
     }
 
+    private static uint[] Ids(ulong client)
+    {
+        var server = (MyReplicationServer)
+            Sandbox.Engine.Multiplayer.MyMultiplayer.Static.ReplicationLayer;
+        return server
+            .m_clientStates.Values.Single(each => each.State.EndpointId.Id.Value == client)
+            .Replicables.Keys.Select(each => server.GetNetworkIdByObject(each).Value)
+            .ToArray();
+    }
+
+    private static object Seats(long id)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        MyCubeGrid top = grid.GetFatBlocks<MyMotorAdvancedStator>().First().TopGrid;
+        // The first free place on the floor, from the bow.
+        Vector3I free = Enumerable
+            .Range(0, 49)
+            .Select(i => new Vector3I(i % 7 - 3, 1, i / 7 - 3))
+            .First(at =>
+                grid.GetCubeBlock(at) == null
+                && grid.GetCubeBlock(at + Vector3I.Down)?.BlockDefinition.Id.SubtypeName
+                    == "LargeBlockArmorBlock"
+            );
+        long Placed(MyCubeGrid on, Vector3I at, MyDefinitionId type)
+        {
+            Build(on, at, type, Vector3.Up);
+            return (on.GetCubeBlock(at)?.FatBlock as MyCockpit)?.EntityId
+                ?? throw new InvalidOperationException("No " + type + " at " + at);
+        }
+        return new
+        {
+            passenger = Placed(
+                top,
+                Vector3I.Up,
+                new MyDefinitionId(typeof(MyObjectBuilder_Cockpit), "PassengerSeatLarge")
+            ),
+            cryo = Placed(
+                grid,
+                free,
+                new MyDefinitionId(typeof(MyObjectBuilder_CryoChamber), "LargeBlockCryoChamber")
+            ),
+        };
+    }
+
+    private static object Seat(ulong client, long block)
+    {
+        MyCharacter body =
+            MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(client, 0))?.Character
+            ?? throw new InvalidOperationException("No body of client " + client);
+        (body.Parent as MyCockpit)?.RemovePilot();
+        if (block != 0)
+            ((MyCockpit)MyEntities.GetEntityById(block)).AttachPilot(body, 0);
+        return new { body = body.EntityId, seat = (body.Parent as MyCockpit)?.EntityId ?? 0 };
+    }
+
+    private static object Fly(long id, bool on)
+    {
+        if (MyEntities.GetEntityById(id) is not MyCubeGrid { Physics: not null } grid)
+            throw new KeyNotFoundException("No grid " + id);
+        var was = new
+        {
+            speed = grid.Physics.LinearVelocity.Length(),
+            spin = grid.Physics.AngularVelocity.Length(),
+        };
+        // A gyro would stop the turn.
+        foreach (MyGyro gyro in grid.GetFatBlocks<MyGyro>())
+            gyro.Enabled = !on;
+        MyThrust[] thrusters = grid.GetFatBlocks<MyThrust>().ToArray();
+        foreach (MyThrust thrust in thrusters)
+            thrust.ThrustOverride =
+                on && thrust.Orientation.Forward == thrusters[0].Orientation.Forward
+                    ? thrust.BlockDefinition.ForceMagnitude * 0.3f
+                    : 0;
+        foreach (MyCubeGrid part in MyCubeGridGroups.Static.Physical.GetGroupNodes(grid).ToArray())
+        {
+            part.Physics.LinearVelocity = VRageMath.Vector3.Zero;
+            part.Physics.AngularVelocity = on
+                ? new VRageMath.Vector3(0, 0.3f, 0)
+                : VRageMath.Vector3.Zero;
+        }
+        return was;
+    }
+
+    private static object Bodies() =>
+        MyEntities
+            .GetEntities()
+            .OfType<MyCharacter>()
+            .Concat(
+                MyEntities
+                    .GetEntities()
+                    .OfType<MyCubeGrid>()
+                    .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
+                    .Select(seat => seat.Pilot)
+                    .Where(pilot => pilot != null)
+            )
+            .Distinct()
+            .Where(body => !body.MarkedForClose && !ClusterPlugin.GhostCharacters.IsGhost(body))
+            .Select(body => new
+            {
+                id = body.EntityId,
+                identity = body.GetPlayerIdentityId(),
+                dead = body.IsDead,
+                seat = (body.Parent as MyCockpit)?.EntityId ?? 0,
+                grid = (body.Parent as MyCockpit)?.CubeGrid.EntityId ?? 0,
+            })
+            .ToArray();
+
     /// <summary>Adds a block, armor by default, with the game's own replicated build call.</summary>
-    private static void Build(MyCubeGrid grid, Vector3I at, MyDefinitionId? type = null)
+    /// <param name="up">Upside down by default, its foot at the block above: a programmable block holds on by its foot
+    /// only.</param>
+    private static void Build(
+        MyCubeGrid grid,
+        Vector3I at,
+        MyDefinitionId? type = null,
+        Vector3? up = null
+    )
     {
         if (grid.GetCubeBlock(at) != null)
             return;
@@ -446,8 +633,7 @@ internal static class KeepViewRoutes
                     at,
                     at,
                     at,
-                    // Upside down, its foot at the block above: a programmable block holds on by its foot only.
-                    Quaternion.CreateFromForwardUp(Vector3.Forward, Vector3.Down),
+                    Quaternion.CreateFromForwardUp(Vector3.Forward, up ?? Vector3.Down),
                     MyEntityIdentifier.AllocateId(),
                     0
                 ),

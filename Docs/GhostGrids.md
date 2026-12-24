@@ -486,7 +486,9 @@ again. The new ids take five bytes on the wire.
 2. The source lists every grid and living body the client has whole, with a hash per block, and removes them from the
    client's view without a destroy. The rest, antenna markers for example, gets one. The source answers only once these
    are sent, with `flip.keepView` off too: the Gateway detaches the client right after, and what the client missed would
-   stay on its screen.
+   stay on its screen. They reach the Gateway ahead of the source's detach answer, and the Gateway attaches the target
+   only after that. Not covered: a client with more than 4 MiB unsent, whose queue on the source is dropped at the
+   detach.
 3. The target takes over what it has, as simulated grid or ghost. A block that was changed, built or removed in between
    goes to the client as the game's own event, up to 500 a grid. The state groups are sent whole.
 4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it.

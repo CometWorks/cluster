@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using HarmonyLib;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
@@ -103,6 +104,9 @@ public class Plugin : IPlugin
             }
             if (Numbers(".ask") is { } to)
                 Near("near", self, V(to, 0));
+            // PATH.ids: what the client has of its server's objects, as {network id: type}.
+            if (Numbers(".ids") != null)
+                Write("ids", $",\"objects\":{{{string.Join(',', Objects())}}}");
         }
         if (now < nextFlush)
             return;
@@ -114,6 +118,16 @@ public class Plugin : IPlugin
             Lines.Clear();
         }
     }
+
+    private static IEnumerable<string> Objects() =>
+        (
+            (Dictionary<NetworkId, IMyNetObject>)
+                AccessTools
+                    .Field(typeof(MyReplicationLayer), "m_networkIDToObject")
+                    .GetValue(MyMultiplayer.Static.ReplicationLayer)
+        )
+            .Where(each => each.Value is IMyReplicable)
+            .Select(each => $"\"{each.Key}\":\"{each.Value.GetType().Name}\"");
 
     private double[] held;
     private long heldUntil;
