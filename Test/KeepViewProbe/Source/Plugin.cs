@@ -10,9 +10,11 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
+using VRage.Library.Collections;
 using VRage.Network;
 using VRage.Plugins;
 using VRageMath;
@@ -25,7 +27,8 @@ namespace KeepViewProbe;
 /// grid+ / grid- (a grid entered or left the scene; obj is the entity object), block+ / block- (counts per frame),
 /// sound (an emitter started or stopped), sync (more than 60 ms between two state updates from the server), create /
 /// destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250 ms),
-/// body (the player's own character object) and bytes (received per second).
+/// body (the player's own character object), bytes (received per second), move (the server's update of a moving grid
+/// arrived) and still (a moving grid stood still on the screen for more than 60 ms; step: how far it then jumped).
 /// </summary>
 public class Plugin : IPlugin
 {
@@ -37,6 +40,7 @@ public class Plugin : IPlugin
     );
 
     private readonly Dictionary<long, MyCubeGrid> grids = new();
+    private readonly Dictionary<long, (Vector3D At, long Since)> places = new();
     private readonly Dictionary<long, string> states = new();
     private readonly Dictionary<long, bool> sounds = new();
     private readonly Dictionary<long, MyCharacter> others = new();
@@ -140,6 +144,20 @@ public class Plugin : IPlugin
             if (!grid.InScene || grid.MarkedForClose || grid.IsPreview)
                 continue;
             seen.Add(grid.EntityId);
+            Vector3D place = grid.PositionComp.GetPosition();
+            places.TryGetValue(grid.EntityId, out (Vector3D At, long Since) last);
+            if (last.At != place)
+            {
+                // Longer than two seconds: it was parked.
+                if (now - last.Since is > 60 and < 2000)
+                    Write(
+                        "still",
+                        FormattableString.Invariant(
+                            $",\"id\":{grid.EntityId},\"gap\":{now - last.Since},\"step\":{Vector3D.Distance(last.At, place):0.00}"
+                        )
+                    );
+                places[grid.EntityId] = (place, now);
+            }
             if (grids.TryGetValue(grid.EntityId, out MyCubeGrid known) && known == grid)
                 continue;
             if (known != null)
@@ -282,6 +300,16 @@ internal static class SyncPatch
         System.Threading.Interlocked.Add(ref Plugin.Received, packet.BitStream.ByteLength);
         if (last != 0 && now - last > 60)
             Plugin.Write("sync", $",\"gap\":{now - last}");
+    }
+}
+
+[HarmonyPatch(typeof(MyEntityPhysicsStateGroup), nameof(MyEntityPhysicsStateGroup.Serialize))]
+internal static class MovePatch
+{
+    private static void Prefix(MyEntityPhysicsStateGroup __instance, BitStream stream)
+    {
+        if (stream.Reading && __instance.Entity is MyCubeGrid grid)
+            Plugin.Write("move", $",\"id\":{grid.EntityId}");
     }
 }
 
