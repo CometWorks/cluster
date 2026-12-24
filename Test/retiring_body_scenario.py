@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import wait_until
+from ghost_seat_request_scenario import REACH
 from rotation_aboard_scenario import (
     CLIENT_ID,
     CONFIG,
@@ -37,6 +38,8 @@ from scenarios_core import _character, _lines, _unit_of
 from scenarios_wa_ops import _poll, _try
 
 SEAT = {"seat": "PassengerSeatLarge", "cryo": "LargeBlockCryoChamber"}
+# Where on the seat the player aims, one after the other.
+HEIGHTS = (-0.3, -0.7, 0.0, -1.0, -0.5, 0.3)
 
 
 def unit_row(bench, unit: int) -> dict:
@@ -115,11 +118,18 @@ def scenario(bench, body: str, idle: bool, removed: bool, login: float | None) -
         "the client has the ship",
     )
     if body in SEAT:
-        bench.cluster.node(
-            node,
-            f"/pilot-test-seat?client={CLIENT_ID}&block={seats[SEAT[body]]['block']}",
-            "POST",
-        )
+        # Looks at the seat and presses use, as a player does: a client that a test route seated crashed.
+        seat = seats[SEAT[body]]["position"]
+        move(*(a - b + r for a, b, r in zip(seat, ship["position"], REACH)))
+        for height in HEIGHTS * 3:
+            _try(
+                lambda: api.character_look_at(
+                    seat[0], seat[1] + height, seat[2], tolerance=1
+                )
+            )
+            _try(api.character_use)
+            if _poll(lambda: (_character(api) or {}).get("state") == "sitting", 4):
+                break
     elif body == "beside":
         move(-2.5, 1.35, 15)
     carrier = 0 if body == "beside" else unit
@@ -131,7 +141,9 @@ def scenario(bench, body: str, idle: bool, removed: bool, login: float | None) -
     )
     bench.check(
         f"setup: the body is {body}, its row says so",
-        bool(at) and unit_row(bench, unit).get("Owner", {}).get("Node") == node,
+        bool(at)
+        and unit_row(bench, unit).get("Owner", {}).get("Node") == node
+        and ((_character(api) or {}).get("state") == "sitting") == (body in SEAT),
         json.dumps({"row": row(bench), "ship": unit, "state": _character(api)})[:500],
     )
     time.sleep(12)  # the saves with the body
