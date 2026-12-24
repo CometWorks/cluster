@@ -19,7 +19,8 @@ stands on a station inside its safe zone; client B stands on a ship at rest on n
   crashed    node-2 is killed 5 s after it took the ship over
 
 A leg passes when nothing that is still there left a client's scene or became another entity, the clients show every
-object as its node has it, and each object is on one node, once. Prints an OBJECTS line per leg, then PASS or FAIL.
+object as its node has it, and each object is on one node, once. A client that stays doesn't keep the loose objects that
+leave its node with the ship. Prints an OBJECTS line per leg, then PASS or FAIL.
 """
 
 from __future__ import annotations
@@ -222,6 +223,7 @@ class ObjectRig(Rig):
         connected = {
             c: (_session_of(self.bench, c) or {}).get("connectedAt") for c in clients
         }
+        before = {c: self.session(c) for c in clients}
         begin = time.time() * 1000
         time.sleep(0.5)
         move()
@@ -237,6 +239,17 @@ class ObjectRig(Rig):
         for client in clients:
             mine = {one: n for one, n in watched.items() if one in had[client]}
             lost = self.seen[client].lost(begin, end, mine)
+            left = []
+            if self.session(client) == before[client]:
+                # A client that stays loses what left its node with the unit: no node shows another one's loose objects.
+                left = [
+                    n
+                    for one, n in loose.items()
+                    if n in lost
+                    and self.session(client)
+                    not in [node for node, _ in places.get(one, [])]
+                ]
+                lost = {n: ms for n, ms in lost.items() if n not in left}
             there = self.seen[client].now()
             differs = {}
             for one, places_of in places.items():
@@ -272,6 +285,7 @@ class ObjectRig(Rig):
             row["clients"]["AB"[client - A]] = {
                 "watched": len(mine),
                 "lost": lost,
+                "leftWithTheUnit": left,
                 "differs": differs,
                 "phantoms": phantoms,
                 "zones": [zones, shows],
