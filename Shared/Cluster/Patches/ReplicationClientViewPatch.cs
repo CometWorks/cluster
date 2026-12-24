@@ -699,6 +699,11 @@ public static class ReplicationClientViewPatch
             )
             .Select(netObject => server.GetNetworkIdByObject(netObject).Value)
             .ToArray();
+        uint[] components = extras
+            .Select(extra => (extra, Id: server.GetNetworkIdByObject(extra).Value))
+            .Where(each => LeftoverComponentPatch.Concerns(each.extra, each.Id))
+            .Select(each => each.Id)
+            .ToArray();
         suspended.Add(
             endpoint,
             client.PermanentReplicables.Where(pair => extraSet.Contains(pair.Key)).ToList()
@@ -761,7 +766,7 @@ public static class ReplicationClientViewPatch
             MyLog.Default?.WriteLine(
                 $"client_view_prune client={endpoint.Id.Value} before={retained.Count + extras.Length} retained={retained.Count} destroyedRoots={destroyedRoots} after={client.Replicables.Count}"
             );
-            NodeLinkQueue.Released(endpoint.Id.Value, removed);
+            NodeLinkQueue.Released(endpoint.Id.Value, removed, components);
             return extras.Length;
         }
         catch

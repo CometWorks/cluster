@@ -21,6 +21,10 @@ namespace ClusterPlugin;
 /// way, and the split itself is an event for the grid, which the client may keep: without the announcement it would split
 /// the piece off, but the piece's removal wouldn't reach the blocks in it.
 ///
+/// SE-3142: the removal that LeftoverComponentPatch sends right before a component of a block goes with it; a large base has
+/// thousands. A client with a leftover under that id still has it then, but the next node sends the removal again, as to
+/// every client that comes from another node. A block's removal stays: the next node doesn't send one.
+///
 /// SE-3131: what still waits for credit goes out at the Detach without any. The Gateway drops the credit that waits before a
 /// Detach, and the last messages here are the removals. An object whose removal gets lost stays with the client, under
 /// an id that the next node uses again.
@@ -42,19 +46,26 @@ internal static class NodeLinkQueue
     private static readonly FieldInfo Data = Packet?.GetField("RawData", Any);
     private static readonly FieldInfo Size = Packet?.GetField("Size", Any);
 
-    private static readonly ConcurrentDictionary<ulong, HashSet<uint>> Removed =
-        new ConcurrentDictionary<ulong, HashSet<uint>>();
+    private static readonly ConcurrentDictionary<
+        ulong,
+        (HashSet<uint> All, HashSet<uint> Components)
+    > Removed = new();
 
     /// <summary>The client's view here has ended: <paramref name="removed"/> are the objects it was told to remove, with
     /// everything below them, and their state groups. For any other object nothing is taken back, not even a "new object" message: the client
     /// keeps it and the next node won't send it, and it may have confirmed an earlier copy only. Null: the view goes on.
+    /// <paramref name="components"/>: those of them that every node sends a removal before (SE-3142).
     /// </summary>
-    public static void Released(ulong clientId, IEnumerable<uint> removed)
+    public static void Released(
+        ulong clientId,
+        IEnumerable<uint> removed,
+        IEnumerable<uint> components = null
+    )
     {
         if (removed == null)
             Removed.TryRemove(clientId, out _);
         else
-            Removed[clientId] = removed.ToHashSet();
+            Removed[clientId] = (removed.ToHashSet(), (components ?? []).ToHashSet());
     }
 
     /// <summary>The Gateway has detached the client: sends what waited for credit, except states (the next node sends its
@@ -67,7 +78,8 @@ internal static class NodeLinkQueue
         PendingRelay[] waiting
     )
     {
-        Removed.TryGetValue(clientId, out HashSet<uint> removed);
+        Removed.TryGetValue(clientId, out (HashSet<uint> All, HashSet<uint>) released);
+        HashSet<uint> removed = released.All;
         int sent = 0,
             bytes = 0;
         bool dropped = false;
@@ -101,7 +113,7 @@ internal static class NodeLinkQueue
     )
     {
         if (
-            !Removed.TryRemove(clientId, out HashSet<uint> removed)
+            !Removed.TryRemove(clientId, out (HashSet<uint> All, HashSet<uint> Components) removed)
             || Channels == null
             || Queue == null
             || Data == null
@@ -117,35 +129,61 @@ internal static class NodeLinkQueue
             typeof(NodeLinkQueue)
                 .GetMethod(nameof(Drop), BindingFlags.Static | BindingFlags.NonPublic)
                 .MakeGenericMethod(Packet)
-                .Invoke(null, [Queue.GetValue(link), clientId, removed]);
+                .Invoke(null, [Queue.GetValue(link), clientId, removed.All, removed.Components]);
     }
 
-    private static (int, int) Drop<T>(Queue<T> queue, ulong clientId, HashSet<uint> removed)
+    private static (int, int) Drop<T>(
+        Queue<T> queue,
+        ulong clientId,
+        HashSet<uint> removed,
+        HashSet<uint> components
+    )
     {
         var dropped = new HashSet<uint>();
         int objects = 0,
             events = 0;
         lock (queue) // as LiteNetLib does
-            for (int left = queue.Count; left > 0; left--)
+        {
+            T[] packets = queue.ToArray();
+            var goes = new bool[packets.Length];
+            // The client's message right before this one, if it is a removal.
+            (int At, uint Id) removal = default;
+            for (int i = 0; i < packets.Length; i++)
             {
-                T packet = queue.Dequeue();
-                var data = (byte[])Data.GetValue(packet);
-                bool fragment = (data[0] & 0x80) != 0;
-                var frame = data.AsSpan(HeaderSize, (int)Size.GetValue(packet) - HeaderSize);
+                var data = (byte[])Data.GetValue(packets[i]);
+                if ((data[0] & 0x80) != 0) // a fragment
+                {
+                    removal = default;
+                    continue;
+                }
+                var frame = data.AsSpan(HeaderSize, (int)Size.GetValue(packets[i]) - HeaderSize);
+                if (!NodeLinkCodec.IsFor(frame, clientId))
+                    continue;
+                (int At, uint Id) before = removal;
+                removal = NodeLinkCodec.TryReadRemoval(frame, clientId, out uint gone)
+                    ? (i, gone)
+                    : default;
                 if (
-                    fragment
-                    || !NodeLinkCodec.TryReadObject(frame, clientId, out bool isNew, out uint id)
+                    !NodeLinkCodec.TryReadObject(frame, clientId, out bool isNew, out uint id)
                     || !(isNew ? removed : dropped).Contains(id)
                 )
-                    queue.Enqueue(packet);
-                else if (isNew)
+                    continue;
+                goes[i] = true;
+                if (isNew)
                 {
                     dropped.Add(id);
                     objects++;
+                    if (before.Id == id && components.Contains(id))
+                        goes[before.At] = true;
                 }
                 else
                     events++;
             }
+            queue.Clear();
+            for (int i = 0; i < packets.Length; i++)
+                if (!goes[i])
+                    queue.Enqueue(packets[i]);
+        }
         return (objects, events);
     }
 }

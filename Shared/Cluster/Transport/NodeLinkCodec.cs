@@ -148,6 +148,28 @@ internal static class NodeLinkCodec
             && (!isNew || TryReadId(frame, ref at, out uint parent) && parent != 0);
     }
 
+    /// <summary>The object that the game's REPLICATION_DESTROY (5: object) for this client is about.</summary>
+    public static bool TryReadRemoval(ReadOnlySpan<byte> frame, ulong clientId, out uint objectId)
+    {
+        objectId = 0;
+        int at = 20;
+        return frame.Length > at
+            && IsFor(frame, clientId)
+            && frame[9] == 2
+            && frame[10] == 0xCE
+            && frame[16] == 0
+            && frame[17] == 1
+            && frame[18] == 5
+            && TryReadId(frame, ref at, out objectId)
+            && objectId != 0;
+    }
+
+    /// <summary>A game message for this client.</summary>
+    public static bool IsFor(ReadOnlySpan<byte> frame, ulong clientId) =>
+        frame.Length > 9
+        && frame[0] == (byte)NodeLinkMessage.Relay
+        && BinaryPrimitives.ReadUInt64LittleEndian(frame[1..]) == clientId;
+
     /// <summary>For the first part of a written frame that is the game's SERVER_STATE_SYNC (7) for this client with a
     /// stream in it: the state group it is for. The header before the group (MyClient.WritePacketHeader) isn't aligned to
     /// bytes; without its terminator in the right place the answer is false.</summary>

@@ -40,6 +40,13 @@ internal static class LeftoverComponentPatch
     internal static void Arrived(MyClientStateBase client) =>
         Clients.GetOrCreateValue(client).Arrived = true;
 
+    /// <summary>Each node that the client comes to sends it a removal before this object. An id from the Registry is new
+    /// to the client.</summary>
+    internal static bool Concerns(IMyReplicable obj, uint id) =>
+        StableNetworkIds.Enabled
+        && obj is MyEventProxyEntityComponentReplicable
+        && StableNetworkIds.IsStable(id);
+
     [HarmonyPrefix]
     internal static void Prefix(
         MyReplicationServer __instance,
@@ -48,11 +55,8 @@ internal static class LeftoverComponentPatch
         Endpoint clientEndpoint
     )
     {
-        if (!StableNetworkIds.Enabled || obj is not MyEventProxyEntityComponentReplicable)
-            return;
         uint id = __instance.GetNetworkIdByObject(obj).Value;
-        // An id from the Registry is new to the client.
-        if (!StableNetworkIds.IsStable(id))
+        if (!Concerns(obj, id))
             return;
         Known known = Clients.GetOrCreateValue(client.State);
         bool before = !known.Sent.Add(id);

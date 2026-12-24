@@ -110,11 +110,13 @@ const byte Event = 3,
     New = 4,
     Remove = 5;
 
+uint[] components = [];
+
 // Sends the frames, lets client 1 leave with these objects removed, and compares what the Gateway gets.
 void Leaves(string what, uint[] removed, params (byte[] Frame, bool Stays)[] frames)
 {
     got.Clear();
-    NodeLinkQueue.Released(1, removed);
+    NodeLinkQueue.Released(1, removed, components);
     foreach ((byte[] frame, _) in frames)
         link.Send(frame, 1, DeliveryMethod.ReliableOrdered);
     (int objects, int events) = NodeLinkQueue.DropNewObjects(link, 1, 1);
@@ -129,7 +131,8 @@ void Leaves(string what, uint[] removed, params (byte[] Frame, bool Stays)[] fra
     Check(
         Until(() => got.Count >= rest.Length)
             && got.Select(Convert.ToHexString).SequenceEqual(rest)
-            && objects + events == frames.Count(x => !x.Stays),
+            && objects + events
+                == frames.Count(x => !x.Stays && !NodeLinkCodec.TryReadRemoval(x.Frame, 1, out _)),
         $"{what}: {objects} new objects and {events} events taken back, {got.Count} of {rest.Length} arrive in order"
     );
 }
@@ -183,6 +186,33 @@ Leaves(
     (Game(1, Event, Gone), false),
     (Game(1, Remove, Gone), true)
 );
+components = [Gone, Big, 9];
+Leaves(
+    "the removal right before a component goes with it (SE-3142)",
+    [Gone, Big, 9, 10],
+    (Game(1, Remove, Gone), true), // the object's own
+    (Game(1, Remove, Gone), false),
+    (Game(2, Remove, Gone), true), // another client's message in between
+    (Game(1, New, Gone), false),
+    (Game(1, Remove, Big), false),
+    (Game(1, New, Big), false),
+    (Game(1, Remove, Stays), true),
+    (Game(1, New, Stays), true), // the client keeps it
+    (Game(1, Remove, Big), true),
+    (Game(1, New, 9), false), // another object
+    (Game(1, Remove, 9), true),
+    (Game(1, New, 9, size: 3000), true), // cut up, so it stays, and its removal with it
+    (Game(1, Remove, 10), true), // a block: the next node sends no removal before it
+    (Game(1, New, 10), false)
+);
+Leaves(
+    "the components of a large base go with their removals (SE-3142)",
+    components = Enumerable.Range(1, 3_270).Select(i => (uint)i).ToArray(),
+    components
+        .SelectMany(id => new[] { (Game(1, Remove, id), false), (Game(1, New, id), false) })
+        .ToArray()
+);
+components = [];
 Leaves(
     "created, removed and created again, and kept",
     [],

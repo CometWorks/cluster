@@ -131,6 +131,26 @@ internal static partial class ClusterSelfTest
             sent.Count == 2,
             "one for a client that came from another node, none for an id of the Registry's, none for a block"
         );
+        // SE-3142: a node's removal and its component are taken back when the client leaves before it got them. It keeps
+        // the leftover, and the next node has to send the removal again.
+        view = NewClient();
+        LeftoverComponentPatch.Arrived(view.State);
+        Announce(part);
+        Assert(sent.Count == 3, "the first node's removal, which never gets to the client");
+        Assert(client.GetObjectByNetworkId(id) == next, "the client still has the leftover");
+        view = NewClient();
+        LeftoverComponentPatch.Arrived(view.State);
+        Announce(part);
+        Assert(sent.Count == 4, "the next node sends the removal before the component again");
+        client.ProcessReplicationDestroy(new SentPacket { BitStream = sent[3].Data });
+        client.AddNetworkObject(id, part);
+        Assert(client.GetObjectByNetworkId(id) == part, "and the component takes its place");
+        Assert(
+            LeftoverComponentPatch.Concerns(part, id.Value)
+                && !LeftoverComponentPatch.Concerns(fromRegistry, 70001)
+                && !LeftoverComponentPatch.Concerns(block, StableNetworkIds.IdOf(777)),
+            "only removals that the next node sends again are taken back"
+        );
         Assert(
             Harmony
                 .GetPatchInfo(
