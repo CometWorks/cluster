@@ -12,9 +12,11 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using SpaceEngineers.Game.Entities.Blocks;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Game.ObjectBuilders.ComponentSystem;
+using VRage.ModAPI;
 using VRage.ObjectBuilders;
 using VRageMath;
 
@@ -407,6 +409,23 @@ internal static class DeltaAppliers
         string
     >("m_terminalRunArgument");
 
+    /// <summary>SE-3050, game thread: a timer block of a grid that is simulated from now on goes on as
+    /// <paramref name="saved"/> has it: the time left, and a trigger that is due in the next frame, which a timer that
+    /// triggers itself always has. A difference in that trigger alone is no change to the shadow stream.</summary>
+    internal static void ResumeTimer(MyTimerBlock timer, MyObjectBuilder_TimerBlock saved)
+    {
+        timer.m_countdownMsCurrent = saved.CurrentTime;
+        timer.IsCountingDown = saved.IsCountingDown;
+        MyEntityUpdateEnum updates =
+            timer.NeedsUpdate
+            & ~(MyEntityUpdateEnum.EACH_10TH_FRAME | MyEntityUpdateEnum.BEFORE_NEXT_FRAME);
+        if (saved.IsCountingDown)
+            updates |= MyEntityUpdateEnum.EACH_10TH_FRAME;
+        if (saved.JustTriggered)
+            updates |= MyEntityUpdateEnum.BEFORE_NEXT_FRAME;
+        timer.NeedsUpdate = updates;
+    }
+
     private static void ApplyBlockScalar(
         MyCubeBlock block,
         MyObjectBuilder_CubeBlock builder,
@@ -466,6 +485,13 @@ internal static class DeltaAppliers
                 "DefaultRunArgument"
             ):
                 PbArgument(pb) = pbb.DefaultRunArgument;
+                return;
+            // SE-3050: only the values. A shadow gets no updates; ResumeTimer sets those when the grid is simulated.
+            case (MyTimerBlock timer, MyObjectBuilder_TimerBlock saved, "CurrentTime"):
+                timer.m_countdownMsCurrent = saved.CurrentTime;
+                return;
+            case (MyTimerBlock timer, MyObjectBuilder_TimerBlock saved, "IsCountingDown"):
+                timer.IsCountingDown = saved.IsCountingDown;
                 return;
         }
         throw new InvalidOperationException(
