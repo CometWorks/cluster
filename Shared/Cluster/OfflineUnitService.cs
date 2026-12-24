@@ -546,63 +546,73 @@ internal static class OfflineUnitService
     /// <c>unit.summonSeconds</c>: a remote pull of one of its grids, or a remote use that still lasts. At most every 30 s
     /// per unit, a third of the default hold.
     /// </summary>
-    internal static void Summon(long unit, string node, string reason)
+    /// <returns>The node the unit goes to, which is another one for a unit that stays in the home region (SE-3063);
+    /// null when that isn't known.</returns>
+    internal static Task<string> Summon(long unit, string node, string reason)
     {
         if (GatewayRoot == null || unit == 0)
-            return;
+            return Task.FromResult<string>(null);
         lock (Sync)
         {
             double now = ClusterRuntime.LocalMilliseconds;
-            if (m_summoned.TryGetValue(unit, out double last) && now - last < 30000)
-                return;
-            m_summoned[unit] = now;
+            if (m_summoned.TryGetValue(unit, out var last) && now - last.At < 30000)
+                return last.To;
+            Task<string> to = Task.Run(() => PostSummons(unit, node, reason));
+            m_summoned[unit] = (now, to);
             foreach (
                 long old in m_summoned
-                    .Where(x => now - x.Value > 120000)
+                    .Where(x => now - x.Value.At > 120000)
                     .Select(x => x.Key)
                     .ToArray()
             )
                 m_summoned.Remove(old);
+            Interlocked.Increment(ref m_summons);
+            Console.WriteLine($"[ClusterPlugin] unit {unit} summoned to {node} for {reason}");
+            return to;
         }
-        Interlocked.Increment(ref m_summons);
-        Console.WriteLine($"[ClusterPlugin] unit {unit} summoned to {node} for {reason}");
-        Task.Run(() =>
-        {
-            try
-            {
-                using HttpResponseMessage response = Gateway
-                    .PostAsync(
-                        GatewayRoot
-                            + "/registry/units/summon?unit="
-                            + unit.ToString(CultureInfo.InvariantCulture)
-                            + "&node="
-                            + Uri.EscapeDataString(node ?? string.Empty),
-                        new StringContent(reason)
-                    )
-                    .GetAwaiter()
-                    .GetResult();
-                if (!response.IsSuccessStatusCode)
-                    Console.WriteLine(
-                        "[ClusterPlugin] unit "
-                            + unit
-                            + " summons answered "
-                            + (int)response.StatusCode
-                    );
-            }
-            catch (Exception exception)
-            {
-                Interlocked.Increment(ref m_failures);
-                Console.WriteLine(
-                    "[ClusterPlugin] unit "
-                        + unit
-                        + " summons failed: "
-                        + SecretRedactor.Redact(exception.Message)
-                );
-            }
-        });
     }
 
-    private static readonly Dictionary<long, double> m_summoned = new();
+    private static string PostSummons(long unit, string node, string reason)
+    {
+        try
+        {
+            using HttpResponseMessage response = Gateway
+                .PostAsync(
+                    GatewayRoot
+                        + "/registry/units/summon?unit="
+                        + unit.ToString(CultureInfo.InvariantCulture)
+                        + "&node="
+                        + Uri.EscapeDataString(node ?? string.Empty),
+                    new StringContent(reason)
+                )
+                .GetAwaiter()
+                .GetResult();
+            if (!response.IsSuccessStatusCode)
+                Console.WriteLine(
+                    "[ClusterPlugin] unit " + unit + " summons answered " + (int)response.StatusCode
+                );
+            else
+                return JsonSerializer
+                    .Deserialize<JsonElement>(
+                        response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                    )
+                    .GetProperty("node")
+                    .GetString();
+        }
+        catch (Exception exception)
+        {
+            Interlocked.Increment(ref m_failures);
+            Console.WriteLine(
+                "[ClusterPlugin] unit "
+                    + unit
+                    + " summons failed: "
+                    + SecretRedactor.Redact(exception.Message)
+            );
+        }
+        return null;
+    }
+
+    private static readonly Dictionary<long, (double At, Task<string> To)> m_summoned = new();
     private static long m_summons;
 
     internal static object Status()

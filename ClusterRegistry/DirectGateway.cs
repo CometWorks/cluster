@@ -223,6 +223,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(options.RegionRelays);
             // SE-2931: rotation keeps a node's place in its region by the region tier's own lookup.
             _registry.NodeRegion = RegionOfNode;
+            _registry.HomeFor = HomeFor;
             // SE-2943: a saved body loads in its player's region.
             _registry.ClientRegion = id =>
                 IngressRegionOf(id) ?? PlayerRegionsStore.HomeOf(id, _options.Region);
@@ -5581,7 +5582,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// /registry/units/save?unit= (the body, its stamp in X-Unit-Stamp). SE-2880 offline units: POST
     /// /registry/units/unload?unit= and /load?unit=&amp;node=; a parked unit's save carries its offline profiles after the
     /// body (profiles= their length, X-Unit-Profiles on the GET) and its sphere (x, y, z, r). Create, grant, withdraw,
-    /// unload and load are placement's and the tests'. SE-2911 respawns: POST /registry/units/summon?unit=&amp;node=
+    /// unload and load are placement's and the tests'. SE-2911 respawns: POST /registry/units/summon?unit=&amp;node=&amp;client=
     /// (a respawn at the unit's medical room), POST /registry/units/respawns?node= (the owner's points of its units) and
     /// GET /registry/units/respawns (every unit's points, for the World Authority). SE-2939: POST
     /// /registry/units/regroup?node=&amp;epoch= (a node's new, merged, split and ended units, with their saves); a save of
@@ -5686,14 +5687,21 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 string reason;
                 using (var body = new StreamReader(context.Request.InputStream))
                     reason = body.ReadToEnd();
+                // SE-3063: client= is the dead player, who goes to the unit when it doesn't come.
+                ulong.TryParse(
+                    context.Request.QueryString["client"],
+                    CultureInfo.InvariantCulture,
+                    out ulong client
+                );
+                (string to, DateTime? until) = SummonHome(Unit(), node, reason, client);
                 WriteJson(
                     context,
                     200,
                     new
                     {
                         unit = Unit(),
-                        node,
-                        until = SummonUnit(Unit(), node, reason),
+                        node = to,
+                        until,
                     }
                 );
                 return;

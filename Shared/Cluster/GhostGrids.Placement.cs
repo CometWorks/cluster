@@ -28,7 +28,8 @@ internal static partial class GhostGrids
         double[][] GridBoxes,
         bool AtRest,
         bool Static,
-        string BlockedBy = null
+        string BlockedBy = null,
+        bool? StayHome = null
     );
 
     /// <summary>SE-2943: what placement needs to keep units that rest on each other on one node: the unit's world box
@@ -100,6 +101,34 @@ internal static partial class GhostGrids
         return null;
     }
 
+    /// <summary>SE-3063: the AppDomain slot in which a plugin declares which grids stay in the home region, a
+    /// <c>Func&lt;long, bool&gt;</c> of a grid's id. Called on the game thread once a second for each grid simulated here.
+    /// </summary>
+    internal const string StayHomeSlot = "CometWorks.Cluster.StayHome.v1";
+
+    private static bool m_stayHomeFailed;
+
+    /// <summary>Whether a grid of <paramref name="unit"/> stays home; null when no plugin says, which leaves what the
+    /// Registry knows.</summary>
+    private static bool? StayHomeOf(long unit)
+    {
+        if (AppDomain.CurrentDomain.GetData(StayHomeSlot) is not Func<long, bool> declared)
+            return null;
+        try
+        {
+            bool stays = UnitGrids(unit).Any(grid => declared(grid.EntityId));
+            m_stayHomeFailed = false;
+            return stays;
+        }
+        catch (Exception error)
+        {
+            if (!m_stayHomeFailed)
+                Console.WriteLine("[ClusterPlugin] " + StayHomeSlot + " threw: " + error);
+            m_stayHomeFailed = true;
+            return null;
+        }
+    }
+
     /// <summary>Any thread: the last measured place of a unit simulated here.</summary>
     internal static UnitPlace? PlaceOf(long unit) =>
         Places.TryGetValue(unit, out UnitPlace place) ? place : null;
@@ -146,7 +175,8 @@ internal static partial class GhostGrids
                 rest.GridBoxes,
                 rest.AtRest,
                 rest.Static,
-                UnitBlocker(unit)
+                UnitBlocker(unit),
+                StayHomeOf(unit)
             );
             simulated.Add(unit);
         }

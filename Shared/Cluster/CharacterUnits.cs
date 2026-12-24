@@ -1134,11 +1134,13 @@ internal static class CharacterUnits
                     )
                         return null;
                     ClusterControlServer.FinishPendingDeath(client);
+                    string preview = RemotePullService.TakePreview(client);
                     return JsonSerializer.Serialize(
                         new
                         {
                             state = ClusterControlServer.DetachClientView(client),
                             respawn = RespawnRegistryService.TakePending(client),
+                            preview,
                         }
                     );
                 });

@@ -505,7 +505,8 @@ internal sealed partial class DirectGateway
         await session.SwitchLock.WaitAsync();
         bool started = false;
         bool healthy = true;
-        string? respawn = null;
+        string? respawn = null,
+            preview = null;
         try
         {
             if (deadSource != null)
@@ -522,6 +523,9 @@ internal sealed partial class DirectGateway
                 // The respawn the player already chose goes on at the target. wire: older nodes send none.
                 if (left.TryGetProperty("respawn", out JsonElement chosen))
                     respawn = chosen.GetString();
+                // So does the preview of the medical room selected on its respawn screen.
+                if (left.TryGetProperty("preview", out JsonElement selected))
+                    preview = selected.GetString();
             }
             ArgumentNullException.ThrowIfNull(state);
             lock (session.RelayLock)
@@ -538,7 +542,8 @@ internal sealed partial class DirectGateway
             await PostNode(
                 target,
                 $"adopt-ready?client={session.ClientId}&adopt=true&waitMs={(long)AdoptReadyWait.TotalMilliseconds}"
-                    + (respawn == null ? "" : "&respawn=" + Uri.EscapeDataString(respawn)),
+                    + (respawn == null ? "" : "&respawn=" + Uri.EscapeDataString(respawn))
+                    + (preview == null ? "" : "&preview=" + Uri.EscapeDataString(preview)),
                 state
             );
         }

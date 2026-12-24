@@ -926,7 +926,14 @@ internal sealed partial class GatewayRegistry
             _unitSimSince[row.Unit] = (row.Epoch, _clock().ToUnixTimeMilliseconds());
         // SE-2881: placement's view of the unit, from its owner only; kept in memory, not in the store.
         if (report.Place is { } place && row.Owner == from && row.Epoch == report.Epoch)
+        {
             _unitPlaces[row.Unit] = (place, DateTime.UtcNow);
+            if (place.StayHome is { } stays && stays != row.StayHome)
+            {
+                row.StayHome = stays;
+                changed = true;
+            }
+        }
         // RegOnOffer (SE-2880): a parked owner whose final state is saved offers the unit.
         if (report.Offer is { } offer)
             changed |= OnOffer(row, from, report, offer, replies);
@@ -1565,6 +1572,9 @@ internal sealed class UnitRow
     /// converter seeded them); null when none were reported.</summary>
     public string? RespawnPoints { get; set; }
 
+    /// <summary>SE-3063: the unit stays in the Gateway's region (UnitStayHome.cs), as its owner last reported.</summary>
+    public bool StayHome { get; set; }
+
     public UnitRow Copy() =>
         new()
         {
@@ -1585,6 +1595,7 @@ internal sealed class UnitRow
             AtRest = AtRest,
             Static = Static,
             RespawnPoints = RespawnPoints,
+            StayHome = StayHome,
         };
 }
 
@@ -1618,7 +1629,8 @@ internal sealed record UnitReport(
 }
 
 /// <summary>The owner's placement report for a simulated unit. BlockedBy names a plugin's reason to prevent
-/// idle unload, spread and region balancing. A nearby player can still pull the unit to their node.</summary>
+/// idle unload, spread and region balancing. A nearby player can still pull the unit to their node.
+/// StayHome (SE-3063): whether a plugin declares it to stay in the home region, null when no plugin says.</summary>
 internal sealed record UnitPlace(
     double X,
     double Y,
@@ -1633,7 +1645,8 @@ internal sealed record UnitPlace(
     bool Static = false,
     double[][]? GridBoxes = null,
     string? BlockedBy = null,
-    long[]? ViewGrids = null
+    long[]? ViewGrids = null,
+    bool? StayHome = null
 );
 
 /// <summary>SE-2943: a parked unit's box [minX, minY, minZ, maxX, maxY, maxZ], rest flags and grid boxes, sent with its

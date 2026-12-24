@@ -13,13 +13,18 @@ WA + 2 regular nodes + one client. One player owns two groups of probes, 6 km ap
   under the 100 ms run limit, plus generated methods the first run JITs), and well under 1 ms a run afterwards;
 - drones: PBQ_DRONES (13, as the live fleet) Update1 PBs on stations of their own, each first run about 15 ms, with filler stations in
   between, so that their first runs after an arrival fall in consecutive frames.
-Every probe counts its runs (n) and constructions (c), and echoes the time of its constructor (k) and of its first
-run's Main body (f), both timed by the script, and its last run's LastRunTimeMs (l).
+A script goes on with its memory after a node change (SE-3050), but the node it comes to makes it anew: it compiles
+again, and the reading of its memory runs in place of its constructor. So the probe's first run on each node is the heavy
+one. PBQ_MEMORY=restart turns the memory off, and the script starts from its storage.
+Every probe counts its runs (n), constructions (c), starts on a node (r) and runs since the last start (m), and echoes
+the time of its constructor (k) and of the first run's Main body on this node (f), both timed by the script, and its last
+run's LastRunTimeMs (l).
 
 Events: the spawn, a steady window, a clientless handover of each group, both groups offline, then each woken on the
 other node, and a last steady window. Before each event every probe is turned on again. A run passes when no probe is
 turned off by the quota or stopped by the run limit in any event, while the first runs really were heavy (f) and the
-steady runs cheap (l). Prints a row per event, then PASS or FAIL.
+steady runs cheap (l), and every moved probe runs on the other node only, with its memory or started again. Prints a
+row per event, then PASS or FAIL.
 """
 
 from __future__ import annotations
@@ -80,14 +85,17 @@ DRONES = int(os.environ.get("PBQ_DRONES", "13"))
 FILLERS = int(os.environ.get("PBQ_FILLERS", "24"))
 JIT_METHODS = int(os.environ.get("PBQ_JIT_METHODS", "40"))
 JIT_LINES = int(os.environ.get("PBQ_JIT_LINES", "30"))
+# A script goes on with its memory after a node change (SE-3050). "restart" turns that off: it starts from its storage.
+CARRIED = {"carried": True, "restart": False}[os.environ.get("PBQ_MEMORY", "carried")]
 WINDOW = float(os.environ.get("PBQ_WINDOW_SECONDS", "20"))
 STEADY = float(os.environ.get("PBQ_STEADY_SECONDS", "30"))
 HEAVY_LATERAL, DRONE_LATERAL, SPACING = 3000.0, -3000.0, 60.0
 
-# The one-off cost of a first run: a timed loop of BCL sorts (few counted instructions, so the instruction limit does
-# not end it first) and generated methods the JIT compiles on their first call.
+# The one-off cost of a first run on a node, with the memory carried or not: a new instance shows by its Runtime. r
+# counts the starts and m the runs since the last one. A timed loop of BCL sorts (few counted instructions, so the
+# instruction limit does not end it first) and generated methods the JIT compiles on their first call.
 SCRIPT = """
-int n, c; double k = -1, f = -1, l = -1, at = -1;
+int n, c, r, m, h; double k = -1, f = -1, l = -1, at = -1;
 int[] buf = new int[2048];
 public Program() {
   int.TryParse(Storage, out c);
@@ -104,7 +112,11 @@ void Spin(double ms) {
 }
 public void Main(string argument, UpdateType t) {
   n++;
-  if (n == 1) {
+  m++;
+  if (Runtime.GetHashCode() != h) {
+    h = Runtime.GetHashCode();
+    r++;
+    m = 1;
     var start = DateTime.UtcNow;
     at = start.TimeOfDay.TotalMilliseconds;
     Spin(FIRST_MS);
@@ -112,10 +124,10 @@ public void Main(string argument, UpdateType t) {
     f = (DateTime.UtcNow - start).TotalMilliseconds;
   }
   else l = Runtime.LastRunTimeMs;
-  Echo("n=" + n + ";c=" + c + ";k=" + k.ToString("0.0") + ";f=" + f.ToString("0.0") + ";l=" + l.ToString("0.000") + ";at=" + at.ToString("0"));
+  Echo("n=" + n + ";c=" + c + ";k=" + k.ToString("0.0") + ";f=" + f.ToString("0.0") + ";l=" + l.ToString("0.000") + ";at=" + at.ToString("0") + ";r=" + r + ";m=" + m);
 }
 """
-ECHO = re.compile(r"n=(\d+);c=(\d+);k=(-?[\d.]+);f=(-?[\d.]+);l=(-?[\d.]+);at=(-?\d+)")
+ECHO = re.compile(r"n=(\d+);c=(\d+);k=(-?[\d.]+);f=(-?[\d.]+);l=(-?[\d.]+);at=(-?\d+);r=(\d+);m=(\d+)")
 TURNED_OFF = re.compile(r'PB player quota turned off PB "(' + re.escape(PREFIX) + r'[^"]+)".*?this PB ([\d.]+) ms')
 STOPPED = re.compile(r"ran longer than this server")
 
@@ -153,14 +165,22 @@ def spawn(bench, owner: int, name: str, lateral: float, pbs: list[dict]) -> int:
 
 
 def probes(bench) -> dict[str, dict]:
-    """name -> the probe's state and echoed numbers, on whichever node holds it"""
+    """name -> the probe's state and echoed numbers, on whichever node runs it. "copies" has the run count per node: the
+    node a unit left can still hold the block in a ghost."""
     found = {}
+    copies = {}
     for node in NODES:
         for pb in state(bench, node)["pbs"]:
             if pb["name"].startswith(PREFIX):
                 echo = ECHO.search(pb.get("info") or "")
-                numbers = dict(zip(("n", "c", "k", "f", "l", "at"), map(float, echo.groups()))) if echo else {}
-                found[pb["name"]] = pb | numbers | {"node": node}
+                numbers = (
+                    dict(zip(("n", "c", "k", "f", "l", "at", "r", "m"), map(float, echo.groups()))) if echo else {}
+                )
+                copies.setdefault(pb["name"], {})[node] = numbers.get("n", 0)
+                if pb["name"] not in found or pb["instance"] or not found[pb["name"]]["instance"]:
+                    found[pb["name"]] = pb | numbers | {"node": node}
+    for name, pb in found.items():
+        pb["copies"] = copies[name]
     return found
 
 
@@ -180,7 +200,7 @@ def spread(at: dict) -> dict:
 
 
 def summary(pbs: dict) -> dict:
-    keys = ("node", "n", "c", "k", "f", "l", "enabled", "termination")
+    keys = ("node", "copies", "n", "c", "r", "m", "k", "f", "l", "enabled", "termination")
     return {name: {k: pb.get(k) for k in keys} for name, pb in sorted(pbs.items())}
 
 
@@ -191,6 +211,7 @@ class Rig:
         self.names = {"heavy": [PREFIX + "heavy"], "drones": [f"{PREFIX}drone-{i}" for i in range(DRONES)]}
         self.grids: dict[str, list[int]] = {"heavy": [], "drones": []}
         self.sources: dict[str, dict[int, str]] = {}
+        self.asleep: dict[str, dict] = {}
         self.rows = []
 
     def spawn_all(self) -> dict:
@@ -236,19 +257,23 @@ class Rig:
     def event(self, label: str, group: str | None, action) -> dict:
         """Turn every probe on, run ``action``, wait for the group's probes to run, then watch the window"""
         self.enable_all()
-        before = probes(self.bench)
+        # While a group sleeps, a ghost can still show its blocks, without their numbers
+        before = probes(self.bench) | self.asleep
         seen = len(offences(self.bench))
         started = time.monotonic()
         detail = action()
         names = self.names[group] if group else self.names["heavy"] + self.names["drones"]
 
         def ran(pbs: dict) -> bool:
-            # Each probe constructed anew (a move) or simply running on (spawn, steady), twice at least, or turned off
+            # Each probe started anew on the other node (a move) or simply running on (spawn, steady), twice at least, or
+            # turned off
             for name in names:
                 pb, old = pbs.get(name), before.get(name)
                 if pb and pb.get("enabled") is False:
                     continue
-                if not pb or pb.get("n", 0) < 2 or (group and old and pb.get("c") == old.get("c")):
+                if not pb or pb.get("m", 0) < 2:
+                    return False
+                if group and old and (pb["c"], pb["r"]) == (old["c"], old["r"]):
                     return False
             return True
 
@@ -257,6 +282,7 @@ class Rig:
             if time.monotonic() > deadline:
                 raise ClusterError(f"{label}: the probes did not run: {json.dumps(summary(probes(self.bench)))}")
             time.sleep(1)
+        first = probes(self.bench)
         time.sleep(WINDOW)
         after = probes(self.bench)
         row = {
@@ -266,6 +292,7 @@ class Rig:
             "turnedOff": offences(self.bench)[seen:],
             "disabled": sorted(n for n, pb in after.items() if pb.get("enabled") is False),
             "stopped": {n: pb["termination"] for n, pb in after.items() if pb.get("termination") not in (None, "None")},
+            "moved": self.moved(names, before, first, after) if group else {},
             "constructor": {n: after[n].get("k") for n in names if n in after},
             "firstRun": {n: after[n].get("f") for n in names if n in after},
             "lastRun": {n: after[n].get("l") for n in names if n in after},
@@ -275,6 +302,29 @@ class Rig:
         self.rows.append(row)
         print(f"[{label}] {json.dumps(row)}", flush=True)
         return row
+
+    @staticmethod
+    def moved(names: list[str], before: dict, first: dict, after: dict) -> dict:
+        """name -> what is wrong with the script's move, None if nothing is"""
+        found = {}
+        for name in names:
+            old, new, last = before[name], first[name], after[name]
+            if new.get("enabled") is False or last.get("enabled") is False:
+                continue  # the quota's checks report it
+            elsewhere = {n: at for n, at in last["copies"].items() if n != last["node"]}
+            wrong = []
+            if new["node"] == old["node"]:
+                wrong.append(f"still on {old['node']}")
+            if any(at > first[name]["copies"].get(n, 0) for n, at in elsewhere.items()):
+                wrong.append(f"runs on {sorted(last['copies'])}")
+            if last["n"] <= new["n"]:
+                wrong.append("stands still")
+            if CARRIED and not (new["c"] == old["c"] and new["r"] == old["r"] + 1 and new["n"] > old["n"]):
+                wrong.append(f"lost its memory: {old['c'], old['r'], old['n']} -> {new['c'], new['r'], new['n']}")
+            if not CARRIED and not (new["c"] == old["c"] + 1 and new["r"] == 1):
+                wrong.append(f"didn't start again: {old['c'], old['r']} -> {new['c'], new['r']}")
+            found[name] = "; ".join(wrong) or None
+        return found
 
     def handover(self, group: str) -> dict:
         moved = {}
@@ -288,14 +338,13 @@ class Rig:
         """Both groups' partitions offline; remembers where each was"""
         self.sources = {group: self.partitions(group) for group in self.grids}
         wanted = {p for parts in self.sources.values() for p in parts}
+        self.asleep = probes(self.bench)
         for unit in wanted:
             _unpin(self.bench, unit)
         set_offline(self.bench, True, False)
         deadline = time.monotonic() + 180
         try:
-            while not wanted <= {
-                row["Unit"] for row in _owners(self.bench) if row["Offline"]
-            }:
+            while not wanted <= {row["Unit"] for row in _owners(self.bench) if row["Offline"]}:
                 if time.monotonic() > deadline:
                     raise ClusterError(f"partitions {wanted} did not go offline")
                 time.sleep(1)
@@ -311,9 +360,7 @@ class Rig:
             asleep = {row["Unit"] for row in _owners(self.bench) if row["Offline"]}
             for partition, target in loaded.items():
                 if partition in asleep:
-                    self.bench.cluster.post(
-                        f"/registry/units/load?unit={partition}&node={target}"
-                    )
+                    self.bench.cluster.post(f"/registry/units/load?unit={partition}&node={target}")
             active = probes(self.bench)
             if all(name in active for name in self.names[group]):
                 return {"loaded": loaded}
@@ -335,9 +382,29 @@ def performance_config(bench) -> None:
     bench.cluster.prepare = with_config
 
 
+def carry(bench) -> None:
+    wanted = {"flip.scriptMemory": str(CARRIED).lower()}
+    bench.record("script-memory", bench.cluster.handover_config(wanted))
+
+
+def check_moves(bench, row: dict) -> None:
+    if row["moved"]:
+        wrong = {name: what for name, what in row["moved"].items() if what}
+        what = "went on with their memory" if CARRIED else "started again"
+        bench.check(f"{row['event']}: the scripts {what} on the other node", not wrong, json.dumps(wrong))
+
+
+def memory_times(bench) -> None:
+    """What writing and reading the scripts' memory took at most, on nodes that did it for the first time"""
+    times = {node: bench.cluster.node(node, "/unit-flips")["scripts"] for node in NODES}
+    bench.record("script-memory-times", times)
+    print("[memory] " + json.dumps(times), flush=True)
+
+
 def run(bench) -> None:
     performance_config(bench)
     ctx = _founder(bench)
+    carry(bench)
     for node in NODES:
         scheduler = bench.cluster.node(node, "/pb-test-scheduler")
         bench.check(
@@ -360,12 +427,14 @@ def run(bench) -> None:
     rig.event("steady-after", None, lambda: time.sleep(STEADY) or {"seconds": STEADY})
 
     final = probes(bench)
+    memory_times(bench)
     bench.record("se2391-events", rig.rows)
     bench.record("se2391-final", summary(final))
     print("[final] " + json.dumps(summary(final)), flush=True)
     stops = {node: len(STOPPED.findall(log_text(bench, node))) for node in NODES}
 
     for row in rig.rows:
+        check_moves(bench, row)
         bench.check(
             f"{row['event']}: no probe turned off by the quota", not row["turnedOff"], json.dumps(row["turnedOff"])
         )

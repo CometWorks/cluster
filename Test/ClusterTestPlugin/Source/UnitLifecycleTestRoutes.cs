@@ -108,7 +108,12 @@ internal static class UnitLifecycleTestRoutes
                     System.Globalization.CultureInfo.InvariantCulture
                 );
                 long owner = long.Parse(TestRoutes.Query(context, "owner", "0"));
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Pair(at, lift, owner)));
+                string name = TestRoutes.Query(context, "name", "se2939-station");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Pair(at, lift, owner, name))
+                );
             }
         );
         TestRoutes.Add(
@@ -438,12 +443,9 @@ internal static class UnitLifecycleTestRoutes
     /// <summary>A station and a ship whose connectors are 0.3 m apart, or <paramref name="lift"/> m further: a ship
     /// at rest that close is in the station's unit already (unit.restJoinMeters). With an <paramref name="owner"/> the
     /// ship is that player's and has an antenna and a remote control, and both have a charged battery (SE-3026).</summary>
-    private static object Pair(Vector3D at, double lift, long owner)
+    private static object Pair(Vector3D at, double lift, long owner, string name)
     {
-        var station = new RichTestHarness.GridBuilder("se2939-station", at, owner)
-        {
-            IsStatic = true,
-        };
+        var station = new RichTestHarness.GridBuilder(name, at, owner) { IsStatic = true };
         for (int x = -1; x <= 1; x++)
         for (int z = -1; z <= 1; z++)
             station.Armor(x, 0, z);
