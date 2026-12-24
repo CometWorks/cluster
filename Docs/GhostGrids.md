@@ -1436,6 +1436,13 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   choice. The node answers only once the removals of the client's old view are sent: the Gateway detaches the client
   right after, and a grid the client kept could not be used when the receiver loaded it later. Self-test
   `retiring-bodyless`, rig P2-RETIRE-BODYLESS.
+- A logged-off body aboard goes with its unit, but its row names the node that unloaded the unit until another node
+  loads the unit and reports the body. Such a row holds a retiring node only until the node's own samples, for 5 s
+  after its last report of the body, show that it kept none (SE-3095); before, the node stayed open for the 5 minutes
+  of the drain's patience. The check for sessions away from their body goes by the unit as well, as the join does: a
+  player whose body was removed while they were away was reconnected whenever their client loaded the world for longer
+  than the check's grace. Self-tests `retiring-body-aboard` and `removed-body-aboard`, rig
+  `Test/retiring_body_scenario.py`.
 - A unit with the living body of a connected player aboard is in use, whatever the players' places say (SE-3019).
   Connected means a session at the Gateway, loading or world-ready; the body's row names the unit as its carrier. A
   node reports a player's place only once the client controls the body, seconds after it is world-ready, so a pilot

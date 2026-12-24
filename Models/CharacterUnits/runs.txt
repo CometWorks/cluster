@@ -46,3 +46,7 @@ RefusedHop.cfg           HopReport.tla    pass                    ci
 JoinBuilt.cfg            JoinUnbuilt.tla  pass                    ci
 JoinUnbuilt.cfg          JoinUnbuilt.tla  violates:NoEarlyScreen  ci
 JoinWaitsForever.cfg     JoinUnbuilt.tla  violates:JoinEnds       ci
+BodyLeftWithUnit.cfg     RetiringBody.tla pass                    ci
+HeldByOldRow.cfg         RetiringBody.tla violates:Closes         ci
+ClosedOnBody.cfg         RetiringBody.tla violates:ClosesEmpty    ci
+SessionByOldRow.cfg      RetiringBody.tla violates:NoNeedlessReconnect ci
