@@ -884,6 +884,8 @@ internal static class CharacterUnits
     /// </summary>
     private static void KeepOrForget()
     {
+        if (ClusterSeams.HoldSentCheck?.Invoke() == true)
+            return;
         foreach (SentBody sent in Sent.Values)
         {
             if (sent.Unit == 0)

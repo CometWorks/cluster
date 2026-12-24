@@ -36,6 +36,12 @@ public static class ClusterSeams
     public static volatile Func<bool> HoldAdoptReady;
 
     /// <summary>
+    /// SE-2849 test seam: while true, the check once a second that lets go of bodies whose unit came back is skipped, so
+    /// a test sees what the Gateway's drop does when it comes first. Null or false in production.
+    /// </summary>
+    public static volatile Func<bool> HoldSentCheck;
+
+    /// <summary>
     /// SE-2940 test seam: while true, character-arrive fails, so a test can fail a follow after the release.
     /// Null or false in production.
     /// </summary>

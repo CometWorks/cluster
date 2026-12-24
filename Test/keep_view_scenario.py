@@ -781,7 +781,10 @@ class Rig:
                     print(f"CREW{seconds} {line[:260]}", flush=True)
 
     def passes(self) -> None:
-        """The ship leaves node-2 again before node-2 was ready for its players: their view goes on to the next node."""
+        """The ship leaves node-2 again before node-2 was ready for its players: their view goes on to the next node.
+        Node-1 doesn't notice by itself that the ship is back, so the drop of the first switch always comes before that:
+        it must not close the pilot who came back with the ship.
+        """
         ship = self.ship["grid"]
         self.sit()
         if self.owner(ship) != N1:
@@ -792,9 +795,12 @@ class Rig:
         self.stand(B, ship, x=-1, z=2.5)
         log = self.bench.run_root / "gateway.log"
         known = len(log.read_text(errors="replace").splitlines())
+        node_log = self.bench.run_root / f"{N1}.log"
+        node_known = len(node_log.read_text(errors="replace").splitlines())
 
         def through() -> None:
             self.node(N2, "/debug/hold-adopt?on=true", "POST")
+            self.node(N1, "/debug/hold-sent-check?on=true", "POST")
             try:
                 self.pin(ship, N2)
                 time.sleep(3)
@@ -804,6 +810,7 @@ class Rig:
                     self.follow(client, N1)
             finally:
                 self.node(N2, "/debug/hold-adopt?on=false", "POST")
+                self.node(N1, "/debug/hold-sent-check?on=false", "POST")
 
         self.leg("passes", ship, "through node-2", move=through)
         lines = [
@@ -816,6 +823,17 @@ class Rig:
         self.bench.check(
             "passes: node-2 never had the clients",
             sum("outcome=moved-on" in line for line in lines) == len(self.clients),
+        )
+        kept = [
+            line
+            for line in node_log.read_text(errors="replace").splitlines()[node_known:]
+            if "dropped: body" in line
+            and "kept, the unit is simulated here again" in line
+        ]
+        for line in kept:
+            print("PASSES " + line[:260], flush=True)
+        self.bench.check(
+            "passes: node-1 kept the pilot who came back with the ship", len(kept) == 1
         )
 
     def frames(self) -> None:
