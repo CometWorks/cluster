@@ -228,6 +228,11 @@ internal static partial class GhostGrids
 
     internal static bool IsGhostGrid(long gridId) => ByEntity.ContainsKey(gridId);
 
+    /// <summary>Game thread: the grid stands here as the shadow of a unit that comes to this node. The unit can be built
+    /// again when it starts here, and what a client pinned goes with the shadow.</summary>
+    internal static bool IsShadowGrid(long gridId) =>
+        Ghosts.TryGetValue(gridId, out Ghost ghost) && ghost.Unit != 0;
+
     /// <summary>True for a ghost grid and anything in its hierarchy (blocks, subparts).</summary>
     internal static bool IsGhost(MyEntity entity)
     {

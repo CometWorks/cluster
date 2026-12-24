@@ -283,7 +283,13 @@ public static class RemotePullService
                     {
                         var server = (MyReplicationServer)MyMultiplayer.Static.ReplicationLayer;
                         if (
-                            (demand.Medical == 0 && GhostGrids.IsGhostGrid(demand.Entity))
+                            // SE-3098: a room's preview may be a ghost, but a shadow is about to be replaced. If its
+                            // unit doesn't come after all, it is a ghost again.
+                            (
+                                demand.Medical == 0
+                                    ? GhostGrids.IsGhostGrid(demand.Entity)
+                                    : GhostGrids.IsShadowGrid(demand.Entity)
+                            )
                             || server.m_callback.GetReplicableByEntityId(demand.Entity) == null
                         )
                             return 0;
