@@ -71,15 +71,18 @@ def locked(state: dict) -> bool:
 
 def spawn_locked(bench, at: list, label: str, above: float = 1.0, below: float = 3.0) -> int:
     """A ship over a point, lowered from ABOVE meters until its gear locks to what is below. Each step stops it, so it
-    neither falls nor tips over on a slope. 0: the gear found nothing to lock to."""
+    neither falls nor tips over on a slope. 0: the gear found nothing to lock to, or a steep slope crushed the ship."""
     grid = spawn_ship(bench, [at[0], at[1] + 6.25 + above, at[2]], label)
     state = {}
     for _ in range(int((above + below) / 0.1)):
-        state = lock(bench, N1, grid, True)
-        if locked(state):
+        state = _try(lambda: lock(bench, N1, grid, True)) or {}
+        if locked(state) or not state.get("gears"):
             break
         path = f"/test-position?entity={grid}&relativeTo={grid}&x=0&y=-0.1&z=0"
         node(bench, N1, path, "POST")
+    if locked(state):
+        time.sleep(3)  # a ship that touches a steep slope can still lose its gear
+        state = _try(lambda: ship_state(bench, N1, grid)) or {}
     print(f"{label}: {json.dumps(state)[:600]}", flush=True)
     return grid if locked(state) else 0
 
@@ -161,7 +164,10 @@ def spawn_ships(bench, site: Site, rock: dict, leg: int) -> dict:
         return next((grid for place in places if (grid := spawn(*place))), 0)
 
     ships = {
-        "ground": spawn_locked(bench, site.at(40, 4000.0 * leg), f"ground ship {leg}"),
+        "ground": first(
+            [(40, 0), (80, 0), (40, 40)],
+            lambda dx, dz: spawn_locked(bench, site.at(dx, 4000.0 * leg + dz), f"ground ship {leg}"),
+        ),
         "asteroid": first(
             [(0, 0), (12, 0), (-12, 0)],
             lambda dx, dz: on_rock(dx, dz, f"rock ship {leg}"),

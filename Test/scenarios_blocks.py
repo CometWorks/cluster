@@ -632,6 +632,14 @@ def _settle(bench, fixtures: Fixtures) -> dict:
     bench.quiesce(timeout=180)
     wait_settled(bench, fixtures.grids)
     time.sleep(5)   # links and power re-evaluate a few frames after the thaw
+    if "LaserAntenna" in fixtures.rows:
+        # Two laser antennas find each other again step by step, one step each 100th frame.
+        _poll(
+            lambda: (fixtures.snapshot(ob=False)["LaserAntenna"].get("block") or {}).get("facts", {}).get("laserState")
+            == "connected",
+            60,
+            2,
+        )
     return fixtures.snapshot()
 
 
