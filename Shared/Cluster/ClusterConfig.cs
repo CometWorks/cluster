@@ -181,8 +181,9 @@ public static class ClusterConfig
         // from its object builder, as a world load does.
         ["flip.scriptMemory"] = "true",
         ["flip.autopilotState"] = "true",
-        // SE-3050: a unit in flight stops when one of its scripts starts again from its storage on a node: thrust and gyro
-        // overrides go off and the dampeners on, before the script runs. false: it flies on with what the script had set.
+        // SE-3050: a unit in flight stops when a script of it that uses overrides starts again from its storage on a node
+        // (ScriptMemory.Brake): thrust and gyro overrides go off and the dampeners on, before the script runs. false: it
+        // flies on with what the script had set.
         ["flip.brakeRestarted"] = "true",
         // SE-3029: a ghost is solid for a unit simulated here that moves slower than this against it, m/s
         // (GhostGrids.Wall.cs): the unit is stopped before its blocks enter the ghost's cells, and one found inside is

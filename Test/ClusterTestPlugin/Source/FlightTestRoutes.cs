@@ -31,14 +31,14 @@ internal static class FlightTestRoutes
     private const int SampleFrames = 3;
     private const int MaxSamples = 20_000;
 
-    /// <summary>Kind: script, patrol, circle, recorder. Rotor adds a second grid, which a node always builds again.</summary>
+    /// <summary>Kind: script, timers, patrol, circle, recorder. Rotor adds a second grid, which a node always builds again.
+    /// Display is the program of a second programmable block, none when empty.</summary>
     private sealed record ShipSpec(
         string Kind,
         double[] At,
         double[][] Route,
         string Program = "",
         string Display = "",
-        string Argument = "",
         float Speed = 20,
         bool Rotor = false,
         bool Drill = false

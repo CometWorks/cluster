@@ -27,8 +27,8 @@ namespace ClusterPlugin;
 ///
 /// At T the source writes each running script's memory (<see cref="ScriptMemoryCodec"/>) into the plugin states of the
 /// final state, or of the save when the unit unloads. The target fills the new instance with it in place of running
-/// the constructor. A script that can't be carried starts from its storage and the log says why.
-/// <c>flip.scriptMemory</c>=false turns it off.
+/// the constructor. A script that can't be carried starts from its storage and the log says why; the ship it may have
+/// flown brakes (<c>flip.brakeRestarted</c>). <c>flip.scriptMemory</c>=false turns the carrying off.
 /// </summary>
 internal static class ScriptMemory
 {
@@ -45,7 +45,7 @@ internal static class ScriptMemory
     private static readonly Dictionary<long, byte[]> Pending = new Dictionary<long, byte[]>();
 
     /// <summary>Game thread: the scripts of the units that just started here, with the grids of their unit. One that
-    /// gets no memory brakes them (<see cref="Brake"/>).</summary>
+    /// gets no memory and uses overrides brakes them (<see cref="Brake"/>).</summary>
     private static readonly Dictionary<long, long[]> Starting = new Dictionary<long, long[]>();
 
     private static readonly ConstructorInfo BaseConstructor = typeof(MyGridProgram).GetConstructor(

@@ -378,9 +378,8 @@ script after a stop of the whole cluster and after a node crash: those saves hol
 - A script that starts from its storage on a node doesn't know that it was flying. Its ship brakes: the thrust and gyro
   overrides of all the unit's grids go off and the dampeners on. That happens before the script's constructor runs, so
   a script that finds its way back from its storage has the last word. It also covers a stop of the whole cluster and a
-  node crash. Left alone are a unit with a static grid in it (docked), a script whose text names no
-  `Override` (a display script on a ship that another script flies), one that is switched off, and a recompile by a
-  player. The node logs `script of block ... starts again, its ship brakes`.
+  node crash. Left alone are a unit with a static grid in it (docked), a script whose text names no `Override` (a
+  display script on a ship that another script flies), one that is switched off, and a recompile by a player. The node logs `script of block ... starts again, its ship brakes`.
 - Autopilots of AI Flight and Remote Control blocks (`Shared/Cluster/AutopilotHandover.cs`; key `cluster.autopilot`):
   the waypoint flown to while a detour is on, which vanilla saves as none; the direction of a patrol; the start of the
   leg; and a waypoint's action that is still due.
@@ -2246,7 +2245,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `voxel.fenceSeconds` | 2 | after a stop at T the owner holds the end marker back this long at most, and always 1.5 s less than `flip.queryMs`, until the target has the last rock cut near the unit; then the target refuses the unit and it goes back. `0` = emergency switch: units start without the check, at a flip and from a save, also those that already wait, and the node logs a warning. This can put a unit in uncut rock, which can destroy it |
 | `flip.scriptMemory` | true | programmable block scripts go on with their memory; false: they start again from their storage |
 | `flip.autopilotState` | true | autopilots keep their place in the route; false: they go on from what their object builder holds |
-| `flip.brakeRestarted` | true | a ship brakes (overrides off, dampeners on) when a script on it starts again from its storage on a node; false: it flies on with what the script had set |
+| `flip.brakeRestarted` | true | a ship brakes (overrides off, dampeners on) when a script on it that uses overrides starts again from its storage on a node; false: it flies on with what the script had set |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
 | `flip.overlapGuard` | true | a flip's target holds the ack back while the unit will be inside a grid it simulates at T, and does not start a final state that is inside one (SE-3029, see "The flip"); `false` = every takeover starts where it lands |
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
