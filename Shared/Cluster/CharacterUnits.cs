@@ -256,6 +256,20 @@ internal static class CharacterUnits
     /// a target that isn't ready, 10 s for each node call between.</summary>
     private const long SwitchLimitMs = 90_000;
 
+    /// <summary>Game thread: the state with this node's own network ids of the body and what the client controls. The adopt
+    /// checks the client's bindings against them.</summary>
+    internal static string Bind(string state)
+    {
+        ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
+        snapshot.ControlledReplicableId = ReplicationServerPatch.NetworkIdOf(
+            snapshot.ControlledEntityId
+        );
+        snapshot.CharacterReplicableId = ReplicationServerPatch.NetworkIdOf(
+            snapshot.CharacterEntityId
+        );
+        return ClientHandoverCodec.Write(snapshot);
+    }
+
     /// <summary>The client's session leaves this node with its body (a flip's follow, a hop or a send).</summary>
     internal static bool IsLeaving(ulong client) =>
         Leaving.TryGetValue(client, out long at) && WallMs - at < TraversalMs;
@@ -1314,23 +1328,15 @@ internal static class CharacterUnits
             }
             case "character-bind":
             {
-                // The target's own network ids of the body and what the client controls: the adopt checks the
-                // client's bindings against them.
-                string state = new StreamReader(context.Request.InputStream).ReadToEnd();
-                answer = ClusterControlServer.Invoke(() =>
-                {
-                    ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
-                    snapshot.ControlledReplicableId = ReplicationServerPatch.NetworkIdOf(
-                        snapshot.ControlledEntityId
-                    );
-                    snapshot.CharacterReplicableId = ReplicationServerPatch.NetworkIdOf(
-                        snapshot.CharacterEntityId
-                    );
-                    return JsonSerializer.Serialize(
-                        new { state = ClientHandoverCodec.Write(snapshot) }
-                    );
-                });
+                // First: with an empty state the Gateway doesn't wait for the answer, and the client comes right behind.
                 Arriving[client] = WallMs;
+                string state = new StreamReader(context.Request.InputStream).ReadToEnd();
+                answer =
+                    state == ""
+                        ? "{}"
+                        : JsonSerializer.Serialize(
+                            new { state = ClusterControlServer.Invoke(() => Bind(state)) }
+                        );
                 break;
             }
             default:

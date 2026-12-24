@@ -586,11 +586,19 @@ internal sealed partial class DirectGateway
             arrived.Value = true;
         if (session != null && state != null)
         {
-            state = (await PostNode(target, $"character-bind?client={follow.Client}", state))
-                .GetProperty("state")
-                .GetString()!;
+            string bind = $"character-bind?client={follow.Client}";
+            if (keep)
+                // Only tells the target that the client's join is a move. The answer isn't waited for: between regions
+                // that is a round trip in which the player stands still. The adopt binds the state.
+                _ = PostNode(target, bind, "")
+                    .ContinueWith(
+                        x => Console.WriteLine($"{bind} failed: {x.Exception!.Message}"),
+                        TaskContinuationOptions.OnlyOnFaulted
+                    );
+            else
+                state = (await PostNode(target, bind, state)).GetProperty("state").GetString()!;
             Done("bound");
-            await MoveSessionToBody(session, target, state);
+            await MoveSessionToBody(session, target, state, bind: keep);
             switchedMs = watch.ElapsedMilliseconds;
         }
         await PostNode(source, $"character-drop?client={follow.Client}", null);
@@ -603,7 +611,8 @@ internal sealed partial class DirectGateway
         ClientSession session,
         NodeRegistration target,
         string? state,
-        NodeRegistration? deadSource = null
+        NodeRegistration? deadSource = null,
+        bool bind = false
     )
     {
         IPEndPoint backend = EndpointParser.Parse(
@@ -649,6 +658,7 @@ internal sealed partial class DirectGateway
                     await PostNode(
                         target,
                         $"adopt-ready?client={session.ClientId}&adopt=true&waitMs={(long)AdoptReadyWait.TotalMilliseconds}"
+                            + (bind ? "&bind=true" : "")
                             + (respawn == null ? "" : "&respawn=" + Uri.EscapeDataString(respawn)),
                         state
                     );
