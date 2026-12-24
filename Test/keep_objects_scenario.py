@@ -136,7 +136,19 @@ class ObjectRig(Rig):
         answer = self.node(
             node, f"/block-test-safezone-on?block={self.zoned['safezone']}", "POST"
         )
-        self.bench.check("the zone is on", bool(answer["enabled"]), json.dumps(answer))
+        if not answer["enabled"]:
+            # A block that was off has no power before its next update.
+            time.sleep(1)
+            self.node(
+                node,
+                f"/block-test-safezone-enable?block={self.zoned['safezone']}",
+                "POST",
+            )
+        self.bench.check(
+            "the zone is on",
+            [zone["enabled"] for zone in self.zones(node)] == [True],
+            json.dumps([answer, self.zones(node)]),
+        )
         self.zone = answer["zone"]
 
     def sees_zone(self, client: int) -> None:
@@ -338,7 +350,7 @@ class ObjectRig(Rig):
         return row
 
     def once(self, name: str, loose: dict[int, str], places=None) -> None:
-        places = places or self.loose()
+        places = self.loose() if places is None else places
         wrong = {
             label: [node for node, _ in places.get(one, [])]
             for one, label in loose.items()
