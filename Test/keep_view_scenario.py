@@ -290,6 +290,7 @@ class Rig:
     def __init__(self, bench, keep: str):
         self.bench, self.keep = bench, keep
         self.legs: list[dict] = []
+        self.killed: list[float] = []  # when the test killed the Gateway, Unix ms
         self.step = 0
         self.clients = [A, B]
         self.logged_off: set[int] = set()
@@ -723,11 +724,13 @@ class Rig:
 
     def gateway(self) -> None:
         def restart() -> None:
+            self.killed.append(time.time() * 1000)
             _kill_gateway(self.bench)
             # It starts paused; the cluster's own start resumes it.
             self.bench.cluster.post("/resume")
 
-        self.held("gateway", 20, restart)
+        result = self.held("gateway", 20, restart)
+        self.bench.check("gateway: the player joins again", result["reconnected"])
 
     def pace(self) -> None:
         self.sit()
@@ -1211,8 +1214,13 @@ class Rig:
                     rows.append((at.timestamp() * 1000, int(found["client"]), row))
         for at, client, row in left:
             back = min(
-                (t for t, who, _ in adopted if who == client and t > at), default=at
+                (t for t, who, _ in adopted if who == client and t > at), default=None
             )
+            # They died with the Gateway, between two nodes: the client joined again and loaded everything anew. What it
+            # has left over in the end is checked by strays().
+            if any(at < killed < (back or killed + 1) for killed in self.killed):
+                continue
+            back = back or at
             rows = [each for each in gone[client] if at - 50 < each[0] < back + 5000]
             # The removals come together; the old copy of the body goes a little later.
             got = sum(count for t, count in rows if t < rows[0][0] + 100)
