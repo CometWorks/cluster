@@ -212,6 +212,10 @@ at 10 m. It checks that node-1 has one explosion each time and that the health l
 also checks the friendly fire rules, that `explosion.relay` off costs no health, who gets a kill, and that a shell
 flies on through a ghost.
 
+Its SE-3064 cases (suite row `P2-TAKE-BACK-BODIES`) check the blocks that have physics bodies of their own, such as
+connectors and doors: a large and a small ship refused with `overlap` and taken back three times, one with a ship
+docked, one started in place on node-2, and a connector whose body is gone when its queued update runs.
+
 `python Test/ghost_end_scenario.py [--cases ...]` (P2-GHOST-END, SE-2849) needs no client. A unit is deleted, closed or
 merged after node-2 refused it or gave its grant back, one grid of a living unit is deleted (after a flip, and as a
 docked ship): the ghost on the other node goes within 25 s. All 20 ghosts stay while node-1 or the Gateway hangs for

@@ -84,6 +84,7 @@ from scenarios_region_dead_rejoin import SCENARIOS_REGION_DEAD_REJOIN  # noqa: E
 from scenarios_jump import SCENARIOS_JUMP  # noqa: E402
 from scenarios_ai import SCENARIOS_AI  # noqa: E402
 from scenarios_rejoin import SCENARIOS_REJOIN  # noqa: E402
+from flip_scenario import SCENARIOS_TAKE_BACK  # noqa: E402
 from scenarios_stale_member import SCENARIOS_STALE_MEMBER  # noqa: E402
 from scenarios_retire_loading import SCENARIOS_RETIRE_LOADING  # noqa: E402
 from scenarios_identity_wait import SCENARIOS_IDENTITY_WAIT  # noqa: E402
@@ -166,6 +167,7 @@ SCENARIOS = {
     **SCENARIOS_REGION_DEAD_REJOIN,
     **SCENARIOS_AI,
     **SCENARIOS_REJOIN,
+    **SCENARIOS_TAKE_BACK,
     **SCENARIOS_PLANET,
     **SCENARIOS_PRESENCE,
     **SCENARIOS_SUITE,

@@ -17,7 +17,7 @@ using VRageMath;
 namespace ClusterTestPlugin;
 
 /// <summary>
-/// SE-3064 rig (Test/flip_scenario.py, the *-bodies cases), for a station spawned with <c>bodies=1</c>.
+/// SE-3064 rig (Test/flip_scenario.py, the *-bodies cases), for a station spawned with <c>bodies=1</c> or <c>small</c>.
 /// <c>GET /block-bodies?grid=</c>: the physics bodies of the grid's blocks and subparts, each with its rigid body, whether
 /// that is in the Havok world and in the grid's collision group, and how far it is from where the block has it.
 /// <c>POST /block-bodies-dock?grid=</c>: a second ship with a connector in front of the grid's connector.
@@ -75,7 +75,10 @@ internal static class BlockBodyTestRoutes
             .OfType<MyEntity>()
             .Where(entity => entity is not MyCharacter) // a pilot has a character proxy
             .Select(entity => (Name: Name(entity), Body: entity.Physics as MyPhysicsBody))
-            .Append(("connector detector", Connector(grid).m_connectorDummy))
+            .Concat(
+                grid.GetFatBlocks<MyShipConnector>()
+                    .Select(connector => ("connector detector", connector.m_connectorDummy))
+            )
             .Where(row => row.Item2 != null)
             .Select(row => Row(row.Item1, row.Item2, group))
             .OrderBy(row => row.name, StringComparer.Ordinal)
@@ -118,30 +121,38 @@ internal static class BlockBodyTestRoutes
 
     private static object Dock(MyCubeGrid grid)
     {
+        bool small = grid.GridSizeEnum == MyCubeSize.Small;
         MatrixD port = Connector(grid).WorldMatrix;
         var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
-        builder.GridSizeEnum = MyCubeSize.Large;
+        builder.GridSizeEnum = grid.GridSizeEnum;
         builder.CreatePhysics = true;
         builder.PersistentFlags =
             MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;
-        builder.PositionAndOrientation = new MyPositionAndOrientation(
-            port.Translation + port.Forward * 2.6,
+        MatrixD facing = MatrixD.CreateWorld(
+            port.Translation + port.Forward * (small ? 1.1 : 2.6),
             port.Backward,
             port.Up
+        );
+        // The small connector is 3x3x2 blocks, so its middle is not at the grid's origin.
+        Vector3D middle = small ? new Vector3D(0.5, 0.5, 0.25) : Vector3D.Zero;
+        builder.PositionAndOrientation = new MyPositionAndOrientation(
+            Vector3D.Transform(-middle, facing),
+            facing.Forward,
+            facing.Up
         );
         builder.DisplayName = "block-bodies-dock";
         var connector =
             MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_ShipConnector>(
-                "Connector"
+                small ? "ConnectorMedium" : "Connector"
             );
         connector.Enabled = true;
         connector.ShareMode = MyOwnershipShareModeEnum.All;
         builder.CubeBlocks.Add(connector);
         var battery = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_BatteryBlock>(
-            "LargeBlockBatteryBlock"
+            small ? "SmallBlockSmallBatteryBlock" : "LargeBlockBatteryBlock"
         );
-        battery.Min = new SerializableVector3I(0, 0, 1);
-        battery.CurrentStoredPower = 3f;
+        battery.Min = new SerializableVector3I(0, 0, small ? 2 : 1);
+        battery.CurrentStoredPower = small ? 0.05f : 3f;
         battery.Enabled = true;
         builder.CubeBlocks.Add(battery);
         if (MyEntities.CreateFromObjectBuilderAndAdd(builder, false) is not MyCubeGrid ship)

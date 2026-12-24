@@ -86,6 +86,9 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    the connector's rigid body away and its queued collision id update threw. After each resume every
                    body is there again, in the world and in the grid's collision group. Pushed off, the bodies stay
                    with the ship, and another ship docks at its connector
+  overlap-refused-small-bodies  SE-3064: the same with a small ship that also has an ejector
+  overlap-refused-locked-bodies  SE-3064: the same once with a ship docked at the unit's connector: the two are built
+                   again, every body is there, and the connector is locked afterwards
   start-bodies     SE-3064: the same unit is taken over by node-2 in place: the blocks' bodies are in node-2's world
   connector-callback  SE-3064: a connector's collision id changes and, before its queued update runs, its grid is closed
                    or its body has no rigid body: node-1 lives on
@@ -171,6 +174,8 @@ CASES = [
     "overlap-held",
     "overlap-refused",
     "overlap-refused-bodies",
+    "overlap-refused-small-bodies",
+    "overlap-refused-locked-bodies",
     "start-bodies",
     "connector-callback",
     "touching-taken",
@@ -263,7 +268,7 @@ class Case:
         offset: float = 0.0,
         medbay: bool = False,
         job: bool = False,
-        bodies: bool = False,
+        bodies: str = "0",
     ):
         self.bench = bench
         self.name = name
@@ -275,7 +280,7 @@ class Case:
             N1,
             f"/shadow-test-spawn?x={self.x}&y=0&z=0&owner=0&rotor={int(rotor)}"
             f"&static={int(static)}&medbay={int(medbay)}&job={int(job)}"
-            f"&bodies={int(bodies)}",
+            f"&bodies={bodies}",
             "POST",
         )
         self.grid = spawned["grid"]
@@ -1754,23 +1759,25 @@ def block_bodies(bench, name: str, grid: int) -> dict:
     return node(bench, name, f"/block-bodies?grid={grid}")
 
 
-def broken_bodies(state: dict, skip: str = "") -> list:
+def broken_bodies(state: dict, skip: tuple = ()) -> list:
     """The bodies of the grid's blocks that lost their rigid body, are out of the Havok world or, a connector's or a
     door's, are not in the grid's collision group; and a connector's that left its place.
     """
     return [
         body
         for body in state["bodies"]
-        if body["name"] != skip
+        if body["name"] not in skip
         and (
             not (body["body"] and body["inWorld"])
-            or not (body["gridGroup"] or body["name"] == "MyCollector")
+            or not (
+                body["gridGroup"] or body["name"] in ("MyCollector", "MyShipMergeBlock")
+            )
             or ("onnector" in body["name"] and body["offset"] > 0.5)
         )
     ]
 
 
-def check_bodies(bench, case: Case, name: str, when: str, skip: str = "") -> dict:
+def check_bodies(bench, case: Case, name: str, when: str, skip: tuple = ()) -> dict:
     # The connector makes its detector again in the frames after its body entered the world.
     deadline = time.time() + 5
     while broken_bodies(state := block_bodies(bench, name, case.grid), skip):
@@ -1779,7 +1786,7 @@ def check_bodies(bench, case: Case, name: str, when: str, skip: str = "") -> dic
         time.sleep(0.2)
     case.check(
         f"the blocks' bodies are whole on {name} {when}",
-        len(state["bodies"]) == 5 and not broken_bodies(state, skip),
+        len(state["bodies"]) >= 5 and not broken_bodies(state, skip),
         json.dumps(state),
     )
     return state
@@ -1789,12 +1796,12 @@ def case_overlap_refused_bodies(bench, case: Case) -> None:
     with_overlap_config(bench, case, lambda: overlap_refused_bodies(bench, case))
 
 
-def overlap_refused_bodies(bench, case: Case) -> None:
+def overlap_refused_bodies(bench, case: Case, pilot: bool = True) -> None:
     # A neighbor keeps the Havok world: alone in it, the unit gets its old collision id back and no update is queued.
     node(bench, N1, f"/overlap-test-row?x={case.x}&y=150&z=0", "POST")
     groups = [check_bodies(bench, case, N1, "before the first stop")["group"]]
     obstacle(bench, case, 1.0, 0.6, 0.4)
-    pilot = take_seat(bench, case)
+    seated = take_seat(bench, case) if pilot else None
     before = last_runs(bench, N1, case.grid)
     fault(bench, N2, blindAnnounce=1)
     for turn in range(1, 4):
@@ -1809,7 +1816,8 @@ def overlap_refused_bodies(bench, case: Case) -> None:
             json.dumps(flips(bench, N1)),
         )
         groups.append(check_bodies(bench, case, N1, f"after resume {turn}")["group"])
-        check_seat(bench, case, N1, pilot, f"after resume {turn}")
+        if pilot:
+            check_seat(bench, case, N1, seated, f"after resume {turn}")
     fault(bench, N2, blindAnnounce=0)
     case.check(
         "every resume gave the unit a new collision id",
@@ -1820,6 +1828,17 @@ def overlap_refused_bodies(bench, case: Case) -> None:
     time.sleep(3)
     check_bodies(bench, case, N1, "after 3 s of flight")
     node(bench, N1, f"/shadow-test-push?grids={case.grid}&mps=0", "POST")
+    dock(bench, case)
+    case.finish(N1, before, "the state before the first announcement")
+
+
+def case_overlap_refused_small_bodies(bench, case: Case) -> None:
+    with_overlap_config(
+        bench, case, lambda: overlap_refused_bodies(bench, case, pilot=False)
+    )
+
+
+def dock(bench, case: Case) -> None:
     node(bench, N1, f"/block-bodies-dock?grid={case.grid}", "POST")
     try:
         wait_until(
@@ -1838,7 +1857,47 @@ def overlap_refused_bodies(bench, case: Case) -> None:
         state["status"] == "Connected",
         json.dumps(state),
     )
-    case.finish(N1, before, "the state before the first announcement")
+
+
+def case_overlap_refused_locked_bodies(bench, case: Case) -> None:
+    with_overlap_config(bench, case, lambda: overlap_refused_locked_bodies(bench, case))
+
+
+def overlap_refused_locked_bodies(bench, case: Case) -> None:
+    node(bench, N1, f"/overlap-test-row?x={case.x}&y=150&z=0", "POST")
+    dock(bench, case)
+    wait_until(
+        lambda: len(
+            node(bench, N1, f"/lifecycle-test-state?ids={case.grid}")["entities"][0][
+                "unitGrids"
+            ]
+        )
+        == 2,
+        30,
+        f"{case.name}: the unit holds the docked ship",
+    )
+    time.sleep(3)
+    obstacle(bench, case, 1.0, 0.6, 0.4)
+    before = last_runs(bench, N1, case.grid)
+    fault(bench, N2, blindAnnounce=1)
+    built = flips(bench, N1)["refusedResumesRebuilt"]
+    grant_after_refusal(bench, case)
+    grant = units(bench, N2, case.grid)["epoch"]
+    case.flip()
+    case.owner_is(N1, timeout=60, epoch_above=grant)
+    fault(bench, N2, blindAnnounce=0)
+    case.check(
+        "the unit is built again",
+        flips(bench, N1)["refusedResumesRebuilt"] == built + 1,
+        json.dumps(flips(bench, N1)),
+    )
+    state = check_bodies(bench, case, N1, "after the resume")
+    case.check(
+        "the docked ship is still locked",
+        state["status"] == "Connected",
+        json.dumps(state),
+    )
+    case.finish(N1, before, "the state before the announcement")
 
 
 def case_start_bodies(bench, case: Case) -> None:
@@ -1852,8 +1911,9 @@ def case_start_bodies(bench, case: Case) -> None:
     case.check(
         "node-2 started it in place", kept["starts"] == starts + 1, json.dumps(kept)
     )
-    # The collector's own switch at power-up leaves its body out of the world: a defect of its own, not SE-3064's.
-    check_bodies(bench, case, N2, "after the start", skip="MyCollector")
+    # These two switch their body on themselves while the ghost has no world, and it stays out: SE-3069.
+    skip = ("MyCollector", "MyShipMergeBlock")
+    check_bodies(bench, case, N2, "after the start", skip=skip)
     case.finish(N2, before, "the state before the announcement")
 
 
@@ -2644,7 +2704,13 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
                 ),
                 medbay=name == "lobby-move",
                 job=name.startswith("job-state"),
-                bodies=name.endswith("-bodies") or name == "connector-callback",
+                bodies=(
+                    "small"
+                    if name.endswith("-small-bodies")
+                    else str(
+                        int(name.endswith("-bodies") or name == "connector-callback")
+                    )
+                ),
             )
             globals()["case_" + name.replace("-", "_")](bench, case)
         except (
@@ -2664,6 +2730,27 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
             refused == 0,
             f"{refused} refusals",
         )
+
+
+#: SE-3064's cases: a unit whose blocks have bodies of their own, taken back after a refusal or started in place.
+BODY_CASES = [
+    name for name in CASES if name.endswith("-bodies") or name == "connector-callback"
+]
+
+
+def p2_take_back_bodies(bench) -> None:
+    run(bench, BODY_CASES)
+
+
+p2_take_back_bodies.regular_nodes = 2
+
+SCENARIOS_TAKE_BACK = {
+    "P2-TAKE-BACK-BODIES": (
+        p2_take_back_bodies,
+        "SE-3064: a ship refused by another node goes on with its blocks' bodies whole and docks",
+        "2",
+    ),
+}
 
 
 def main() -> int:
