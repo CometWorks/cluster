@@ -95,6 +95,11 @@ public void Main(string argument, UpdateType source) {
 """
 
 
+LEFT = re.compile(
+    r"(?P<at>\S+ \S+) .*client_view_prune client=(?P<client>\d+) .*destroyedRoots=(?P<sent>\d+)"
+)
+
+
 class Probe:
     """The events a client's KeepViewProbe wrote."""
 
@@ -261,6 +266,7 @@ class Rig:
         self.legs: list[dict] = []
         self.step = 0
         self.clients = [A, B]
+        self.begun = time.time()
 
     # -- helpers ------------------------------------------------------
 
@@ -819,6 +825,37 @@ class Rig:
                             found.setdefault(name, round(at.timestamp() * 1000))
         return found
 
+    def lost_removals(self) -> tuple[int, list]:
+        """How often a client left a node, and when it didn't get all that the node still removed."""
+        gone = {
+            client: [
+                (row["t"], row["destroyed"])
+                for row in probe.events()
+                if row["e"] == "replicables"
+            ]
+            for client, probe in self.probes.items()
+        }
+        views, lost = 0, []
+        for path in sorted(
+            self.bench.run_root.glob("node-*-data*/SpaceEngineersDedicated_*.log")
+        ):
+            for line in path.read_text(errors="replace").splitlines():
+                found = LEFT.match(line)
+                if not found or int(found["client"]) not in gone:
+                    continue
+                at = datetime.strptime(found["at"], "%Y-%m-%d %H:%M:%S.%f")
+                at = at.timestamp() * 1000
+                views += 1
+                sent = int(found["sent"])
+                got = sum(
+                    count
+                    for t, count in gone[int(found["client"])]
+                    if -50 < t - at < 1000
+                )
+                if got < sent:
+                    lost.append([path.parent.name, found["at"], sent, got])
+        return views, lost
+
     def scripts(self) -> None:
         """What stopping and starting the ship's scripts adds to the player's pause: once without them, then with them."""
         self.sit()
@@ -1052,7 +1089,10 @@ class Rig:
             )
         for client in self.clients:
             text = "".join(
-                p.read_text(errors="replace") for p in bench.clients[client].game_logs()
+                p.read_text(errors="replace")
+                for p in bench.clients[client].game_logs()
+                if p.stat().st_mtime
+                > self.begun  # the folder has the logs of earlier runs
             )
             for bad in (
                 "Replicated object already exists",
@@ -1063,6 +1103,12 @@ class Rig:
                     bad not in text,
                     str(text.count(bad)),
                 )
+        views, lost = self.lost_removals()
+        bench.check(
+            "the client gets every removal of a node it leaves",
+            not lost,
+            f"{len(lost)} of {views}: {json.dumps(lost)}"[:700],
+        )
         for name in sorted({self.session(A), self.session(B), N1, N2} - {None}):
             status: dict = {}
 

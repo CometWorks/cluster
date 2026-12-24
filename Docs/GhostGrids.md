@@ -484,7 +484,9 @@ Registry's, and that object is streamed again. The new ids take five bytes on th
 
 1. The Gateway asks the target whether it keeps views (`GET /cluster/keep-view`) and tells the source in its release.
 2. The source lists every grid, living body, safe zone, floating object and bag the client has whole, with a hash per
-   block, and removes them from the client's view without a destroy.
+   block, and removes them from the client's view without a destroy. The rest, antenna markers for example, gets one.
+   The source answers only once these are sent, with `flip.keepView` off too: the Gateway detaches the client right
+   after, and what the client missed would stay on its screen.
 3. The target takes over what it has, as simulated grid or ghost. A block that was changed, built or removed in between
    goes to the client as the game's own event, up to 500 a grid. The state groups are sent whole.
 4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it.
