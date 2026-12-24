@@ -253,7 +253,7 @@ that got the respawn screen while the body was still to come with the ship.
 | Action | Code |
 | --- | --- |
 | `Move`, `Unload`, `Load` | `UnitOwnership`: another owner at a new epoch, so `_unitSimSince` no longer holds |
-| `Build` | `GhostGrids.Flip`, the queue `Builds`. No fairness: a unit beside an asteroid whose base is broken isn't built |
+| `Build` | `GhostGrids.Flip`, the queue `Builds`. No fairness: a unit beside an asteroid whose base is broken isn't built, and neither is one on a node without the World Authority's identity list (`AwaitIdentities`) |
 | `ReportPlace` | the owner's `UnitReport.Place` → `_unitSimSince` |
 | `Sample` | `ReportCharacters` with `asOf` → `_bodiesAsOf` |
 | `GatewayRestart` | both are in memory only; a waiting join starts over |

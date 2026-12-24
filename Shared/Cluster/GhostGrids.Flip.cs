@@ -1580,6 +1580,11 @@ internal static partial class GhostGrids
                 bool fromSave =
                     saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp);
                 Post(() => FenceWaits[unit] = (epoch, Newest));
+                bool Wanted() =>
+                    UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch)
+                    && !Live(unit)
+                    && !HeldAt(unit, epoch);
+                await AwaitIdentities(unit, Wanted);
                 await AwaitVoxelFence(
                     unit,
                     () =>
@@ -1594,10 +1599,7 @@ internal static partial class GhostGrids
                         : [],
                     own: !fromSave && Math.Max(ownStamp, parkedStamp) >= shadowStamp,
                     make: fromSave || parkedStamp >= ownStamp || shadowStamp > ownStamp,
-                    wanted: () =>
-                        UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch)
-                        && !Live(unit)
-                        && !HeldAt(unit, epoch)
+                    wanted: Wanted
                 );
             }
             catch (Exception exception)

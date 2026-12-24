@@ -133,8 +133,8 @@ SE-3050) has ships fly themselves, by a script or by AI blocks, and change nodes
 ships that change no node, and has to keep their points, times and path. The `restart` flight has a script whose memory
 can't be carried: its ship has to brake. In `timers` and `trigger` timer blocks count down and trigger themselves, and
 have to go on. With `--off` (`flip.scriptMemory`, `flip.autopilotState` and `flip.brakeRestarted` false) the
-script-flown ships fly off with their overrides on, as on every build before it. No client; about 3 minutes. The script
-memory codec has a check without a game (a second):
+script-flown ships fly off with their overrides on, as on every build before it. No client. Five flights run at a time,
+about 3 minutes each time. The script memory codec has a check without a game (a second):
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ScriptMemory`.
 `python Test/flight_failures_scenario.py --case refused|rebuilt|crash|player|pilot [--off] [--set KEY=VALUE]` (SE-3050,
 SE-3064) has the same ships meet a failure in flight. `refused`: the target node finds an overlap and doesn't start the
