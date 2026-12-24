@@ -94,6 +94,8 @@ internal static partial class SelfTest
         ("character-hop-wakes", TestCharacterHopWakes),
         ("retiring-bodyless-again", TestRetiringBodylessAgain),
         ("late-room", TestLateRoom),
+        ("late-removal", () => TestLateRemoval(external: false)), // SE-3098
+        ("late-removal-external", () => TestLateRemoval(external: true)),
         ("character-follow-retry", TestCharacterFollowRetry),
         ("late-drop", TestLateDrop),
         ("retiring-summon", TestRetiringSummon), // SE-2943
