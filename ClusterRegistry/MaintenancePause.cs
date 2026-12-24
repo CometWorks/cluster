@@ -66,7 +66,8 @@ internal sealed partial class GatewayRegistry
         && now < node.LeaseExpires;
 
     /// <summary>SE-2943: the node incarnations that simulate something: a unit they own or are granted, or a living
-    /// body they hold (a body alone moves and is saved in its node's heartbeat). Caller holds _lock.</summary>
+    /// body they hold (a body alone moves and is saved in its node's heartbeat). SE-3095: a body aboard a unit is where
+    /// its unit is (<see cref="LeftWithCarrier"/>). Caller holds _lock.</summary>
     private HashSet<UnitNode> WorkingNodes()
     {
         HashSet<UnitNode> nodes = [];
@@ -78,10 +79,25 @@ internal sealed partial class GatewayRegistry
                 nodes.Add(row.Grant.Target);
         }
         foreach (CharacterUnitRow body in _state.CharacterUnits.Values)
-            if (!body.Dead && body.Character != 0)
+            if (!body.Dead && body.Character != 0 && !LeftWithCarrier(body))
                 nodes.Add(new(body.Node, body.NodeEpoch));
         return nodes;
     }
+
+    /// <summary>
+    /// SE-3095: the body's unit is offline or on another node than the row says, and the body went with it. The row of a
+    /// logged-off player keeps the node that unloaded the unit until another node loads the unit and reports the body, so a
+    /// retiring node without a unit or body was held for the whole <c>UnitDrainPatience</c>. A node that kept the body
+    /// reports it alone, so the row counts until the node has sampled its bodies for <see cref="CharacterCarrierHold"/>
+    /// since it last reported this one. Caller holds _lock.
+    /// </summary>
+    private bool LeftWithCarrier(CharacterUnitRow body) =>
+        !body.Transit
+        && body.Carrier != 0
+        && _state.Units.TryGetValue(body.Carrier, out UnitRow? carrier)
+        && (carrier.Offline || carrier.Owner != new UnitNode(body.Node, body.NodeEpoch))
+        && _state.Nodes.TryGetValue(body.Node, out NodeRegistration? node)
+        && BodiesAsOf(node) - body.At >= CharacterCarrierHold.TotalMilliseconds;
 
     /// <summary>SE-2943: <paramref name="node"/>'s current incarnation simulates something (<see cref="WorkingNodes"/>): the
     /// pause waits for it, and a retiring node does not close on it (ScaleInPass).</summary>

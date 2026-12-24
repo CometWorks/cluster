@@ -54,7 +54,7 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `JoinFromSave` | `ResolveCharacterRoute` → `LoadSavedBody` once `character.lostNodeSeconds` passed; the Gateway posts the save to `/cluster/character-arrive` (`DirectGateway.CharacterUnits.cs` `LoadSavedBody`). `CharacterLoadNode` picks the node for this load and for `JoinLoads`: a hot spare only when no other node can take it |
 | `Route`, `Join` | `GatewayRegistry.ResolveClientRoute` → `ResolveCharacterRoute`: the row's node at the row's epoch, the carrier's owner at its epoch (SE-2943: a node recycled under the same name is a new process without the body, a lost node to the join). A body aboard a unit whose owner doesn't serve has no join until the unit's next owner, as in the model: the code used to fall back to the default backend after `character.lostNodeSeconds`. A dead row has no epoch. Its node is left out while it is the hot spare and another node serves, and the join goes to the default backend (`SpareRespawn.tla`, [the hot spare](#a-dead-players-node-becomes-the-hot-spare)). `GatewayRegistry.ResetCharacterRow` (the admin reset) drops a row as a last resort, and the next join goes by no row |
 | `Logoff` | `DirectGateway.RemoveSession` → `CharacterSessionEnded` |
-| `Switch` | `FollowBody` → `MoveSessionToBody`; `ReconnectSessionsAwayFromCharacter` for a session left behind (`CharacterSessionNode`: not while a follow, a send or the carrier's flip is under way, nor on a Closed node; a node gone at the row's epoch reconnects the session to the join's lost node path). SE-2943: a closing node's switch of its sessions (`SwitchClientsOff`) moves none away from a living body there (`CloseSwitchOf`): a body aboard goes with its unit's drain, a body alone by `SendBodyAlone`, and the session follows as in `Switch`; the code's switch to a node without the body has no action in the model. SE-3007: `Switch` stays enabled while the session isn't where the body is. In the code a unit that moves on during a follow has its next follow remembered (`_nextFollows`, the newest one) and started when the one under way ends; before, that call was dropped and the source asked again after `character.followRetrySeconds` |
+| `Switch` | `FollowBody` → `MoveSessionToBody`; `ReconnectSessionsAwayFromCharacter` for a session left behind (`CharacterSessionNode`: not while a follow, a send or the carrier's flip is under way, nor on a Closed node; a node gone at the row's epoch reconnects the session to the join's lost node path). SE-3095: a body aboard belongs on its unit's node, whatever node the row names ([RetiringBody](#a-body-aboard-a-unit-that-left-a-retiring-node)). SE-2943: a closing node's switch of its sessions (`SwitchClientsOff`) moves none away from a living body there (`CloseSwitchOf`): a body aboard goes with its unit's drain, a body alone by `SendBodyAlone`, and the session follows as in `Switch`; the code's switch to a node without the body has no action in the model. SE-3007: `Switch` stays enabled while the session isn't where the body is. In the code a unit that moves on during a follow has its next follow remembered (`_nextFollows`, the newest one) and started when the one under way ends; before, that call was dropped and the source asked again after `character.followRetrySeconds` |
 | `Bodyless` | vanilla's respawn screen on a node without the player's body. [BodylessDrain](../BodylessDrain/README.md) covers retirement during that interval. |
 | `SendAlone(t)` (SE-2943) | `DirectGateway.UnitControl.cs` `SendBodyAlone` (a drain, a region move) → node `/cluster/character-send` → `CharacterUnits.SendAlone`: the body is marked sent; an offline player's is serialized and closed at once. When the node answers it holds no living body of an offline player, `MoveBodyAlone` loads the Registry's save on the target instead, once no other node can hold the body (`TakeLostBody`, `GatewayRegistry.LostBodySave`); until then it gets no more sends for it (`OfflineSend.tla`). Not while the client is connected but not world-ready (`BodySendWaits`): the model's `online` is one flag, and in the code a loading client is online at the Gateway and offline on the node |
 | `Arrive`, `KeepBody` | `MoveBodyAlone` → `CarryBody` (release with `alone=true`, arrive, bind, switch, drop); on a failure before the body arrived, `/cluster/character-keep`, also when the release failed and `CarryBody` answered "kept" (`character-keep?alone=true`, which leaves a body a flip took meanwhile alone); a release refused because the body sat down, died or rides a flip leaves it on the source. One move of a body alone at a time: `_characterFollows` holds a send or a hop per client, so `SendAlone` needs no hop under way |
@@ -168,6 +168,32 @@ and a unit that flips ([SE-2974](https://tasks.cometworks.se/tasks/SE-2974)).
 
 The Gateway's send of either kind takes part in the maintenance pause like every body move (`SendBodyAlone`,
 `BeginBodyMove`; self-test `retiring-offline-body`).
+
+### A body aboard a unit that left a retiring node
+
+`RetiringBody.tla` ([SE-3095](https://tasks.cometworks.se/tasks/SE-3095)) has a retiring node `A` with a logged-off
+player's body aboard a unit. `A` unloads the unit, `B` loads it for a login or for placement, and the row names `A`
+until `B` reports the player.
+
+| Action | Code |
+| --- | --- |
+| `Unload`, `Load` | `UnitOwnership`, as in the main model. The body goes into the unit's save or stays on `A` |
+| `Remove` | a plugin closes the body of a player who is away; the node reports nothing about it |
+| `SampleA` | `ReportCharacters` with `asOf` → `_bodiesAsOf`: 5 s of samples (`CharacterCarrierHold`) after the last report of the body |
+| `Send` | `SendBodyAlone` |
+| `Working`, `Close` | `GatewayRegistry.WorkingNodes` with `LeftWithCarrier`, `RetiringNodeHolds`, `ScaleInPass`. The drain's patience is left out: `Closes` says that the node closes without it |
+| `Belongs`, `Reconnect` | `CharacterSessionNode`, `ReconnectSessionsAwayFromCharacter` |
+
+| Configuration | Rule left out | Result |
+| --- | --- | --- |
+| `BodyLeftWithUnit` | none | pass, with `Closes` |
+| `HeldByOldRow` | `CountWithUnit` (the code before SE-3095) | `Closes` violated |
+| `ClosedOnBody` | `WaitSampled` | `ClosesEmpty` violated: the body stayed on the node |
+| `SessionByOldRow` | `SessionByUnit` (the code before SE-3095) | `NoNeedlessReconnect` violated |
+
+On 2026-12-24, Linux, TLC 2.19, 2 workers, 1 GB heap: 74, 66, 21 and 53 distinct states, 1 s each. A removed body that
+was alone, not aboard, still comes back from the Registry's save
+([SE-3100](https://tasks.cometworks.se/tasks/SE-3100)); the model has no such save.
 
 ## Runs
 

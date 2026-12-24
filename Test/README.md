@@ -221,6 +221,10 @@ pins the station to its node, each press is refused and the player is told that 
 generated asteroid go offline and are loaded on the other node, twice, then flip with their grids built again, then come
 back from a clean restart. After each start they are locked to the same body and have not moved, and a ship whose gear
 was unlocked is still unlocked.
+`python Test/retiring_body_scenario.py --body aboard` (P2-RETIRING-BODY, SE-3095) logs a client off on the deck of its
+ship and recycles the ship's node. The node has to close once the ship and the body are gone from it, not after the
+drain's patience of 5 minutes. With `--removed --login 30` the body is removed while the player is away, and the login
+has to end on the respawn screen without a forced reconnect.
 `python Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS, SE-3032) runs on the
 Earth fixture with two rendering clients: node-2 shows the second client a ghost of the first client's character,
 which node-1 simulates. It checks that the stock client lists the ghost where the character is and follows it while it
