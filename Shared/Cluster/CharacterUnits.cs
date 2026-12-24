@@ -1250,7 +1250,11 @@ internal static class CharacterUnits
                     answer = "{\"error\":\"no body of this client was sent from here\"}";
                 }
                 else if (online)
+                {
                     Leaving[client] = WallMs;
+                    if (!WaitQueuedPacketsSent())
+                        Log("client " + client + " leaves before its view's removals are out");
+                }
                 break;
             }
             case "character-send":
