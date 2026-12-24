@@ -97,6 +97,7 @@ internal static partial class SelfTest
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("respawn-neighbors", TestRespawnNeighbors), // SE-3020
+        ("stay-home", TestUnitStayHome), // SE-3063
         ("players-meet", TestPlayersMeet), // SE-3020
         ("contact-course", TestContactCourse), // SE-3026
         ("contact-course-regions", TestContactCourseRegions), // SE-3026

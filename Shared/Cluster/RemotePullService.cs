@@ -75,6 +75,45 @@ public static class RemotePullService
                 LastDemand.Remove(key);
     }
 
+    /// <summary>SE-3063: ends the preview of a medical room that dead <paramref name="user"/> waits for and gives it to
+    /// the node its session goes to (<see cref="AddPreview"/>): the client's screen asks once per selected room. Null
+    /// for none.</summary>
+    internal static string TakePreview(ulong user)
+    {
+        lock (Sync)
+        {
+            Demand preview = Pending.Values.FirstOrDefault(x =>
+                x.Sender.Id.Value == user && x.Medical != 0 && !x.Cancelled
+            );
+            if (preview == null)
+                return null;
+            preview.Cancelled = true;
+            Pending.Remove((preview.Sender, preview.Entity));
+            Count("preview-left");
+            return JsonSerializer.Serialize(
+                new Preview(preview.Entity, preview.Medical, preview.Flags)
+            );
+        }
+    }
+
+    /// <summary>Goes on with a preview another node held for a client that came here.</summary>
+    internal static void AddPreview(ulong user, string taken)
+    {
+        Preview preview = JsonSerializer.Deserialize<Preview>(taken);
+        ForgetDemands(user);
+        Count("preview-came");
+        Request(
+            new Endpoint(new EndpointId(user), 0),
+            preview.Entity,
+            true,
+            preview.Medical,
+            0,
+            preview.Flags
+        );
+    }
+
+    private sealed record Preview(long Entity, long Medical, byte Flags);
+
     internal static (ulong User, long Entity)[] WaitingUsers()
     {
         lock (Sync)
@@ -236,12 +275,14 @@ public static class RemotePullService
                             )
                     );
                     // SE-2936: a unit's room is previewed where the client is. Summon the unit here, like a respawn
-                    // there does, and replay the demand once it is simulated here.
+                    // there does, and replay the demand once it is simulated here. SE-3063: the client goes to a unit
+                    // that stays where it is, and takes the demand along (TakePreview): its respawn button works only
+                    // once it has the room.
                     if (
                         point != null
                         && UnitRespawns.UnitOfOrigin(point.Origin) is var unit and not 0
                     )
-                        UnitRespawns.Summon(unit);
+                        UnitRespawns.Summon(unit, demand.Sender.Id.Value);
                 }
                 else if (entry != null && OfflineUnitService.IsOffline(entry.Origin))
                 {
@@ -287,7 +328,7 @@ public static class RemotePullService
                     if (refusal != null)
                     {
                         Count(refusal);
-                        await Notice(demand, true);
+                        await Notice(demand, true, refusal == StaysHome);
                         return;
                     }
                 }
@@ -416,7 +457,9 @@ public static class RemotePullService
         return false;
     }
 
-    private static Task<bool> Notice(Demand demand, bool failed) =>
+    private const string StaysHome = "stays-home";
+
+    private static Task<bool> Notice(Demand demand, bool failed, bool staysHome = false) =>
         OnGame(
             demand,
             () =>
@@ -424,7 +467,9 @@ public static class RemotePullService
                 long identity = MySession.Static.Players.TryGetIdentityId(demand.Sender.Id.Value);
                 if (identity != 0)
                     MyVisualScriptLogicProvider.ShowNotification(
-                        failed ? "Remote connection failed" : "Establishing remote connection...",
+                        staysHome ? "This station runs on another server. Come closer to use it."
+                            : failed ? "Remote connection failed"
+                            : "Establishing remote connection...",
                         5000,
                         failed ? "Red" : "White",
                         identity
@@ -446,11 +491,11 @@ public static class RemotePullService
         if (unit <= 0)
             return "unit-unknown";
         await OnGame(demand, () => true);
-        OfflineUnitService.Summon(unit, Node, "remote");
+        string to = await OfflineUnitService.Summon(unit, Node, "remote");
         Console.WriteLine(
-            $"[ClusterPlugin] remote pull grid={demand.Entity} origin={origin} via=antenna unit={unit} client={demand.Sender.Id.Value} summoned"
+            $"[ClusterPlugin] remote pull grid={demand.Entity} origin={origin} via=antenna unit={unit} client={demand.Sender.Id.Value} summoned to={to}"
         );
-        return null;
+        return to == null || to == Node ? null : StaysHome;
     }
 
     private static bool MaySpawnAt(ClusterRespawnPoint point, ulong user)
