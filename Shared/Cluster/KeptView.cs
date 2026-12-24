@@ -114,7 +114,7 @@ internal static class KeptView
     /// <summary>Clients whose position was their body's at least once since they arrived (<see cref="KeepPosition"/>).</summary>
     private static readonly HashSet<ulong> AtBody = new();
 
-    private static void Count(string name, long by = 1)
+    internal static void Count(string name, long by = 1)
     {
         lock (Counters)
             Counters[name] = Counters.TryGetValue(name, out long was) ? was + by : by;
@@ -1028,9 +1028,14 @@ internal static class KeptView
             TryClient(server, client.Value, out MyClient state)
                 && !state.IsReady
                 && state != ReplicationClientViewPatch.Pruning
-            || Views.TryGetValue(client.Value, out View view) && view.Ids.ContainsKey(id)
+            || Holds(client.Value, id)
         );
     }
+
+    /// <summary>The client kept an object with this id through its change to this node, which hasn't taken it over yet.
+    /// </summary>
+    internal static bool Holds(ulong client, uint id) =>
+        Views.TryGetValue(client, out View view) && view.Ids.ContainsKey(id);
 
     /// <summary>
     /// The client says that it has the object. The game looks it up by its id alone, and a grid that was built again has

@@ -37,6 +37,8 @@ internal static class StableNetworkIds
     /// <summary>The network id of a key: at least <see cref="First"/>, never 0.</summary>
     internal static uint IdOf(ulong key) => First + (uint)(key % (uint.MaxValue - First));
 
+    internal static bool IsStable(uint id) => id >= First;
+
     /// <summary>The key of the replicable's state group at <paramref name="index"/>.</summary>
     internal static ulong GroupKey(ulong key, int index) => Mix(key + (ulong)index + 1);
 

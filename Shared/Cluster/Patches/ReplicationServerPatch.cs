@@ -108,6 +108,7 @@ public static class ReplicationServerPatch
             ReplicationClientViewPatch.TakeBindings(replication, clientState, state);
         SeedPosition(clientState, state);
         List<ClientReplicableState> kept = KeptView.Take(state);
+        LeftoverComponentPatch.Arrived(clientState); // SE-3137
         int adopted = ReplicationClientViewPatch.Adopt(replication, endpoint, clientState, state);
         KeptView.Arrive(clientId, kept, state.Grids);
         return adopted + kept.Count;

@@ -92,6 +92,7 @@ internal static partial class ClusterSelfTest
         ("carried-body-ids", CarriedBodyIds),
         ("keep-view", KeepView), // SE-3007
         ("keep-view-ready", KeepViewReady), // SE-3007
+        ("leftover-components", LeftoverComponents), // SE-3137
         ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
