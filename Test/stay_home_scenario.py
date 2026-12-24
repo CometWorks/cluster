@@ -79,11 +79,11 @@ class Bed(Run):
     def stay_home(self, on: bool) -> None:
         self.bench.cluster.handover_config({"unit.stayHome": str(on).lower()})
 
-    def start(self, medbay: bool) -> None:
+    def start(self, medbay: bool, spares: int) -> None:
         self.bench.start_cluster()
         self.tune()
         home, far = self.active(HOME), self.active(FAR)
-        self.check("one node serves in each region", len(home) == len(far) == 1, [home, far])
+        self.check("one node serves in each region", [len(home), len(far)] == [1 + spares, 1], [home, far])
         spawned = self.node(
             home[0],
             f"/shadow-test-spawn?x={STATION_X}&y=0&z=0&owner=0&pb=0&medbay={int(medbay)}&name=stay-home-station",
@@ -347,7 +347,7 @@ def scenario(case, spares: int = 0):
             return
         bed = Bed(bench)
         # Without a room at the station the player starts in the fixture ship
-        bed.start(medbay=case is not case_dock)
+        bed.start(case is not case_dock, spares)
         case(bed)
         bed.snapshot("done")
         bench.record("timings", bed.timings)
