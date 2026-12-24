@@ -229,6 +229,8 @@ public static class RemotePullService
                         if (
                             (demand.Medical == 0 && GhostGrids.IsGhostGrid(demand.Entity))
                             || server.m_callback.GetReplicableByEntityId(demand.Entity) == null
+                            // Its view is being taken to another node: it would never hear of this copy's end.
+                            || !server.m_clientStates[demand.Sender].IsReady
                         )
                             return 0;
                         return server.ReplayRequest(
