@@ -13,6 +13,10 @@ namespace ClusterRegistry;
 /// on a contact course (<see cref="UnitContactCourse.Keeps"/>), a player on foot by the hop rule, and a dead player who
 /// respawns there by <see cref="SummonHome"/>. The region tier leaves the unit and what is beside it where they are.
 ///
+/// SE-3098: a dead player whose session is in another region goes to any other unit in its own region the same way
+/// (<see cref="StaysForPlayer"/>). A US player selected an EU station and then its base in the US, and the base came to
+/// the EU with everyone aboard until the region tier brought it back.
+///
 /// An administrator's pin and the lobby's win. Without a serving home node that stays, the declaration doesn't count.
 /// Off with <c>unit.stayHome</c> false.
 /// </summary>
@@ -22,6 +26,9 @@ internal sealed partial class DirectGateway
     /// the fewest units first, as of the last placement pass; empty while the rule is off. Replaced as a whole:
     /// requests read it too.</summary>
     private volatile string[] _homeNodes = [];
+
+    /// <summary>The same of every region.</summary>
+    private volatile string[] _steadyNodes = [];
 
     // On unless set to false, like unit.spread.
     private bool UnitStayHomeOn =>
@@ -58,19 +65,20 @@ internal sealed partial class DirectGateway
     {
         if (!UnitStayHomeOn)
         {
-            _homeNodes = [];
+            _homeNodes = _steadyNodes = [];
             return;
         }
         var units = rows.Where(row => !row.Offline)
             .GroupBy(row => row.Owner.Node)
             .ToDictionary(group => group.Key, group => group.Count());
-        _homeNodes =
+        _steadyNodes =
         [
             .. served
-                .Where(node => IsHome(node) && !retiring.Contains(node) && !held.Contains(node))
+                .Where(node => !retiring.Contains(node) && !held.Contains(node))
                 .OrderBy(node => units.GetValueOrDefault(node))
                 .ThenBy(node => node, StringComparer.Ordinal),
         ];
+        _homeNodes = [.. _steadyNodes.Where(IsHome)];
     }
 
     /// <summary>A unit that stays home and is abroad (the rule was off, no home node served, or the declaration is new)
@@ -89,7 +97,8 @@ internal sealed partial class DirectGateway
     /// instead, and a dead player of <paramref name="node"/> who respawns in it, or selects its medical room on the
     /// respawn screen (<paramref name="client"/>), goes there: the session moves with the respawn and the preview it
     /// waits for, as it does off a closing node. The client's respawn button works only once it has the room. That holds
-    /// between two home nodes as well: the unit would take along everyone who is there (SE-3083).
+    /// between two home nodes as well: the unit would take along everyone who is there (SE-3083). A unit that may leave
+    /// stays too when it is in the player's region and the session is not (<see cref="StaysForPlayer"/>).
     /// </summary>
     internal (string Node, DateTime? Until) SummonHome(
         long unit,
@@ -100,11 +109,16 @@ internal sealed partial class DirectGateway
     {
         UnitRow? row = _registry?.UnitOwner(unit);
         // A respawn and its preview name no reason. The unit doesn't leave its home node for them (SE-3083).
+        string? here =
+            string.IsNullOrWhiteSpace(reason) && row is { Offline: false }
+                ? row.Grant?.Target.Node ?? row.Owner.Node
+                : null;
         string to =
-            string.IsNullOrWhiteSpace(reason)
-            && StaysHere(row)
-            && (row!.Grant?.Target.Node ?? row.Owner.Node) is var here
-            && _homeNodes.Contains(here)
+            here != null
+            && (
+                StaysHere(row) && _homeNodes.Contains(here)
+                || StaysForPlayer(here, node, IngressRegionOf(client)) && HomeFor(row, here) == here
+            )
                 ? here
                 : HomeFor(row, node);
         DateTime? until = SummonUnit(unit, to, reason);
@@ -113,6 +127,25 @@ internal sealed partial class DirectGateway
         return (to, until);
     }
 
+    /// <summary>
+    /// SE-3098: a unit on <paramref name="here"/> doesn't come to <paramref name="node"/> for a dead player whose own
+    /// region is that of <paramref name="here"/> alone: the player goes there. A node that retires, serves no units (a
+    /// hot spare) or is held in a link loss can't take the player, so the unit comes as before.
+    /// </summary>
+    private bool StaysForPlayer(string here, string node, string? region) =>
+        region == RegionOfNode(here)
+        && region != RegionOfNode(node)
+        && _steadyNodes.Contains(here)
+        && !_registry!.IsRetiring(here);
+
+    /// <summary>The node asks again every few seconds while the respawn is pending: not while the session moves, and
+    /// not soon after a move off the same node, which failed. Off another node it is the player's next choice.</summary>
+    internal static bool MovedJustNow(BodylessTry? tried, string from, DateTime now) =>
+        tried != null
+        && (
+            !tried.Task.IsCompleted || tried.Node == from && now - tried.Since < BodylessSwitchRetry
+        );
+
     private void SendDeadPlayer(ulong client, string from, string to, long unit)
     {
         GatewayRegistry registry = _registry!;
@@ -120,9 +153,7 @@ internal sealed partial class DirectGateway
             !_clients.TryGetValue(client, out ClientSession? session)
             || !session.WorldReady
             || registry.CharacterUnitOf(client) is { Dead: false }
-            // The node asks again every few seconds while the respawn is pending.
-            || session.BodylessSwitch is { } tried
-                && (!tried.Task.IsCompleted || DateTime.UtcNow - tried.Since < BodylessSwitchRetry)
+            || MovedJustNow(session.BodylessSwitch, from, DateTime.UtcNow)
         )
             return;
         NodeRegistration source = ControlNode(registry, from),
@@ -130,7 +161,7 @@ internal sealed partial class DirectGateway
         if (!session.BackendEndpoint.Equals(BackendOf(source)))
             return;
         Console.WriteLine(
-            $"Client {client} goes from {from} to {to} to respawn in unit {unit}, which stays in the home region"
+            $"Client {client} goes from {from} to {to} to respawn in unit {unit}, which stays there"
         );
         session.BodylessSwitch = new(
             source.Node,

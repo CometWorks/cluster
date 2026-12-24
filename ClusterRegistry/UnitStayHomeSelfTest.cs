@@ -206,7 +206,7 @@ internal static partial class SelfTest
                     );
         }
 
-        private void Call(string name, params object[] arguments) =>
+        internal void Call(string name, params object[] arguments) =>
             typeof(DirectGateway).GetMethod(name, Hidden)!.Invoke(Gateway, arguments);
 
         private Array Reports(string[] nodes)
@@ -268,6 +268,20 @@ internal static partial class SelfTest
 
     private static void TestUnitStayHome()
     {
+        DateTime now = DateTime.UtcNow;
+        var done = new DirectGateway.BodylessTry("one", 1, now.AddSeconds(-2), Task.CompletedTask);
+        DirectGateway.BodylessTry running = done with { Task = new TaskCompletionSource().Task };
+        if (
+            DirectGateway.MovedJustNow(null, "one", now)
+            // The move off the same node 2 s ago failed. Off another one it is the player's next choice.
+            || !DirectGateway.MovedJustNow(done, "one", now)
+            || DirectGateway.MovedJustNow(done, "one", now.AddSeconds(4))
+            || DirectGateway.MovedJustNow(done, "two", now)
+            || !DirectGateway.MovedJustNow(running, "two", now.AddSeconds(60))
+        )
+            throw new InvalidOperationException(
+                "stay-home: when a dead player's session moves again"
+            );
         const long station = StayHomeBed.Station,
             yard = StayHomeBed.Yard,
             ship = StayHomeBed.Ship;
@@ -338,6 +352,95 @@ internal static partial class SelfTest
                 bed.Logged(() => bed.Gateway.SummonHome(yard, "three", "remote use"));
                 bed.Pass();
                 Check(bed.At(yard) == "three", bed, "a remote use of the shipyard");
+            }
+
+            // SE-3098: any unit in the player's own region, declared or not. The rule has the switch of the others.
+            bool goes = setting != "off";
+            foreach (
+                (
+                    string what,
+                    bool stay,
+                    ulong player,
+                    string asking,
+                    Action<StayHomeBed> before
+                ) in new (string, bool, ulong, string, Action<StayHomeBed>)[]
+                {
+                    ("its base in the US", goes, us, "two", _ => { }),
+                    (
+                        "its base in the US, whose node retires",
+                        false,
+                        us,
+                        "two",
+                        bed => bed.Bed.Registry.BeginRetiring(["one"], "test")
+                    ),
+                    (
+                        "its base in the US, whose node serves no units",
+                        false,
+                        us,
+                        "two",
+                        bed =>
+                        {
+                            bed.Down.Add("one");
+                            bed.Pass();
+                            bed.Down.Clear();
+                        }
+                    ),
+                    (
+                        "its base in the US, whose node is held in a link loss",
+                        false,
+                        us,
+                        "two",
+                        bed =>
+                            bed.Call(
+                                "FindHomeNodes",
+                                bed.Bed.Registry.Units(),
+                                new HashSet<string> { "one", "two", "three" },
+                                new HashSet<string>(),
+                                new HashSet<string> { "one" }
+                            )
+                    ),
+                    ("a base in the US as a player of the EU", false, eu, "two", _ => { }),
+                }
+            )
+                using (StayHomeBed bed = Bed("a dead player in the EU selects " + what))
+                {
+                    bed.Place(ship, "one", 0, 50, null);
+                    // 8 m from it, a respawn neighbor.
+                    bed.Place(yard, "one", 108, 50, null);
+                    // Alive for the Gateway, so it starts no session move: the nodes of this bed have no control port.
+                    bed.Bodies[player] = (0, 90000, asking, false);
+                    bed.Pass();
+                    before(bed);
+                    (string node, DateTime? until) = ("", null);
+                    bed.Logged(() =>
+                        (node, until) = bed.Gateway.SummonHome(ship, asking, null, player)
+                    );
+                    Check(
+                        node == (stay ? "one" : asking) && until != null,
+                        bed,
+                        "the summons goes to " + node
+                    );
+                    bed.Pass();
+                    Check(bed.At(ship) == node, bed, "the base");
+                    Check(bed.At(yard) == node, bed, "its neighbor");
+                }
+
+            using (StayHomeBed bed = Bed("other requests for a base in the US"))
+            {
+                bed.Place(ship, "one", 0, 50, null);
+                bed.Pass();
+                (string node, DateTime? _) = bed.Gateway.SummonHome(ship, "two", "remote use", us);
+                Check(node == "two", bed, "a remote use brings it");
+                (node, _) = bed.Gateway.SummonHome(ship, "two", null);
+                Check(node == "two", bed, "a respawn of an unknown player brings it");
+                bed.Place(yard, "two", 9000, 50, null);
+                (node, _) = bed.Gateway.SummonHome(yard, "three", null, eu);
+                Check(node == "three", bed, "inside the region it comes");
+                (node, _) = bed.Gateway.SummonHome(yard, "one", null, us);
+                Check(node == "one", bed, "a base of the other region comes");
+                bed.Offline(ship);
+                (node, _) = bed.Gateway.SummonHome(ship, "two", null, us);
+                Check(node == "two", bed, "an offline base loads at the player");
             }
 
             using (StayHomeBed bed = Bed("a US player is aboard longer than confirm and dwell"))

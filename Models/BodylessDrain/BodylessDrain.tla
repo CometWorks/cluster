@@ -41,6 +41,14 @@ Respawn == /\ phase = "adopted" /\ player = "target"
            /\ phase' = "live"
            /\ UNCHANGED <<player, source>>
 
+\* The dead player selects a unit on another node (SE-3098). The next move starts after the last one has ended, so the
+\* target is the new source, with the player on it.
+ChooseAgain == /\ phase = "adopted" /\ player = "target"
+               /\ phase' = "retiring"
+               /\ player' = "source"
+               /\ source' = "open"
+               /\ UNCHANGED body
+
 \* The process ends soon after: no call to it is answered.
 CloseSource == /\ source = "open" /\ body # "source"
                /\ HoldClose => phase \in {"routed", "adopted", "live"}
@@ -48,7 +56,7 @@ CloseSource == /\ source = "open" /\ body # "source"
                /\ UNCHANGED <<phase, body, player>>
 
 Drain == FinishDeath \/ Detach \/ Switch \/ AdoptReady
-Next == Drain \/ RespawnAtSource \/ Respawn \/ CloseSource
+Next == Drain \/ RespawnAtSource \/ Respawn \/ ChooseAgain \/ CloseSource
 FairSpec == Init /\ [][Next]_vars /\ WF_vars(Drain)
 
 TypeOK == /\ phase \in {"countdown", "retiring", "detached", "routed", "adopted", "live"}
@@ -56,5 +64,5 @@ TypeOK == /\ phase \in {"countdown", "retiring", "detached", "routed", "adopted"
           /\ player \in {"none", "source", "target"}
           /\ source \in {"open", "closed"}
 OwnPlayer == body # "none" => player = body
-CanRespawn == <>(phase = "live" \/ (phase = "adopted" /\ player = "target"))
+CanRespawn == []<>(phase = "live" \/ (phase = "adopted" /\ player = "target"))
 =============================================================================
