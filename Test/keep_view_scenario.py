@@ -52,7 +52,16 @@ N1, N2 = "node-1", "node-2"
 A, B, C, D = (CLIENT_ID + n for n in range(4))
 PROBE = Path(__file__).parent / "KeepViewProbe/KeepViewProbe.xml"
 LEGS = ("seated", "standing", "station", "aboard", "slow", "pace", "repeat")
-ON_REQUEST = ("coast", "giveup", "gateway", "rotate", "crew", "docks")
+ON_REQUEST = (
+    "coast",
+    "giveup",
+    "gateway",
+    "rotate",
+    "crew",
+    "docks",
+    "passes",
+    "wall",
+)
 
 
 class Probe:
@@ -631,6 +640,77 @@ class Rig:
             for line in log.read_text(errors="replace").splitlines()[known:]:
                 if "character_follow client=" in line or "orce reconnect" in line:
                     print(f"CREW{seconds} {line[:260]}", flush=True)
+
+    def passes(self) -> None:
+        """The ship leaves node-2 again before node-2 was ready for its players: their view goes on to the next node."""
+        ship = self.ship["grid"]
+        self.sit()
+        if self.owner(ship) != N1:
+            self.leg("passes-fetch", ship, N1)
+        self.stand(B, ship, x=-1, z=2.5)
+        log = self.bench.run_root / "gateway.log"
+        known = len(log.read_text(errors="replace").splitlines())
+
+        def through() -> None:
+            self.node(N2, "/debug/hold-adopt?on=true", "POST")
+            try:
+                self.pin(ship, N2)
+                time.sleep(3)
+                self.pin(ship, N1)
+                time.sleep(5)
+                for client in self.clients:
+                    self.follow(client, N1)
+            finally:
+                self.node(N2, "/debug/hold-adopt?on=false", "POST")
+
+        self.leg("passes", ship, "through node-2", move=through)
+        lines = [
+            line
+            for line in log.read_text(errors="replace").splitlines()[known:]
+            if "character_follow client=" in line or "orce reconnect" in line
+        ]
+        for line in lines:
+            print("PASSES " + line[:260], flush=True)
+        self.bench.check(
+            "passes: node-2 never had the clients",
+            sum("outcome=moved-on" in line for line in lines) == len(self.clients),
+        )
+
+    def wall(self) -> None:
+        """A ship without dampeners flies at a station 300 m ahead when its node changes, and the target is not ready
+        for its player at all."""
+        ship = self.ship["grid"]
+
+        def at() -> list[float]:
+            return self.node(self.owner(ship), f"/seat-request-test-ship?grid={ship}")[
+                "position"
+            ]
+
+        def blocks(grid: int) -> int:
+            there = _try(self.node, self.owner(grid), f"/keep-view-state?grid={grid}")
+            return len((there or {}).get("blocks") or {})
+
+        self.sit()
+        if self.owner(ship) != N1:
+            self.leg("wall-fetch", ship, N1)
+        api, begin = self.bench.apis[A], at()
+        api.set_input_state(keys=["W"], mode="override")
+        time.sleep(2)
+        api.clear_input_state()
+        time.sleep(5)
+        here = at()
+        way = [b - a for a, b in zip(begin, here)]
+        length = sum(d * d for d in way) ** 0.5
+        # 80 m go by while the ship speeds up. The station's slabs lie 10 to 17 m under its floor.
+        x, y, z = (p + d / length * 380 for p, d in zip(here, way))
+        station = self.spawn("wall", (x, y + 12.5, z), static=True, extra=6000)["grid"]
+        self.bench.cluster.post(f"/registry/units/pin?unit={station}&node=")
+        before = {"ship": blocks(ship), "station": blocks(station)}
+        self.node(N1, f"/fast-test-dampeners?grid={ship}&enabled=false", "POST")
+        self.held("wall", 45)
+        after = {"ship": blocks(ship), "station": blocks(station)}
+        self.bench.record("wall-blocks", {"before": before, "after": after})
+        print(f"WALL before={before} after={after}", flush=True)
 
     def docks(self) -> None:
         """A sits in a ship that comes to node-2 and docks there in its first frame: its unit is over before the Gateway

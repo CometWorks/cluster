@@ -377,6 +377,59 @@ internal static partial class SelfTest
         );
         all = Follow("one", "two");
         Check(all == "", "a unit that ended on the source leaves the body there: " + all);
+
+        // The unit moved on while the client's follow still ran: the newest of the calls runs next.
+        registry.CreateUnit(8, "two");
+        registry.CreateUnit(9, "one");
+        object Next(string source, string target, long unit, long epoch) =>
+            Activator.CreateInstance(
+                typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
+                502UL,
+                source,
+                target,
+                unit,
+                epoch,
+                DateTime.UtcNow,
+                false
+            )!;
+        using var release = new ManualResetEventSlim();
+        Func<string, (int, string)?> answer = bed.Answer;
+        bed.Answer = route =>
+        {
+            if (route.StartsWith("one/character-release"))
+                release.Wait(5000);
+            return answer(route);
+        };
+        asked.Clear();
+        bool Start(object follow) =>
+            (bool)
+                bed.Call(
+                    "StartFollow",
+                    follow,
+                    Delegate.CreateDelegate(
+                        typeof(DirectGateway)
+                            .GetMethod(
+                                "StartFollow",
+                                BindingFlags.NonPublic | BindingFlags.Instance
+                            )!
+                            .GetParameters()[1]
+                            .ParameterType,
+                        bed.Gateway,
+                        "FollowBody"
+                    ),
+                    true
+                )!;
+        Check(Start(Next("one", "two", 8, 1)), "a follow starts");
+        Check(!Start(Next("one", "two", 8, 1)), "its repeated call is not another follow");
+        Check(Start(Next("two", "one", 9, 1)), "a follow of another unit is remembered");
+        Check(Start(Next("two", "one", 9, 1)), "and so is a newer one");
+        release.Set();
+        Check(SpinWait.SpinUntil(() => follows.Count == 0, 5000), "both end");
+        all = string.Join(",", asked.Where(x => x.EndsWith("release")));
+        Check(
+            all == "one/character-release,two/character-release",
+            "one follow after the other: " + all
+        );
     }
 
     /// <summary>An offline player's body alone leaves a retiring node as the node's live body. The Registry's save, up to

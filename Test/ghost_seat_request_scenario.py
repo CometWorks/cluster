@@ -107,11 +107,24 @@ class Rig:
 
     def move(self, x: float, y: float, z: float) -> None:
         """The body to a place on the node it is on, at rest: who leaves a flying ship keeps the ship's speed."""
-        row = self.row()
+
+        def teleport() -> dict | None:
+            # The row follows the body with the node's next report, some 2 s after a switch.
+            row = self.row()
+            try:
+                self.node(
+                    row["Node"],
+                    f"/teleport?client={CLIENT_ID}&x={x}&y={y}&z={z}",
+                    "POST",
+                )
+            except Exception as error:  # noqa: BLE001
+                if "Online player" not in str(error):
+                    raise
+                return None
+            return row
+
+        row = wait_until(teleport, 10, "the body is on the node of its row")
         body = row["Character"]
-        self.node(
-            row["Node"], f"/teleport?client={CLIENT_ID}&x={x}&y={y}&z={z}", "POST"
-        )
         self.node(
             row["Node"], f"/test-position?entity={body}&relativeTo={body}", "POST"
         )
@@ -399,6 +412,8 @@ def parked(rig: Rig, pinned: bool) -> None:
             together = round(time.monotonic() - start, 2)
         time.sleep(0.25)
     seated = round(time.monotonic() - start, 2) if rig.state() == "sitting" else None
+    # The registry's row follows the body with the node's next report.
+    _poll(lambda: rig.row().get("Node") == rig.owner(station["unit"]), 10, 0.2)
     home = rig.row().get("Node") or N1
     real = rig.seat(home, station, SEATS[0])
     window = {

@@ -660,10 +660,6 @@ internal sealed partial class GatewayRegistry
             return !_state.Units.ContainsKey(unit) && _state.UnitsEnded.ContainsKey(unit);
     }
 
-    /// <summary>SE-3007: whether a client aboard the unit is still being switched after the unit's last change
-    /// (DirectGateway.ClientsSwitching).</summary>
-    internal Func<long, bool>? ClientsSwitching { get; set; }
-
     /// <summary>
     /// RegGrant: placement grants the unit's next epoch to <paramref name="target"/>. The grant is only a permission; the
     /// owner takes it once (its heartbeat answer repeats it until it does or gives it back). Returns the grant's epoch.
@@ -685,10 +681,6 @@ internal sealed partial class GatewayRegistry
             if (UnitNodeLost(row.Owner))
                 throw new RegistryConflictException($"the owner of unit {unit} is lost");
             RefuseLinkHeld(unit, row.Owner.Node, to.Node);
-            if (ClientsSwitching?.Invoke(unit) == true)
-                throw new RegistryConflictException(
-                    $"clients aboard unit {unit} are still on their way to its node"
-                );
             row.Grant = new UnitGrant(to, row.Next);
             _unitGrantedAt[unit] = DateTime.UtcNow;
             row.Next++;

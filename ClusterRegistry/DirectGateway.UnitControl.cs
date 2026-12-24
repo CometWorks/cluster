@@ -27,7 +27,6 @@ internal sealed partial class DirectGateway
     {
         if (_registry == null)
             return;
-        _registry.ClientsSwitching = ClientsSwitching;
         _unitControlThread = new Thread(UnitControlLoop)
         {
             Name = "Gateway-Unit-Control",
@@ -538,7 +537,7 @@ internal sealed partial class DirectGateway
             if (moving)
                 EndBodyMove();
             registry.CharacterMoveEnded(follow.Client, arrived.Value ? follow.Target : null);
-            _characterFollows.TryRemove(follow.Client, out _);
+            EndFollow(follow.Client);
             _characterFollowLog.Enqueue(
                 new
                 {

@@ -470,9 +470,10 @@ client had only in part, nothing on the target in time. They stream the grid aga
 counts them, and the node logs `kept_view_drop ... reason=`. Not covered: floating objects, safe zones and the
 deformation of blocks. An LCD text changed during the switch isn't patched, only counted (`textsDiffer`).
 
-A unit gets no new grant while a client aboard is still being switched after its last change, for at most 10 s
-(`GatewayRegistry.ClientsSwitching`). Without that the unit could leave the node before the client arrived there, the next
-follow of the client was not taken because the first one still ran, and the client was reconnected.
+A unit can move on while a client aboard is still switching. The Gateway remembers the follow its source then asks for
+(only the newest) and starts it as soon as the one under way ends, for the node that has the unit by then. A target the
+body has left again is not waited for, and the view the client brought goes on to the next node. Until then the source of
+each step marks the body as sent, so no control check reconnects the client.
 
 The control check (`ControlReassertService`) leaves a client alone until the Gateway has confirmed its switch or given it
 up, for at most 90 s. A target that isn't ready for the client is asked again for up to 20 s; it was 5 s, and
