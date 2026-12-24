@@ -246,6 +246,12 @@ internal static partial class SelfTest
     private static void TestUnitStarted()
     {
         using var bed = new UnitBed();
+        bed.Registry.ClientsSwitching = unit => unit == TestUnit;
+        UnitAssert(
+            UnitRefused(() => bed.Registry.GrantUnit(TestUnit, "two")),
+            "no grant while a client aboard is on its way"
+        );
+        bed.Registry.ClientsSwitching = _ => false;
         long grant = bed.Registry.GrantUnit(TestUnit, "two");
         bed.Beat("two", UnitReportOf(UnitReport.Shadow, grant));
         UnitAssert(bed.Row.Grant != null, "a shadow is no start");

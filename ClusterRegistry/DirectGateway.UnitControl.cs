@@ -27,6 +27,7 @@ internal sealed partial class DirectGateway
     {
         if (_registry == null)
             return;
+        _registry.ClientsSwitching = ClientsSwitching;
         _unitControlThread = new Thread(UnitControlLoop)
         {
             Name = "Gateway-Unit-Control",

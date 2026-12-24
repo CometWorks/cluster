@@ -506,7 +506,7 @@ class Rig:
         self.node(target, "/debug/hold-adopt?on=true", "POST")
         api.set_input_state(keys=["W"], mode="override")
         time.sleep(4)
-        start, rows, arrived = time.time(), [], None
+        start, rows, arrived, steers = time.time(), [], None, False
         bench.cluster.post(f"/registry/units/pin?unit={ship}&node={target}")
         held = True
         try:
@@ -536,7 +536,7 @@ class Rig:
                     if arrived is None:
                         arrived = now
                         api.clear_input_state()
-                    if _try(self.steers, A) is True:
+                    if steers := _try(self.steers, A) is True:
                         break
                 time.sleep(0.4)
         finally:
@@ -546,7 +546,7 @@ class Rig:
         sent = (_try(self.node, source, "/character-units") or {}).get("sent")
         result = {
             "leg": name,
-            "steersAgain": round(time.time() - start, 1),
+            "steersAgain": round(time.time() - start, 1) if steers else None,
             "session": arrived,
             "reconnected": rows[-1]["again"],
             "sent": sent,
@@ -559,7 +559,7 @@ class Rig:
         print("HELD " + json.dumps(result), flush=True)
         bench.check(
             f"{name}: the player steers again and the source holds no mark",
-            arrived is not None and not sent,
+            steers and not sent,
             json.dumps(result)[:300],
         )
         return result
@@ -572,7 +572,12 @@ class Rig:
         self.held("giveup", 45)
 
     def gateway(self) -> None:
-        self.held("gateway", 20, lambda: _kill_gateway(self.bench))
+        def restart() -> None:
+            _kill_gateway(self.bench)
+            # It starts paused; the cluster's own start resumes it.
+            self.bench.cluster.post("/resume")
+
+        self.held("gateway", 20, restart)
 
     def pace(self) -> None:
         self.sit()

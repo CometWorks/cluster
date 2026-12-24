@@ -140,6 +140,17 @@ internal sealed partial class DirectGateway
 
     private void EndBodyMove() => Interlocked.Decrement(ref _bodyMoves);
 
+    /// <summary>SE-3007: a unit that leaves again before a client aboard arrived leaves that client behind: its body isn't
+    /// on the node it is switched to any more, and the source's call for the next follow finds this one running and comes
+    /// again only after <c>character.followRetrySeconds</c>. So the next grant waits, but not longer than
+    /// <see cref="SwitchHoldsUnit"/>: other players may need the unit's move.</summary>
+    private bool ClientsSwitching(long unit) =>
+        _characterFollows.Values.Any(x =>
+            x.Unit == unit && DateTime.UtcNow - x.Since < SwitchHoldsUnit
+        );
+
+    private static readonly TimeSpan SwitchHoldsUnit = TimeSpan.FromSeconds(10);
+
     private bool StartFollow(CharacterFollow follow, Func<CharacterFollow, Task> steps)
     {
         if (!_characterFollows.TryAdd(follow.Client, follow))
@@ -581,7 +592,7 @@ internal sealed partial class DirectGateway
                 // Nothing was adopted: the target answers this before it begins.
                 catch (InvalidOperationException notReady)
                     when (notReady.Message.Contains("answered 503", StringComparison.Ordinal)
-                        && asking.Elapsed + AdoptReadyWait <= AdoptReadyLimit
+                        && asking.Elapsed < AdoptReadyLimit - AdoptReadyWait / 2
                     ) { }
         }
         finally
