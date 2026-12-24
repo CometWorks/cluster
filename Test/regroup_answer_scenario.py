@@ -340,7 +340,7 @@ def run_stop(bench) -> None:
     x, y, z = _character(api)["position"]
     other = Pair(bench, "other", here, (x + 150, y, z + 100))
     pair = Pair(bench, "stop", here, (x + 250, y, z + 100))
-    bench.stop_client(CLIENT_ID)
+    bench.kill_client(CLIENT_ID)
     pair.node("/unit-fault?regroup=1000", "POST")
     pair.dock()
     wait_until(lambda: not pair.row(pair.ship), 30, "stop: the Registry ended the ship")
