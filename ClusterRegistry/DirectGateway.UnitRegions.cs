@@ -146,11 +146,11 @@ internal sealed partial class DirectGateway
     ) =>
         players.Where(player =>
             player.Node == node
-            && player.Carrier != leaving
+            && LeaderOf(player.Carrier) != leaving
             && !IgnoredForRegion(player.Client, _costModel)
             && !(
                 _unitRegionState.Preferred.TryGetValue(
-                    player.Carrier != 0 ? (ulong)player.Carrier : BodyKey(player.Client),
+                    player.Carrier != 0 ? (ulong)LeaderOf(player.Carrier) : BodyKey(player.Client),
                     out var wants
                 )
                 && wants.Region == region
@@ -216,7 +216,8 @@ internal sealed partial class DirectGateway
             units.ToDictionary(row => row.Unit),
             client =>
                 _clients.TryGetValue(client, out ClientSession? session) && session.Client != null,
-            held
+            held,
+            LeaderOf
         );
         Dictionary<long, ulong> clientOf = registry
             .CharacterUnits()
@@ -384,13 +385,15 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// The groups of this pass: each carrier unit with the connected players aboard it, and each connected player's body
     /// alone. A dead player, a body on its way, one on a node cut off by a link-loss window or aboard a unit in a flip
-    /// takes no part.
+    /// takes no part. <paramref name="leaderOf"/> (SE-3060): a player aboard a unit that belongs with another one counts
+    /// as aboard that one, which takes it along.
     /// </summary>
     internal static UnitRegionGroup[] UnitRegionGroups(
         IReadOnlyDictionary<ulong, CharacterUnitRow> rows,
         IReadOnlyDictionary<long, UnitRow> units,
         Func<ulong, bool> connected,
-        IReadOnlySet<string> held
+        IReadOnlySet<string> held,
+        Func<long, long>? leaderOf = null
     )
     {
         List<UnitRegionGroup> groups = [];
@@ -405,8 +408,9 @@ internal sealed partial class DirectGateway
                     groups.Add(new UnitRegionGroup(BodyKey(client), 0, [client], row.Node));
                 continue;
             }
-            if (!aboard.TryGetValue(row.Carrier, out List<ulong>? list))
-                aboard[row.Carrier] = list = [];
+            long carrier = leaderOf?.Invoke(row.Carrier) ?? row.Carrier;
+            if (!aboard.TryGetValue(carrier, out List<ulong>? list))
+                aboard[carrier] = list = [];
             list.Add(client);
         }
         foreach ((long carrier, List<ulong> clients) in aboard.OrderBy(x => x.Key))
