@@ -90,6 +90,11 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   overlap-refused-locked-bodies  SE-3064: the same once with a ship docked at the unit's connector: the two are built
                    again, every body is there, and the connector is locked afterwards
   start-bodies     SE-3064: the same unit is taken over by node-2 in place: the blocks' bodies are in node-2's world
+                   and its collector picks up ore there (SE-3069)
+  start-small-bodies  SE-3069: the same with a small ship, whose merge block then merges another ship on node-2
+  start-merged-small-bodies  SE-3069: the small ship is merged with another one before the flip: it stays one ship, and
+                   its merge blocks let go when they are switched off
+  start-off-small-bodies  SE-3069: a collector and a merge block that are switched off stay off after the flip
   connector-callback  SE-3064: a connector's collision id changes and, before its queued update runs, its grid is closed
                    or its body has no rigid body: node-1 lives on
   touching-taken   SE-3029: the second station is one block and 3 cm beside the unit's (landing gear distance): the
@@ -178,6 +183,9 @@ CASES = [
     "overlap-refused-small-bodies",
     "overlap-refused-locked-bodies",
     "start-bodies",
+    "start-small-bodies",
+    "start-merged-small-bodies",
+    "start-off-small-bodies",
     "connector-callback",
     "touching-taken",
     "inside-rest",
@@ -1760,34 +1768,33 @@ def block_bodies(bench, name: str, grid: int) -> dict:
     return node(bench, name, f"/block-bodies?grid={grid}")
 
 
-def broken_bodies(state: dict, skip: tuple = ()) -> list:
+def broken_bodies(state: dict) -> list:
     """The bodies of the grid's blocks that lost their rigid body, are out of the Havok world or, a connector's or a
-    door's, are not in the grid's collision group; and a connector's that left its place.
+    door's, are not in the grid's collision group; and any but a door's leaf that left its place.
     """
     return [
         body
         for body in state["bodies"]
-        if body["name"] not in skip
-        and (
+        if (
             not (body["body"] and body["inWorld"])
             or not (
                 body["gridGroup"] or body["name"] in ("MyCollector", "MyShipMergeBlock")
             )
-            or ("onnector" in body["name"] and body["offset"] > 0.5)
+            or ("Door" not in body["name"] and body["offset"] > 0.5)
         )
     ]
 
 
-def check_bodies(bench, case: Case, name: str, when: str, skip: tuple = ()) -> dict:
+def check_bodies(bench, case: Case, name: str, when: str) -> dict:
     # The connector makes its detector again in the frames after its body entered the world.
     deadline = time.time() + 5
-    while broken_bodies(state := block_bodies(bench, name, case.grid), skip):
+    while broken_bodies(state := block_bodies(bench, name, case.grid)):
         if time.time() > deadline:
             break
         time.sleep(0.2)
     case.check(
         f"the blocks' bodies are whole on {name} {when}",
-        len(state["bodies"]) >= 5 and not broken_bodies(state, skip),
+        len(state["bodies"]) >= 5 and not broken_bodies(state),
         json.dumps(state),
     )
     return state
@@ -1933,10 +1940,52 @@ def overlap_refused_locked_bodies(bench, case: Case) -> None:
     case.finish(N1, before, "the state before the announcement")
 
 
-def case_start_bodies(bench, case: Case) -> None:
-    check_bodies(bench, case, N1, "before the flip")
+def sensors(bench, name: str, case: Case, action: str = "", method: str = "POST"):
+    return node(
+        bench,
+        name,
+        f"/sensor-blocks{action}{'&' if '?' in action else '?'}grid={case.grid}",
+        method if action else "GET",
+    )
+
+
+def until(ready, seconds: float) -> bool:
+    end = time.time() + seconds
+    while not (done := ready()) and time.time() < end:
+        time.sleep(0.2)
+    return bool(done)
+
+
+def check_collects(bench, case: Case, name: str, when: str) -> None:
+    before = sensors(bench, name, case)["collector"]["kg"]
+    sensors(bench, name, case, "-ore")
+    taken = until(lambda: sensors(bench, name, case)["collector"]["kg"] > before, 8)
+    case.check(
+        f"the collector picks up ore on {name} {when}",
+        taken,
+        json.dumps(sensors(bench, name, case)),
+    )
+
+
+def check_merges(bench, case: Case, name: str, when: str) -> int:
+    """Puts a ship of 2 blocks in front of the merge block; returns the block count of the merged ship."""
+    before = sensors(bench, name, case)["blocks"]
+    sensors(bench, name, case, "-partner")
+
+    def merged() -> bool:
+        now = sensors(bench, name, case)
+        return now["blocks"] == before + 2 and all(m["locked"] for m in now["merge"])
+
+    case.check(
+        f"the merge block merges another ship on {name} {when}",
+        until(merged, 15),
+        json.dumps([before, sensors(bench, name, case)]),
+    )
+    return before + 2
+
+
+def start_in_place(bench, case: Case) -> None:
     starts = node(bench, N2, "/ghosts")["kept"]["starts"]
-    before = last_runs(bench, N1, case.grid)
     case.grant()
     case.flip()
     case.owner_is(N2)
@@ -1944,10 +1993,75 @@ def case_start_bodies(bench, case: Case) -> None:
     case.check(
         "node-2 started it in place", kept["starts"] == starts + 1, json.dumps(kept)
     )
-    # These two switch their body on themselves while the ghost has no world, and it stays out: SE-3069.
-    skip = ("MyCollector", "MyShipMergeBlock")
-    check_bodies(bench, case, N2, "after the start", skip=skip)
+
+
+def case_start_bodies(bench, case: Case) -> None:
+    check_bodies(bench, case, N1, "before the flip")
+    check_collects(bench, case, N1, "before the flip")
+    before = last_runs(bench, N1, case.grid)
+    start_in_place(bench, case)
+    check_bodies(bench, case, N2, "after the start")
+    check_collects(bench, case, N2, "after the start")
     case.finish(N2, before, "the state before the announcement")
+
+
+def case_start_small_bodies(bench, case: Case) -> None:
+    check_bodies(bench, case, N1, "before the flip")
+    start_in_place(bench, case)
+    check_bodies(bench, case, N2, "after the start")
+    node(bench, N2, f"/shadow-test-push?grids={case.grid}&mps=5", "POST")
+    time.sleep(3)
+    check_bodies(bench, case, N2, "after 3 s of flight")
+    node(bench, N2, f"/shadow-test-push?grids={case.grid}&mps=0", "POST")
+    check_collects(bench, case, N2, "after the start")
+    check_merges(bench, case, N2, "after the start")
+
+
+def case_start_merged_small_bodies(bench, case: Case) -> None:
+    merged = check_merges(bench, case, N1, "before the flip")
+    time.sleep(4)  # the unit's shadow stream and saves take the merged ship along
+    start_in_place(bench, case)
+    time.sleep(3)
+    now = sensors(bench, N2, case)
+    case.check(
+        "the merged ship is still one ship, its merge blocks locked",
+        now["blocks"] == merged
+        and len(now["merge"]) == 2
+        and all(m["locked"] and m["working"] for m in now["merge"]),
+        json.dumps([merged, now]),
+    )
+    sensors(bench, N2, case, "-switch?on=0")
+    parted = until(lambda: sensors(bench, N2, case)["blocks"] == merged - 2, 10)
+    case.check(
+        "switched off, the merge blocks let the other ship go",
+        parted,
+        json.dumps(sensors(bench, N2, case)),
+    )
+
+
+def case_start_off_small_bodies(bench, case: Case) -> None:
+    def idle(state: dict) -> bool:
+        # The game gives a collector that is built switched off its body all the same, as after a world load.
+        return not any(
+            part["on"] or part["working"]
+            for part in (state["collector"], *state["merge"])
+        ) and not any(merge["inWorld"] for merge in state["merge"])
+
+    sensors(bench, N1, case, "-switch?on=0")
+    time.sleep(4)
+    before = sensors(bench, N1, case)
+    start_in_place(bench, case)
+    sensors(bench, N2, case, "-ore")
+    time.sleep(3)
+    now = sensors(bench, N2, case)
+    case.check(
+        "a collector and a merge block that are switched off stay off",
+        idle(before) and idle(now) and now["collector"]["kg"] == 0,
+        json.dumps([before, now]),
+    )
+    sensors(bench, N2, case, "-switch?on=1")
+    time.sleep(1)
+    check_collects(bench, case, N2, "once switched on")
 
 
 def case_connector_callback(bench, case: Case) -> None:
@@ -2765,10 +2879,14 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
         )
 
 
-#: SE-3064's cases: a unit whose blocks have bodies of their own, taken back after a refusal or started in place.
+#: SE-3064: a unit whose blocks have bodies of their own is taken back after a refusal.
 BODY_CASES = [
-    name for name in CASES if name.endswith("-bodies") or name == "connector-callback"
+    name
+    for name in CASES
+    if name.startswith("overlap-refused-") or name == "connector-callback"
 ]
+#: SE-3069: such a unit is started in place by the target.
+START_CASES = [name for name in CASES if name.startswith("start-")]
 
 
 def p2_take_back_bodies(bench) -> None:
@@ -2777,10 +2895,22 @@ def p2_take_back_bodies(bench) -> None:
 
 p2_take_back_bodies.regular_nodes = 2
 
+
+def p2_start_bodies(bench) -> None:
+    run(bench, START_CASES)
+
+
+p2_start_bodies.regular_nodes = 2
+
 SCENARIOS_TAKE_BACK = {
     "P2-TAKE-BACK-BODIES": (
         p2_take_back_bodies,
         "SE-3064: a ship refused by another node goes on with its blocks' bodies whole and docks",
+        "2",
+    ),
+    "P2-START-BODIES": (
+        p2_start_bodies,
+        "SE-3069: collectors and merge blocks work after a ship was started in place on another node",
         "2",
     ),
 }

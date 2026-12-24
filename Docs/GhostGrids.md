@@ -236,6 +236,8 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
   The order of the bodies matters at the stop and at the resume (`DisableBodies`, `EnableBodies`): the blocks' bodies
   leave the Havok world before the grid's and return after it. The other way around a connector or a door loses its
   rigid body for good, and a connector then throws in the next frame and ends the game loop (SE-3064).
+  A collector or a merge block that gets power while its grid is a ghost switches its body on without a world to put it
+  into. `EnableBodies` puts it into the world and makes the collector's constraint to the grid (SE-3069).
 
 The owner can't be asked to wait at the end of a flip: it has stopped at T, and nobody simulates the unit until the
 target starts.

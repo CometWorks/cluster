@@ -231,7 +231,12 @@ flies on through a ghost.
 
 The SE-3064 cases of `flip_scenario.py` (suite row `P2-TAKE-BACK-BODIES`) check the blocks that have physics bodies of their own, such as
 connectors and doors: a large and a small ship refused with `overlap` and taken back three times, one with a ship
-docked, one started in place on node-2, and a connector whose body is gone when its queued update runs.
+docked, and a connector whose body is gone when its queued update runs.
+
+The SE-3069 cases (suite row `P2-START-BODIES`) start a ship in place on node-2 and check that its blocks' bodies are
+whole there and stay with the ship in flight. The large and the small ship then collect real ore, and the small one
+merges with another ship. A ship that was merged before the flip stays merged until its merge blocks are switched off,
+and a collector and a merge block that were switched off stay off.
 
 `python Test/ghost_end_scenario.py [--cases ...]` (P2-GHOST-END, SE-2849) needs no client. A unit is deleted, closed or
 merged after node-2 refused it or gave its grant back, one grid of a living unit is deleted (after a flip, and as a
