@@ -561,6 +561,9 @@ internal static class KeptView
         return StableNetworkIds.KeyOf(root);
     }
 
+    /// <summary>A stamp the client takes for newer than <paramref name="ms"/>, the last one it got.</summary>
+    internal static MyTimeSpan NewerThan(double ms) => MyTimeSpan.FromMilliseconds(ms + 1);
+
     /// <summary>The client has this replicable: known here as delivered, its state groups sent whole.</summary>
     private static void TakeOver(
         MyReplicationServer server,
@@ -570,8 +573,9 @@ internal static class KeptView
     )
     {
         // A property that last changed here before it changed at the node the client comes from: the client would take
-        // this node's value for an old one.
-        MyTimeSpan stamp = MyTimeSpan.FromMilliseconds(held.Stamp);
+        // this node's value for an old one. The client's own stamp isn't enough: a stamp travels as milliseconds, and the
+        // game's conversion there and back can lose a tick, so the client would refuse the value at every node change.
+        MyTimeSpan stamp = NewerThan(held.Stamp);
         foreach (MyPropertySyncStateGroup group in Properties(server, replicable))
             for (int i = 0; i < group.m_propertyTimestamps.Count; i++)
                 if (group.m_propertyTimestamps[i] < stamp)
