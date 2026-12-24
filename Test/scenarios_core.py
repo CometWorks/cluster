@@ -253,18 +253,25 @@ def _enter_nearest_cockpit(bench, api, speed: str = "walk") -> dict:
     if cockpit is None:
         raise ClusterError("no cockpit within 10 m of the client")
     x, y, z = cockpit["worldPosition"]
-    move = api.character_move_to(x, y, z, speed=speed, timeout=30)
-    bench.record("cockpit-move", move)
-    # Arriving is not aiming: `use` raycasts from the camera. Look, use, and retry - a character still
-    # bobbing on its jetpack at the 2 m reach boundary legitimately misses a single attempt.
-    for _ in range(5):
+
+    def sits() -> bool:
+        """Arriving is not aiming: `use` raycasts from the camera. Look, let the look settle, use."""
         api.character_look_at(x, y, z)
-        api.character_use()
+        time.sleep(0.4)
+        if not (api.character_use() or {}).get("used"):
+            return False
         try:
-            wait_until(lambda: (_character(api) or {}).get("state") == "sitting", 8, "the character to sit")
-            break
+            return wait_until(lambda: (_character(api) or {}).get("state") == "sitting", 8, "the character to sit")
         except ClusterError:
-            continue
+            return False
+
+    # Within reach there is nothing to walk: a floating body that bumps into the seat only drifts off.
+    move = None
+    if not sits():
+        move = api.character_move_to(x, y, z, speed=speed, timeout=30)
+        bench.record("cockpit-move", move)
+        # A character still bobbing on its jetpack at the 2 m reach boundary legitimately misses a single attempt.
+        any(sits() or time.sleep(1) for _ in range(8))
     state = (_character(api) or {}).get("state")
     if state != "sitting":
         raise ClusterError(f"the character did not enter the cockpit (state={state}, cockpit={cockpit}, move={move})")

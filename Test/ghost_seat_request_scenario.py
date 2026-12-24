@@ -49,6 +49,8 @@ SEATS = ("OpenCockpitLarge", "PassengerSeatLarge", "LargeBlockCryoChamber")
 # Where in front of a seat the body stands, and how long a player may have to press use in all.
 REACH = (0.0, 1.6, 2.6)
 PATIENCE_SECONDS = 20
+# How far the eyes are above the feet.
+EYES = 1.7
 # The parked ship: how long the player may be refused, and how long the run waits to measure it.
 PARKED_SECONDS, PARKED_WAIT_SECONDS = 15, 120
 
@@ -132,6 +134,10 @@ class Rig:
     def place(self, seat: dict, dz: float) -> None:
         """The body in front of the seat, dz meters further out than arm's reach, on the node it is on now."""
         x, y, z = (a + b for a, b in zip(seat["position"], REACH))
+        # A body in space keeps its tilt, also across a node change and a ride in a seat: put the eyes, not the feet,
+        # where an upright player's are, or the look goes past a narrow seat.
+        up = (_try(self.api.get_character) or {}).get("up") or [0, 1, 0]
+        x, y, z = x - EYES * up[0], y + EYES * (1 - up[1]), z - EYES * up[2]
         try:
             self.move(x, y, z + dz)
         except (
