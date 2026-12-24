@@ -2161,8 +2161,10 @@ the next region move brought it back, and each move reloaded the view of every p
 A server plugin declares the grids. It sets `CometWorks.Cluster.StayHome.v1` in the AppDomain to a
 `Func<long, bool>`: true for the entity id of a grid that stays. The node asks for the grids it simulates, on the game
 thread, and reports a unit as staying when one of its grids does, so a ship docked at a station stays with it. The
-report travels with the unit's place. The unit row keeps it (`StayHome`), for an offline unit and over a restart of the
-Gateway; without a plugin that answers the row keeps what it had.
+slot holds one function: a second plugin has to call the one it finds there. The report travels with the unit's place.
+The unit row keeps it (`StayHome`), for an offline unit and over a restart of the Gateway; without a plugin that answers
+the row keeps what it had. A unit that never ran since the plugin declares it isn't known as one that stays: it may load
+on a far node once, and goes home from there.
 
 Home is the Gateway's own region. Every rule that would put such a unit on a node of another region takes a home node
 instead: the unit's own, else the one with the fewest units.
