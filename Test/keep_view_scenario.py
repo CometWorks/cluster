@@ -836,13 +836,12 @@ class Rig:
                 lambda r: any(v < 0 or v > 1000 for v in r["sounds"].values()),
             ),
         ):
-            failed = {name: row for name, row in rows if bad(row)}
+            # A list: a leg that runs twice has one name.
+            failed = [(name, row) for name, row in rows if bad(row)]
             bench.check(
                 label,
                 not failed,
-                f"{len(failed)} of {len(rows)}: {json.dumps(list(failed.items())[:1])}"[
-                    :700
-                ],
+                f"{len(failed)} of {len(rows)}: {json.dumps(failed[:1])}"[:700],
             )
         for client in self.clients:
             text = "".join(
