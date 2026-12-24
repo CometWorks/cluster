@@ -213,10 +213,12 @@ internal static partial class SelfTest
         {
             // SE-2947: the source sends DetachAck after the data already queued on this ordered channel.
             TimeSpan timeout = TimeSpan.FromSeconds(2);
-            TimeSpan? previous = DirectGateway.SwitchTimeoutOverride;
+            TimeSpan? previous = DirectGateway.SwitchTimeoutOverride,
+                previousDetach = DirectGateway.DetachTimeout;
             try
             {
                 DirectGateway.SwitchTimeoutOverride = timeout;
+                DirectGateway.DetachTimeout = null;
                 nodes[0].QueueWindow(RegionRelayId, 202);
                 Stopwatch elapsed = Stopwatch.StartNew();
                 Task<HttpResponseMessage> move = http.PostAsync(
@@ -230,10 +232,41 @@ internal static partial class SelfTest
                 Assert(nodes[0].Attached(202) == null && nodes[1].Attached(202) == RegionRelayId);
                 Pass($"regional detach drained the source in {elapsed.ElapsedMilliseconds} ms");
                 RoundTrip(visitor, 202, RegionRelayId, 1);
+
+                // SE-3133: a silent source acks late. Its own limit decides, not the one of the other steps.
+                (bool Moved, string Answer) LateAck(ulong id, int from, double ackSeconds)
+                {
+                    nodes[from].HoldDetachAck = TimeSpan.FromSeconds(ackSeconds);
+                    Task<HttpResponseMessage> late = http.PostAsync(
+                        $"http://127.0.0.1:{controlPort}/switch?client={id}&backend=127.0.0.1:{nodes[1 - from].Port}",
+                        null
+                    );
+                    Pump(() => late.IsCompleted);
+                    nodes[from].HoldDetachAck = TimeSpan.Zero;
+                    using HttpResponseMessage reply = late.GetAwaiter().GetResult();
+                    return (
+                        reply.IsSuccessStatusCode,
+                        reply.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                    );
+                }
+                DirectGateway.DetachTimeout = TimeSpan.FromSeconds(5);
+                (bool moved, string text) = LateAck(202, from: 1, ackSeconds: 3);
+                Assert(moved && nodes[0].Attached(202) == RegionRelayId);
+                RoundTrip(visitor, 202, RegionRelayId, 0);
+                Pass("a detach ack within its own limit completes the switch");
+                (moved, text) = LateAck(101, from: 0, ackSeconds: 8);
+                Assert(!moved && text.Contains("Timed out detaching", StringComparison.Ordinal));
+                Assert(nodes[1].Attached(101) == null);
+                Pass("a detach ack beyond its limit ends the switch");
+                DirectGateway.DetachTimeout = null;
+                (moved, text) = LateAck(202, from: 0, ackSeconds: 5);
+                Assert(!moved && text.Contains("Timed out detaching", StringComparison.Ordinal));
+                Pass("without a limit of its own the detach has that of the other steps");
             }
             finally
             {
                 DirectGateway.SwitchTimeoutOverride = previous;
+                DirectGateway.DetachTimeout = previousDetach;
             }
             Finish();
             return;
@@ -827,7 +860,11 @@ internal static partial class SelfTest
         private readonly NetManager _manager;
         private readonly Dictionary<NetPeer, string> _relayOf = [];
         private readonly Dictionary<string, NetPeer> _peers = [];
-        private readonly List<(long Due, Action Act)> _pending = [];
+        private readonly List<(long Due, Action Act)> _pending = [],
+            _heldAcks = [];
+
+        /// <summary>How late this node answers a detach. It sends nothing meanwhile.</summary>
+        public TimeSpan HoldDetachAck;
         private readonly Func<string, bool> _delayed;
         private readonly long _delayTicks;
 
@@ -894,7 +931,12 @@ internal static partial class SelfTest
                 case NodeLinkMessage.Detach:
                     if (_attached.GetValueOrDefault(packet.ClientId) == relayId)
                         _attached.Remove(packet.ClientId);
-                    Send(relayId, packet.ClientId, NodeLinkMessage.DetachAck, []);
+                    long due =
+                        Stopwatch.GetTimestamp()
+                        + (long)(HoldDetachAck.TotalSeconds * Stopwatch.Frequency);
+                    _heldAcks.Add(
+                        (due, () => Send(relayId, packet.ClientId, NodeLinkMessage.DetachAck, []))
+                    );
                     break;
                 case NodeLinkMessage.Relay when packet.Payload.Length > 0:
                     _relayed[(packet.ClientId, packet.Payload[^1])] = relayId;
@@ -949,6 +991,11 @@ internal static partial class SelfTest
         {
             _manager.PollEvents();
             long now = Stopwatch.GetTimestamp();
+            foreach ((long Due, Action Act) ack in _heldAcks.Where(ack => ack.Due <= now).ToArray())
+            {
+                _heldAcks.Remove(ack);
+                ack.Act();
+            }
             // In order: the delay is the same for every packet, so due order is arrival order.
             while (_pending.Count > 0 && _pending[0].Due <= now)
             {

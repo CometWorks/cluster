@@ -2781,6 +2781,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>Self-tests only: the switch's connect, detach and attach waits (10 s).</summary>
     internal static TimeSpan? SwitchTimeoutOverride;
 
+    /// <summary>SE-3133: how long a switch waits for the old node's detach ack before it gives up and the client is
+    /// disconnected. The detach waits in the client's queue to its node, which can be long on a far node's link. Unset:
+    /// as long as the switch's other steps. While the old node still sends to the client, <see cref="WaitForDetach"/>
+    /// waits on. Override with CLUSTER_DETACH_TIMEOUT_SECONDS; a respawn on another node ends after 30 s anyway.
+    /// </summary>
+    internal static TimeSpan? DetachTimeout =
+        int.TryParse(
+            Environment.GetEnvironmentVariable("CLUSTER_DETACH_TIMEOUT_SECONDS"),
+            out int detachSeconds
+        )
+        && detachSeconds > 0
+            ? TimeSpan.FromSeconds(detachSeconds)
+            : null;
+
     private void SwitchBackend(ClientSession session, IPEndPoint backend) =>
         SwitchBackend(session, backend, out _);
 
@@ -2852,7 +2866,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             session.DetachingLink = null;
                 }
                 else if (
-                    SendDetach(source, session) && !WaitForDetach(session, source, timeout, abandon)
+                    SendDetach(source, session)
+                    && !WaitForDetach(session, source, DetachTimeout ?? timeout, timeout, abandon)
                 )
                     throw new DetachTimeoutException(
                         "Timed out detaching source backend " + source.Endpoint
