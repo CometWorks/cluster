@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using ClusterPlugin;
@@ -63,17 +64,24 @@ catch (InvalidDataException)
     );
 }
 
-// SE-3103: a node link as LiteNetLib runs it. The sender's thread starts only after the drop, so all of it waits.
-static byte[] Game(ulong client, byte message, int number, byte parts = 1, int size = 40)
+// SE-3103: a node link as LiteNetLib runs it. The sender only works in Until, so all that is sent before waits.
+int number = 0;
+byte[] Game(ulong client, byte message, uint id, byte parts = 1, int size = 40)
 {
     byte[] body = new byte[size];
     body[0] = 0xCE;
     body[7] = parts;
     body[8] = message;
-    BitConverter.TryWriteBytes(body.AsSpan(10), number);
+    int at = 10;
+    if (message == 4)
+        (body[at++], body[at++]) = (0x81, 0x01); // the type
+    for (; id > 0x7F; id >>= 7)
+        body[at++] = (byte)(id | 0x80);
+    body[at] = (byte)id;
+    BitConverter.TryWriteBytes(body.AsSpan(20), ++number);
     return NodeLinkCodec.Write(NodeLinkMessage.Relay, client, 2, body, body.Length);
 }
-var got = new System.Collections.Generic.List<byte[]>();
+var got = new List<byte[]>();
 var gatewayEvents = new EventBasedNetListener();
 var nodeEvents = new EventBasedNetListener();
 gatewayEvents.ConnectionRequestEvent += request => request.Accept();
@@ -95,39 +103,109 @@ bool Until(Func<bool> done)
     return done();
 }
 Check(Until(() => link.ConnectionState == ConnectionState.Connected), "the link is up");
-var rest = new System.Collections.Generic.List<byte[]>();
-for (int i = 0; i < 6000; i++)
+
+const byte Event = 3,
+    New = 4,
+    Remove = 5;
+
+// Sends the frames, lets client 1 leave with these objects removed, and compares what the Gateway gets.
+void Leaves(string what, uint[] removed, params (byte[] Frame, bool Stays)[] frames)
 {
-    // New objects of client 1; between them removals, events, another client and new objects in several parts.
-    byte[] frame = (i % 10) switch
-    {
-        3 => Game(1, 5, i),
-        5 => Game(1, 3, i),
-        7 => Game(2, 4, i),
-        9 when i % 100 == 9 => Game(1, 4, i, parts: 2),
-        9 when i % 100 == 19 => Game(1, 4, i, size: 3000),
-        _ => Game(1, 4, i),
-    };
-    link.Send(frame, 1, DeliveryMethod.ReliableOrdered);
-    // LiteNetLib cuts the large one up; such a message stays.
-    if (!NodeLinkCodec.IsNewObject(frame, 1) || frame.Length > 1000)
-        rest.Add(frame);
+    got.Clear();
+    NodeLinkQueue.Released(1, removed);
+    foreach ((byte[] frame, _) in frames)
+        link.Send(frame, 1, DeliveryMethod.ReliableOrdered);
+    (int objects, int events) = NodeLinkQueue.DropNewObjects(link, 1, 1);
+    byte[] ack = NodeLinkCodec.Write(NodeLinkMessage.DetachAck, 1);
+    link.Send(ack, 1, DeliveryMethod.ReliableOrdered);
+    string[] rest = frames
+        .Where(x => x.Stays)
+        .Select(x => x.Frame)
+        .Append(ack)
+        .Select(Convert.ToHexString)
+        .ToArray();
+    Check(
+        Until(() => got.Count >= rest.Length)
+            && got.Select(Convert.ToHexString).SequenceEqual(rest)
+            && objects + events == frames.Count(x => !x.Stays),
+        $"{what}: {objects} new objects and {events} events taken back, {got.Count} of {rest.Length} arrive in order"
+    );
 }
-int all = link.GetPacketsCountInReliableQueue(1, true);
-int dropped = NodeLinkQueue.DropNewObjects(link, 1, 1);
-Check(
-    dropped == 6000 - rest.Count && link.GetPacketsCountInReliableQueue(1, true) == all - dropped,
-    $"the waiting new objects of the client are taken back: {dropped} of {all}"
+
+const uint Gone = 70_000,
+    Stays = 300,
+    Big = uint.MaxValue;
+Leaves(
+    "a removed object goes with its events, and nothing else",
+    [Gone, Big, 9],
+    (Game(1, Event, Gone), true), // before its creation: about an earlier copy
+    (Game(1, New, Gone), false),
+    (Game(1, Event, Gone), false),
+    (Game(1, Event, Stays), true),
+    (Game(1, Event, 0), true), // static
+    (Game(1, 7, Gone), true), // state
+    (Game(1, 11, Gone), true), // grid stream
+    (Game(1, Remove, Gone), true),
+    (Game(1, New, Big), false),
+    (Game(1, Event, Big), false),
+    (Game(2, New, Gone), true), // another client
+    (Game(2, Event, Gone), true),
+    (Game(1, New, 9, parts: 2), true),
+    (Game(1, New, 9, size: 3000), true), // LiteNetLib cuts it up
+    (Game(1, Event, 9), true), // its creation stays
+    (Game(1, Event, Gone, parts: 2), true)
 );
-Check(NodeLinkQueue.DropNewObjects(link, 3, 1) == 0, "a channel that was never used");
-byte[] ack = NodeLinkCodec.Write(NodeLinkMessage.DetachAck, 1);
-link.Send(ack, 1, DeliveryMethod.ReliableOrdered);
-rest.Add(ack);
-Check(
-    Until(() => got.Count >= rest.Count)
-        && got.Select(Convert.ToHexString).SequenceEqual(rest.Select(Convert.ToHexString)),
-    $"the rest arrives complete and in order, the answer last: {got.Count} of {rest.Count}"
+Leaves(
+    "an object the client keeps loses nothing, though its creation waits",
+    [Gone],
+    (Game(1, Remove, Stays), true),
+    (Game(1, New, Stays), true),
+    (Game(1, Event, Stays), true)
 );
+Leaves(
+    "created, removed and created again, and then removed",
+    [Gone],
+    (Game(1, New, Gone), false),
+    (Game(1, Event, Gone), false),
+    (Game(1, Remove, Gone), true),
+    (Game(1, New, Gone), false),
+    (Game(1, Event, Gone), false),
+    (Game(1, Remove, Gone), true)
+);
+Leaves(
+    "created, removed and created again, and kept",
+    [],
+    (Game(1, New, Stays), true),
+    (Game(1, Event, Stays), true),
+    (Game(1, Remove, Stays), true),
+    (Game(1, New, Stays), true),
+    (Game(1, Event, Stays), true)
+);
+byte[] unreadable = Game(1, New, Gone);
+unreadable.AsSpan(20).Fill(0xFF);
+byte[] unreadableEvent = Game(1, Event, Gone);
+unreadableEvent.AsSpan(20).Fill(0xFF);
+Leaves(
+    "what can't be read stays",
+    [Gone, 0, Big],
+    (unreadable, true),
+    (Game(1, New, Gone), false),
+    (unreadableEvent, true),
+    (Game(1, Event, Gone)[..20], true)
+);
+Leaves("no release, nothing taken back", null, (Game(1, New, Gone), true));
+Leaves(
+    "a large area",
+    Enumerable.Range(1, 6000).Select(i => (uint)i).ToArray(),
+    Enumerable
+        .Range(1, 6000)
+        .Select(i =>
+            i % 10 == 0 ? (Game(1, Remove, (uint)i), true) : (Game(1, New, (uint)i), false)
+        )
+        .ToArray()
+);
+NodeLinkQueue.Released(1, [Gone]);
+Check(NodeLinkQueue.DropNewObjects(link, 3, 1) == default, "a channel that was never used");
 node.Stop();
 gateway.Stop();
 

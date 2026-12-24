@@ -689,6 +689,7 @@ public static class ReplicationClientViewPatch
             .Replicables.Keys.Where(replicable => !retained.Contains(replicable))
             .ToArray();
         HashSet<IMyReplicable> extraSet = extras.ToHashSet();
+        uint[] removed = extras.Select(extra => server.GetNetworkIdByObject(extra).Value).ToArray();
         suspended.Add(
             endpoint,
             client.PermanentReplicables.Where(pair => extraSet.Contains(pair.Key)).ToList()
@@ -751,6 +752,7 @@ public static class ReplicationClientViewPatch
             MyLog.Default?.WriteLine(
                 $"client_view_prune client={endpoint.Id.Value} before={retained.Count + extras.Length} retained={retained.Count} destroyedRoots={destroyedRoots} after={client.Replicables.Count}"
             );
+            NodeLinkQueue.Released(endpoint.Id.Value, removed);
             return extras.Length;
         }
         catch
@@ -784,6 +786,7 @@ public static class ReplicationClientViewPatch
                 .Remove(endpoint, out List<KeyValuePair<IMyReplicable, byte>> permanent)
         )
             return;
+        NodeLinkQueue.Released(endpoint.Id.Value, null);
         if (!server.m_clientStates.TryGetValue(endpoint, out MyClient client))
             return;
         foreach ((IMyReplicable replicable, byte layer) in permanent)

@@ -117,17 +117,48 @@ internal static class NodeLinkCodec
         return result;
     }
 
-    /// <summary>Whether a written frame is the game's REPLICATION_CREATE (4) for this client, in one part. The game's
-    /// frame on channel 2: [0xCE][crc flag][crc 4][part][parts][message id].</summary>
-    public static bool IsNewObject(ReadOnlySpan<byte> frame, ulong clientId) =>
-        frame.Length > 18
-        && frame[0] == (byte)NodeLinkMessage.Relay
-        && BinaryPrimitives.ReadUInt64LittleEndian(frame[1..]) == clientId
-        && frame[9] == 2
-        && frame[10] == 0xCE
-        && frame[16] == 0
-        && frame[17] == 1
-        && frame[18] == 4;
+    /// <summary>The object that a written frame is about, when it is the game's REPLICATION_CREATE (4: type, object) or
+    /// RPC (3: object, 0 for a static event) for this client, in one part. The game's frame on channel 2:
+    /// [0xCE][crc flag][crc 4][part][parts][message id][receiver index], then the ids, 7 bits a byte.</summary>
+    public static bool TryReadObject(
+        ReadOnlySpan<byte> frame,
+        ulong clientId,
+        out bool isNew,
+        out uint objectId
+    )
+    {
+        isNew = false;
+        objectId = 0;
+        if (
+            frame.Length <= 20
+            || frame[0] != (byte)NodeLinkMessage.Relay
+            || BinaryPrimitives.ReadUInt64LittleEndian(frame[1..]) != clientId
+            || frame[9] != 2
+            || frame[10] != 0xCE
+            || frame[16] != 0
+            || frame[17] != 1
+            || frame[18] is not (3 or 4)
+        )
+            return false;
+        isNew = frame[18] == 4;
+        int at = 20;
+        return (!isNew || TryReadId(frame, ref at, out _))
+            && TryReadId(frame, ref at, out objectId)
+            && objectId != 0;
+    }
+
+    private static bool TryReadId(ReadOnlySpan<byte> frame, ref int at, out uint id)
+    {
+        id = 0;
+        for (int shift = 0; shift < 35 && at < frame.Length; shift += 7)
+        {
+            byte part = frame[at++];
+            id |= (uint)(part & 0x7F) << shift;
+            if (part < 0x80)
+                return true;
+        }
+        return false;
+    }
 
     public static NodeLinkPacket Read(byte[] data)
     {

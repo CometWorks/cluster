@@ -659,6 +659,7 @@ public static class DirectTransportNodeLinkPatch
             if (attached)
             {
                 log("Accepted client " + packet.ClientId + " through cluster node link");
+                NodeLinkQueue.Released(packet.ClientId, null);
                 SessionRequestQueued[packet.ClientId] = false;
                 sessionRequest(packet.ClientId);
             }
@@ -683,7 +684,7 @@ public static class DirectTransportNodeLinkPatch
                             + " held after link loss was detached by the Gateway; its next attach starts a new session"
                     );
                 }
-                int dropped = NodeLinkQueue.DropNewObjects(
+                (int objects, int events) = NodeLinkQueue.DropNewObjects(
                     peer,
                     LinkChannel(packet.ClientId),
                     packet.ClientId
@@ -693,7 +694,9 @@ public static class DirectTransportNodeLinkPatch
                     "Gateway detached client "
                         + packet.ClientId
                         + " droppedNewObjects="
-                        + dropped
+                        + objects
+                        + " droppedEvents="
+                        + events
                         + " queuedPackets="
                         + peer.GetPacketsCountInReliableQueue(LinkChannel(packet.ClientId), true)
                 );
