@@ -15,7 +15,8 @@ change no owner. The Registry's actions and the node's guards on its messages ca
 [SE-2852](https://tasks.cometworks.se/tasks/SE-2852). The model found that the plan's recovery rule allows two owners and that a node loss right after
 a flip can roll the group back past it. The design decisions that close these gaps are under
 [Findings](#findings). Ghost visuals, hit relay, safe zones, voxels, characters and placement are
-out of scope; they do not change who owns a unit. Programmable block messages sent to a unit during
+out of scope, and so is what the final state carries (blocks, script memory, plugin states); they do not change
+who owns a unit. Programmable block messages sent to a unit during
 a flip have a module of their own, [FlipMail](#flipmail).
 
 ## Sources

@@ -176,6 +176,15 @@ public static class ClusterConfig
         // SE-3029: a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated
         // (GhostGrids.ResumeInPlace; one grid, ghost.keepEntity on). false: it is built again from its final state.
         ["flip.resumeInPlace"] = "true",
+        // SE-3050: a unit's programmable block scripts go on with their memory (ScriptMemory), and its autopilots with
+        // their place in the route (AutopilotHandover). false: a script starts again from its storage and an autopilot
+        // from its object builder, as a world load does.
+        ["flip.scriptMemory"] = "true",
+        ["flip.autopilotState"] = "true",
+        // SE-3050: a unit in flight stops when a script of it that uses overrides starts again from its storage on a node
+        // (ScriptMemory.Brake): thrust and gyro overrides go off and the dampeners on, before the script runs. false: it
+        // flies on with what the script had set.
+        ["flip.brakeRestarted"] = "true",
         // SE-3029: a ghost is solid for a unit simulated here that moves slower than this against it, m/s
         // (GhostGrids.Wall.cs): the unit is stopped before its blocks enter the ghost's cells, and one found inside is
         // put back where it last was free. The speed to turn it on with is the Registry's unit.contactWaitMps (15): faster
