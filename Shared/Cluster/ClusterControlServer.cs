@@ -3523,12 +3523,13 @@ internal sealed partial class ClusterControlServer
     {
         Stopwatch watch = Stopwatch.StartNew();
         List<List<IMyReplicable>> trees;
+        Dictionary<IMyReplicable, ClientReplicableState> unconfirmed;
         List<IMyReplicable> voxels;
         ClientHandoverState snapshot;
         // Nothing has left the view yet: a state that would be too big for the codec is taken again with less in it.
         for (int most = KeptView.MaxReplicables; ; most /= 2)
         {
-            trees = KeptView.Leaving(client, standing, most);
+            trees = KeptView.Leaving(client, standing, most, out unconfirmed);
             snapshot = ReplicationServerPatch.ExportKeeping(client, trees, out voxels);
             if (KeptView.Fits(client, snapshot, last: most == 0))
                 break;
@@ -3536,14 +3537,14 @@ internal sealed partial class ClusterControlServer
         snapshot.MirrorHeld = RemotePlayerMirrorService.HeldBy(client); // SE-1192
         AdminPlayerMarkers.Withdraw(client); // SE-1596
         long listed = watch.ElapsedMilliseconds;
-        int destroyed = ReplicationServerPatch.Prune(client, snapshot);
+        int destroyed = ReplicationServerPatch.Prune(client, snapshot, unconfirmed.Keys);
         long pruned = watch.ElapsedMilliseconds;
-        KeptView.Release(client, snapshot, trees);
+        KeptView.Release(client, snapshot, trees, unconfirmed);
         foreach (IMyReplicable voxel in voxels)
             ReplicationServerPatch.LetGo(client, voxel);
         ReplicationServerPatch.Finish(client);
         Log(
-            $"client-view detach client={client} destroyed={destroyed} kept={snapshot.Replicables.Count} grids={snapshot.Grids.Count} voxels={voxels.Count} listedMs={listed} prunedMs={pruned} ms={watch.ElapsedMilliseconds}"
+            $"client-view detach client={client} destroyed={destroyed} kept={snapshot.Replicables.Count} grids={snapshot.Grids.Count} unconfirmed={unconfirmed.Count} voxels={voxels.Count} listedMs={listed} prunedMs={pruned} ms={watch.ElapsedMilliseconds}"
         );
         return snapshot;
     }

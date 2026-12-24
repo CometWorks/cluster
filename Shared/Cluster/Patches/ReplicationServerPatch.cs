@@ -50,8 +50,11 @@ public static class ReplicationServerPatch
             server.RemoveForClient(root, client, false);
     }
 
-    public static int Prune(ulong clientId, ClientHandoverState state) =>
-        ReplicationClientViewPatch.Prune(Server(), Endpoint(clientId), state);
+    public static int Prune(
+        ulong clientId,
+        ClientHandoverState state,
+        ICollection<IMyReplicable> spared = null
+    ) => ReplicationClientViewPatch.Prune(Server(), Endpoint(clientId), state, spared);
 
     public static void Resume(ulong clientId) =>
         ReplicationClientViewPatch.Resume(Server(), Endpoint(clientId));

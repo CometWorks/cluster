@@ -602,10 +602,13 @@ public static class ReplicationClientViewPatch
         return state;
     }
 
+    /// <param name="spared">Roots that leave the view with all below them, but the client isn't told: the next node does
+    /// that (KeptView.Unconfirmed).</param>
     public static int Prune(
         MyReplicationServer server,
         Endpoint endpoint,
-        ClientHandoverState state
+        ClientHandoverState state,
+        ICollection<IMyReplicable> spared = null
     )
     {
         if (!server.m_clientStates.TryGetValue(endpoint, out MyClient client))
@@ -729,7 +732,7 @@ public static class ReplicationClientViewPatch
                     && extraSet.Contains(parent)
                 )
                     continue;
-                server.RemoveForClient(extra, client, true);
+                server.RemoveForClient(extra, client, spared?.Contains(extra) != true);
                 destroyedRoots++;
             }
             // Skipping a child because its parent's removal will cascade to it assumes GetParent() and the

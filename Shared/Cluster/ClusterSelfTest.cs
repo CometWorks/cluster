@@ -965,6 +965,8 @@ internal static partial class ClusterSelfTest
             return group;
         }
         bool Takes(IMyReplicable obj) => KeptView.TakesReady(server, client, endpoint, obj);
+        // SE-3139: whether the client can be showing it, so that the next node is to remove it.
+        bool Shows(IMyReplicable obj) => KeptView.SentWhole(server, client, endpoint, obj);
 
         void Streams<T>(IMyReplicable obj, int bytes, int parts)
             where T : IMyStreamableReplicable
@@ -972,6 +974,7 @@ internal static partial class ClusterSelfTest
             string what = $"{typeof(T).Name}, {bytes} bytes: ";
             MyStreamingEntityStateGroup<T> group = Add<T>(obj);
             Assert(!Takes(obj), what + "nothing is sent, the message is about an earlier copy");
+            Assert(!Shows(obj), what + "nothing is sent, so the client can't be showing it");
             var data = group.m_clientStreamData[endpoint];
             data.CreatingData = true;
             Assert(!Takes(obj), what + "the stream is being written");
@@ -984,12 +987,14 @@ internal static partial class ClusterSelfTest
             for (byte packet = 0; packet < parts; packet++)
             {
                 Assert(!Takes(obj), what + $"{packet} of {parts} parts are sent");
+                Assert(!Shows(obj), what + $"not to be seen with {packet} of {parts} parts");
                 Send(packet);
                 // The client's answer to the last part can come together with the message.
                 Assert(Takes(obj) == (packet == parts - 1), what + "taken with the last part");
                 data.LastSent = null;
             }
             Assert(Takes(obj), what + "all is sent and answered");
+            Assert(Shows(obj), what + "all is sent, the client may be showing it");
             foreach (var part in data.SendPackets.Values.ToArray())
                 data.FailedIncompletePackets.Add(part);
             Assert(Takes(obj), what + "parts are to be sent again");
@@ -1021,6 +1026,7 @@ internal static partial class ClusterSelfTest
         };
         Assert(Takes(body), "an object with other state groups only");
         Assert(Takes(new MyCubeGridReplicable()), "one the client doesn't have is the game's");
+        Assert(!Shows(new MyCubeGridReplicable()), "one the client was never given");
 
         // The client kept its copy and this one was taken over: nobody waits, and the count stays right.
         var kept = new MyCubeGridReplicable();
@@ -1180,6 +1186,15 @@ internal static partial class ClusterSelfTest
                 Stamp = StableNetworkIds.HashOf("settings") >> 11,
             }
         );
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = 10,
+                Key = 102,
+                RootKey = 102,
+                Groups = ClientReplicableState.NotConfirmed,
+            }
+        );
         state.Grids.Add(had);
         ClientHandoverState read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
         Assert(
@@ -1205,6 +1220,11 @@ internal static partial class ClusterSelfTest
                 && read.Replicables[4] is { Key: 101, IsZone: true, IsLoose: false } zone
                 && zone.Stamp == StableNetworkIds.HashOf("settings") >> 11,
             "a loose object and a zone with the hash of its settings survive the codec"
+        );
+        Assert(
+            read.Replicables.Where(one => one.IsUnconfirmed).Select(one => one.NetworkId).Single()
+                == 10,
+            "a grid that the client may have only in part is marked, and no other"
         );
         Assert(GhostGrids.LooseSurvivesTheWire(), "loose entities survive the end marker");
         Assert(

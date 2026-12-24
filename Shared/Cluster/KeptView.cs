@@ -35,7 +35,9 @@ namespace ClusterPlugin;
 /// objects and bags as well.
 /// <para>
 /// What the new node does not have after <c>flip.keepViewSeconds</c> is destroyed on the client, as everything was before.
-/// Each fallback is for one grid, is logged as <c>kept_view_*</c> and counted (<see cref="Status"/>).
+/// Each fallback is for one grid, is logged as <c>kept_view_*</c> and counted (<see cref="Status"/>). SE-3139: a grid the
+/// client may have only in part (<see cref="Unconfirmed"/>) is held as well, but not taken over: it is destroyed just
+/// before the client gets the new copy, so it stays on the screen until then.
 /// </para>
 /// Game thread only.
 /// </summary>
@@ -183,17 +185,57 @@ internal static class KeptView
         return stays;
     }
 
+    /// <summary>SE-3139: the entry of a grid that this node has sent to the client whole, but that it isn't sure of: the
+    /// client hasn't confirmed the grid, or too many of its parts. The confirmations of what appeared in the last seconds
+    /// are often still under way. Null when the client can't be showing it.</summary>
+    private static ClientReplicableState Unconfirmed(
+        MyReplicationServer server,
+        MyClient client,
+        IMyReplicable root
+    )
+    {
+        ulong key = StableNetworkIds.KeyOf(root);
+        if (
+            root is not MyCubeGridReplicable { Instance: not null }
+            || !StableNetworkIds.Has(server, root, key)
+            || !SentWhole(server, client, client.State.EndpointId, root)
+        )
+            return null;
+        ClientReplicableState entry = ReplicationClientViewPatch
+            .ExportKept(server, client, [root])
+            .Replicables.SingleOrDefault();
+        if (entry == null)
+            return null;
+        entry.Key = entry.RootKey = key;
+        entry.Groups = ClientReplicableState.NotConfirmed;
+        return entry;
+    }
+
+    /// <summary>Everything of this one object is on its way to the client or there.</summary>
+    internal static bool SentWhole(
+        MyReplicationServer server,
+        MyClient client,
+        Endpoint endpoint,
+        IMyReplicable one
+    ) =>
+        client.Replicables.ContainsKey(one)
+        && server.m_replicableGroups.TryGetValue(one, out List<IMyStateGroup> groups)
+        && groups.All(group => ReplicationClientViewPatch.StreamSent(group, endpoint));
+
     /// <summary>What the client keeps when it leaves for another node: every grid and living body it has whole, its own
     /// standing body only as <see cref="CarriedBody"/> allows. Roots stand before what hangs under them. At most
-    /// <paramref name="most"/> replicables, with what is held for the client.</summary>
+    /// <paramref name="most"/> replicables, with what is held for the client. <paramref name="unconfirmed"/>: the grids it
+    /// may show besides (<see cref="Unconfirmed"/>).</summary>
     internal static List<List<IMyReplicable>> Leaving(
         ulong clientId,
         MyCharacter standing,
-        int most
+        int most,
+        out Dictionary<IMyReplicable, ClientReplicableState> unconfirmed
     )
     {
         MyReplicationServer server = Server();
         List<List<IMyReplicable>> trees = new();
+        unconfirmed = new();
         if (!TryClient(server, clientId, out MyClient client))
             return trees;
         bool body = standing != null && CarriedBody.MayStay(clientId, standing);
@@ -242,6 +284,11 @@ internal static class KeptView
                     && root is MyCubeGridReplicable { Instance: { } grid }
                     && grid.PositionComp.WorldAABB.GetInflated(3)
                         .Contains(standing.PositionComp.GetPosition()) == ContainmentType.Contains;
+                if (count < most && Unconfirmed(server, client, root) is { } entry)
+                {
+                    count++;
+                    unconfirmed[root] = entry;
+                }
                 continue;
             }
             count += tree.Count;
@@ -253,6 +300,7 @@ internal static class KeptView
                 tree[0] is MyCharacterReplicable { Instance: var each } && each == standing
             );
         Count("released", trees.Count);
+        Count("releasedUnconfirmed", unconfirmed.Count);
         Count("releaseRefused", refused);
         return trees;
     }
@@ -331,27 +379,38 @@ internal static class KeptView
                     entry.IsLoose = IsLoose(one);
             }
             if (tree[0] is MyCubeGridReplicable { Instance: { } grid })
-                state.Grids.Add(
-                    view != null && view.Blocks.TryGetValue(grid.EntityId, out GridBlocks unmatched)
-                        ? unmatched.Current()
-                        : GridBlocks.Of(grid)
-                );
+                state.Grids.Add(BlocksOf(view, grid));
         }
     }
 
+    private static GridBlocks BlocksOf(View view, MyCubeGrid grid) =>
+        view != null && view.Blocks.TryGetValue(grid.EntityId, out GridBlocks unmatched)
+            ? unmatched.Current()
+            : GridBlocks.Of(grid);
+
     /// <summary>The source's last step for a client that moves to another node: <paramref name="state"/> says what the
-    /// client keeps, and all of it leaves the client's view here without a destroy.</summary>
+    /// client keeps, and all of it leaves the client's view here without a destroy. <paramref name="unconfirmed"/> has left
+    /// it already.</summary>
     internal static void Release(
         ulong clientId,
         ClientHandoverState state,
-        List<List<IMyReplicable>> trees
+        List<List<IMyReplicable>> trees,
+        Dictionary<IMyReplicable, ClientReplicableState> unconfirmed
     )
     {
         MyReplicationServer server = Server();
         Mark(server, clientId, state, trees);
         foreach (List<IMyReplicable> tree in trees)
             ReplicationServerPatch.LetGo(clientId, tree[0]);
-        if (!Views.Remove(clientId, out View view))
+        Views.Remove(clientId, out View view);
+        foreach ((IMyReplicable root, ClientReplicableState entry) in unconfirmed)
+        {
+            state.Replicables.Add(entry);
+            // The blocks tell the next node whether the grid has shrunk (DropShrunk).
+            if (root is MyCubeGridReplicable { Instance: { } grid })
+                state.Grids.Add(BlocksOf(view, grid));
+        }
+        if (view == null)
             return;
         // Held here since a grid was replaced or closed, or missing in this node's shell of a grid: it goes along.
         state.Replicables.AddRange(view.ByKey.Values.Select(held => held.State));
@@ -533,7 +592,8 @@ internal static class KeptView
             server.AddForClient(here, client.State.EndpointId, client, true);
             if (!client.Replicables.TryGetValue(here, out _) || view.ByKey.ContainsKey(root.Key))
                 continue;
-            claimed++;
+            if (!root.IsUnconfirmed)
+                claimed++;
             if (root.Layer >= 0 && root.Layer < client.UpdateLayers.Length)
             {
                 client.ReplicableToLayer[here] = client.UpdateLayers[root.Layer];
@@ -596,7 +656,8 @@ internal static class KeptView
         if (key != 0 && view.ByKey.TryGetValue(key, out Held held))
         {
             string refused =
-                !StableNetworkIds.Has(server, replicable, key) ? "ids"
+                held.State.IsUnconfirmed ? "unconfirmed"
+                : !StableNetworkIds.Has(server, replicable, key) ? "ids"
                 : server.m_replicableGroups[replicable].Count != held.State.Groups ? "groups"
                 : RootKeyOf(replicable) != held.State.RootKey ? "root"
                 : null;
@@ -744,9 +805,13 @@ internal static class KeptView
             )
                 continue;
             view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
-            if (had.Count - grid.CubeBlocks.Count <= GridBlocks.MaxPatches)
+            ulong key = StableNetworkIds.KeyOfGrid(id);
+            if (
+                had.Count - grid.CubeBlocks.Count <= GridBlocks.MaxPatches
+                && !(view.ByKey.TryGetValue(key, out Held held) && held.State.IsUnconfirmed)
+            )
                 continue; // Its lost blocks go with the patch, at once.
-            DestroyHeld(server, clientId, view, StableNetworkIds.KeyOfGrid(id), "shrunk");
+            DestroyHeld(server, clientId, view, key, "shrunk");
             view.Blocks.Remove(id);
         }
     }

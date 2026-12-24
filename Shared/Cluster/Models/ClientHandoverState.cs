@@ -69,6 +69,13 @@ public sealed class ClientReplicableState
     public ulong RootKey;
     public byte Groups;
 
+    /// <summary>SE-3139: <see cref="Groups"/> of a grid that was sent to the client whole and that the client hasn't
+    /// confirmed, or not all of its parts. The client may show it, so the next node removes it, right before it sends its
+    /// own copy. No object has that many groups, so a node of an older version doesn't take the copy over either.</summary>
+    internal const byte NotConfirmed = byte.MaxValue;
+
+    public bool IsUnconfirmed => Key != 0 && Groups == NotConfirmed;
+
     /// <summary>The newest time (ms) of its synced properties. The client ignores a value with an older one.</summary>
     public double Stamp;
     public bool IsBody;
