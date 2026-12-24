@@ -126,9 +126,9 @@ internal static class StableNetworkIds
     }
 
     // The game registers a replicable and then its state groups one after the other on the same thread
-    // (MyReplicationServer.Replicate).
+    // (MyReplicationServer.Replicate). Weak: the last one would keep its closed grid in memory.
     [ThreadStatic]
-    private static IMyReplicable m_owner;
+    private static WeakReference m_owner;
 
     [ThreadStatic]
     private static ulong m_ownerKey;
@@ -142,11 +142,15 @@ internal static class StableNetworkIds
         ulong key = 0;
         if (obj is IMyReplicable replicable)
         {
-            m_owner = replicable;
+            (m_owner ??= new WeakReference(null)).Target = replicable;
             m_ownerKey = key = KeyOf(replicable);
             m_nextGroup = 0;
         }
-        else if (obj is IMyStateGroup group && group.Owner == m_owner && m_ownerKey != 0)
+        else if (
+            obj is IMyStateGroup { Owner: { } owner }
+            && m_ownerKey != 0
+            && owner == m_owner.Target
+        )
             key = GroupKey(m_ownerKey, m_nextGroup++);
         if (key == 0)
             return false;
