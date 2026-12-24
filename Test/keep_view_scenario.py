@@ -1843,6 +1843,9 @@ def run(bench, keep: str, legs: list[str]) -> None:
     config = {**CONFIG, "npc.sweepSeconds": "0"}
     if keep != "default":
         config["flip.keepView"] = keep
+    # KEY=VALUE,...: with ghost.damageFeed=false a node's ghosts stay as they were at a split (SE-3116).
+    for pair in filter(None, os.environ.get("CLUSTER_TEST_KEEP_CONFIG", "").split(",")):
+        config.update([pair.split("=")])
 
     def configure() -> None:
         # Before the nodes register their first object: the ids are given then.
