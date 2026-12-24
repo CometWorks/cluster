@@ -87,6 +87,21 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Change(grid, step)));
             }
         );
+        // POST /keep-view-programmable?grid=&count=N: programmable blocks under the floor, built as a player builds them.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-programmable",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                int count = (int)TestRoutes.Long(context, "count");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Programmables(grid, count))
+                );
+            }
+        );
         // GET /keep-view-state?grid= -> the grid as this node has it, in the form of the client probe's "state".
         TestRoutes.Add(
             "GET",
@@ -389,20 +404,53 @@ internal static class KeepViewRoutes
         return new { step, integrity };
     }
 
-    /// <summary>Adds an armor block with the game's own replicated build call.</summary>
-    private static void Build(MyCubeGrid grid, Vector3I at)
+    private static object Programmables(long id, int count)
+    {
+        if (!MyEntities.TryGetEntityById(id, out MyEntity entity) || entity is not MyCubeGrid grid)
+            throw new KeyNotFoundException("No grid " + id);
+        var type = new MyDefinitionId(
+            typeof(MyObjectBuilder_MyProgrammableBlock),
+            "LargeProgrammableBlock"
+        );
+        // A cell under a block of the floor is next to it, which the build asks for.
+        Vector3I[] free = grid
+            .CubeBlocks.Select(block => block.Position)
+            .Where(at => at.Y is -1 or 0 && grid.GetCubeBlock(at + Vector3I.Down) == null)
+            .Select(at => at + Vector3I.Down)
+            .OrderByDescending(at => Math.Abs(at.X))
+            .Take(count)
+            .ToArray();
+        foreach (Vector3I at in free)
+            Build(grid, at, type);
+        long[] blocks = free.Select(at => grid.GetCubeBlock(at)?.FatBlock?.EntityId ?? 0).ToArray();
+        if (blocks.Length < count || blocks.Contains(0))
+            throw new InvalidOperationException("Not every block could be built");
+        return new { blocks };
+    }
+
+    /// <summary>Adds a block, armor by default, with the game's own replicated build call.</summary>
+    private static void Build(MyCubeGrid grid, Vector3I at, MyDefinitionId? type = null)
     {
         if (grid.GetCubeBlock(at) != null)
             return;
-        var armor = Sandbox.Definitions.MyDefinitionManager.Static.GetCubeBlockDefinition(
-            new MyDefinitionId(typeof(MyObjectBuilder_CubeBlock), "LargeBlockArmorBlock")
+        var definition = Sandbox.Definitions.MyDefinitionManager.Static.GetCubeBlockDefinition(
+            type ?? new MyDefinitionId(typeof(MyObjectBuilder_CubeBlock), "LargeBlockArmorBlock")
         );
         grid.BuildBlocks(
             new Vector3(0, 0, 0),
             MyStringHash.NullOrEmpty,
             new HashSet<MyCubeGrid.MyBlockLocation>
             {
-                new(armor.Id, at, at, at, Quaternion.Identity, MyEntityIdentifier.AllocateId(), 0),
+                new(
+                    definition.Id,
+                    at,
+                    at,
+                    at,
+                    // Upside down, its foot at the block above: a programmable block holds on by its foot only.
+                    Quaternion.CreateFromForwardUp(Vector3.Forward, Vector3.Down),
+                    MyEntityIdentifier.AllocateId(),
+                    0
+                ),
             },
             0,
             0

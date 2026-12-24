@@ -720,8 +720,8 @@ class Rig:
         ship = self.ship["grid"]
         self.there_and_back("no-scripts", ship, 3)
         owner = self.owner(ship)
-        for _ in range(8):
-            block = self.node(owner, f"/igc-test-add-pb?grid={ship}", "POST")["address"]
+        built = self.node(owner, f"/keep-view-programmable?grid={ship}&count=8", "POST")
+        for block in built["blocks"]:
             status, answer = _post_json(
                 self.bench, owner, f"/pb-test-program?block={block}", SCRIPT
             )
@@ -738,6 +738,12 @@ class Rig:
             x[0] == 2000 for x in r
         )  # noqa: E731
         wait_until(full, 60, "eight scripts have filled their memory")
+        self.bench.check(
+            "scripts: both clients have the eight blocks",
+            not (missing := {c: self.differs(c).get("ship") for c in self.clients})[A]
+            and not missing[B],
+            json.dumps(missing)[:300],
+        )
         for _ in range(3):
             for _ in range(2):
                 self.leg("scripts", ship, N2 if self.owner(ship) == N1 else N1)
