@@ -2131,8 +2131,8 @@ instead: the unit's own, else the one with the fewest units.
   the respawn it waits for, the way a dead player leaves a closing node.
 - The region tier leaves the unit, a carrier within `unit.contactMeters` of it and a body on foot beside it where they
   are. Away from the unit the ship or the body goes home as always.
-- On a contact course of two regions the unit is the keeper, so the ship comes to it, also a ship that a summons holds
-  on a far node (see "A held ship docks").
+- On a contact course of two regions the unit is the keeper, so the ship comes to it. A ship that a summons holds on a
+  far node comes once the summons has ended.
 - Offline units that load together with it, the ones resting on it or under it, load at home too.
 - A drain or a server swap sends it to another home node. Inside the region it moves like every unit.
 - A unit that is abroad when it is declared, or when a home node comes back, is granted home once: `unit 9851 granted to
