@@ -11,7 +11,8 @@ hop on (the normal setting): the body appears before the seat, or comes in from 
 again from the first moment. It must end up in the seat on node-1 and fly the ship. The presses before the hop is over
 are listed with their times: that is the window in which a press is refused.
 parked ship: the player's own ship of node-2 stands before the seats of a node-1 station. The player beside it doesn't
-hop alone; the run measures how long the seat is refused until the ship and the station are on one node.
+hop alone; the run measures how long the seat is refused until the ship and the station are on one node. With the
+station pinned to node-1 that never happens: each press is refused, and the player reads why.
 --expect-old only prints the results of a build without the refusal, and always ends with PASS.
 """
 
@@ -51,6 +52,9 @@ REACH = (0.0, 1.6, 2.6)
 PATIENCE_SECONDS = 20
 # The parked ship: how long the player may be refused, and how long the run waits to measure it.
 PARKED_SECONDS, PARKED_WAIT_SECONDS = 15, 120
+# A pinned station never gets the ship: how long the player presses in vain, several times what it takes without the pin.
+PINNED_SECONDS = 30
+REFUSAL = "That seat is on another server right now."
 
 
 class Rig:
@@ -364,8 +368,9 @@ def hop_on(rig: Rig, subtype: str, approach: bool, label: str) -> None:
 def parked(rig: Rig, pinned: bool) -> None:
     """The player's own ship on node-2 is parked before the seats of a station node-1 simulates. The player gets out of
     it and presses use on the station's seat. The body is within 3 m of its own ship, so it doesn't hop alone: the
-    ship at rest and the station have to come to one node first. `pinned` keeps the station on node-1, as other
-    players aboard would; else either may move."""
+    ship at rest and the station have to come to one node first. `pinned` keeps the station on node-1, as an
+    administrator's pin does: every press is refused and the player is told so. Else either may move.
+    """
     label = "parked ship, station " + ("held on node-1" if pinned else "free")
     rig.to_node2()
     station = rig.ship(N1, station=True)
@@ -412,8 +417,10 @@ def parked(rig: Rig, pinned: bool) -> None:
     if not pinned:
         rig.bench.cluster.post(f"/registry/units/pin?unit={station['unit']}&node=")
     rig.bench.cluster.handover_config(HOP_ON)
+    told = rig.api.get_hud_notifications().get("latest", 0)
     start, together, turn, presses = time.monotonic(), None, 0, []
-    while time.monotonic() - start < PARKED_WAIT_SECONDS and rig.state() != "sitting":
+    limit = PINNED_SECONDS if pinned else PARKED_WAIT_SECONDS
+    while time.monotonic() - start < limit and rig.state() != "sitting":
         at = round(time.monotonic() - start, 2)
         presses.append({"at": at, **rig.press(seat, turn)})
         turn += 0 if presses[-1]["used"] else 1
@@ -447,14 +454,36 @@ def parked(rig: Rig, pinned: bool) -> None:
         and before["aboardOwnShip"],
         window,
     )
-    rig.check(
-        f"{label}: within {PARKED_SECONDS} s the player sits in the station's seat, on the node that simulates it",
-        seated is not None
-        and seated <= PARKED_SECONDS
-        and home == window["station"]
-        and real.get("pilot") == rig.row().get("Character"),
-        {**window, "real": real, "last": presses[-3:]},
-    )
+    if pinned:
+        texts = [
+            n.get("text") or ""
+            for n in rig.api.get_hud_notifications(after=told).get("notifications")
+            or []
+        ]
+        at_seat = sum(p["used"] for p in presses)
+        rig.check(
+            f"{label}: every press is refused and the player stays on foot on node-2",
+            seated is None
+            and at_seat > 0
+            and window["refused"] == at_seat
+            and home == N2
+            and not real.get("pilot"),
+            {**window, "atSeat": at_seat, "real": real},
+        )
+        rig.check(
+            f"{label}: the player is told that the seat is on another server",
+            any(REFUSAL in text for text in texts),
+            {"texts": sorted(set(texts))[:5]},
+        )
+    else:
+        rig.check(
+            f"{label}: within {PARKED_SECONDS} s the player sits in the station's seat, on the node that simulates it",
+            seated is not None
+            and seated <= PARKED_SECONDS
+            and home == window["station"]
+            and real.get("pilot") == rig.row().get("Character"),
+            {**window, "real": real, "last": presses[-3:]},
+        )
     rig.check(
         f"{label}: the client was never reconnected",
         connected_at(rig.bench) == connected,
