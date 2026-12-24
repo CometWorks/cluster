@@ -42,7 +42,7 @@ public void Main(string argument, UpdateType updateSource) {
 
     public static void Register()
     {
-        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&gravity=1][&job=1][&thrust=x|y][&room=1][&name=][&tilt=1] (name: the grid, and its room as name-medbay)
+        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&gravity=1][&job=1][&thrust=x|y][&room=1][&bodies=1|small][&name=][&tilt=1] (name: the grid, and its room as name-medbay)
         //   -> {grid, blocks, pcu, medbay, antenna, contract, terminal}
         TestRoutes.Add(
             "POST",
@@ -67,7 +67,8 @@ public void Main(string argument, UpdateType updateSource) {
                     TestRoutes.Query(context, "gravity", "0") == "1",
                     TestRoutes.Query(context, "job", "0") == "1",
                     TestRoutes.Query(context, "thrust", ""),
-                    TestRoutes.Query(context, "room", "0") == "1"
+                    TestRoutes.Query(context, "room", "0") == "1",
+                    TestRoutes.Query(context, "bodies", "0")
                 );
                 TestRoutes.Json(
                     context,
@@ -491,6 +492,9 @@ public void Main(string argument, UpdateType updateSource) {
     /// SE-3032: thrust=x or y (with static=0) adds a thruster that pushes against that axis, so y drops the deck away from
     /// a player on it, and a gyro that holds the ship level. /ghost-test-drive starts it. room=1 closes the deck between
     /// x=9 and 13 with armor: a room of three cells, its middle at x=11.
+    /// SE-3064: bodies=1 adds blocks with physics bodies or detectors of their own: a connector, a collector, a door, a
+    /// merge block and a landing gear. bodies=small spawns a small ship instead: armor, batteries, the programmable
+    /// block, a connector, an ejector, a collector, a merge block and a landing gear.
     private sealed record Extras(
         bool Antenna,
         bool Contract,
@@ -499,7 +503,8 @@ public void Main(string argument, UpdateType updateSource) {
         bool Gravity = false,
         bool Job = false,
         string Thrust = "",
-        bool Room = false
+        bool Room = false,
+        string Bodies = "0"
     );
 
     /// <summary>SE-2880: rotor=1 adds a rotor with its top, so the station is a unit of two grids. SE-2893: pb=0 leaves
@@ -692,6 +697,66 @@ public void Main(string argument, UpdateType updateSource) {
                 wall.Min = new SerializableVector3I(x, y, z);
                 builder.CubeBlocks.Add(wall);
             }
+        if (extras.Bodies == "1")
+        {
+            builder.CubeBlocks.Add(Block<MyObjectBuilder_ShipConnector>("Connector", 8, 1, owner));
+            builder.CubeBlocks.Add(Block<MyObjectBuilder_Collector>("Collector", 11, 1, owner));
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_AirtightSlideDoor>("LargeBlockSlideDoor", 13, 1, owner)
+            );
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_MergeBlock>("LargeShipMergeBlock", 9, 1, owner)
+            );
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_LandingGear>("LargeBlockLandingGear", 12, -2, owner)
+            );
+        }
+        if (extras.Bodies == "small")
+        {
+            builder.GridSizeEnum = MyCubeSize.Small;
+            builder.CubeBlocks.Clear();
+            for (int x = 0; x < 16; x++)
+                builder.CubeBlocks.Add(
+                    Block<MyObjectBuilder_CubeBlock>("SmallBlockArmorBlock", x, 0, owner)
+                );
+            foreach (int x in new[] { 0, 15 })
+            {
+                var battery = Block<MyObjectBuilder_BatteryBlock>(
+                    "SmallBlockSmallBatteryBlock",
+                    x,
+                    1,
+                    owner
+                );
+                battery.CurrentStoredPower = 0.05f;
+                builder.CubeBlocks.Add(battery);
+            }
+            foreach ((int x, string container) in new[] { (3, "shadow-a"), (4, "shadow-b") })
+                builder.CubeBlocks.Add(
+                    Block<MyObjectBuilder_CargoContainer>(
+                        "SmallBlockSmallContainer",
+                        x,
+                        -1,
+                        owner,
+                        container
+                    )
+                );
+            pb.SubtypeName = "SmallProgrammableBlock";
+            pb.Min = new SerializableVector3I(1, 1, 0);
+            builder.CubeBlocks.Add(pb);
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_ShipConnector>("ConnectorMedium", 2, 1, owner)
+            );
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_ShipConnector>("ConnectorSmall", 6, 1, owner)
+            );
+            builder.CubeBlocks.Add(Block<MyObjectBuilder_Collector>("CollectorSmall", 8, 1, owner));
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_MergeBlock>("SmallShipMergeBlock", 12, 1, owner)
+            );
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_LandingGear>("SmallBlockLandingGear", 14, -2, owner)
+            );
+        }
         if (extras.Job)
         {
             // SE-2944: a projection of three armor blocks, as a shipyard's running build has one.
