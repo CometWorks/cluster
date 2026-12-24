@@ -2073,6 +2073,33 @@ class Rig:
             for leg in self.legs
             for who, row in leg["clients"].items()
         ]
+        # Red until SE-3127 is done, under a name of its own: the ghost that B watches is fetched again.
+        watchers = [
+            (name, row)
+            for name, row in rows
+            if name.startswith("leaving") and not row["travels"]
+        ]
+        if watchers:
+            # A list: a leg that runs twice has one name.
+            reloads = [
+                [name, row["gone"]] for name, row in watchers if row["recreated"]
+            ]
+            bench.check(
+                "KNOWN (SE-3127): a watcher sees no reload after the split",
+                not reloads,
+                f"{len(reloads)} of {len(watchers)}, ms gone: {json.dumps(reloads)}",
+            )
+            rows = [
+                (
+                    name,
+                    (
+                        {**row, "gone": {}, "recreated": {}}
+                        if (name, row) in watchers and row["recreated"]
+                        else row
+                    ),
+                )
+                for name, row in rows
+            ]
         for label, bad in (
             ("no grid leaves the scene", lambda r: r["gone"] or r["missing"]),
             ("every grid stays the same object", lambda r: r["recreated"]),
