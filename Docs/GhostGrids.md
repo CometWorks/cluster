@@ -504,6 +504,16 @@ again. The new ids take five bytes on the wire.
    goes to the client as the game's own event, up to 500 a grid. The state groups are sent whole.
 4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it.
 
+The state the source hands over has 10 bytes for each block and about 50 for each object, and is compressed. Its limit
+is 4 MB before that: when it gets fuller, the largest grids go without their blocks (one changed block then means a new
+stream of that grid), and with more than 60,000 objects or 3 MB of them the rest is streamed again. The blocks are hashed
+on the game thread, about 2 ms per 10,000, once for all clients that leave in the same update; the state is written and
+read off it. The node logs the times and the size (`client-view detach ... ms=`, `takes a state of ... bytes`), and
+`GET /cluster/keep-view` has the time spent hashing.
+
+Between regions the state's way adds to the player's pause: with a station of 100,000 blocks (19,642 objects, 527 KB
+packed) in view and a round trip of 138 ms the pilot waited 1.5 to 2.1 s instead of 0.3 to 0.4 s.
+
 A ghost shows the grid as it was when the ghost was built, plus damage. If the client comes from the grid's owner it
 knows better, so it gets only the damage of the last 30 s from the ghost and is compared again once the owner's state
 is there.
@@ -2375,7 +2385,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
 | `flip.overlapShapes` | true | a pair at rest is decided by the shapes of the blocks that share cells, in the game's placement query (SE-3029); `false` = at rest only a full armor cube inside a full armor cube counts |
 | `flip.overlapWaitSeconds` | 30 | for this long after the target's first `overlap` answer such answers are not counted among `flip.attempts`, and the owner announces again at once; `0` = each one counts |
-| `flip.keepView` | true | a client keeps its grids when its node changes (see "Keeping the client's view"); false: the target streams them again. Read when an object is registered: set it before the nodes start |
+| `flip.keepView` | true | a client keeps its grids when its node changes (see "Keeping the client's view"); false: the target streams them again. Works at once, without a restart; switched on again, a node still streams what it registered while the key was off |
 | `flip.keepViewSeconds` | 10 | what the target doesn't have after this long is removed from the client |
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
 | `ghost.softWallMps` | 0 | above 0 (15 is the speed it was written for), a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts and the overlap guard alone holds a takeover |

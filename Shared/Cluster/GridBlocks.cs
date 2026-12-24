@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using HarmonyLib;
 using Sandbox.Engine.Multiplayer;
@@ -8,6 +9,7 @@ using Sandbox.Game.Entities.Cube;
 using VRage.Game;
 using VRage.Game.ModAPI;
 using VRage.Network;
+using VRage.Utils;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -34,9 +36,39 @@ internal sealed class GridBlocks
     /// the view had too many blocks to list: then a difference means a new stream.</summary>
     internal List<(Vector3I At, uint Hash)> Blocks = new();
 
+    /// <summary>The grids hashed since the last update: several clients often leave together.</summary>
+    private static readonly Dictionary<MyCubeGrid, GridBlocks> Hashed = new();
+
+    private static readonly Dictionary<MyDefinitionId, ulong> Definitions = new();
+    private static readonly Dictionary<MyStringHash, ulong> Skins = new();
+
+    private static long m_ticks,
+        m_blocks;
+
+    /// <summary>What hashing took on the game thread since the node started.</summary>
+    internal static object Cost =>
+        new { blocks = m_blocks, ms = m_ticks * 1000 / Stopwatch.Frequency };
+
+    /// <summary>Every update.</summary>
+    internal static void Tick() => Hashed.Clear();
+
+    /// <summary>Game thread. The result is shared: nobody changes it.</summary>
     internal static GridBlocks Of(MyCubeGrid grid)
     {
+        // The count: blocks built or removed since.
+        if (Hashed.TryGetValue(grid, out GridBlocks known) && known.Count == grid.CubeBlocks.Count)
+            return known;
+        long started = Stopwatch.GetTimestamp();
+        known = Hashed[grid] = Hash(grid);
+        m_ticks += Stopwatch.GetTimestamp() - started;
+        m_blocks += known.Count;
+        return known;
+    }
+
+    private static GridBlocks Hash(MyCubeGrid grid)
+    {
         GridBlocks all = new GridBlocks { Grid = grid.EntityId };
+        all.Blocks.Capacity = grid.CubeBlocks.Count;
         foreach (MySlimBlock block in grid.CubeBlocks)
         {
             all.Add(block.Position, HashOf(block));
@@ -63,14 +95,14 @@ internal sealed class GridBlocks
     private static uint HashOf(MySlimBlock block)
     {
         ulong what =
-            StableNetworkIds.HashOf(block.BlockDefinition.Id.ToString())
+            Cached(Definitions, block.BlockDefinition.Id)
             ^ StableNetworkIds.Mix(
                 (ulong)(block.FatBlock?.EntityId ?? 0)
                     + ((ulong)block.Orientation.Forward << 4)
                     + (ulong)block.Orientation.Up
             );
         ulong state =
-            StableNetworkIds.HashOf(block.SkinSubtypeId.String)
+            Cached(Skins, block.SkinSubtypeId)
             ^ StableNetworkIds.Mix(
                 ((ulong)block.ColorMaskHSV.PackHSVToUint() << 32)
                     + ((ulong)Step(block.BuildIntegrity, block.MaxIntegrity) << 16)
@@ -82,6 +114,14 @@ internal sealed class GridBlocks
             );
         return (uint)(StableNetworkIds.Mix(what) << 16)
             | (uint)(StableNetworkIds.Mix(state) & 0xffff);
+    }
+
+    /// <summary>The hash of a name that many blocks share. The name, as a hash code need not be the same on every node.</summary>
+    private static ulong Cached<T>(Dictionary<T, ulong> names, T name)
+    {
+        if (!names.TryGetValue(name, out ulong hash))
+            names[name] = hash = StableNetworkIds.HashOf(name.ToString());
+        return hash;
     }
 
     /// <summary>In steps of 0.5 %: two nodes' floats differ a little. A step's edge between them costs one event that
@@ -127,6 +167,9 @@ internal sealed class GridBlocks
     {
         internal MyCubeGrid Grid;
         internal bool Texts;
+
+        /// <summary>The client's copy is as the grid here.</summary>
+        internal bool Same;
         internal readonly List<Vector3I> Remove = new(),
             Build = new(),
             Change = new();
@@ -143,7 +186,12 @@ internal sealed class GridBlocks
     internal static Changes Differences(GridBlocks had, MyCubeGrid grid)
     {
         GridBlocks now = Of(grid);
-        Changes changes = new Changes { Grid = grid, Texts = had.Texts != now.Texts };
+        Changes changes = new Changes
+        {
+            Grid = grid,
+            Texts = had.Texts != now.Texts,
+            Same = had.Sum == now.Sum,
+        };
         return Compare(had, now, changes.Remove, changes.Build, changes.Change) ? changes : null;
     }
 

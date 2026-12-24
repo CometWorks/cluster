@@ -1,13 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
+using ZstdSharp;
 
 namespace ClusterPlugin;
 
 public static class ClientHandoverCodec
 {
     private const uint Magic = 0x31564843; // CHV1
+
+    /// <summary>SE-3007: a zstd frame with the state follows. Only for a node that said it takes a kept view.</summary>
+    private const uint PackedMagic = 0x32564843; // CHV2
     private const int MaxPayloadBytes = 4 * 1024 * 1024;
     private const int MaxReplicables = 100000;
     private const int MaxStrings = 100000;
@@ -168,10 +173,32 @@ public static class ClientHandoverCodec
             WriteKept(writer, state);
         if (stream.Length > MaxPayloadBytes)
             throw new InvalidDataException("Client handover state exceeds limit");
-        return Convert.ToBase64String(stream.ToArray());
+        if (!kept)
+            return Convert.ToBase64String(stream.ToArray());
+        // The blocks of a large base are more than a megabyte, several round trips between regions.
+        using Compressor compressor = new Compressor(1);
+        return Convert.ToBase64String([
+            .. BitConverter.GetBytes(PackedMagic),
+            .. compressor.Wrap(stream.ToArray()),
+        ]);
     }
 
     private const int MaxGridBlocks = 200000;
+
+    /// <summary>The most that what a client keeps may take, without the lists of blocks. The rest of the state and the
+    /// names of held items need little of what is left.</summary>
+    internal const int MaxKeptBytes = 3 * 1024 * 1024;
+
+    /// <summary>At least what these take in the state, without the names of held items.</summary>
+    internal static long KeptBytes(IEnumerable<ClientReplicableState> kept) =>
+        kept.Sum(one =>
+            48L
+            + (one.InventoryMessageIds.Count == 0 ? 0 : 8 + 4 * one.InventoryMessageIds.Count)
+            + (one.InventoryHeld.Count == 0 ? 0 : 8)
+            + one.InventoryHeld.Sum(held =>
+                13L + 20 * held.Items.Count + held.Unsent.Sum(delta => 4L + delta.Length)
+            )
+        );
 
     private static void WriteKept(BinaryWriter writer, ClientHandoverState state)
     {
@@ -188,7 +215,17 @@ public static class ClientHandoverCodec
                 writer.Write(item.Identity);
         }
         WriteCount(writer, state.Grids.Count, MaxReplicables);
-        int left = MaxGridBlocks;
+        long free = MaxPayloadBytes - writer.BaseStream.Position - 40L * state.Grids.Count;
+        long left = Math.Min(MaxGridBlocks, free / 10);
+        HashSet<GridBlocks> lists = new HashSet<GridBlocks>();
+        // The largest go without a list when there is no room for all: a changed block means a new stream then.
+        foreach (
+            GridBlocks grid in state
+                .Grids.Where(grid => grid.Blocks != null)
+                .OrderBy(grid => grid.Count)
+        )
+            if ((left -= grid.Blocks.Count) >= 0)
+                lists.Add(grid);
         foreach (GridBlocks grid in state.Grids)
         {
             writer.Write(grid.Grid);
@@ -196,8 +233,7 @@ public static class ClientHandoverCodec
             writer.Write(grid.Sum);
             writer.Write(grid.Texts);
             bool listed =
-                grid.Blocks != null
-                && grid.Blocks.Count <= left
+                lists.Contains(grid)
                 && grid.Blocks.TrueForAll(block =>
                     block.At
                     == new VRageMath.Vector3I(
@@ -209,7 +245,6 @@ public static class ClientHandoverCodec
             writer.Write(listed);
             if (!listed)
                 continue;
-            left -= grid.Blocks.Count;
             WriteCount(writer, grid.Blocks.Count, MaxGridBlocks);
             foreach ((VRageMath.Vector3I at, uint hash) in grid.Blocks)
             {
@@ -281,6 +316,16 @@ public static class ClientHandoverCodec
         {
             throw new InvalidDataException("Malformed client handover Base64", e);
         }
+        if (bytes.Length > 4 && BitConverter.ToUInt32(bytes) == PackedMagic)
+            try
+            {
+                using Decompressor decompressor = new Decompressor();
+                bytes = decompressor.Unwrap(bytes.AsSpan(4), MaxPayloadBytes).ToArray();
+            }
+            catch (ZstdException e)
+            {
+                throw new InvalidDataException("Malformed or too large client handover state", e);
+            }
         if (bytes.Length > MaxPayloadBytes)
             throw new InvalidDataException("Client handover state exceeds limit");
         using MemoryStream stream = new MemoryStream(bytes, writable: false);
