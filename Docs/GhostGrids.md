@@ -232,7 +232,17 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
   grid under the pilot: the game then puts the body beside the seat, and the copy in the builder has to go as a
   duplicate, which is how the first client test lost the seat. A unit of several grids, one with a locked landing
   gear or a connected connector, and one whose stop closed its grids (a safe zone block, `ghost.keepEntity` off) is
-  still built again, and its pilot stands beside the seat. `flip.resumeInPlace` = false builds every unit again.
+  still built again. Whoever sits in it at that moment, pilot or passenger, is put into the same seat of the new grid
+  (`SeatAgain`, SE-3085), and beside it when the seat is gone or taken. A client that has to get the grid anew loses
+  the standing body first and gets it back in its seat: with the body still there, the game client can crash. A body
+  that left its seat or died since T isn't put back, nor is one from a unit whose grids closed at the stop: that
+  already put it out.
+  `flip.resumeInPlace` = false builds every unit again.
+  The order of the bodies matters at the stop and at the resume (`DisableBodies`, `EnableBodies`): the blocks' bodies
+  leave the Havok world before the grid's and return after it. The other way around a connector or a door loses its
+  rigid body for good, and a connector then throws in the next frame and ends the game loop (SE-3064).
+  A collector or a merge block that gets power while its grid is a ghost switches its body on without a world to put it
+  into. `EnableBodies` puts it into the world and makes the collector's constraint to the grid (SE-3069).
 
 The owner can't be asked to wait at the end of a flip: it has stopped at T, and nobody simulates the unit until the
 target starts.
@@ -297,7 +307,8 @@ blocks or the bigger grid's cells around the smaller one, whichever is fewer. `s
 
 Not covered: a unit loaded or resumed from a save inside another grid, two units that arrive inside each other in the
 same frame (neither is simulated yet when the first one starts; the second one's end marker is refused), and voxels.
-The rig cases are `Test/flip_scenario.py --cases overlap-held,overlap-refused,touching-taken`.
+The rig cases are `Test/flip_scenario.py
+--cases overlap-held,overlap-refused,overlap-refused-bodies,start-bodies,touching-taken`.
 
 **Resume.** A node the Registry names owner starts from the newest of its stopped copy, its shadow and the Registry's
 auto-save, by their stamps (decision 3), once it serves: a restarted node's startup clean-up would drop grids built
@@ -486,7 +497,9 @@ Registry's, and that object is streamed again. The new ids take five bytes on th
 2. The source lists every grid, living body, safe zone, floating object and bag the client has whole, with a hash per
    block, and removes them from the client's view without a destroy. The rest, antenna markers for example, gets one.
    The source answers only once these are sent, with `flip.keepView` off too: the Gateway detaches the client right
-   after, and what the client missed would stay on its screen.
+   after, and what the client missed would stay on its screen. They reach the Gateway ahead of the source's detach
+   answer, and the Gateway attaches the target only after that. Not covered: a client with more than 4 MiB unsent,
+   whose queue on the source is dropped at the detach.
 3. The target takes over what it has, as simulated grid or ghost. A block that was changed, built or removed in between
    goes to the client as the game's own event, up to 500 a grid. The state groups are sent whole.
 4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it.
@@ -1175,6 +1188,8 @@ The medical rooms and survival kits of units are listed through the Registry (SE
   when the unit hasn't come for `respawns.unitWaitSeconds`, or when the World Authority has refused it ("Respawn point
   is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual
   pin wins over a summons.
+- A unit that stays in the home region isn't summoned to a node of another one: the player goes to it instead (see
+  "Units that stay home").
 
 ## Characters
 
@@ -1864,7 +1879,7 @@ Units at rest of two regions come together pair by pair, without groups: the cre
 keeper (aboard it or within `unit.contactMeters` of it, and no bot). That is the region tier's own test for leaving
 a carrier where it is. From any other unit the tier would take the ship home after its 600 s and the pair would
 bring it back, for as long as the ship is parked there. A unit with no player of its own node near follows its
-nearest player across regions as before. One that a player of its node keeps from 50 to 500 m away stays a ghost to
+nearest player across regions, unless it stays home. One that a player of its node keeps from 50 to 500 m away stays a ghost to
 the parked ship until the ship moves, and is then a pair on a contact course.
 
 `unit.contactRegionSeconds` = 0 turns this part off alone: units of two regions stay ghosts to each other, at rest
@@ -2223,6 +2238,48 @@ wait is off with `unit.contactRegionSeconds` or `unit.contactSeconds` at 0.
 connected players whose body (or carrier) is on a node of another region than their relay's, from the character rows,
 and `balancingPaused` is this tier's pause. Self-test: `regions-units`.
 
+### Units that stay home
+
+A station that belongs to one region can be declared to stay there (SE-3063, `ClusterRegistry/UnitStayHome.cs`). On a
+cluster of two regions a player of the far one took a station across the link by respawning there or standing at it,
+the next region move brought it back, and each move reloaded the view of every player at the station.
+
+A server plugin declares the grids. It sets `CometWorks.Cluster.StayHome.v1` in the AppDomain to a
+`Func<long, bool>`: true for the entity id of a grid that stays. The node asks for the grids it simulates, on the game
+thread, and reports a unit as staying when one of its grids does, so a ship docked at a station stays with it. The
+slot holds one function: a second plugin has to call the one it finds there. The report travels with the unit's place.
+The unit row keeps it (`StayHome`), for an offline unit and over a restart of the Gateway; without a plugin that answers
+the row keeps what it had. A unit that never ran since the plugin declares it isn't known as one that stays: it may load
+on a far node once, and goes home from there.
+
+Home is the Gateway's own region. Every rule that would put such a unit on a node of another region takes a home node
+instead: the unit's own, else the one with the fewest units.
+
+- Placement: a far player near the unit loads it at home and keeps it loaded there. A summons (a respawn, a use from
+  afar) that asks for it on a far node holds it at home.
+- A dead player of another node who selects a medical room in the unit on the respawn screen goes to it. The session
+  moves to the unit's node with the preview and the respawn it waits for, the way a dead player leaves a closing node.
+  The game enables the Respawn button only once the client has the room, so the preview has to work. Between two home
+  nodes it is the same: the unit doesn't leave the players who are there (SE-3083).
+- A terminal, camera or remote control request from a far node for a grid of the unit is refused: "This station runs on
+  another server. Come closer to use it."
+- The region tier leaves the unit, a carrier within `unit.contactMeters` of it and a body on foot beside it where they
+  are. Away from the unit the ship or the body goes home as always.
+- On a contact course of two regions the unit is the keeper, so the ship comes to it. A ship that a summons holds on a
+  far node comes once the summons has ended.
+- Offline units that load together with it, the ones resting on it or under it, load at home too.
+- A drain or a server swap sends it to another home node. Inside the region it moves like every unit.
+- A unit that is abroad when it is declared, or when a home node comes back, is granted home once: `unit 9851 granted to
+  one at 7: it stays in the home region`.
+
+An administrator's pin wins, and so does the lobby's. While no home node serves that will stay, the declaration doesn't
+count and the unit runs where its players are. The price is a round trip of the region link on everything a far player
+does at the unit, and one region move of a ship on its way in and one on its way out. A far player who steers a ship by
+remote control has it on a far node, so that ship can't dock there and the two are ghosts to each other.
+
+`unit.stayHome` = false turns the rule off at run time. Self-test: `stay-home`; rigs: the `P2-STAYHOME-*` rows
+(`Test/stay_home_scenario.py`).
+
 ### Reports, roll gate and scale-in warning
 
 Each pass of the unit loop keeps the nodes' reports when every node answered, with a sim speed dip counted only once
@@ -2381,6 +2438,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactRegionTakeoverSeconds` | 3.5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
 | `unit.contactAtRest` | true | units at rest within `unit.contactMeters` of a ship that a player is aboard or beside come onto one node before anything moves; false: only a unit that moves is brought over (Registry) |
 | `unit.regionOnFoot` | true | players on foot beside a unit count for its region, and a body alone beside a unit isn't sent to another region (SE-3026); false: only players aboard count (Registry) |
+| `unit.stayHome` | true | a unit that a plugin declares to stay in the home region is never moved to another one, and players and ships of other regions come to it (see "Units that stay home", SE-3063); false: it follows its players like every unit (Registry) |
 | `unit.keepMoved` | true | a player aboard a unit that has moved counts on its new node before that node reports the player, and the region tier leaves a pinned or summoned unit alone (SE-3026); false: a nearby player of another node can win the unit in those seconds (Registry) |
 | `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
 | `unit.contactTakeoverSeconds` | 2.5 | what a takeover may take: a pair on a contact course whose boxes touch sooner than this plus the age of its places, and that closes in at `unit.contactWaitMps` or faster, is not brought onto one node, by any rule, until the units have passed or slowed down (Registry, SE-3029) |

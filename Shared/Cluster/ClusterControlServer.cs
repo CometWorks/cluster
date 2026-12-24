@@ -1001,6 +1001,7 @@ internal sealed partial class ClusterControlServer
                 // SE-2237: held until the client is ready here (at most waitMs, then 503) and, with adopt, adopted in the
                 // same call. Off the listener thread, which serves the node's other control requests meanwhile.
                 string respawn = context.Request.QueryString["respawn"];
+                string preview = context.Request.QueryString["preview"];
                 // SE-3007: character-bind in the same call, a round trip less for the player.
                 bool bind = context.Request.QueryString["bind"] == "true";
                 ThreadPool.QueueUserWorkItem(_ =>
@@ -1011,7 +1012,8 @@ internal sealed partial class ClusterControlServer
                         bind,
                         adopt,
                         Math.Clamp(waitMs, 0, 20000),
-                        respawn
+                        respawn,
+                        preview
                     )
                 );
                 return;
@@ -3384,7 +3386,8 @@ internal sealed partial class ClusterControlServer
         bool bind,
         bool adopt,
         int waitMs,
-        string respawn
+        string respawn,
+        string preview
     )
     {
         try
@@ -3437,6 +3440,8 @@ internal sealed partial class ClusterControlServer
             );
             if (respawn != null)
                 RespawnRegistryService.AddPending(respawn);
+            if (preview != null)
+                RemotePullService.AddPreview(client, preview);
             WriteText(context, 200, "adopted " + count + " replicables\n");
         }
         catch (Exception e) when (e is not HttpListenerException)

@@ -64,6 +64,7 @@ from scenarios_region_storage import SCENARIOS_REGION_STORAGE  # noqa: E402
 from scenarios_region_hangar import SCENARIOS_REGION_HANGAR  # noqa: E402
 from scenarios_region_homes import SCENARIOS_REGION_HOMES  # noqa: E402
 from scenarios_region_gridbackups import SCENARIOS_REGION_GRIDBACKUPS  # noqa: E402
+from stay_home_scenario import SCENARIOS_STAY_HOME  # noqa: E402
 from scenarios_region_link_loss import SCENARIOS_REGION_LINK_LOSS  # noqa: E402
 from units_only_region_scenario import SCENARIOS_UNITS_ONLY_REGION  # noqa: E402
 from flight_handover_scenario import SCENARIOS_FLIGHT  # noqa: E402
@@ -87,6 +88,7 @@ from scenarios_region_dead_rejoin import SCENARIOS_REGION_DEAD_REJOIN  # noqa: E
 from scenarios_jump import SCENARIOS_JUMP  # noqa: E402
 from scenarios_ai import SCENARIOS_AI  # noqa: E402
 from scenarios_rejoin import SCENARIOS_REJOIN  # noqa: E402
+from flip_scenario import SCENARIOS_TAKE_BACK  # noqa: E402
 from scenarios_stale_member import SCENARIOS_STALE_MEMBER  # noqa: E402
 from scenarios_retire_loading import SCENARIOS_RETIRE_LOADING  # noqa: E402
 from scenarios_identity_wait import SCENARIOS_IDENTITY_WAIT  # noqa: E402
@@ -150,6 +152,7 @@ SCENARIOS = {
     **SCENARIOS_REGION_HANGAR,
     **SCENARIOS_REGION_HOMES,
     **SCENARIOS_REGION_GRIDBACKUPS,
+    **SCENARIOS_STAY_HOME,
     **SCENARIOS_REGION_LINK_LOSS,
     **SCENARIOS_UNITS_ONLY_REGION,
     **SCENARIOS_UNIT_CONTACT_REGION,
@@ -172,6 +175,7 @@ SCENARIOS = {
     **SCENARIOS_REGION_DEAD_REJOIN,
     **SCENARIOS_AI,
     **SCENARIOS_REJOIN,
+    **SCENARIOS_TAKE_BACK,
     **SCENARIOS_PLANET,
     **SCENARIOS_PRESENCE,
     **SCENARIOS_SUITE,

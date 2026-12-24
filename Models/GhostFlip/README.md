@@ -192,7 +192,8 @@ Where the code differs from the model:
   no model of its own. The players' meeting rule (SE-3020, `UnitRestPlacement.MeetPairs`) is one more reason for
   a `RegGrant`, and so is the contact course rule (SE-3026, `UnitContactCourse`). That rule also keeps the other
   rules from granting a unit for a quiet time, and every rule from granting a unit to the node of one it touches
-  before the takeover would be over (SE-3029); both only withhold a `RegGrant`. It reads the reports the nodes send
+  before the takeover would be over (SE-3029); both only withhold a `RegGrant`. A unit that stays in the home region
+  (SE-3063, `ClusterRegistry/UnitStayHome.cs`) gets its `RegLoad` or `RegGrant` for a home node in place of another. It reads the reports the nodes send
   already and changes neither a report nor the flip.
 - `RegUnload` is placement's and has no fairness, like `RegWithdraw`. A grant drops a pending unload, so the owner
   never meets both; the model lets both exist and has the owner refuse to park in a flip. Placement grants a

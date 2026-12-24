@@ -5,8 +5,8 @@ heavy runs into one frame.
 
     PBQ_PERFORMANCE=/path/Performance python Test/pb_wake_grace_scenario.py   (Test/'s virtualenv, host.env done)
 
-PBQ_PERFORMANCE is a local plugin folder as for pb_quota_first_run_scenario.py, whose rig this one reuses. The nodes get
-the live Octahedron performance.cfg (run limit 100 ms, quota on Enforce at 10 ms soft and 100 ms hard, the scheduler on)
+PBQ_PERFORMANCE is a local plugin folder as for pb_quota_first_run_scenario.py, whose rig and PBQ_MEMORY this one uses. The
+nodes get the live Octahedron performance.cfg (run limit 100 ms, quota on Enforce at 10 ms soft and 100 ms hard, the scheduler on)
 plus ScriptWakeRunLimitMs at 500 ms.
 
 WA + 2 regular nodes + one client. One player owns:
@@ -58,11 +58,11 @@ FLEET = int(os.environ.get("PBQ_FLEET", "20"))
 GRACE_RUNS = 10
 LIMIT_MS = 100
 
-# Echoes the fields pb_quota_first_run_scenario reads: n runs of this instance, c constructions, f the longest setup
-# run's Main body. A timed loop of BCL sorts of a large array: few counted instructions, so the instruction limit does
-# not end a run first.
+# Echoes the fields pb_quota_first_run_scenario reads: n runs with this memory, c constructions, r starts on a node, m
+# runs since the last start, f the longest setup run's Main body since then. A timed loop of BCL sorts of a large array: few counted
+# instructions, so the instruction limit does not end a run first.
 SCRIPT = """
-int n, c; double k = 0, f = -1, l = -1, at = -1;
+int n, c, r, m, h; double k = 0, f = -1, l = -1, at = -1;
 int[] buf = new int[16384];
 public Program() {
   int.TryParse(Storage, out c);
@@ -72,14 +72,16 @@ public Program() {
 public void Save() { Storage = c.ToString(); }
 public void Main(string argument, UpdateType t) {
   n++;
-  if (n <= HEAVY) {
+  m++;
+  if (Runtime.GetHashCode() != h) { h = Runtime.GetHashCode(); r++; m = 1; f = -1; }
+  if (m <= HEAVY) {
     var start = DateTime.UtcNow;
-    if (n == 1) at = start.TimeOfDay.TotalMilliseconds;
+    if (m == 1) at = start.TimeOfDay.TotalMilliseconds;
     while ((DateTime.UtcNow - start).TotalMilliseconds < RUN_MS) { Array.Reverse(buf); Array.Sort(buf); }
     f = Math.Max(f, (DateTime.UtcNow - start).TotalMilliseconds);
   }
   else l = Runtime.LastRunTimeMs;
-  Echo("n=" + n + ";c=" + c + ";k=" + k.ToString("0.0") + ";f=" + f.ToString("0.0") + ";l=" + l.ToString("0.000") + ";at=" + at.ToString("0"));
+  Echo("n=" + n + ";c=" + c + ";k=" + k.ToString("0.0") + ";f=" + f.ToString("0.0") + ";l=" + l.ToString("0.000") + ";at=" + at.ToString("0") + ";r=" + r + ";m=" + m);
 }
 """
 GRACE = re.compile(r'PB grace run of "(' + re.escape(PREFIX) + r'[^"]+)".*?: ([\d.]+) ms, over .*\(tick (\d+)\)')
@@ -184,6 +186,7 @@ def state_pb(bench, name: str) -> tuple[str, dict]:
 def run(bench) -> None:
     pbq.performance_config(bench)
     ctx = _founder(bench)
+    pbq.carry(bench)
     for node in NODES:
         scheduler = bench.cluster.node(node, "/pb-test-scheduler")
         bench.check(
@@ -268,6 +271,7 @@ def run(bench) -> None:
         json.dumps({"stops": recompile_stops, "graces": recompile_graces}),
     )
 
+    pbq.memory_times(bench)
     bench.record("se2665-events", rig.rows)
     bench.record("se2665-grace", graces)
     print("[final] " + json.dumps(pbq.summary(pbq.probes(bench))), flush=True)
@@ -275,6 +279,7 @@ def run(bench) -> None:
     probes_names = set(rig.names["heavy"] + rig.names["drones"])
     for row in rig.rows:
         label = row["event"]
+        pbq.check_moves(bench, row)
         bench.check(f"{label}: no probe turned off by the quota", not row["turnedOff"], json.dumps(row["turnedOff"]))
         stopped = {n: t for n, t in row["stopped"].items() if n in probes_names}
         bench.check(f"{label}: no probe stopped by the run limit", not stopped, json.dumps(stopped))

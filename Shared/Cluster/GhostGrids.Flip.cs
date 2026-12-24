@@ -1819,9 +1819,11 @@ internal static partial class GhostGrids
                 {
                     // SE-2939: the clean-ups of a partition recovery, for a copy that may be older than the node's
                     // world.
+                    var seated = SeatedIn(builders);
                     if (copy && LifecycleOn)
                         builders = CleanResume(unit, builders);
                     Materialize(unit, builders, stamp, from);
+                    SeatAgain(unit, seated);
                 }
                 foreach (var pilot in Pilots(builders))
                     ContractLedger.CharacterBuilt(pilot, savedTicks);
