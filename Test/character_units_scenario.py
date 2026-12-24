@@ -34,6 +34,8 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             no registered owner"). Neither node runs the partition era's remote execution or preview switch
             (SE-2946 gap 8): the summons is the only way
   respawnoffline  the same with the station's unit offline (unloaded) when the client picks its room
+  respawnhome  the same with a station that stays in the home region (SE-3083): it stays on its node, and the client goes
+            there at the preview, without a reconnect
   items     run with parkitems at most (a Survival world: a Creative one refills the gas of a body it loads). The
             target's start of the ship is held 6 s: the client stands on the source in the meantime, puts its gold into
             a station there and changes its health, gas and helmet. The body that arrives has all of that, the gold
@@ -118,6 +120,7 @@ CASES = [
     "logoff",
     "respawn",
     "respawnoffline",
+    "respawnhome",
     "parked",
     "hop",
     "nodekillaboard",
@@ -895,16 +898,16 @@ def case_logoff(run: Run) -> None:
 REMOTE_RESPAWN = r"spawn preview switch operation=|respawn execute operation="
 
 
-def case_respawn(run: Run, offline: bool = False) -> None:
-    label = "respawnoffline" if offline else "respawn"
+def case_respawn(run: Run, offline: bool = False, home: bool = False) -> None:
+    label = "respawnoffline" if offline else "respawnhome" if home else "respawn"
     remote_before = {n: len(_lines(run.bench, n, REMOTE_RESPAWN)) for n in (N1, N2)}
     # The player is on one node and the medbay's unit on the other (loaded there, or offline).
     here = node_of(run.bench)
     other = N1 if here == N2 else N2
     spawned = run.bench.cluster.node(
         other,
-        f"/shadow-test-spawn?x=0&y={20000 if offline else 0}&z=60000&owner=0&medbay=1"
-        f"&name={label}-station",
+        f"/shadow-test-spawn?x=0&y={20000 if offline else 40000 if home else 0}&z=60000&owner=0&medbay=1"
+        f"&name={'stay-home-' if home else ''}{label}-station",
         "POST",
     )
     station, room = spawned["grid"], spawned["medbay"]
@@ -927,6 +930,11 @@ def case_respawn(run: Run, offline: bool = False) -> None:
         "the World Authority lists the station's room",
     )
     run.bench.record(f"{label}-point", point)
+    if home:
+        run.check(
+            f"{label}: the station is declared to stay home",
+            _poll(lambda: unit_row(run.bench, station).get("StayHome") is True, 30),
+        )
     if offline:
         # The room's point stays listed while the unit is offline: the World Authority keeps a unit's points.
         run.bench.cluster.post(f"/registry/units/unload?unit={station}")
@@ -991,8 +999,14 @@ def case_respawn(run: Run, offline: bool = False) -> None:
         json.dumps(body_row(run.bench)),
     )
     run.check(
-        f"{label}: the station came from {'its save' if offline else other} to the client's node {here}",
-        unit_owner(run.bench, station) == node_of(run.bench) == here,
+        (
+            f"{label}: the station stays on {other}, the client went there"
+            if home
+            else f"{label}: the station came from {'its save' if offline else other} to the client's node {here}"
+        ),
+        unit_owner(run.bench, station)
+        == node_of(run.bench)
+        == (other if home else here),
         f"station on {unit_owner(run.bench, station)}, session on {node_of(run.bench)}",
     )
     run.check(
@@ -1010,6 +1024,10 @@ def case_respawn(run: Run, offline: bool = False) -> None:
 
 def case_respawnoffline(run: Run) -> None:
     case_respawn(run, offline=True)
+
+
+def case_respawnhome(run: Run) -> None:
+    case_respawn(run, home=True)
 
 
 def medical_screens(bench) -> int:

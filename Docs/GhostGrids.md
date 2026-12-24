@@ -2165,8 +2165,12 @@ instead: the unit's own, else the one with the fewest units.
 
 - Placement: a far player near the unit loads it at home and keeps it loaded there. A summons (a respawn, a use from
   afar) that asks for it on a far node holds it at home.
-- A dead player of a far node who picks a medical room in the unit goes to it. The session moves to the unit's node with
-  the respawn it waits for, the way a dead player leaves a closing node.
+- A dead player of another node who selects a medical room in the unit on the respawn screen goes to it. The session
+  moves to the unit's node with the preview and the respawn it waits for, the way a dead player leaves a closing node.
+  The game enables the Respawn button only once the client has the room, so the preview has to work. Between two home
+  nodes it is the same: the unit doesn't leave the players who are there (SE-3083).
+- A terminal, camera or remote control request from a far node for a grid of the unit is refused: "This station runs on
+  another server. Come closer to use it."
 - The region tier leaves the unit, a carrier within `unit.contactMeters` of it and a body on foot beside it where they
   are. Away from the unit the ship or the body goes home as always.
 - On a contact course of two regions the unit is the keeper, so the ship comes to it. A ship that a summons holds on a

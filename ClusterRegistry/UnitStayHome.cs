@@ -86,8 +86,10 @@ internal sealed partial class DirectGateway
 
     /// <summary>
     /// A summons that asks for the unit on <paramref name="node"/>. A unit that stays home is summoned to its home node
-    /// instead, and a dead player of <paramref name="node"/> who respawns in it (<paramref name="client"/>) goes there:
-    /// the session moves with the respawn it waits for, as it does off a closing node.
+    /// instead, and a dead player of <paramref name="node"/> who respawns in it, or selects its medical room on the
+    /// respawn screen (<paramref name="client"/>), goes there: the session moves with the respawn and the preview it
+    /// waits for, as it does off a closing node. The client's respawn button works only once it has the room. That holds
+    /// between two home nodes as well: the unit would take along everyone who is there (SE-3083).
     /// </summary>
     internal (string Node, DateTime? Until) SummonHome(
         long unit,
@@ -96,7 +98,15 @@ internal sealed partial class DirectGateway
         ulong client = 0
     )
     {
-        string to = HomeFor(_registry?.UnitOwner(unit), node);
+        UnitRow? row = _registry?.UnitOwner(unit);
+        // A respawn and its preview name no reason. The unit doesn't leave its home node for them (SE-3083).
+        string to =
+            string.IsNullOrWhiteSpace(reason)
+            && StaysHere(row)
+            && (row!.Grant?.Target.Node ?? row.Owner.Node) is var here
+            && _homeNodes.Contains(here)
+                ? here
+                : HomeFor(row, node);
         DateTime? until = SummonUnit(unit, to, reason);
         if (to != node && until != null && client != 0)
             SendDeadPlayer(client, node, to, unit);

@@ -8,8 +8,8 @@ node-1 runs on the main host (region ``home``), node-2 on the remote host (regio
 grid whose name starts with ``stay-home`` (StayHomeDeclaration.cs). The client joins through the far relay, so its
 region is far, and nobody plays from home. The region tier's confirm and dwell are cut to 10 s and 30 s.
 
-  P2-STAYHOME-RESPAWN  the player dies on node-2 and respawns at the station's medical room: alive on node-1 within
-                       15 s. It walks around the station for 70 s: no unit and no player changes the node. 10 km away its
+  P2-STAYHOME-RESPAWN  the player dies on node-2 and selects the station's medical room on the respawn screen: the
+                       button is enabled and, pressed, the player is alive on node-1, within 15 s each. It walks around the station for 70 s: no unit and no player changes the node. 10 km away its
                        body goes to node-2.
   P2-STAYHOME-DOCK     the player's ship flies at the station: both are on node-1 before they touch, with the pilot.
                        The ship stands beside the station for 70 s and stays. A docked pair, station and ship, is one
@@ -37,6 +37,7 @@ import time
 import remote as multiregion
 from cluster import wait_until
 from scenarios_core import _enter_nearest_cockpit, _lines
+from scenarios_wa_ops import _medical_click, _points
 from units_only_region_scenario import Run, _try
 
 PILOT = 1
@@ -56,6 +57,7 @@ HOME, FAR = multiregion.MAIN_REGION, multiregion.REMOTE_REGION
 # Longer than a summons, the confirm and the dwell together.
 STAY_SECONDS = 70
 ALIVE_SECONDS = 15
+BUTTON_SECONDS = 15
 STATION_X = 20000.0
 
 
@@ -150,14 +152,47 @@ class Bed(Run):
         self.node(here, f"/test-position?entity={body}&relativeTo={relative_to}&x={x}&y={y}&z={z}", "POST")
 
     def respawn(self, what: str, region: str) -> None:
-        """The player dies and picks the station's medical room, by the request its client sends"""
+        """The player dies, selects the station's medical room on the respawn screen and presses Respawn. The game
+        enables the button once its client has the room."""
         here, body = wait_until(lambda: self.bound_body(PILOT), 60, "the player's body bound on a node")
         self.node(here, f"/respawn-test-kill?userId={PILOT}", "POST")
         wait_until(lambda: self.row(PILOT).get("Dead") or not self.character(here, PILOT), 30, "the player is dead")
         here = self.row(PILOT).get("Node") or here
-        time.sleep(3)
+        point = self.until(
+            lambda: next(
+                (
+                    p
+                    for p in _points(self.bench, "wa-1").get("points") or []
+                    if p.get("RespawnEntityId") == self.room and p.get("Working")
+                ),
+                None,
+            ),
+            60,
+        )
+        api = self.bench.apis[PILOT]
+        screen = _medical_click(self.bench, api, point["Name"])
         asked = time.monotonic()
-        self.node(here, f"/respawn-test-request?userId={PILOT}&respawnEntityId={self.room}", "POST")
+
+        def ready():
+            state = _try(api.get_respawn_state)
+            grids = _try(api.list_grids)
+            return (
+                isinstance(state, dict)
+                and state.get("respawnButtonEnabled") is True
+                and isinstance(grids, list)
+                and any(grid.get("entityId") == self.station for grid in grids)
+            )
+
+        enabled = self.until(ready, 60)
+        waited = round(time.monotonic() - asked, 1)
+        self.timings[f"button{len(self.timings)}.s"] = waited
+        self.check(
+            f"{what}: the respawn button is enabled within {BUTTON_SECONDS} s",
+            enabled and waited <= BUTTON_SECONDS,
+            {"seconds": waited, "state": _try(api.get_respawn_state), "where": self.where(self.station)},
+        )
+        api.control_click(text="Respawn", screen=screen)
+        asked = time.monotonic()
         alive = self.until(lambda: (b := self.bound_body(PILOT)) and b[1] != body and b, 120, 0.25)
         seconds = time.monotonic() - asked
         self.bench.record(f"respawn-{len(self.timings)}", {"seconds": seconds, "from": here, "body": alive})

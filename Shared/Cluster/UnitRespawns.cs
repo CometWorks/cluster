@@ -121,7 +121,7 @@ internal static class UnitRespawns
     /// Asks placement to bring <paramref name="unit"/> to this node for a respawn. At most every 5 s per unit and client; the
     /// pending respawn asks again on its retries, so a lost request costs one interval. SE-3063: a unit that stays in
     /// the home region doesn't come to another one; the Gateway then moves <paramref name="client"/>, the dead player,
-    /// and its pending respawn to the unit. A preview names no client.
+    /// its pending respawn and its preview to the unit.
     /// </summary>
     internal static void Summon(long unit, ulong client = 0)
     {
