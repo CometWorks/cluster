@@ -995,6 +995,13 @@ internal static partial class ClusterSelfTest
             "a renamed block, and not the one that is built with its name"
         );
 
+        string[] texts = ["", "a", "abcd", "abce", "abcda", "abcdb", "abcd\0"];
+        Assert(
+            texts.Select(GridBlocks.HashOfData).Distinct().Count() == texts.Length
+                && GridBlocks.HashOfData(new string('x', 9)) == GridBlocks.HashOfData("xxxxxxxxx"),
+            "custom data by its content"
+        );
+
         ClientHandoverState state = new();
         state.Replicables.Add(new ClientReplicableState { NetworkId = 7 });
         state.Replicables.Add(

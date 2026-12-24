@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using HarmonyLib;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
@@ -24,6 +25,11 @@ internal sealed class GridBlocks
 {
     /// <summary>More differences than this, and streaming the grid again is cheaper for the client.</summary>
     internal const int MaxPatches = 500;
+
+    /// <summary>The most characters of names and custom data that go out as events in one update, to all clients. A block
+    /// may have 64,000. Streaming the grid packs them off the game thread and sends them in pieces.</summary>
+    private const int MaxTextLength = 1024 * 1024;
+    private static long m_textLength;
 
     internal long Grid;
     internal int Count;
@@ -54,7 +60,11 @@ internal sealed class GridBlocks
         new { blocks = m_blocks, ms = m_ticks * 1000 / Stopwatch.Frequency };
 
     /// <summary>Every update.</summary>
-    internal static void Tick() => Hashed.Clear();
+    internal static void Tick()
+    {
+        Hashed.Clear();
+        m_textLength = 0;
+    }
 
     /// <summary>Game thread. The result is shared: nobody changes it.</summary>
     internal static GridBlocks Of(MyCubeGrid grid)
@@ -79,15 +89,26 @@ internal sealed class GridBlocks
             if (block.FatBlock is not MyTerminalBlock terminal)
                 continue;
             ulong text = StableNetworkIds.HashOf(terminal.CustomName?.ToString());
-            ulong data = StableNetworkIds.HashOf(terminal.CustomData);
             all.Names[block.Position] =
                 (uint)(StableNetworkIds.Mix(text) << 16)
-                | (uint)(StableNetworkIds.Mix(data) & 0xffff);
+                | (uint)(HashOfData(terminal.CustomData) & 0xffff);
             if (terminal is Sandbox.ModAPI.Ingame.IMyTextSurface screen)
                 text += StableNetworkIds.HashOf(screen.GetText());
             all.Texts += StableNetworkIds.Mix(text ^ (ulong)terminal.EntityId);
         }
         return all;
+    }
+
+    /// <summary>Eight bytes at a time: custom data can be long.</summary>
+    internal static ulong HashOfData(string text)
+    {
+        ulong hash = (ulong)text.Length;
+        ReadOnlySpan<char> rest = text;
+        foreach (ulong part in MemoryMarshal.Cast<char, ulong>(rest))
+            hash = StableNetworkIds.Mix(hash ^ part);
+        foreach (char left in rest[(rest.Length & ~3)..])
+            hash = StableNetworkIds.Mix(hash ^ left);
+        return StableNetworkIds.Mix(hash);
     }
 
     internal void Add(Vector3I at, uint hash)
@@ -191,9 +212,11 @@ internal sealed class GridBlocks
         internal List<Vector3I> Renamed;
         internal int Count => Remove.Count + Build.Count + Change.Count + Renamed.Count;
 
+        /// <summary>From a ghost: the blocks it knows are damaged, and no names. Its own may be older than the client's.</summary>
         internal void Only(HashSet<Vector3I> cells)
         {
-            foreach (List<Vector3I> list in new[] { Remove, Build, Change, Renamed })
+            Renamed.Clear();
+            foreach (List<Vector3I> list in new[] { Remove, Build, Change })
                 list.RemoveAll(cell => !cells.Contains(cell));
         }
     }
@@ -208,7 +231,14 @@ internal sealed class GridBlocks
             Texts = had.Texts != now.Texts,
             Renamed = Renamed(had, now),
         };
-        bool few = Compare(had, now, changes.Remove, changes.Build, changes.Change);
+        bool few =
+            Compare(had, now, changes.Remove, changes.Build, changes.Change)
+            && changes.Renamed.Count <= MaxPatches;
+        if (few)
+            foreach (Vector3I at in changes.Renamed)
+                if (grid.GetCubeBlock(at)?.FatBlock is MyTerminalBlock block)
+                    m_textLength += block.CustomName.Length + block.CustomData.Length;
+        few &= changes.Renamed.Count == 0 || m_textLength <= MaxTextLength;
         changes.Same = few && changes.Count == 0;
         return few ? changes : null;
     }

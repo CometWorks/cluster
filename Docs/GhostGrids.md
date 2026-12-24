@@ -501,9 +501,9 @@ again. The new ids take five bytes on the wire.
    only after that. Not covered: a client with more than 4 MiB unsent, whose queue on the source is dropped at the
    detach.
 3. The target takes over what it has, as simulated grid or ghost. A block that was changed, built or removed in between
-   goes to the client as the game's own event, up to 500 a grid. So do a new name and new custom data of a block, however
-   many: the game sends a whole text when a player edits it, so an old one would overwrite the newer (SE-3107). The state
-   groups are sent whole.
+   goes to the client as the game's own event, up to 500 a grid. So do a new name and new custom data of a block, up to
+   500 blocks a grid and a million characters an update: the game sends a whole text when a player edits it, so an old
+   one would overwrite the newer (SE-3107). The state groups are sent whole.
 4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it.
 
 The state the source hands over has 10 bytes for each block and about 50 for each object, and is compressed. Its limit
@@ -534,8 +534,8 @@ that has a range. The client counts as being where its body is then (`KeepPositi
 A node tells all clients about the end of an object, also those that don't have it from this node. With equal ids this
 would remove a kept copy, so a client that is on its way or holds the object is left out.
 
-**Fallbacks** are for one grid each: more than 500 changed blocks, another number of state groups, a taken id, a copy the
-client had only in part, nothing on the target in time. They stream the grid again as before. `GET /cluster/keep-view`
+**Fallbacks** are for one grid each: more than 500 changed blocks, too much new text, another number of state
+groups, a taken id, a copy the client had only in part, nothing on the target in time. They stream the grid again as before. `GET /cluster/keep-view`
 counts them, and the node logs `kept_view_drop ... reason=`. Not covered: floating objects, safe zones and the
 deformation of blocks. An LCD text changed during the switch isn't patched, only counted (`textsDiffer`).
 
