@@ -121,10 +121,27 @@ internal static partial class GhostGrids
                 disabled[i].Physics.Enabled = true;
         if (grid.Physics is not { m_world: { } world } body)
             return;
+        // SE-3069: a block that got power while its grid was a ghost without a world (a collector, a merge block) has
+        // switched its body on, but the body was never put into a world.
+        List<MyEntity> tree = Tree(grid);
+        foreach (MyEntity entity in tree)
+            if (
+                entity.Physics is MyPhysicsBody
+                {
+                    Enabled: true,
+                    RigidBody: { InWorld: false }
+                } late
+            )
+                late.Activate();
         grid.HavokSystemIDChanged(body.HavokCollisionSystemID);
         foreach (HkConstraint constraint in body.m_constraints)
             if (MyPhysicsBody.IsConstraintValid(constraint) && !constraint.InWorld)
                 world.AddConstraint(constraint);
+        // The constraint a collector made on the ghost was refused for the same reason, and the collector doesn't try
+        // again: its body would stay behind when the ship moves.
+        foreach (MyCollector collector in tree.OfType<MyCollector>())
+            if (collector.m_phantomConstraint is not { InWorld: true })
+                collector.CreatePhantomConstraint();
     }
 
     /// <summary>

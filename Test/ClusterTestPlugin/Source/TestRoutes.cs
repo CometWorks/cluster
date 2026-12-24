@@ -70,7 +70,8 @@ internal static class TestRoutes
         CommandFloodRoutes.Register();
         PbTestHarness.Register();
         ShadowTestHarness.Register();
-        BlockBodyTestRoutes.Register(); // SE-3064 the bodies of a taken back ship's blocks
+        BlockBodyTestRoutes.Register();
+        SensorBlockTestRoutes.Register(); // SE-3064 the bodies of a taken back ship's blocks
         PenetrationProbeRoutes.Register(); // SE-2906 penetration queries, empty model and placement hulls
         GhostHitTestHarness.Register();
         CharacterDamageRoutes.Register(); // SE-3032 what hurt the characters simulated here

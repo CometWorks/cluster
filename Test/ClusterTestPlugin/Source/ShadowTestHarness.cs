@@ -715,11 +715,23 @@ public void Main(string argument, UpdateType updateSource) {
         {
             builder.GridSizeEnum = MyCubeSize.Small;
             builder.CubeBlocks.Clear();
-            for (int x = 0; x < 16; x++)
-                builder.CubeBlocks.Add(
-                    Block<MyObjectBuilder_CubeBlock>("SmallBlockArmorBlock", x, 0, owner)
-                );
-            foreach (int x in new[] { 0, 15 })
+            // A deck three blocks deep: a landing gear, a connector and a merge block hang on its middle row, and a merge
+            // drops what is attached to nothing. The programmable block hangs on the two blocks behind it, and
+            // the merge block faces out past the deck's end.
+            var deck =
+                from x in Enumerable.Range(0, 16)
+                from z in Enumerable.Range(0, 3)
+                select new SerializableVector3I(x, 0, z);
+            foreach (
+                SerializableVector3I cell in deck.Append(new SerializableVector3I(1, 0, -1))
+                    .Append(new SerializableVector3I(1, 1, -1))
+            )
+            {
+                var armor = Block<MyObjectBuilder_CubeBlock>("SmallBlockArmorBlock", 0, 0, owner);
+                armor.Min = cell;
+                builder.CubeBlocks.Add(armor);
+            }
+            foreach (int x in new[] { 0, 11 })
             {
                 var battery = Block<MyObjectBuilder_BatteryBlock>(
                     "SmallBlockSmallBatteryBlock",
@@ -751,10 +763,10 @@ public void Main(string argument, UpdateType updateSource) {
             );
             builder.CubeBlocks.Add(Block<MyObjectBuilder_Collector>("CollectorSmall", 8, 1, owner));
             builder.CubeBlocks.Add(
-                Block<MyObjectBuilder_MergeBlock>("SmallShipMergeBlock", 12, 1, owner)
+                Block<MyObjectBuilder_MergeBlock>("SmallShipMergeBlock", 15, 1, owner)
             );
             builder.CubeBlocks.Add(
-                Block<MyObjectBuilder_LandingGear>("SmallBlockLandingGear", 14, -2, owner)
+                Block<MyObjectBuilder_LandingGear>("SmallBlockLandingGear", 12, -2, owner)
             );
         }
         if (extras.Job)
