@@ -18,9 +18,14 @@ namespace Shared.Patches;
 [HarmonyPatch(typeof(MyProgrammableBlock))]
 public static class MyProgrammableBlockPatch
 {
+    // The block whose script this thread makes. The program's Me may be another plugin's proxy of it.
+    [ThreadStatic]
+    private static MyProgrammableBlock creating;
+
     /// <summary>Transpiler call site: eagerly prepare the transferred PB's IGC context.</summary>
     public static void PrepareProgram(MyProgrammableBlock block, IMyGridProgram program)
     {
+        creating = block;
         MyProgrammableBlockSeams.ClusterPrepareProgram?.Invoke(block, program);
     }
 
@@ -67,5 +72,75 @@ public static class MyProgrammableBlockPatch
             }
         );
         return il;
+    }
+
+    /// <summary>Call site in the constructor lambda: the script's constructor, unless its memory was restored.</summary>
+    public static object Construct(MethodBase constructor, object program, object[] arguments) =>
+        creating is { } block
+        && program is IMyGridProgram instance
+        && MyProgrammableBlockSeams.ClusterRestoreProgram?.Invoke(block, instance) == true
+            ? null
+            : constructor.Invoke(program, arguments);
+
+    [HarmonyPrefix]
+    [HarmonyPatch("Recompile")]
+    private static void RecompilePrefix(MyProgrammableBlock __instance, bool instantiate)
+    {
+        if (instantiate)
+            MyProgrammableBlockSeams.ClusterRecompiled?.Invoke(__instance);
+    }
+
+    [HarmonyPostfix]
+    [HarmonyPatch("Closing")]
+    private static void ClosingPostfix(MyProgrammableBlock __instance) =>
+        MyProgrammableBlockSeams.ClusterClosed?.Invoke(__instance);
+}
+
+/// <summary>SE-3050: CreateInstance runs the script's constructor in a lambda, inside the script sandbox. The call goes
+/// through <see cref="MyProgrammableBlockPatch.Construct"/>.</summary>
+[HarmonyPatch]
+public static class MyProgrammableBlockConstructorPatch
+{
+    private static bool Invokes(CodeInstruction ci) =>
+        ci.operand is MethodInfo { Name: "Invoke" } method
+        && method.DeclaringType == typeof(MethodBase)
+        && method.GetParameters().Length == 2;
+
+    [HarmonyTargetMethod]
+    private static MethodBase Target()
+    {
+        var found = typeof(MyProgrammableBlock)
+            .GetNestedTypes(BindingFlags.NonPublic | BindingFlags.Public)
+            .SelectMany(type => type.GetMethods(AccessTools.allDeclared))
+            .Where(method =>
+                method.Name.StartsWith("<CreateInstance>")
+                && PatchProcessor.GetOriginalInstructions(method).Any(Invokes)
+            )
+            .ToList();
+        return found.Count == 1
+            ? found[0]
+            : throw new CodeInstructionNotFound(
+                $"MyProgrammableBlock.CreateInstance: expected one constructor lambda, found {found.Count}"
+            );
+    }
+
+    [HarmonyTranspiler]
+    private static IEnumerable<CodeInstruction> Transpiler(
+        IEnumerable<CodeInstruction> instructions
+    )
+    {
+        var construct = AccessTools.Method(
+            typeof(MyProgrammableBlockPatch),
+            nameof(MyProgrammableBlockPatch.Construct)
+        );
+        foreach (var ci in instructions)
+        {
+            if (Invokes(ci))
+            {
+                ci.opcode = OpCodes.Call;
+                ci.operand = construct;
+            }
+            yield return ci;
+        }
     }
 }

@@ -21,6 +21,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   docks      A's ship docks in its first frame on the new node, so its unit ends there (ask for it)
   scripts    A sits in the ship with eight running scripts that hold much memory and storage, three times there and
              back (ask for it)
+  moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
+             (ask for it)
   pace       A sits, once there and back, while blocks and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
@@ -36,6 +38,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import threading
 import time
 from datetime import datetime, timezone
@@ -65,6 +68,7 @@ ON_REQUEST = (
     "passes",
     "wall",
     "scripts",
+    "moving",
 )
 # Fills its memory with 2000 objects, 100 per run, and writes 30 kB of storage at each save.
 SCRIPT = """
@@ -135,6 +139,8 @@ class Probe:
             "recreated": {},
             "blocks": {},
             "sounds": {},
+            # The longest gap in the server's updates over the whole leg, ordinary ones included: not the switch's pause,
+            # which the leg "moving" measures.
             "syncGapMs": 0,
             "created": 0,
             "destroyed": 0,
@@ -209,6 +215,44 @@ class Probe:
             if at:
                 result["sounds"][f"silent-{grid}"] = -1
         return result
+
+
+def pause(
+    moves: list[dict], marks: dict, quiet: float, begin: float, end: float
+) -> dict:
+    """The gaps in a ship's updates on one client, in ms: `flip` around the move of its simulation, `follow` around the
+    pilot's switch, `switch` the longer one, `other` the longest elsewhere in the leg, `quiet` the longest from quiet to
+    begin, `still` how long the ship stood still on the screen during the change and `step` its jump afterwards.
+    """
+    at = [e["t"] for e in moves if e["e"] == "move" and quiet <= e["t"] <= end]
+    gaps = list(zip(at, at[1:]))
+
+    def longest(some) -> int | None:
+        return max((b - a for a, b in some), default=None)
+
+    def over(first: str, last: str) -> list:
+        if first not in marks or last not in marks:
+            return []
+        return [g for g in gaps if g[0] <= marks[last] and g[1] >= marks[first]]
+
+    flip, follow = over("stopped", "started"), over("left", "adopted")
+    stills = [
+        (e["gap"], e["step"])
+        for e in moves
+        if e["e"] == "still"
+        and "stopped" in marks
+        and marks["stopped"] <= e["t"] <= marks.get("adopted", end) + 1000
+    ]
+    return {
+        "flip": longest(flip),
+        "follow": longest(follow),
+        "switch": longest(flip + follow),
+        "other": longest(g for g in gaps if g[0] >= begin and g not in flip + follow),
+        "quiet": longest(g for g in gaps if g[1] <= begin),
+        "still": max(stills, default=(0, 0))[0],
+        "step": max(stills, default=(0, 0))[1],
+        "updates": len(at),
+    }
 
 
 class Rig:
@@ -714,14 +758,75 @@ class Rig:
             sum("outcome=moved-on" in line for line in lines) == len(self.clients),
         )
 
+    def moving(self) -> None:
+        self.sit()
+        self.changes("moving", int(os.environ.get("CLUSTER_TEST_KEEP_CHANGES", "10")))
+
+    def changes(self, name: str, count: int, after=None) -> None:
+        """The pause of a change, as the clients see it on a ship that moves: the pilot, and the player nearby.
+
+        At the change the ship's updates come from another node twice: when its simulation moves, and for the pilot again
+        when the session follows. The nodes' logs tell when that was, the client's own gaps around it are the pause. The
+        same client's longest gap before the change, over a stretch as long, tells what is ordinary.
+        """
+        ship, rows = self.ship["grid"], []
+        grids = f"{ship},{self.ship['docked']},{self.ship['top']}"
+        for number in range(count):
+            source = self.owner(ship)
+            self.node(source, f"/fast-test-dampeners?grid={ship}&enabled=false", "POST")
+            self.node(
+                source,
+                f"/shadow-test-push?grids={grids}&mps={2 if number % 2 else -2}",
+                "POST",
+            )
+            time.sleep(3)
+            quiet = time.time() * 1000
+            time.sleep(12)
+            begin = time.time() * 1000
+            leg = self.leg(name, ship, N2 if source == N1 else N1)
+            end = begin + 12000
+            marks = self.marks(ship, begin)
+            row = {"to": leg["to"], "marks": marks}
+            for client, probe in self.probes.items():
+                moves = [e for e in probe.events() if e.get("id") == ship]
+                row["AB"[client - A]] = pause(moves, marks, quiet, begin, end)
+            rows.append(row)
+            print(f"PAUSE {name} " + json.dumps(row), flush=True)
+            if after:
+                after()
+        self.bench.record(f"pauses-{name}", rows)
+        self.bench.check(
+            f"{name}: every change was measured on both clients",
+            all(r[c]["switch"] is not None for r in rows for c in "AB"),
+        )
+
+    def marks(self, ship: int, begin: float) -> dict:
+        """Unix ms of the last change's steps, from the nodes' logs."""
+        steps = {
+            "stopped": f"unit {ship} sim -> stopped",
+            "started": f"unit {ship} shadow -> sim",
+            "left": f"client-view detach client={A}",
+            "adopted": f"client-view adopt client={A}",
+        }
+        found = {}
+        for node in (N1, N2):
+            path = self.bench.run_root / f"{node}.log"
+            for line in path.read_text(errors="replace").splitlines():
+                for name, text in steps.items():
+                    if text in line:
+                        at = datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S.%f")
+                        if at.timestamp() * 1000 > begin:
+                            found.setdefault(name, round(at.timestamp() * 1000))
+        return found
+
     def scripts(self) -> None:
         """What stopping and starting the ship's scripts adds to the player's pause: once without them, then with them."""
         self.sit()
         ship = self.ship["grid"]
-        self.there_and_back("no-scripts", ship, 3)
+        self.changes("no-scripts", 6)
         owner = self.owner(ship)
-        for _ in range(8):
-            block = self.node(owner, f"/igc-test-add-pb?grid={ship}", "POST")["address"]
+        built = self.node(owner, f"/keep-view-programmable?grid={ship}&count=8", "POST")
+        for block in built["blocks"]:
             status, answer = _post_json(
                 self.bench, owner, f"/pb-test-program?block={block}", SCRIPT
             )
@@ -738,17 +843,24 @@ class Rig:
             x[0] == 2000 for x in r
         )  # noqa: E731
         wait_until(full, 60, "eight scripts have filled their memory")
-        for _ in range(3):
-            for _ in range(2):
-                self.leg("scripts", ship, N2 if self.owner(ship) == N1 else N1)
-                before = ran()
-                time.sleep(2)
-                self.bench.check(
-                    "scripts: all eight run on",
-                    len(before) == 8
-                    and all(b[2] > a[2] for a, b in zip(sorted(before), sorted(ran()))),
-                    json.dumps(before),
-                )
+        self.bench.check(
+            "scripts: both clients have the eight blocks",
+            not (missing := {c: self.differs(c).get("ship") for c in self.clients})[A]
+            and not missing[B],
+            json.dumps(missing)[:300],
+        )
+
+        def go_on() -> None:
+            before = ran()
+            time.sleep(2)
+            self.bench.check(
+                "scripts: all eight run on",
+                len(before) == 8
+                and all(b[2] > a[2] for a, b in zip(sorted(before), sorted(ran()))),
+                json.dumps(before),
+            )
+
+        self.changes("scripts", 6, go_on)
 
     def wall(self) -> None:
         """A ship without dampeners flies at a station 300 m ahead when its node changes, and the target is not ready
@@ -912,6 +1024,8 @@ class Rig:
     def verdict(self) -> None:
         bench = self.bench
         bench.record("legs", self.legs)
+        for client, probe in self.probes.items():
+            shutil.copy(probe.path, bench.dir / f"probe-{client}.jsonl")
         rows = [
             (f"{leg['leg']}>{leg['to']} {who}", row)
             for leg in self.legs

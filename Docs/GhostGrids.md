@@ -67,7 +67,8 @@ flip (SE-2852) starts from.
   state after a refused or lost one, is a snapshot of everything.
 - **Apply.** The target upgrades its ghost of each grid in place to a shadow, and from then on a state is applied to
   it with the handover delta's appliers (`DeltaAppliers.Apply`): inventories, timers, mod storage and custom data,
-  programmable block storage, program and argument, battery charge, tank fill, text panel screens, names and switches.
+  programmable block storage, program and argument, timer block countdowns, battery charge, tank fill, text panel
+  screens, names and switches.
   A full ghost of a unit already has the source's entity ids and names and remembers the builder it shows (SE-2916),
   so the first state is applied to it as a delta on that builder. Any other ghost is built again once, from the
   snapshot, with the source's ids and names. A block's first custom data or mod storage adds the storage component to
@@ -227,7 +228,7 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
   which both nodes send every 150 ms for 3 s after the refusal (`ClusterRuntime.HastenHeartbeats`).
   The owner resumes such a unit in the entity it had (`GhostGrids.ResumeInPlace`): the stop kept the grid as a
   ghost with its pilot seated, the target said that it built nothing from the final state, so the entity is that
-  state. Its bodies go back into Havok, its blocks update again and its scripts restart. A rebuild would close the
+  state. Its bodies go back into Havok, its blocks update again and its scripts go on. A rebuild would close the
   grid under the pilot: the game then puts the body beside the seat, and the copy in the builder has to go as a
   duplicate, which is how the first client test lost the seat. A unit of several grids, one with a locked landing
   gear or a connected connector, and one whose stop closed its grids (a safe zone block, `ghost.keepEntity` off) is
@@ -356,6 +357,41 @@ gravity without its jetpack. The client gets its grids back up to a few seconds 
 5 m through the missing floor of a planet station on its player's screen. The node logs `character body ... keeps its
 network ids` or the reason why not. Rig: case `keepbody` of `Test/character_units_scenario.py`.
 
+**Scripts and autopilots go on where they were** (SE-3050). The object builders hold neither the memory of a
+programmable block's script nor all of an autopilot's course. A script made again from its storage has lost its mode,
+its route and its timers, but the thrust and gyro overrides it set are still on: a miner flown by its script turned
+back and hit the ground seconds after a server change. Both now travel with the final state, in its plugin states,
+to a target that starts the unit in place and to one that builds it again. They also go into the save of a unit that
+unloads, as every unit does whose node retires or that is idle with no player near: loaded again, the ship flies on. A
+node that doesn't know the entries ignores them, and the script starts from its storage as before. So does every
+script after a stop of the whole cluster and after a node crash: those saves hold no script memory.
+
+- Script memory (`Shared/Cluster/ScriptMemory.cs`, `ScriptMemoryCodec.cs`; key `cluster.script:<block id>`). At the
+  stop, after `Save()`, the owner writes the script's fields and all they reach: numbers, texts, collections, the
+  script's own classes, delegates and running iterators. Blocks, inventories, surfaces, listeners and the like go as
+  ids, and a block that is gone on the target becomes null and leaves the lists. The target compiles the same program
+  text and fills a new instance instead of running its constructor, so the script's next run follows the last one.
+  Its update frequency and run times go on too.
+- A script starts from its storage, and the node logs why, when its memory holds a type the codec doesn't carry, has
+  more than 200,000 objects or 8 MB, took more than 100 ms to write, or was written by another program text. A unit's
+  scripts share 1 MB of packed memory. A recompile by a player starts from the storage, as it always did.
+- A script that starts from its storage on a node doesn't know that it was flying. Its ship brakes: the thrust and gyro
+  overrides of all the unit's grids go off and the dampeners on. That happens before the script's constructor runs, so
+  a script that finds its way back from its storage has the last word. It also covers a stop of the whole cluster and a
+  node crash. Left alone are a unit with a static grid in it (docked), a script whose text names no `Override` (a
+  display script on a ship that another script flies), one that is switched off, and a recompile by a player. The node logs `script of block ... starts again, its ship brakes`.
+- Autopilots of AI Flight and Remote Control blocks (`Shared/Cluster/AutopilotHandover.cs`; key `cluster.autopilot`):
+  the waypoint flown to while a detour is on, which vanilla saves as none; the direction of a patrol; the start of the
+  leg; and a waypoint's action that is still due.
+- Timer blocks go on with the time they had left (`DeltaAppliers.ResumeTimer`). The builders always held the countdown,
+  but a grid with a running timer was built again at every shadow state. A trigger due in the next frame, which a timer
+  that triggers itself always has, isn't a difference to the shadow stream, so the start in place takes it from the
+  final state. Timers stand still while no node runs the unit.
+- `flip.scriptMemory` = false and `flip.autopilotState` = false turn the two off and `flip.brakeRestarted` = false the
+  brake, without a restart.
+- Tests: `Test/ScriptMemory` (the codec, no game), `Test/flight_handover_scenario.py` (ships that fly themselves, against
+  equal ships that change no node).
+
 **Messages and requests while stopped.** Between T and the target's start no node runs the unit's scripts, and the
 owner's stopped copy only looks like the grid (SE-2963, SE-2964).
 
@@ -405,12 +441,12 @@ the simulated grid, and the simulated grid closed at T for a new ghost. A burst 
 (`Shared/Cluster/GhostGrids.Keep.cs`):
 
 - **Sim to ghost.** At T the owner's grids become ghosts of the target in place: their bodies leave the Havok world,
-  the grids and blocks leave the update lists, the scripts stop (their storage is the one `Save()` just wrote), and
+  the grids and blocks leave the update lists, the scripts stop (their memory went with the final state), and
   nothing is destructible or editable any more. Each ghost moves on from the pose and velocities it had at T until the
   new owner's feed takes over.
 - **Ghost to shadow.** The first state is applied to the ghost as a delta (see "Apply" above).
 - **Shadow to sim.** The shadow's entity goes back into the Havok world at the final state's pose and velocities and
-  into the update lists. Its scripts are compiled and made again from their storage, as a build does, and resting
+  into the update lists. Its scripts are compiled again and get their memory back, as in a build, and resting
   grids are kept asleep as for a build (`unit.keepAsleep`).
 - **Detail.** A ghost of a unit keeps the source's ids when a detail switch builds it again. The switch between the
   shell and the full grid happens only beyond the range the game replicates to a client (SE-3033, see "How it works"),
@@ -1488,6 +1524,12 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   usual and a pin wins. The hold ends `unit.joinHoldSeconds` after the body's last report. Two players stood on a
   station when their node was killed (SE-2947); placement unloaded the station while their clients reconnected, and
   they joined dead. Self-test `units-held-aboard`.
+- A node builds a unit's grids only once it has applied an identity list of the World Authority in this session
+  (SE-2849, `GhostGrids.AwaitIdentities`, beside the wait for the voxel fence). After a full restart a node serves and
+  takes its units over before the list is there. A body aboard whose owner has no identity yet is not linked to it, and
+  its player got the respawn screen. The wait has no time limit; it ends early only when the unit leaves the node. A
+  later loss of the World Authority does not bring it back. A unit that waited logs `waited N ms for the identities`.
+  A join during the wait is held like any join whose unit is being built. Rig `P2-RESTART-IDENTITIES`.
 - A unit with a connected client aboard who is still loading the world stays on its node (SE-3010): no grant (a
   nearer player, spread, a pin, a summons, a rest pair) and no unload. The Gateway sees the end of loading as the
   client's CLIENT_READY. The source can't hand a loading client over, so a flip ended its session and the client
@@ -2283,6 +2325,9 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
 | `voxel.fenceSeconds` | 2 | after a stop at T the owner holds the end marker back this long at most, and always 1.5 s less than `flip.queryMs`, until the target has the last rock cut near the unit; then the target refuses the unit and it goes back. `0` = emergency switch: units start without the check, at a flip and from a save, also those that already wait, and the node logs a warning. This can put a unit in uncut rock, which can destroy it |
+| `flip.scriptMemory` | true | programmable block scripts go on with their memory; false: they start again from their storage |
+| `flip.autopilotState` | true | autopilots keep their place in the route; false: they go on from what their object builder holds |
+| `flip.brakeRestarted` | true | a ship brakes (overrides off, dampeners on) when a script on it that uses overrides starts again from its storage on a node; false: it flies on with what the script had set |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
 | `flip.overlapGuard` | true | a flip's target holds the ack back while the unit will be inside a grid it simulates at T, and does not start a final state that is inside one (SE-3029, see "The flip"); `false` = every takeover starts where it lands |
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |

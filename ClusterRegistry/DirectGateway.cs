@@ -2780,7 +2780,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         ClientSession session,
         IPEndPoint backend,
         out bool routeChangeStarted,
-        CancellationToken abandon = default
+        CancellationToken abandon = default,
+        Action<string>? done = null
     )
     {
         routeChangeStarted = false;
@@ -2828,6 +2829,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // attach on the same reliable ordered link, so the node drops the binding in order, and a late attach
                 // ack finds no attaching link and is ignored: the switch does not wait for an ack a silent node cannot
                 // send. Any other link acks first, so the client is never bound to two backends.
+                done?.Invoke("detaching");
                 bool unconfirmed;
                 lock (session.RelayLock)
                     unconfirmed =
@@ -2847,6 +2849,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     throw new DetachTimeoutException(
                         "Timed out detaching source backend " + source.Endpoint
                     );
+                done?.Invoke("detached");
                 source.Clients.TryRemove(
                     new KeyValuePair<ulong, ClientSession>(session.ClientId, session)
                 );
