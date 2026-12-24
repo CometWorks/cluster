@@ -117,9 +117,9 @@ internal static class NodeLinkCodec
         return result;
     }
 
-    /// <summary>The object that a written frame is about, when it is the game's REPLICATION_CREATE (4: type, object) or
-    /// RPC (3: object, 0 for a static event) for this client, in one part. The game's frame on channel 2:
-    /// [0xCE][crc flag][crc 4][part][parts][message id][receiver index], then the ids, 7 bits a byte.</summary>
+    /// <summary>The object that a written frame is about, when it is the game's REPLICATION_CREATE (4: type, object,
+    /// parent) of a part or RPC (3: object, 0 for a static event) for this client, in one part. The game's frame on
+    /// channel 2: [0xCE][crc flag][crc 4][part][parts][message id][receiver index], then the ids, 7 bits a byte.</summary>
     public static bool TryReadObject(
         ReadOnlySpan<byte> frame,
         ulong clientId,
@@ -144,7 +144,8 @@ internal static class NodeLinkCodec
         int at = 20;
         return (!isNew || TryReadId(frame, ref at, out _))
             && TryReadId(frame, ref at, out objectId)
-            && objectId != 0;
+            && objectId != 0
+            && (!isNew || TryReadId(frame, ref at, out uint parent) && parent != 0);
     }
 
     private static bool TryReadId(ReadOnlySpan<byte> frame, ref int at, out uint id)

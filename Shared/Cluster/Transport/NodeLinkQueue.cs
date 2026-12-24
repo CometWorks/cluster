@@ -16,6 +16,10 @@ namespace ClusterPlugin;
 /// next node sends it again. A removal of an object the client never got does nothing, and a state of it is skipped. But
 /// the client keeps an event (RPC) for it and would raise it on the next node's copy, so those are taken back as well. A
 /// waiting packet has no sequence number yet, so the Gateway sees no gap.
+///
+/// SE-3129: only parts are taken back, never an object without a parent. A piece cut loose from a grid is announced that
+/// way, and the split itself is an event for the grid, which the client may keep: without the announcement it would split
+/// the piece off, but the piece's removal wouldn't reach the blocks in it.
 /// </summary>
 internal static class NodeLinkQueue
 {
@@ -49,9 +53,9 @@ internal static class NodeLinkQueue
             Removed[clientId] = removed.ToHashSet();
     }
 
-    /// <summary>Takes back the "new object" messages for <paramref name="clientId"/> that wait on the ordered channel, and
-    /// the events for these objects; returns how many of each. Everything else stays in its order. Nothing without a
-    /// <see cref="Released"/> before.</summary>
+    /// <summary>Takes back the "new object" messages of parts for <paramref name="clientId"/> that wait on the ordered
+    /// channel, and the events for these objects; returns how many of each. Everything else stays in its order. Nothing
+    /// without a <see cref="Released"/> before.</summary>
     public static (int Objects, int Events) DropNewObjects(
         NetPeer peer,
         byte channel,

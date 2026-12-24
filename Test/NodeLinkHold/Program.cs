@@ -66,7 +66,7 @@ catch (InvalidDataException)
 
 // SE-3103: a node link as LiteNetLib runs it. The sender only works in Until, so all that is sent before waits.
 int number = 0;
-byte[] Game(ulong client, byte message, uint id, byte parts = 1, int size = 40)
+byte[] Game(ulong client, byte message, uint id, byte parts = 1, int size = 40, byte parent = 5)
 {
     byte[] body = new byte[size];
     body[0] = 0xCE;
@@ -77,7 +77,9 @@ byte[] Game(ulong client, byte message, uint id, byte parts = 1, int size = 40)
         (body[at++], body[at++]) = (0x81, 0x01); // the type
     for (; id > 0x7F; id >>= 7)
         body[at++] = (byte)(id | 0x80);
-    body[at] = (byte)id;
+    body[at++] = (byte)id;
+    if (message == 4)
+        body[at] = parent;
     BitConverter.TryWriteBytes(body.AsSpan(20), ++number);
     return NodeLinkCodec.Write(NodeLinkMessage.Relay, client, 2, body, body.Length);
 }
@@ -163,6 +165,15 @@ Leaves(
     (Game(1, Event, Stays), true)
 );
 Leaves(
+    "a piece cut loose stays announced for the split of the grid it was in (SE-3129)",
+    [Gone, Big],
+    (Game(1, New, Gone, parent: 0), true),
+    (Game(1, Event, Stays), true), // the split
+    (Game(1, New, Big), false), // a part of the piece
+    (Game(1, Event, Gone), true),
+    (Game(1, Remove, Gone), true)
+);
+Leaves(
     "created, removed and created again, and then removed",
     [Gone],
     (Game(1, New, Gone), false),
@@ -202,6 +213,20 @@ Leaves(
         .Select(i =>
             i % 10 == 0 ? (Game(1, Remove, (uint)i), true) : (Game(1, New, (uint)i), false)
         )
+        .ToArray()
+);
+const int Parts = 19_646; // of a base with 100,000 blocks
+Leaves(
+    "a large base split in two: the two grids and the split arrive, the parts don't (SE-3129)",
+    Enumerable.Range(1, Parts).Select(i => (uint)i).ToArray(),
+    Enumerable
+        .Range(1, Parts)
+        .Select(i =>
+            (Game(1, New, (uint)i, parent: (byte)(i is 1 or 10_000 ? 0 : 1)), i is 1 or 10_000)
+        )
+        .Append((Game(1, Event, Gone), true)) // the split of a grid the client keeps
+        .Append((Game(1, Remove, 1), true))
+        .Append((Game(1, Remove, 10_000), true))
         .ToArray()
 );
 NodeLinkQueue.Released(1, [Gone]);
