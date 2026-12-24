@@ -37,6 +37,9 @@ from the zone to a local player or a simulated unit. The node rechecks range eve
 and applies new settings on receipt. Turning the block off withdraws the copies. Admin zones
 continue to use `AdminSafeZones`.
 
+Clients get a copy under the owner's zone ID, so they keep the zone on their screen when they change nodes (see
+"Keeping the client's view" in `GhostGrids.md`). A node that has only the copy refuses a client's change to it.
+
 At a flip the source's zone closes with its grid. Until the source holds a copy of the target's zone,
 players still on the source are unprotected: the target has to build the unit, power the zone and
 report it. This takes one to two seconds.
