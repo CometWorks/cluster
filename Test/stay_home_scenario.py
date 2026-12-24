@@ -8,8 +8,8 @@ node-1 runs on the main host (region ``home``), node-2 on the remote host (regio
 grid whose name starts with ``stay-home`` (StayHomeDeclaration.cs). The client joins through the far relay, so its
 region is far, and nobody plays from home. The region tier's confirm and dwell are cut to 10 s and 30 s.
 
-  P2-STAYHOME-RESPAWN  the player dies and respawns at the station's medical room: alive on node-1 within 15 s. It
-                       walks around the station for 70 s: no unit and no player changes the node. 10 km away its
+  P2-STAYHOME-RESPAWN  the player dies on node-2 and respawns at the station's medical room: alive on node-1 within
+                       15 s. It walks around the station for 70 s: no unit and no player changes the node. 10 km away its
                        body goes to node-2.
   P2-STAYHOME-DOCK     the player's ship flies at the station: both are on node-1 before they touch, with the pilot.
                        The ship stands beside the station for 70 s and stays. A docked pair, station and ship, is one
@@ -21,8 +21,8 @@ region is far, and nobody plays from home. The region tier's confirm and dwell a
                        player respawns there: the station loads at home and stays.
   P2-STAYHOME-NOHOME   no node serves at home: the station goes to node-2 and the player can respawn there. When a home
                        node is back the station goes home once, with the player, and stays.
-  P2-STAYHOME-OFF      unit.stayHome=false: the player takes the station to node-2, as before SE-3063. Switched on
-                       again it goes home and stays.
+  P2-STAYHOME-OFF      unit.stayHome=false: the player's respawn takes the station to node-2, as before SE-3063.
+                       Switched on again it goes home, with the player, and stays.
 
 A build without the rule fails every row but the first half of P2-STAYHOME-OFF: the station goes to node-2.
 """
@@ -102,6 +102,13 @@ class Bed(Run):
         self.bench.ensure_gameplay_focus(PILOT)
         wait_until(lambda: self.bound_body(PILOT), 120, "the player's body bound on a node")
 
+    def play_far(self) -> None:
+        """The player plays 10 km from everything, on a node of its own region"""
+        self.join_far()
+        self.place(self.station, y=10000)
+        there = self.until(lambda: self.where()["player"] == FAR, 180)
+        self.check("the player plays on a node of the far region", there, self.where(self.station))
+
     # -- where things are ----------------------------------------------------------------------------------------
 
     def where(self, *units: int) -> dict:
@@ -168,7 +175,7 @@ class Bed(Run):
 
 
 def case_respawn(bed: Bed) -> None:
-    bed.join_far()
+    bed.play_far()
     bed.respawn("respawn", HOME)
     bed.stays("the station and the player who walks around it stay home", HOME, bed.station, every=bed.walk)
     character = bed.bench.living_character(PILOT)
@@ -264,7 +271,7 @@ def case_dock(bed: Bed) -> None:
 
 
 def case_swap(bed: Bed) -> None:
-    bed.join_far()
+    bed.play_far()
     bed.respawn("respawn", HOME)
     old = bed.owner(bed.station)
     bed.bench.record("recycle", bed.bench.cluster.nodes_stop("recycle", old, reason="SE-3063: a server swap"))
@@ -298,7 +305,7 @@ def case_restart(bed: Bed) -> None:
     multiregion.install_node_token(cluster)
     bed.bench.record("after-restart", {"row": bed.units().get(bed.station), "hosts": bed.hosts()})
     bed.tune()
-    bed.join_far()
+    bed.play_far()
     bed.respawn("respawn after the restart", HOME)
     bed.stays("the station and the player stay home", HOME, bed.station, every=bed.walk)
 
@@ -321,14 +328,13 @@ def case_nohome(bed: Bed) -> None:
 
 def case_off(bed: Bed) -> None:
     bed.stay_home(False)
-    bed.join_far()
-    bed.place(bed.station, y=15)
-    away = bed.until(lambda: bed.all_in(FAR, bed.station), 180)
-    bed.check("switched off: the player takes the station to the far region", away, bed.where(bed.station))
+    bed.play_far()
+    bed.respawn("switched off, a respawn takes the station to the far region", FAR)
     bed.stay_home(True)
     back = bed.until(lambda: bed.all_in(HOME, bed.station), 120)
     bed.check("switched on: the station goes home, the player with it", back, bed.where(bed.station))
     bed.stays("both stay home", HOME, bed.station, every=bed.walk)
+    bed.check("the client is still in the game", bed.bench.living_character(PILOT), bed.row(PILOT))
 
 
 def scenario(case, spares: int = 0):
