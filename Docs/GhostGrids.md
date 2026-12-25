@@ -730,6 +730,10 @@ stayed with the ship, keeps the view. The client's copy of the old ship goes fir
 in another grid until it has removed them. The piece is sent once the client has confirmed something sent after the
 removal, and after 2.5 s at the latest.
 
+A player who left the seat during the change is on its feet, but the client missed the message that nobody controls the
+seat any more. It would take control of the empty seat as soon as it gets the piece, and the body couldn't move. So the
+node repeats that message for the empty seats of every grid it sends this client (`kept_view_seats`).
+
 **Fallbacks** are for one grid each: more than 500 changed blocks, another number of state groups, a taken id, a copy
 the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
 /cluster/keep-view` counts them, and the node logs `kept_view_drop ... reason=`. Not covered: the deformation of blocks.
