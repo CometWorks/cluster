@@ -55,6 +55,7 @@ internal static partial class ClusterSelfTest
             DeltaClassifier.Where(Gun + "/RemainingAmmo: 3 != 2") == "GunBase/RemainingAmmo",
             "the log names the place without ids and values"
         );
+        GhostGrids.OutdatedShadowSelfTest();
         Assert(GhostGrids.Lead(500, 220) == 500, "a target that answers in time changes no T");
         Assert(GhostGrids.Lead(500, 800) == 1200, "T is later for one that answers slowly");
         Assert(GhostGrids.Lead(500, 9000) == 2000, "but no more than 2 s ahead");

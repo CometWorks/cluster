@@ -1532,10 +1532,11 @@ internal static partial class GhostGrids
             ) in message.Grids
         )
         {
-            List<(long Key, byte[] Bytes)> changed = sentChanged;
-            List<long> removed = sentRemoved;
-            if (!shadow.Grids.TryGetValue(grid, out GridState old))
-                previous?.TryGetValue(grid, out old);
+            // held: the unit's last state here, which a state goes on from. old: what the entity shows, which is
+            // another one for a plain ghost and for an outdated shadow.
+            if (!shadow.Grids.TryGetValue(grid, out GridState held))
+                previous?.TryGetValue(grid, out held);
+            GridState old = held;
             // SE-2916: a full ghost of the unit that knows what it shows takes the first state in place.
             bool fromGhost = false;
             string stale = null;
@@ -1562,29 +1563,12 @@ internal static partial class GhostGrids
                 stale = kept.Stale;
                 old = kept.State;
             }
-            bool headerChanged = header != null;
-            if ((message.Snapshot || fromGhost || stale != null) && old != null)
-            {
-                // A snapshot on a state this node holds: only what differs is a change, and what it lacks is removed.
-                headerChanged = header != null && !Same(old.Header, header);
-                HashSet<long> keys = changed.Select(block => block.Key).ToHashSet();
-                removed = old.Blocks.Keys.Where(key => !keys.Contains(key)).ToList();
-                changed = changed
-                    .Where(block =>
-                        !old.Blocks.TryGetValue(block.Key, out byte[] was)
-                        || !Same(was, block.Bytes)
-                    )
-                    .ToList();
-            }
-            // The previous shadow and the end marker agree on pose and velocities.
-            // A plain ghost can be stale and is not evidence that the ship was resting.
-            if (message.End && old != null && !fromGhost && !headerChanged)
-                steady.Add(grid);
-            GridState next = new GridState
-            {
-                Header = header ?? old?.Header,
-                Blocks = old == null || message.Snapshot ? new() : new(old.Blocks),
-            };
+            GridState next = Next(
+                message.Snapshot ? null : held,
+                header ?? held?.Header,
+                sentChanged,
+                sentRemoved
+            );
             if (next.Header == null)
                 return (
                     409,
@@ -1595,11 +1579,16 @@ internal static partial class GhostGrids
                         grid,
                     }
                 );
-            // The state takes what was sent; the diff of a snapshot only decides how the entity follows.
-            foreach ((long key, byte[] bytes) in sentChanged)
-                next.Blocks[key] = bytes;
-            foreach (long key in sentRemoved)
-                next.Blocks.Remove(key);
+            // The previous shadow and the end marker agree on pose and velocities.
+            // A plain ghost can be stale and is not evidence that the ship was resting.
+            if (message.End && held != null && Same(held.Header, next.Header))
+                steady.Add(grid);
+            bool headerChanged = header != null;
+            List<(long Key, byte[] Bytes)> changed = sentChanged;
+            List<long> removed = sentRemoved;
+            // What was sent is the difference to the state held here. The entity follows from what it shows.
+            if ((message.Snapshot || old != held) && old != null)
+                (headerChanged, changed, removed) = Difference(old, next);
             shadow.Grids[grid] = next;
             bool partly = false;
             string cause =
@@ -1628,12 +1617,12 @@ internal static partial class GhostGrids
             }
             if (fromGhost)
                 Log("ghost of grid " + grid + " is built again as a shadow: " + cause);
-            else if (old == null && Ghosts.TryGetValue(grid, out Ghost held) && held.Unit == 0)
+            else if (old == null && Ghosts.TryGetValue(grid, out Ghost shown) && shown.Unit == 0)
                 Log(
                     "ghost of grid "
                         + grid
                         + " is built again as a shadow: "
-                        + (held.State == null ? "its builder is unknown" : held.Built + " detail")
+                        + (shown.State == null ? "its builder is unknown" : shown.Built + " detail")
                 );
             if (cause != null)
                 CountRebuild(cause);
@@ -1774,6 +1763,40 @@ internal static partial class GhostGrids
             }
         );
     }
+
+    /// <summary>The state after a message: what was sent on top of <paramref name="held"/>, null for a whole grid.</summary>
+    private static GridState Next(
+        GridState held,
+        byte[] header,
+        List<(long Key, byte[] Bytes)> sent,
+        List<long> gone
+    )
+    {
+        GridState next = new() { Header = header };
+        if (held != null)
+            next.Blocks = new(held.Blocks);
+        foreach ((long key, byte[] bytes) in sent)
+            next.Blocks[key] = bytes;
+        foreach (long key in gone)
+            next.Blocks.Remove(key);
+        return next;
+    }
+
+    /// <summary>What a grid that shows <paramref name="old"/> has to change to show <paramref name="next"/>.</summary>
+    private static (
+        bool Header,
+        List<(long Key, byte[] Bytes)> Changed,
+        List<long> Removed
+    ) Difference(GridState old, GridState next) =>
+        (
+            !Same(old.Header, next.Header),
+            next.Blocks.Where(block =>
+                    !old.Blocks.TryGetValue(block.Key, out byte[] was) || !Same(was, block.Value)
+                )
+                .Select(block => (block.Key, block.Value))
+                .ToList(),
+            old.Blocks.Keys.Where(key => !next.Blocks.ContainsKey(key)).ToList()
+        );
 
     /// <summary>
     /// Game thread: applies the change of one grid to its shadow in place. Null when it was applied, else why the grid

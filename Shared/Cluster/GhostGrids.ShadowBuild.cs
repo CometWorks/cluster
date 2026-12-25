@@ -182,6 +182,36 @@ internal static partial class GhostGrids
         return true;
     }
 
+    /// <summary>Two states after a shadow stopped following: the unit's state has both, and the entity catches up on both.</summary>
+    internal static void OutdatedShadowSelfTest()
+    {
+        static List<(long, byte[])> Blocks(params (long Key, byte Value)[] blocks) =>
+            blocks.Select(block => (block.Key, new[] { block.Value })).ToList();
+        static void Check(bool ok, string what)
+        {
+            if (!ok)
+                throw new Exception("outdated shadow: " + what);
+        }
+        GridState shown = Next(null, [1], Blocks((1, 1), (2, 1), (3, 1)), []);
+        GridState first = Next(shown, [2], Blocks((1, 2)), []);
+        GridState second = Next(first, first.Header, Blocks((2, 2)), []);
+        Check(second.Blocks.Count == 3, "a state without a block's change keeps the block");
+        Check(second.Blocks[1][0] == 2, "the change of the state before stays in the unit's state");
+        var (header, changed, removed) = Difference(shown, second);
+        Check(header, "the entity still shows the first header");
+        Check(removed.Count == 0, "a block that wasn't sent again isn't gone");
+        Check(
+            changed.Select(block => block.Key).OrderBy(key => key).SequenceEqual([1L, 2L]),
+            "the entity follows both changes"
+        );
+        GridState back = Next(second, [1], Blocks((1, 1), (2, 1)), [3]);
+        (header, changed, removed) = Difference(shown, back);
+        Check(
+            !header && changed.Count == 0 && removed.SequenceEqual([3L]),
+            "what is as it was needs no change, and a removed block is gone"
+        );
+    }
+
     private static void CountRebuild(string cause)
     {
         lock (RebuildCauses)
