@@ -2459,7 +2459,8 @@ class Rig:
         self.follow(A, N2)
         time.sleep(30)  # longer than a node waits for a client's view to fit
         after = now()
-        left = _lines(bench, N2, "is no longer in the ship")
+        # Only this ship: "broken_crew" before it logs the line for its own
+        left = _lines(bench, N2, f"is no longer in the ship {ship} ")
         bench.record("remote", {"before": before, "after": after, "left": left})
         print("REMOTE " + json.dumps({"before": before, "after": after}), flush=True)
         bench.check(
