@@ -90,6 +90,10 @@ internal static partial class GhostGrids
     {
         byte[] body = new byte[stream.BytePosition];
         Marshal.Copy(stream.DataPointer, body, 0, body.Length);
+        // The stream leaves old bits behind its last one, and a block with those looks changed.
+        int used = (int)(stream.BitPosition & 7);
+        if (used != 0)
+            body[^1] &= (byte)((1 << used) - 1);
         return body;
     }
 
