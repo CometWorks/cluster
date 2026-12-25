@@ -294,6 +294,15 @@ internal static class DeltaAppliers
                 {
                     lcd.m_activePanelComponent.SelectedTexturesToDraw.Clear();
                     lcd.PopulateActivePanel(lcdBuilder.TextPanelContent);
+                    // The block has the text a second time: what scripts read and add to, and what the next edit is
+                    // compared with.
+                    if (lcd.Entity is MyTextPanel panel)
+                    {
+                        string text = lcd.m_activePanelComponent.Text;
+                        panel.m_publicDescription.Clear().Append(text);
+                        panel.m_publicDescriptionHelper.Clear().Append(text);
+                        panel.m_descriptionPublicDirty = false;
+                    }
                 }
                 return;
             case Sandbox.Game.Components.MyTimerComponent timer:
