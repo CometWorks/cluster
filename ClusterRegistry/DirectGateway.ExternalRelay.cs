@@ -529,7 +529,7 @@ internal sealed partial class DirectGateway
             try
             {
                 if (!waitingForAccess)
-                    route = _registry?.ResolveClientRoute(userId);
+                    route = RouteOfJoin(userId);
             }
             // T-0237: "come back shortly" is resolved again at admission (AdmitValidatedClient).
             catch (RegistryBusyException busy)

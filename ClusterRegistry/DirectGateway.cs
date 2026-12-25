@@ -1009,7 +1009,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ClientRoute? route;
             try
             {
-                route = accessPending ? null : _registry?.ResolveClientRoute(clientId);
+                route = accessPending ? null : RouteOfJoin(clientId);
             }
             catch (RegistryBusyException busy)
             {
@@ -1846,7 +1846,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         try
         {
             if (!waitingForAccess)
-                route = _registry?.ResolveClientRoute(userId);
+                route = RouteOfJoin(userId);
         }
         catch (RegistryBusyException busy)
         {
@@ -2032,7 +2032,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     {
         DateTimeOffset started = DateTimeOffset.UtcNow;
         (ClientRoute? route, string? last, bool gaveUp) = await WaitForRoute(
-            () => _registry?.ResolveClientRoute(session.ClientId),
+            () => RouteOfJoin(session.ClientId),
             session.Client?.Frontend == "dt" ? null : session.RouteDeferred,
             TimeSpan.FromSeconds(SteamRouteWaitSeconds),
             TimeSpan.FromSeconds(1),
@@ -2748,12 +2748,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private void EnsureCurrentClientSession(ClientSession session)
     {
-        if (
-            !_clients.TryGetValue(session.ClientId, out ClientSession? current)
-            || !ReferenceEquals(current, session)
-        )
+        if (!IsCurrentClientSession(session))
             throw new ClientSessionEndedException();
     }
+
+    private bool IsCurrentClientSession(ClientSession session) =>
+        _clients.TryGetValue(session.ClientId, out ClientSession? current)
+        && ReferenceEquals(current, session);
 
     private bool WaitForSwitchSignal(
         ClientSession session,

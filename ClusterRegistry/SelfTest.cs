@@ -99,6 +99,7 @@ internal static partial class SelfTest
         ("character-follow-retry", TestCharacterFollowRetry),
         ("keeps-views", TestKeepsViews),
         ("late-drop", TestLateDrop),
+        ("follow-ends-with-session", TestFollowEndsWithSession), // SE-3167
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("respawn-neighbors", TestRespawnNeighbors), // SE-3020

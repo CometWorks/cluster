@@ -622,6 +622,87 @@ internal static partial class SelfTest
             );
     }
 
+    /// <summary>SE-3167: the client left while its follow ran and is back already. The follow of the old session neither
+    /// switches nor ends the new one, and the body still arrives.</summary>
+    private static void TestFollowEndsWithSession()
+    {
+        const BindingFlags flags =
+            BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance;
+        string Follow(bool released, bool leftBefore, out object? reason)
+        {
+            using var bed = new UnitsOnlyGatewayBed();
+            var clients = (System.Collections.IDictionary)bed.Field("_clients")!;
+            object old = clients[501UL]!;
+            object next = Activator.CreateInstance(
+                old.GetType(),
+                flags,
+                null,
+                [501UL, IPEndPoint.Parse(bed.Registry.Nodes().First().Endpoint), null],
+                null
+            )!;
+            Type channel = typeof(DirectGateway)
+                .Assembly.GetTypes()
+                .First(x => !x.IsAbstract && x.IsSubclassOf(typeof(ClientChannel)));
+            old.GetType()
+                .GetField("Client", flags)!
+                .SetValue(
+                    old,
+                    System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(channel)
+                );
+            var asked = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            bed.KeepView = () =>
+            {
+                if (leftBefore)
+                    clients.Remove(501UL);
+                return (200, "{\"keeps\":true}");
+            };
+            bed.Answer = route =>
+            {
+                asked.Enqueue(route.Split('?')[0]);
+                if (!route.StartsWith("two/character-release"))
+                    return (200, "{}");
+                if (route.Contains("online=true") == leftBefore)
+                    return (500, "{}");
+                clients[501UL] = next;
+                return released
+                    ? (200, "{\"state\":\"view\",\"body\":\"Ym9keQ==\",\"death\":null}")
+                    : (500, "{}");
+            };
+            bed.Registry.CreateUnit(7, "one");
+            object follow = Activator.CreateInstance(
+                typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
+                501UL,
+                "two",
+                "one",
+                7L,
+                0L,
+                DateTime.UtcNow,
+                false
+            )!;
+            ((Task)bed.Call("FollowBody", follow)!).Wait(10_000);
+            reason = next.GetType().GetField("DisconnectReason", flags)!.GetValue(next);
+            return string.Join(",", asked);
+        }
+        string all = Follow(released: true, leftBefore: false, out object? reason);
+        if (
+            all != "two/character-release,one/character-arrive,two/character-drop"
+            || reason != null
+        )
+            throw new InvalidOperationException(
+                $"follow-ends-with-session: only the body moves, not {all}, new session: {reason}"
+            );
+        all = Follow(released: false, leftBefore: false, out reason);
+        if (all != "two/character-release" || reason != null)
+            throw new InvalidOperationException(
+                $"follow-ends-with-session: a failure leaves the new session alone: {all}, {reason}"
+            );
+        all = Follow(released: true, leftBefore: true, out reason);
+        if (all != "two/character-release,one/character-arrive,two/character-drop")
+            throw new InvalidOperationException(
+                $"follow-ends-with-session: gone before the target answered, the body goes as an offline one: {all}"
+            );
+    }
+
     /// <summary>An offline player's body alone leaves a retiring node as the node's live body. The Registry's save, up to
     /// unit.saveMaxSeconds old, is loaded elsewhere only when no node holds the body (Models/CharacterUnits OfflineSend).
     /// Neither starts while a maintenance pause holds, and a body that died offline stays dead.</summary>
