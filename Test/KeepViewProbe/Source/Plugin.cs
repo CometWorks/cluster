@@ -30,14 +30,15 @@ namespace KeepViewProbe;
 
 /// <summary>
 /// SE-3007 bench: writes what happens to the client's grids, blocks and sounds as JSON lines to the file named by
-/// CLUSTER_KEEP_VIEW_PROBE, once per event, with the time in Unix milliseconds:
-/// grid+ / grid- (a grid entered or left the scene; obj is the entity object), block+ / block- (counts per frame),
-/// sound (an emitter started or stopped), sync (more than 60 ms between two state updates from the server), create /
-/// destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250 ms),
-/// texts (what <see cref="Texts"/> lists, on request), body (the player's own character object), bytes (received per second), move (the server's update of a moving grid
-/// arrived) and still (a moving grid stood still on the screen for more than 60 ms; step: how far it then jumped), raze
-/// (the server took blocks off a grid) and load (a grid's data is there, and the client starts to build it), both with
-/// the frame. Safe zones, floating objects and bags: <see cref="LooseObjects"/>.
+/// CLUSTER_KEEP_VIEW_PROBE, once per event, with the time in Unix milliseconds: grid+ / grid- (a grid entered or left
+/// the scene; obj is the entity object), block+ / block- (counts per frame), long (more than 50 ms between two of its
+/// frames), sound (an emitter started or stopped), sync (more than 60 ms between two state updates from the server),
+/// create / destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250
+/// ms), texts (what <see cref="Texts"/> lists, on request), body (the player's own character object), bytes (received
+/// per second), move (the server's update of a moving grid arrived) and still (a moving grid stood still on the
+/// screen for more than 60 ms; step: how far it then jumped), raze (the server took blocks off a grid) and load (a
+/// grid's data is there, and the client starts to build it), both with the frame. Safe zones, floating objects and
+/// bags: <see cref="LooseObjects"/>.
 /// </summary>
 public class Plugin : IPlugin
 {
@@ -96,6 +97,9 @@ public class Plugin : IPlugin
         if (path == null)
             return;
         long now = Now;
+        if (lastUpdate != 0 && now - lastUpdate > 50)
+            Write("long", $",\"ms\":{now - lastUpdate}");
+        lastUpdate = now;
         // PATH.freeze, "MS": the client stands still that long, once. PATH.slow, "MS": from now on every frame takes that
         // much longer.
         if (Numbers(".freeze") is { } freeze)
@@ -208,6 +212,7 @@ public class Plugin : IPlugin
     private double[] held;
     private long heldUntil;
     private int slow;
+    private long lastUpdate;
 
     private static Vector3D V(double[] numbers, int at) =>
         new(numbers[at], numbers[at + 1], numbers[at + 2]);
