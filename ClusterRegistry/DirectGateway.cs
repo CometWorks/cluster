@@ -4005,7 +4005,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
                         GlobalFreeze: _globalFrozen,
                         MaintenanceId: pause ?? string.Empty,
-                        WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
+                        WaSwap: node.Role == NodeRole.WA
+                            && node.State is NodeState.Closed or NodeState.Empty
+                            && node.Node == _swapClosing,
                         GatewayInstance: GatewayInstanceId,
                         LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(regionHost),
                         RegionHostHoldSeconds: _registry.RegionHostHoldSecondsFor(regionHost),

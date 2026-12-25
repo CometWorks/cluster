@@ -102,8 +102,7 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>The revision the World Authority's live incarnation proved, or null when none serves.</summary>
     private string? WorldAuthorityRevision() =>
-        _state.WorldAuthority.Node is { } node
-        && _state.Nodes.GetValueOrDefault(node) is { State: NodeState.Active } row
+        WorldAuthorityLive() && _state.Nodes[_state.WorldAuthority.Node!] is { Serving: true } row
             ? RunningRevision(row)
             : null;
 
@@ -523,7 +522,13 @@ internal sealed partial class GatewayRegistry
                             : Admin.NodeRole.Regular,
                         _state.SpareNodes.Contains(slot.Node),
                         AssignedRevision(_state.NodePlan[slot.SlotKey]),
-                        node is { State: NodeState.Active } ? RunningRevision(node) : null
+                        slot.Role == NodeRole.WA
+                            ? slot.Node == _state.WorldAuthority.Node
+                                ? WorldAuthorityRevision()
+                                : null
+                            : node is { State: NodeState.Active }
+                                ? RunningRevision(node)
+                                : null
                     );
                 }),
             ],
