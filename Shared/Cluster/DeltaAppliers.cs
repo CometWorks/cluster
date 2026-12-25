@@ -630,9 +630,11 @@ internal static class DeltaAppliers
             // SE-3168: a turret that turns, a hinge or a piston that moves, a door, a drive that charges.
             case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "Rotation"):
                 turret.Rotation = saved.Rotation;
+                turret.SyncRotationAndOrientation();
                 return;
             case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "Elevation"):
                 turret.Elevation = saved.Elevation;
+                turret.SyncRotationAndOrientation();
                 return;
             case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "GunBase"):
                 ApplyGun(turret.m_gunBase, saved.GunBase);
