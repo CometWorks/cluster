@@ -760,7 +760,8 @@ removal, and after 2.5 s at the latest.
 
 A player who left the seat during the change is on its feet, but the client missed the message that nobody controls the
 seat any more. It would take control of the empty seat as soon as it gets the piece, and the body couldn't move. So the
-node repeats that message for the empty seats of every grid it sends this client (`kept_view_seats`).
+node repeats that message for the empty seats of every grid it sends a client that came from another node
+(`releasedSeats` in `GET /keep-view`), also after the next change: a node can still have a ghost of the piece.
 
 **Fallbacks** are for one grid each: more than 500 new or changed blocks, another number of state groups, a taken id, a copy
 the client had only in part, nothing on the target in time. They stream the grid again as before. `GET

@@ -118,10 +118,6 @@ internal static partial class KeptView
         /// just now. Until the client has confirmed something sent after that, at most.</summary>
         public bool SeatWaits;
 
-        /// <summary>SE-3143: the client sat in that ship, and may still take its seat for the player's
-        /// (<see cref="ReleaseSeats"/>).</summary>
-        public bool LeftShip;
-
         /// <summary>Pilots on their way to the client as standing bodies: each sits down once the client has it.</summary>
         public readonly List<IMyReplicable> Seating = new();
 
@@ -738,7 +734,7 @@ internal static partial class KeptView
         if (leftGrid != 0 && view.ByKey.ContainsKey(StableNetworkIds.KeyOfGrid(leftGrid)))
         {
             view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
-            view.SeatWaits = view.LeftShip = true;
+            view.SeatWaits = true;
             DestroyHeld(
                 server,
                 clientId,
@@ -964,8 +960,7 @@ internal static partial class KeptView
             view.Kept.Remove(created.EntityId);
             view.Blocks.Remove(created.EntityId);
             view.Texts.Remove(created.EntityId);
-            if (view.LeftShip)
-                ReleaseSeats(clientId, created);
+            ReleaseSeats(clientId, created);
         }
         else if (replicable is MyCharacterReplicable { Instance: { } pilot })
             return SeatInKeptGrid(server, replicable, pilot, client, view);
@@ -1428,21 +1423,19 @@ internal static partial class KeptView
         }
     }
 
-    /// <summary>SE-3143: the player left the seat while the client changed its node, so the client never heard of it. It
-    /// would take control of the empty seat once it gets the piece with that seat, and the body couldn't move any more.
-    /// Sent ahead of the grid: nobody controls these.</summary>
+    /// <summary>SE-3143: a player who leaves a seat while the client changes its node: the client never hears of it, on any
+    /// node it comes to after that. It would take control of the empty seat once it gets a grid with it, a ghost of the
+    /// piece for example, and the body couldn't move any more. Sent ahead of the grid. Not for remote controls: a ghost's
+    /// may be the player's.</summary>
     private static void ReleaseSeats(ulong clientId, MyCubeGrid grid)
     {
-        int seats = 0;
-        foreach (MyShipController seat in grid.GetFatBlocks<MyShipController>())
+        foreach (MyCockpit seat in grid.GetFatBlocks<MyCockpit>())
         {
             if (seat.Pilot != null || MySession.Static.Players.GetControllingPlayer(seat) != null)
                 continue;
             MySession.Static.Players.ClusterNotifyReleased(clientId, seat.EntityId);
-            seats++;
+            Count("releasedSeats");
         }
-        if (seats != 0)
-            Log($"kept_view_seats client={clientId} grid={grid.EntityId} released={seats}");
     }
 
     /// <summary>A standing body, or the puppet of one, closes here and the same player's other one is to come: the clients
