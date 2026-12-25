@@ -547,9 +547,17 @@ internal static class DeltaAppliers
         {
             case (MyGasTank tank, MyObjectBuilder_GasTank gb, "FilledRatio"):
                 ((Sandbox.ModAPI.IMyGasTank)tank).ChangeFilledRatio(gb.FilledRatio, false);
+                // The game tells the clients of a change by gas only.
+                MyMultiplayer.RaiseEvent(
+                    tank,
+                    x => x.OnFilledRatioCallback,
+                    (double)gb.FilledRatio
+                );
                 return;
             case (MyBatteryBlock battery, MyObjectBuilder_BatteryBlock bb, "CurrentStoredPower"):
                 battery.CurrentStoredPower = bb.CurrentStoredPower;
+                // The game sends it with a change by power only.
+                battery.m_storedPower.Value = battery.CurrentStoredPower;
                 return;
             case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "CustomName"):
                 terminal.SetCustomName(tb.CustomName ?? string.Empty);
