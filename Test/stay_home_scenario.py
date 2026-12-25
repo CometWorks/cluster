@@ -422,6 +422,9 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
             steps = steps[1:]
         _, body = bed.die()
         screen = _medical_click(bench, api, names[steps[0]])
+        opened = [s.get("type") for s in _try(api.list_screens) or [] if isinstance(s, dict)].count(
+            "MyGuiScreenMedicals"
+        )
         took = []
         for step in steps[1:]:
             at = time.monotonic()
@@ -516,6 +519,8 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
             bench.record(f"stuck-{label}-selected-again", {"helped": bool(helped), "row": bed.row(PILOT)})
             if not bed.bound_body(PILOT):
                 raise RuntimeError(f"{label}: the player can't respawn any more")
+        if sequences is ROOMS:
+            bed.check(f"{label}: one respawn screen", opened == 1, opened)
         time.sleep(2)
         screens = [s.get("type") for s in _try(api.list_screens) or [] if isinstance(s, dict)]
         bed.check(
