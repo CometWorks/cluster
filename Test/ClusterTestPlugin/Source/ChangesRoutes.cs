@@ -352,6 +352,15 @@ internal static class ChangesRoutes
         ship.Add<MyObjectBuilder_OxygenTank>("LargeHydrogenTank", 11, 1, 6);
         ship.Add<MyObjectBuilder_MotorStator>("LargeStator", 17, 1, 6);
         ship.Add<MyObjectBuilder_SmallMissileLauncher>("LargeMissileLauncher", 20, 1, 6);
+        // It holds on to one of its neighbors too.
+        ship.Armor(14, 1, 3);
+        ship.Armor(14, 1, 5);
+        ship.Armor(13, 1, 4);
+        ship.Armor(15, 1, 4);
+        ship.Armor(14, 2, 4);
+        ship.Add<MyObjectBuilder_SoundBlock>("LargeBlockSoundBlock", 14, 1, 4);
+        ship.Add<MyObjectBuilder_Jukebox>("Jukebox", 23, 1, 4);
+        ship.Add<MyObjectBuilder_Thrust>("LargeBlockSmallThrust", 23, 1, 6);
         var grid = (MyCubeGrid)ship.Build();
         foreach (MyRefinery refinery in grid.GetFatBlocks<MyRefinery>())
             refinery.InputInventory.AddItems(
@@ -441,6 +450,10 @@ internal static class ChangesRoutes
         Tank,
         Gyro,
         Rotor,
+        Sound,
+        Music,
+        Thrust,
+        Dampeners,
     ];
 
     private static T First<T>(MyCubeGrid grid)
@@ -630,9 +643,43 @@ internal static class ChangesRoutes
     {
         var gyro = (Sandbox.ModAPI.Ingame.IMyGyro)First<MyGyro>(grid);
         gyro.GyroPower = (float)random.NextDouble();
+        gyro.GyroOverride = random.Next(2) == 0;
+        if (gyro.GyroOverride)
+            gyro.Yaw = random.Next(3);
     }
 
     private static void Rotor(MyCubeGrid grid, Random random) =>
         ((Sandbox.ModAPI.Ingame.IMyMotorStator)First<MyMotorStator>(grid)).TargetVelocityRPM =
             random.Next(10) / 10f;
+
+    private static void Sound(MyCubeGrid grid, Random random)
+    {
+        MySoundBlock sound = grid.GetFatBlocks<MySoundBlock>()
+            .First(block => block is not MyJukebox);
+        sound.Volume = (float)random.NextDouble();
+        sound.LoopPeriod = 600;
+        sound.SelectSound(random.Next(2) == 0 ? "SoundBlockAlert1" : "SoundBlockAlert2", true);
+        if (random.Next(2) == 0)
+            sound.RequestPlaySound();
+        else
+            sound.RequestStopSound();
+    }
+
+    private static void Music(MyCubeGrid grid, Random random)
+    {
+        MyJukebox box = First<MyJukebox>(grid);
+        if (box.m_selectedSounds.Count == 0)
+            box.m_selectedSounds.AddRange(["SoundBlockAlert1", "SoundBlockAlert2"]);
+        if (random.Next(2) == 0)
+            box.PlayNext();
+        else
+            box.PlayOrStop();
+    }
+
+    private static void Thrust(MyCubeGrid grid, Random random) =>
+        ((Sandbox.ModAPI.Ingame.IMyThrust)First<MyThrust>(grid)).ThrustOverridePercentage =
+            random.Next(4) / 100f;
+
+    private static void Dampeners(MyCubeGrid grid, Random random) =>
+        grid.EnableDampingInternal(!grid.DampenersEnabled, true);
 }

@@ -116,11 +116,30 @@ internal static class DeltaClassifier
         "IsConnecting",
         "MasterToSlaveGrid",
         "OccupiedAt",
+        // SE-3168: what scripts and pilots switch in flight.
+        "CueName",
+        "IsPlaying",
+        "IsLoopableSound",
+        "Volume",
+        "Range",
+        "LoopPeriod",
+        "IsJukeboxPlaying",
+        "CurrentSound",
+        "ThrustOverride",
+        "GyroPower",
+        "GyroOverride",
+        "TargetVelocity",
+        "ColorRed",
+        "ColorGreen",
+        "ColorBlue",
+        "ColorAlpha",
     };
 
     /// <summary>SE-3168: parts of a block's builder that are applied as a whole.</summary>
     private static readonly Regex BlockPart = new Regex(
-        Entity + Block + @"/(GunBase|Queue|OtherQueue|MasterToSlaveGrid|TargetData)(/|$)",
+        Entity
+            + Block
+            + @"/(GunBase|Queue|OtherQueue|MasterToSlaveGrid|TargetData|TargetAngularVelocity|SelectedSounds)(/|$)",
         RegexOptions.Compiled
     );
     private static readonly HashSet<string> EntityScalars = new HashSet<string>

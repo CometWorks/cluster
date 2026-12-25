@@ -2031,9 +2031,14 @@ internal static partial class GhostGrids
             .WithoutCounts(ImportRoundTrip.DiffPaths(left, right))
             .Where(path => DeltaClassifier.Classify(path) != DeltaClassifier.Tier.Pose)
             .ToList();
-        foreach (string path in paths)
-            if (DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Rebuild)
-                return new() { Cause = DeltaClassifier.Where(path) };
+        string[] causes = paths
+            .Where(path => DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Rebuild)
+            .Select(DeltaClassifier.Where)
+            .Distinct()
+            .Take(6)
+            .ToArray();
+        if (causes.Length > 0)
+            return new() { Cause = string.Join(" + ", causes) };
         return new()
         {
             Left = left,

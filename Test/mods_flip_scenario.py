@@ -6,7 +6,7 @@ WA + node-1 + node-2, no client. MODS_WORLD is a world whose <Mods> the run uses
 mods in a folder of its id (extracted Workshop items: nothing is downloaded). The checks want Trade Lanes MP, Relative Top
 Speed, ToolCore, Modular Encounters Systems, Leak Finder, Radio Spectrometry and Octahedron's filament tools.
 
-One ship of two grids with a pilot and one block for each mod's logic. Per flip: the target goes on with the entities it
+A ship of two grids with a pilot and one block for each mod's logic, or a station of one with a lane computer. Per flip: the target goes on with the entities it
 had as ghosts, and the ship is the same as before: grids, blocks, pilot, rotor, custom data, mod storage, each type of mod
 logic as often as before, none of it closed, no handler of a closed one left on a block, and the mods' own tables have the
 ship as often as before.
@@ -46,7 +46,8 @@ SAME = (
 
 
 class Ship:
-    def __init__(self, bench, name: str, index: float, computer: int = 1):
+    def __init__(self, bench, name: str, index: float, computer: int = 0):
+        """With a lane computer Trade Lanes makes a station of it, which stands without a rotor's top."""
         self.bench, self.name = bench, name
         self.grid = node(
             bench,
@@ -55,26 +56,25 @@ class Ship:
             "POST",
         )["grid"]
         time.sleep(1)
-        node(bench, N1, f"/mods-top?grid={self.grid}", "POST")
-        wait_until(
-            lambda: self.state(N1)["attached"] == 1, 30, f"{name}: the rotor has a top"
-        )
+        grids = 1 if computer else 2
+        if not computer:
+            node(bench, N1, f"/mods-top?grid={self.grid}", "POST")
+            wait_until(
+                lambda: self.state(N1)["attached"] == 1,
+                30,
+                f"{name}: the rotor has a top",
+            )
         try:
             bench.cluster.post(f"/registry/units/create?unit={self.grid}&node={N1}")
         except Exception as exception:  # noqa: BLE001 - the unit pass was faster
             if "already has an owner row" not in str(exception):
                 raise
-        try:
-            wait_until(
-                lambda: units(bench, N1, self.grid)["role"] == "sim"
-                and len(self.members()) == 2,
-                60,
-                f"{name}: node-1 owns a unit of two grids",
-            )
-        except Exception:
-            print(units(bench, N1, self.grid), self.members(), flush=True)
-            print(row(bench, self.grid), self.state(N1), flush=True)
-            raise
+        wait_until(
+            lambda: units(bench, N1, self.grid)["role"] == "sim"
+            and len(self.members()) == grids,
+            60,
+            f"{name}: node-1 owns a unit of {grids} grids",
+        )
         node(bench, N1, f"/mods-data?grid={self.grid}&text=orders-{name}", "POST")
         time.sleep(6)
 
@@ -219,7 +219,7 @@ def rest(bench) -> None:
 
 
 def speed(bench) -> None:
-    ship = Ship(bench, "speed", 2, computer=0)
+    ship = Ship(bench, "speed", 2)
     first = ship.push(N1, 900)
     flying = ship.change(N1, N2, "in flight", True)
     second = ship.push(N2, 900)
@@ -238,7 +238,7 @@ def speed(bench) -> None:
 
 
 def lane(bench) -> None:
-    ship = Ship(bench, "lane", 3, computer=0)
+    ship = Ship(bench, "lane", 3)
     lane_exit = node(
         bench, N1, f"/mods-lane?grid={ship.grid}&length=60000&mps=1000", "POST"
     )["exit"]
@@ -266,7 +266,7 @@ def lane(bench) -> None:
 
 
 def station(bench) -> None:
-    ship = Ship(bench, "station", 6)
+    ship = Ship(bench, "station", 6, computer=1)
     wait_until(
         lambda: "target=True" in ship.state(N1)["laneOf"]
         and "rings=0" not in ship.state(N1)["laneOf"],
@@ -276,7 +276,7 @@ def station(bench) -> None:
     print("  lane", ship.state(N1)["laneOf"], flush=True)
     ship.change(N1, N2, "change", True)
     ship.change(N2, N1, "return", True)
-    rider = Ship(bench, "rider", 6.01, computer=0)
+    rider = Ship(bench, "rider", 6.01)
     lane_exit = node(
         bench, N1, f"/mods-launch?station={ship.grid}&grid={rider.grid}", "POST"
     )["exit"]

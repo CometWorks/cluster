@@ -182,7 +182,7 @@ def scenario(bench, count: int) -> None:
         "; ".join(bad)[:3000] or json.dumps({**modes, **patched}),
     )
     bench.check(
-        "every kind of change was made", len(kinds) == 21, json.dumps(dict(kinds))
+        "every kind of change was made", len(kinds) == 25, json.dumps(dict(kinds))
     )
     bench.check(
         "the checksum found the one lost block and no other difference",

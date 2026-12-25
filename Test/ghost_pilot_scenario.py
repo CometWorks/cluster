@@ -144,17 +144,37 @@ class Rig:
 
     def one_pilot(self, label: str, block: int) -> None:
         """One picture of A and one body: on node-2 only the puppet, in this seat; on B's client nobody else."""
-        here = self.seats(N2)
-        taken = [s for s in here.get("seats") or [] if s["pilot"]]
+        here, standing, first, started = {}, [], None, time.monotonic()
+
+        def single() -> bool:
+            nonlocal here, standing, first
+            here, standing = self.seats(N2), self.on_foot()
+            taken = [s for s in here.get("seats") or [] if s["pilot"]]
+            alone = (
+                len(taken) == 1
+                and taken[0]["block"] == block
+                and taken[0]["puppet"]
+                and taken[0]["controller"] == 0
+                and not [
+                    s for s in here["standing"] if s["identity"] == self.identity()
+                ]
+                and not standing
+            )
+            first = first or {"alone": alone, "onFoot": standing, "seats": taken}
+            return alone
+
+        # The figure on foot goes a moment after the one in the seat has come.
+        passed = bool(_poll(single, 2, interval=0.1))
         self.check(
             f"{label}: node-2 has one puppet, in the seat, and no second figure",
-            len(taken) == 1
-            and taken[0]["block"] == block
-            and taken[0]["puppet"]
-            and taken[0]["controller"] == 0
-            and not [s for s in here["standing"] if s["identity"] == self.identity()]
-            and not self.on_foot(),
-            {"client": self.on_foot(), "standing": here["standing"], "node-2": here},
+            passed,
+            {
+                "seconds": round(time.monotonic() - started, 2),
+                "first": first,
+                "client": standing,
+                "standing": here["standing"],
+                "node-2": here,
+            },
         )
 
     def look(self, block: int) -> None:

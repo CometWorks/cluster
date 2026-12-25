@@ -409,6 +409,12 @@ internal static class DeltaAppliers
             case (MyCharacter character, MyObjectBuilder_Character cb, "EnvironmentOxygenLevel"):
                 character.EnvironmentOxygenLevelSync.SetLocalValue(cb.EnvironmentOxygenLevel);
                 return;
+            // SE-3168: without the wake-up of the grid's own setter, a shadow's body stays off.
+            case (MyCubeGrid grid, MyObjectBuilder_CubeGrid saved, "DampenersEnabled"):
+                if (grid.EntityThrustComponent != null)
+                    grid.EntityThrustComponent.DampenersEnabled = saved.DampenersEnabled;
+                grid.m_dampenersEnabled.Value = saved.DampenersEnabled;
+                return;
             case (_, _, "DisplayName"):
                 entity.DisplayName = newBuilder is MyObjectBuilder_CubeGrid named
                     ? named.DisplayName
@@ -506,6 +512,29 @@ internal static class DeltaAppliers
         );
         connector.m_approaching.SetLocalValue(saved.IsApproaching);
         connector.m_connecting.SetLocalValue(saved.IsConnecting);
+    }
+
+    /// <summary>SE-3168: a sound block as Init takes it from the builder. The clients of this node hear the start and the
+    /// stop.</summary>
+    private static void ApplySound(MySoundBlock sound, MyObjectBuilder_SoundBlock saved)
+    {
+        sound.Volume = saved.Volume;
+        sound.Range = saved.Range;
+        sound.LoopPeriod = saved.LoopPeriod;
+        sound.m_cueIdString.Value = saved.CueName ?? "";
+        // A jukebox has its own events.
+        if (saved.IsPlaying != sound.m_isPlaying && sound is not MyJukebox)
+            if (saved.IsPlaying)
+                MyMultiplayer.RaiseEvent(sound, x => x.PlaySound);
+            else
+                MyMultiplayer.RaiseEvent(sound, x => x.StopSound);
+        sound.m_isPlaying = saved.IsPlaying;
+        sound.m_isLooping = saved.IsLoopableSound;
+        if (!saved.IsPlaying)
+            return;
+        sound.m_playingSoundName = saved.CueName;
+        sound.m_soundStartTime =
+            Stopwatch.GetTimestamp() - (long)(saved.ElapsedSoundSeconds * Stopwatch.Frequency);
     }
 
     private static void ApplyBlockScalar(
@@ -694,6 +723,76 @@ internal static class DeltaAppliers
                     or "MasterToSlaveGrid"
             ):
                 ApplyConnector(connector, saved);
+                return;
+            // SE-3168: what scripts and pilots switch in flight, as Init takes it from the builder.
+            case (MyBatteryBlock battery, MyObjectBuilder_BatteryBlock saved, "ChargeMode"):
+                battery.ChargeMode = (Sandbox.ModAPI.Ingame.ChargeMode)saved.ChargeMode;
+                return;
+            case (MyBatteryBlock battery, MyObjectBuilder_BatteryBlock saved, "ProducerEnabled"):
+                battery.SourceComp.SetProductionEnabledByType(
+                    Sandbox.Game.EntityComponents.MyResourceDistributorComponent.ElectricityId,
+                    saved.ProducerEnabled
+                );
+                return;
+            case (MyThrust thrust, MyObjectBuilder_Thrust saved, "ThrustOverride"):
+                float force = thrust.BlockDefinition.ForceMagnitude;
+                thrust.m_thrustOverride.Value =
+                    MathHelper.Clamp(saved.ThrustOverride, 0f, force) * 100f / force;
+                return;
+            case (MyGyro gyro, MyObjectBuilder_Gyro saved, "GyroPower"):
+                gyro.GyroPower = MathHelper.Clamp(saved.GyroPower, 0f, 1f);
+                return;
+            case (MyGyro gyro, MyObjectBuilder_Gyro saved, "GyroOverride"):
+                gyro.GyroOverride = saved.GyroOverride;
+                return;
+            case (MyGyro gyro, MyObjectBuilder_Gyro saved, "TargetAngularVelocity"):
+                gyro.SetGyroTorque(saved.TargetAngularVelocity);
+                return;
+            case (MyMotorStator rotor, MyObjectBuilder_MotorStator saved, "TargetVelocity"):
+                rotor.TargetVelocity.Value =
+                    MathHelper.Clamp(saved.TargetVelocity, -1f, 1f) * rotor.MaxRotorAngularVelocity;
+                return;
+            case (
+                MyLightingBlock light,
+                MyObjectBuilder_LightingBlock saved,
+                "ColorRed"
+                    or "ColorGreen"
+                    or "ColorBlue"
+                    or "ColorAlpha"
+            ):
+                light.Color = new Color(
+                    saved.ColorRed,
+                    saved.ColorGreen,
+                    saved.ColorBlue,
+                    saved.ColorAlpha
+                );
+                return;
+            case (
+                MyJukebox box,
+                MyObjectBuilder_Jukebox saved,
+                "IsJukeboxPlaying"
+                    or "CurrentSound"
+                    or "SelectedSounds"
+            ):
+                box.m_selectedSounds = saved.SelectedSounds?.ToList() ?? new List<string>();
+                box.m_currentSound.Value = saved.CurrentSound;
+                if (saved.IsJukeboxPlaying && !box.IsJukeboxPlaying)
+                    MyMultiplayer.RaiseEvent(box, x => x.PlayJukeboxSound, false);
+                else if (!saved.IsJukeboxPlaying && box.IsJukeboxPlaying)
+                    MyMultiplayer.RaiseEvent(box, x => x.StopJukeboxSound);
+                box.m_isJukeboxPlaying.SetLocalValue(saved.IsJukeboxPlaying);
+                return;
+            case (
+                MySoundBlock sound,
+                MyObjectBuilder_SoundBlock saved,
+                "CueName"
+                    or "IsPlaying"
+                    or "IsLoopableSound"
+                    or "Volume"
+                    or "Range"
+                    or "LoopPeriod"
+            ):
+                ApplySound(sound, saved);
                 return;
         }
         throw new InvalidOperationException(
