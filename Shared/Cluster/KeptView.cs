@@ -460,7 +460,15 @@ internal static partial class KeptView
                     entry.IsLoose = IsLoose(one);
             }
             if (tree[0] is MyCubeGridReplicable { Instance: { } grid })
-                state.Grids.Add(HadOf(view, grid, tree));
+            {
+                GridBlocks had = HadOf(view, grid, tree);
+                if (LateIntegrity.Unsure(clientId, grid) is { } unsure)
+                {
+                    had = had.Own();
+                    had.Unsure = unsure;
+                }
+                state.Grids.Add(had);
+            }
         }
     }
 
@@ -1067,6 +1075,7 @@ internal static partial class KeptView
     private static void PatchBlocks(ulong clientId, GridBlocks.Changes changes)
     {
         GridBlocks.Send(clientId, changes);
+        LateIntegrity.Patched(clientId, changes.Grid.EntityId, changes.Change);
         if (changes.Count > 0)
         {
             Count("patchedGrids");
@@ -1441,6 +1450,7 @@ internal static partial class KeptView
         GridBlocks.Tick();
         long stood = StoodStill(ref m_ticked, Environment.TickCount64);
         BlockTexts.Tick();
+        LateIntegrity.Tick();
         if (Views.Count == 0)
             return;
         if (MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server)

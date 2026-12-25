@@ -599,6 +599,16 @@ that scripts write to. Four cases need more:
 Not covered: an LCD's images and script drawings, toolbars, sorter filters, waypoints, a projector's offsets, store
 offers, and a group or button name that was removed.
 
+**Integrity** (`LateIntegrity`, SE-3106). The game sends a hit as the damage and a repair as the integrity after it. A
+client that still loads the grid loses the hit. A client that gets a hit and a later repair in one frame, which happens
+when messages were held back during the change, takes the damage off after the repair, so the hit counts twice. The block
+then shows another integrity than its node has, and no comparison finds it. So the node sends that one client the
+block's integrity again when it changed between 5 s before and 5 s after the client got the grid: once it has been left
+alone for 3 s, and every 10 s while it isn't. At most 50 blocks go to a client every 10 updates. The source changes the
+hash of such blocks in the handover state, up to 300 a grid, so the target takes them for changed and sends its own.
+Loading a grid without a change of node is covered as well. `integrityAgain` in `GET /cluster/keep-view` counts the
+blocks. Not covered: a client that falls behind at any other time, and the bending of armor.
+
 A client frees the entity ids of a removed grid's blocks at the end of the frame, and refuses the same blocks in another
 grid before that, for good (SE-3114). After a split its copy of the whole station would so keep blocks out of the parts.
 The target therefore removes a grid that lost more than 500 blocks before it sends anything else, and after any loss it

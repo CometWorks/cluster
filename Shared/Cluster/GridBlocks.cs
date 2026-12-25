@@ -39,6 +39,10 @@ internal sealed class GridBlocks
     /// the view had too many blocks to list: then a difference means a new stream.</summary>
     internal List<(Vector3I At, uint Hash)> Blocks = new();
 
+    /// <summary>Blocks whose integrity the client may have otherwise (<see cref="LateIntegrity"/>): they go with another
+    /// state, and the next node sends the client its own.</summary>
+    internal HashSet<Vector3I> Unsure;
+
     /// <summary>The client's copy is a ghost this node showed it: a later ghost knows nothing older than that.</summary>
     internal bool OfGhost;
 

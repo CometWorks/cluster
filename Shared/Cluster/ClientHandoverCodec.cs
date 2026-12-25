@@ -274,8 +274,6 @@ public static class ClientHandoverCodec
         {
             writer.Write(grid.Grid);
             writer.Write(grid.Count);
-            writer.Write(grid.Sum);
-            writer.Write(grid.Texts);
             bool listed =
                 lists.Contains(grid)
                 && grid.Blocks.TrueForAll(block =>
@@ -286,6 +284,10 @@ public static class ClientHandoverCodec
                         (short)block.At.Z
                     )
                 );
+            // Without the list the true sum: another one would mean a new stream.
+            HashSet<VRageMath.Vector3I> unsure = listed ? grid.Unsure : null;
+            writer.Write(unsure == null ? grid.Sum : ~grid.Sum);
+            writer.Write(grid.Texts);
             writer.Write(listed);
             if (!listed)
                 continue;
@@ -295,7 +297,7 @@ public static class ClientHandoverCodec
                 writer.Write((short)at.X);
                 writer.Write((short)at.Y);
                 writer.Write((short)at.Z);
-                writer.Write(hash);
+                writer.Write(unsure?.Contains(at) == true ? hash ^ 0xffff : hash);
             }
         }
     }

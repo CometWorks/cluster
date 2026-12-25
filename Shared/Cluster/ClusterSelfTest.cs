@@ -1292,6 +1292,43 @@ internal static partial class ClusterSelfTest
             "the blocks and their names survive the codec"
         );
 
+        // SE-3106: a block that was just hit gets its integrity from the next node, whatever the hash says.
+        had.Unsure = [new Vector3I(-3, 0, 0)];
+        read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
+        change.Clear();
+        Assert(
+            GridBlocks.Compare(read.Grids[0], had, remove, build, change)
+                && change.SequenceEqual([new Vector3I(-3, 0, 0)]),
+            "a block the client may have otherwise counts as changed"
+        );
+        LateIntegrity.Watch watch = new(100_000);
+        Vector3I once = new(1, 0, 0),
+            always = new(2, 0, 0);
+        watch.Note(new Vector3I(9, 0, 0), 94_000);
+        watch.Note(once, 96_000);
+        List<string> sent = new();
+        for (long at = 100_000; at <= 140_000; at += 500)
+        {
+            // Changes until long after the client came.
+            if (at <= 125_000)
+                watch.Note(always, at);
+            foreach (Vector3I cell in watch.Take(at, 10))
+                sent.Add($"{cell.X}@{(at - 100_000) / 1000.0}");
+        }
+        Assert(
+            sent.SequenceEqual(["1@0", "2@10", "2@20", "2@28"]) && watch.Over(140_000),
+            "once when it is quiet, every ten seconds while it isn't: " + string.Join(" ", sent)
+        );
+        watch = new(100_000);
+        for (int i = 0; i < 25; i++)
+            watch.Note(new Vector3I(i, 0, 0), 100_000);
+        Assert(
+            watch.Take(104_000, 10).Count == 10
+                && watch.Take(104_100, 10).Count == 10
+                && watch.Take(104_200, 10).Count == 5,
+            "no more than asked for at a time"
+        );
+
         // As much as a client may keep: the state is written, and only the largest grids go without their blocks.
         ClientHandoverState full = new();
         long most = ClientHandoverCodec.MaxKeptBytes;
@@ -1315,6 +1352,7 @@ internal static partial class ClusterSelfTest
             GridBlocks one = new() { Grid = count };
             for (int i = 0; i < count; i++)
                 one.Add(new Vector3I(i % 1000, i / 1000, 0), (uint)i);
+            one.Unsure = count == 100 ? null : [new Vector3I(1, 0, 0)];
             full.Grids.Add(one);
         }
         read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(full));
