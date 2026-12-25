@@ -638,12 +638,19 @@ stay disabled (SE-3098).
 The screen asks once per selection at most, and says which grid was selected in an event of its own. So the node
 remembers the room each dead player selected last, from either of them (SE-3104). Once a second it answers the request
 again until the client has the room, and again when the client loses it. With every move of the session the selection
-goes along, and one made while the old node lets the client go follows (`character-late-room`), and so does a respawn pressed in that time. The Gateway notes the
-last request it relayed as well and uses it when the old node dies before that answer. The repetition ends when the
-player selects another room, logs off, has been alive for 10 s or has had the room for 60 s, and 5 minutes after the
-selection at the latest. A room that is gone or that the player may not use isn't asked for again, and a grid that isn't
-on the node is called up for `offline.callUpSeconds` only. A client that waits longer than 5 s is logged, and once more
-when it has the room:
+goes along. One made while the old node lets the client go follows (`character-late-room`), and so does a respawn
+pressed in that time. The Gateway notes the last request it relayed as well and uses it when the old node dies before
+that answer. It doesn't note the event: when the client still has the grid it selects, and the old node dies in that
+moment, the button stays off until the player selects another room, or the client connects again (43 s in a test).
+
+The client asks for the respawn screen at the death, and again when its player arrives on a node. After a change of node
+both can come within a second or two, and the second screen's own selection took the room of the first away. The second
+request for the same death within 3 s is dropped (`MySpaceRespawnComponentRepeatPatch`).
+
+The repetition ends when the player selects another room, logs off, has been alive for 10 s or has had the room for 60 s,
+and 5 minutes after the selection at the latest. A room that is gone or that the player may not use isn't asked for
+again, and a grid that isn't on the node is called up for `offline.callUpSeconds` only. A client that waits longer than
+5 s is logged, and once more when it has the room:
 
 ```
 [ClusterPlugin] respawn-room client=… grid=… room=… still waits after 5.0 s
