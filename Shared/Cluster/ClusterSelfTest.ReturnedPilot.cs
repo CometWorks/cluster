@@ -128,6 +128,54 @@ internal static partial class CharacterUnits
             }
         }
 
+        // The client's view and what the body controls now: the old ship goes only for one that sat in it.
+        void View(
+            string name,
+            long controlled,
+            long satIn,
+            long now,
+            long expected,
+            bool kept = true
+        )
+        {
+            const long body = 0x7FFF_0000_0000_0B22;
+            var view = new ClientHandoverState
+            {
+                CharacterEntityId = body,
+                ControlledEntityId = controlled,
+            };
+            view.Replicables.Add(
+                new ClientReplicableState
+                {
+                    IsBody = true,
+                    Key = kept ? 1ul : 0,
+                    RootKey =
+                        !kept ? 0
+                        : satIn == body ? 1ul
+                        : StableNetworkIds.KeyOfGrid(satIn),
+                }
+            );
+            LeaveOldShip(view, 1, now == -1 ? body : now);
+            if (expected == -1)
+                expected = body;
+            check(
+                view.ControlledEntityId == expected
+                    && view.LeftGrid == (expected == controlled ? 0 : controlled),
+                $"{name}: controls {view.ControlledEntityId}, left {view.LeftGrid}"
+            );
+        }
+
+        const long ship = 101,
+            piece = 102,
+            remote = 103;
+        View("in a piece of the ship", ship, ship, piece, piece);
+        View("out of the seat that came back", ship, ship, -1, -1);
+        View("in the ship the piece broke from", ship, ship, ship, ship);
+        View("flies another ship by remote control", remote, ship, ship, remote);
+        View("the same, and its own ship broke apart", remote, ship, piece, remote);
+        View("in a ghost's seat", ship, ship, 0, ship);
+        View("no view kept", ship, ship, piece, ship, kept: false);
+
         Case("the seat stayed away", returned: false, late: false, lives: false);
         Case("the seat came back", returned: true, late: false, lives: true);
         Case("the seat came back after a late hit", returned: true, late: true, lives: true);

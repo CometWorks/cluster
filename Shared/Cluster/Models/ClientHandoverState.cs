@@ -21,6 +21,10 @@ public sealed class ClientHandoverState
     public uint CharacterReplicableId;
     public long ControlledEntityId;
     public long CharacterEntityId;
+
+    /// <summary>SE-3143, on the target only, not sent: the ship the body sat in when this was taken, once it isn't in
+    /// that ship any more. The client's copy of it goes at the adopt.</summary>
+    public long LeftGrid;
     public readonly List<ClientReplicableState> Replicables = new List<ClientReplicableState>();
     public readonly List<string> CachedVoxelNames = new List<string>();
     public readonly Dictionary<long, HashSet<long>> KnownSectors =

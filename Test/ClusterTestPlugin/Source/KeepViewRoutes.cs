@@ -511,6 +511,19 @@ internal static class KeepViewRoutes
             .CurrentStoredPower = 3f;
         floor.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", -2, 1, -3);
         floor.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", 0, 1, -2);
+        // Another seat on the far side for a passenger, and an antenna, so that its pilot reaches other grids.
+        if (name == "crew")
+        {
+            floor.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", -2, 1, 2);
+            var antenna = floor.Add<MyObjectBuilder_RadioAntenna>(
+                "LargeBlockRadioAntenna",
+                2,
+                1,
+                2
+            );
+            antenna.Enabled = antenna.EnableBroadcasting = true;
+            antenna.BroadcastRadius = 50000f;
+        }
         Named(
             floor.Add<MyObjectBuilder_CargoContainer>("LargeBlockSmallContainer", 3, 1, -3),
             "box"

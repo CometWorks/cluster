@@ -16,6 +16,7 @@ using Sandbox.Engine.Networking;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Multiplayer;
+using Sandbox.Game.Replication;
 using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
@@ -277,11 +278,51 @@ internal static partial class CharacterUnits
     /// checks the client's bindings against them.</summary>
     internal static void Bind(ClientHandoverState snapshot)
     {
+        if (
+            KeptView.Enabled
+            && MyEntities.TryGetEntityById(snapshot.CharacterEntityId, out MyCharacter body, false)
+        )
+            LeaveOldShip(
+                snapshot,
+                StableNetworkIds.KeyOf(MyExternalReplicable.FindByObject(body)),
+                body.Parent is not MyCockpit seat ? body.EntityId
+                    : IsSimulated(seat.CubeGrid) ? seat.CubeGrid.EntityId
+                    : 0
+            );
         snapshot.ControlledReplicableId = ReplicationServerPatch.NetworkIdOf(
             snapshot.ControlledEntityId
         );
         snapshot.CharacterReplicableId = ReplicationServerPatch.NetworkIdOf(
             snapshot.CharacterEntityId
+        );
+    }
+
+    /// <summary>
+    /// SE-3143: the client's view was taken when its ship left. When the ship broke apart since, the body came back in a
+    /// piece of it, or on its feet, and the client controls that instead. Only for a body that sat in the ship the view
+    /// names: one that flies another ship by remote control, or stands at a terminal, didn't.
+    /// </summary>
+    /// <param name="body">The stable key of the body.</param>
+    /// <param name="now">What the body controls here: the grid of its seat or itself. 0: not known.</param>
+    internal static void LeaveOldShip(ClientHandoverState view, ulong body, long now)
+    {
+        long ship = view.ControlledEntityId;
+        if (
+            ship == 0
+            || now == 0
+            || now == ship
+            || ship == view.CharacterEntityId
+            || !view.Replicables.Any(entry =>
+                entry.IsBody
+                && entry.Key == body
+                && entry.RootKey == StableNetworkIds.KeyOfGrid(ship)
+            )
+        )
+            return;
+        view.LeftGrid = ship;
+        view.ControlledEntityId = now;
+        Log(
+            $"character {view.CharacterEntityId} is no longer in the ship {ship} its client has it in, but in {now}"
         );
     }
 

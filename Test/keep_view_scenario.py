@@ -91,6 +91,8 @@ ON_REQUEST = (
     "broken",
     "broken_left",
     "broken_lost",
+    "broken_crew",
+    "remote",
     "passes",
     "wall",
     "scripts",
@@ -2026,24 +2028,124 @@ class Rig:
             json.dumps(result),
         )
 
+    def remote(self) -> None:
+        """A sits in its ship and flies another grid by remote control when the ship changes its node. SE-3143: what A
+        controls isn't what it sits in, and it has left neither: it keeps its copy of the ship and its connection.
+        """
+        bench, api = self.bench, self.bench.apis[A]
+        x, y, z = self.ship["at"]
+        self.follow(A, N1)
+        ship = self.spawn("crew", (x, y - 300, z))["grid"]
+        self.stand(A, ship, x=0, z=0)
+        _enter_nearest_cockpit(bench, api)
+        identity = (_session_of(bench, A) or {}).get("identityId")
+        # Near enough for A's client to have it
+        path = f"/lifecycle-test-pair?x={x}&y={y - 450}&z={z}&lift=10&owner={identity}"
+        near = self.node(N1, path, "POST")
+        other = {"grid": near["ship"], "block": near["remote"]}
+        wait_until(lambda: self.owner(other["grid"]), 30, "the other grid is a unit")
+        self.pin(other["grid"], N1)
+        # The grid somebody flies comes along to the player's node, unless it is pinned
+        self.bench.cluster.post(f"/registry/units/pin?unit={other['grid']}&node=")
+        self.node(N1, f"/rc-test-radio?client={A}&on=true", "POST")
+
+        body = self.body(A)["Character"]
+        seat = next(r for r in self.node(N1, "/keep-view-bodies") if r["id"] == body)[
+            "seat"
+        ]
+        # As the terminal asks for a seated player: in the name of the seat. The client API asks for the body.
+        self.node(N1, f"/rc-test-use?block={other['block']}&usedBy={seat}", "POST")
+        answer: dict = {}
+
+        def take() -> bool:
+            nonlocal answer
+            answer = _try(api.get_remote_control, other["block"]) or {}
+            # controlledByMe asks whether the body took it, not the seat
+            return answer.get("sessionControlsBlock") is True
+
+        taken = _poll(take, 20, 1)
+        time.sleep(12)  # the ship is at rest in A's view
+
+        def now() -> dict:
+            return {
+                "body": self.body(A)["Character"],
+                "since": (_session_of(bench, A) or {}).get("connectedAt"),
+                "ship": self.probes[A].grids().get(ship, {}).get("obj"),
+            }
+
+        before = now()
+        held = self.node(N1, f"/rc-test-status?block={other['block']}")
+        bench.check(
+            "remote: A sits in its ship and flies the other grid",
+            taken and held.get("controlled") is True and before["ship"],
+            json.dumps({"taken": answer, "status": held, "before": before})[:900],
+        )
+        self.pin(ship, N2)
+        self.follow(A, N2)
+        time.sleep(30)  # longer than a node waits for a client's view to fit
+        after = now()
+        left = _lines(bench, N2, "is no longer in the ship")
+        bench.record("remote", {"before": before, "after": after, "left": left})
+        print("REMOTE " + json.dumps({"before": before, "after": after}), flush=True)
+        bench.check(
+            "remote: A stays connected and seated, with the same copy of its ship",
+            after == before
+            and not left
+            and self.session(A) == N2
+            and (_character(api) or {}).get("state") == "sitting",
+            json.dumps({"before": before, "after": after, "left": left})[:400],
+        )
+        # Its client may still show the other grid's controls. The player leaves them with the use key.
+        shown = take()
+        if shown:
+            api.key("F")
+        freed = _poll(lambda: not take(), 20)
+        bench.record("remote-left", {"shown": shown, "freed": bool(freed)})
+        bench.check(
+            "remote: A gets back to its own controls",
+            freed and (_character(api) or {}).get("state") == "sitting",
+            json.dumps({"shown": shown, "now": answer}),
+        )
+        self.pin(ship, N1)
+        self.follow(A, N1)
+
     def broken_left(self) -> None:
         self.broken("unseat")
 
     def broken_lost(self) -> None:
         self.broken("lose-seat")
 
-    def broken(self, then: str = "") -> None:
+    def broken_crew(self) -> None:
+        self.broken(crew=True)
+
+    def broken(self, then: str = "", crew: bool = False) -> None:
         """A sits in a ship that comes to node-2, which is not ready for A, and breaks apart there. The cockpit comes back
         to node-1 as a unit of its own. SE-3143: node-1 still marks A as gone with the ship: the drop of that switch must not close
-        the body in the seat that came back, also when A doesn't sit in it any more (`then`).
+        the body in the seat that came back, also when A doesn't sit in it any more (`then`). A's client gives up its copy of
+        the ship then, and isn't connected again. `crew`: B sits in another seat, which stays with the ship. Its client
+        keeps the ship.
         """
         leg = {"": "broken", "unseat": "broken_left"}.get(then, "broken_lost")
+        leg = "broken_crew" if crew else leg
         bench = self.bench
         x, y, z = self.ship["at"]
         self.follow(A, N1)
         # Each at a height of its own: the rest of the last one is still there.
         self.broken_ships = getattr(self, "broken_ships", 0) + 1
-        ship = self.spawn("broken", (x, y + 150 * self.broken_ships, z))["grid"]
+        at = (x, y + 150 * self.broken_ships, z)
+        ship = self.spawn("crew" if crew else "broken", at)["grid"]
+        if crew:
+            self.pin(ship, N2)
+            self.stand(B, ship, x=-3, z=3)
+            _enter_nearest_cockpit(bench, bench.apis[B])
+            self.pin(ship, N1)
+            self.follow(B, N1)
+            time.sleep(12)
+            mate = {
+                "body": self.body(B)["Character"],
+                "since": (_session_of(bench, B) or {}).get("connectedAt"),
+                "ship": self.probes[B].grids().get(ship, {}).get("obj"),
+            }
         self.stand(A, ship, x=0, z=0)
         _enter_nearest_cockpit(bench, bench.apis[A])
         body = self.body(A)["Character"]
@@ -2100,8 +2202,7 @@ class Rig:
             )
         finally:
             self.node(N2, "/debug/hold-adopt?on=false", "POST")
-        # Longer than a node waits before it asks for a missing body. Without its seat A's client is connected again after
-        # 20 s, because its view still names the ship it left in: known, and shown in the result.
+        # Longer than a node waits before it asks for a missing body, and than the Gateway waits for the switch
         time.sleep(45 if then else 15)
         # On its feet it may have moved on to its ship's node since, with its player
         there = next((n for n in (N1, N2) if pilot(n)), N1) if then else N1
@@ -2142,13 +2243,44 @@ class Rig:
             json.dumps({"before": before, "after": after}),
         )
         bench.check(
-            f"{leg}: the player "
-            + ("is connected" if then else "stays connected")
-            + f", on {there}",
+            f"{leg}: the player stays connected, on {there}",
             result["session"] == there
-            and (then or not result["reconnected"] and not result["forced"]),
+            and not result["reconnected"]
+            and not result["forced"],
             json.dumps(result)[:400],
         )
+        seen = self.probes[A].grids()
+        bench.check(
+            f"{leg}: A's client has its body, and the piece in place of the ship it left",
+            (_character(bench.apis[A]) or {}).get("entityId") == body
+            and (then == "lose-seat" or piece in seen),
+            json.dumps(
+                {"character": _character(bench.apis[A]), "piece": piece in seen}
+            )[:400],
+        )
+        if crew:
+            now = {
+                "body": self.body(B)["Character"],
+                "since": (_session_of(bench, B) or {}).get("connectedAt"),
+                "ship": self.probes[B].grids().get(ship, {}).get("obj"),
+            }
+            bench.check(
+                f"{leg}: B stays in its seat, connected, with the same copy of the ship",
+                now == mate
+                and mate["ship"]
+                and self.session(B) == N2
+                and (_character(bench.apis[B]) or {}).get("state") == "sitting",
+                json.dumps({"before": mate, "after": now}),
+            )
+            # B is its pilot now
+            api = bench.apis[B]
+            api.set_input_state(keys=["Q"], mode="override")
+            rolls = _poll(
+                lambda: self.node(N2, f"/keep-view-state?grid={ship}")["spin"] > 0.01,
+                20,
+            )
+            api.clear_input_state()
+            bench.check(f"{leg}: B steers the ship that lost A's seat", bool(rolls))
 
     def rotate(self) -> None:
         """A drain hands over the ship and the ship at rest, each with a player, and the station and the drifter."""

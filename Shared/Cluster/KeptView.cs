@@ -90,6 +90,10 @@ internal static partial class KeptView
         /// (<see cref="WaitsForIds"/>).</summary>
         public long IdsFreeMs;
 
+        /// <summary>SE-3143: the grid the client sits in waits as well: it is a piece of a ship that went from the client
+        /// just now. Until the client has confirmed something sent after that, at most.</summary>
+        public bool SeatWaits;
+
         /// <summary>Pilots on their way to the client as standing bodies: each sits down once the client has it.</summary>
         public readonly List<IMyReplicable> Seating = new();
 
@@ -626,7 +630,8 @@ internal static partial class KeptView
     internal static void Arrive(
         ulong clientId,
         List<ClientReplicableState> kept,
-        List<GridBlocks> grids
+        List<GridBlocks> grids,
+        long leftGrid = 0
     )
     {
         // Whatever was held here from an earlier visit, the client's copies of now are in this list.
@@ -652,6 +657,18 @@ internal static partial class KeptView
             Environment.TickCount64
         );
         DropShrunk(server, clientId, view);
+        if (leftGrid != 0 && view.ByKey.ContainsKey(StableNetworkIds.KeyOfGrid(leftGrid)))
+        {
+            view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
+            view.SeatWaits = true;
+            DestroyHeld(
+                server,
+                clientId,
+                view,
+                StableNetworkIds.KeyOfGrid(leftGrid),
+                "broke apart"
+            );
+        }
         int roots = 0,
             claimed = 0;
         foreach (ClientReplicableState root in kept.Where(entry => entry.Key == entry.RootKey))
@@ -912,14 +929,14 @@ internal static partial class KeptView
     private const int IdsWaitMs = 2500;
 
     /// <summary>The game isn't to give the client this grid yet; it asks again with every refresh. Not for the grid the
-    /// client sits in.</summary>
+    /// client sits in, unless that is a piece of what it lost.</summary>
     private static bool WaitsForIds(ulong clientId, View view, IMyReplicable replicable)
     {
         if (
             view.IdsFreeMs == 0
             || replicable is not MyCubeGridReplicable { Instance: { } grid }
             || Environment.TickCount64 >= view.IdsFreeMs
-            || SitsIn(clientId, grid)
+            || !view.SeatWaits && SitsIn(clientId, grid)
         )
             return false;
         bool brings = view.Blocks.TryGetValue(grid.EntityId, out GridBlocks had)
@@ -1246,7 +1263,12 @@ internal static partial class KeptView
             !server.m_replicableGroups.TryGetValue(obj, out List<IMyStateGroup> groups)
             || groups.All(group => ReplicationClientViewPatch.StreamSent(group, endpoint))
         )
+        {
+            // The client has handled what was sent before this object, the removal of its old ship included.
+            if (Views.TryGetValue(endpoint.Id.Value, out View view) && view.SeatWaits)
+                (view.SeatWaits, view.IdsFreeMs) = (false, 0);
             return true;
+        }
         Count("readyIgnored");
         if (Interlocked.Increment(ref m_readyIgnored) <= 20)
             Log($"kept_view_ready_ignored client={endpoint.Id.Value} object={obj.GetType().Name}");

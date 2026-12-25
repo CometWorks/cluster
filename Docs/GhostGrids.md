@@ -665,6 +665,13 @@ again`). The Gateway's `character-drop` for the first departure can come seconds
 then the pilot may have left the seat or lost the cockpit. A body that is lost shows in the Gateway's log: `no node
 reported it for 10 s; the body went with it`.
 
+That client's view was taken when the ship left, and names the old ship as what the client controls. The node takes the
+grid of the pilot's seat instead, or the body when it is on its feet (`is no longer in the ship`). It does so only for a
+body that sat in the ship the view names, so a pilot who flies another ship by remote control, or a passenger whose seat
+stayed with the ship, keeps the view. The client's copy of the old ship goes first, as the client refuses the same blocks
+in another grid until it has removed them. The piece is sent once the client has confirmed something sent after the
+removal, and after 2.5 s at the latest.
+
 **Fallbacks** are for one grid each: more than 500 changed blocks, another number of state groups, a taken id, a copy
 the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
 /cluster/keep-view` counts them, and the node logs `kept_view_drop ... reason=`. Not covered: the deformation of blocks.
