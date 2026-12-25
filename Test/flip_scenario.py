@@ -19,7 +19,10 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   clean            the flip itself
   lost-announce    the first announcement is lost: the second one flips
   lost-ack         the first ack is lost: the second announcement flips
-  late-ack         every ack arrives after T: the owner gives the grant back and simulates on
+  late-ack         every ack arrives after T, with flip.readyWaitSeconds 0: the owner gives the grant back and
+                   simulates on
+  late-ack-lead    every ack takes 1.5 s: the owner announces T further ahead, and the unit flips
+  late-ack-silent  every ack takes 5 s: the owner simulates on and gives the grant back after flip.readyWaitSeconds
   cut-before-t     the link between the nodes is cut before the announcement: the silent shadow asks, the probe ends
                    the grant, the owner keeps the unit at a new epoch
   plugin-move      plugin state arrives once despite a lost started reply
@@ -151,6 +154,8 @@ CASES = [
     "lost-announce",
     "lost-ack",
     "late-ack",
+    "late-ack-lead",
+    "late-ack-silent",
     "cut-before-t",
     "plugin-move",
     "plugin-stay",
@@ -841,24 +846,53 @@ def case_lost_ack(bench, case: Case) -> None:
 
 
 def case_late_ack(bench, case: Case) -> None:
+    bench.cluster.handover_config({"flip.readyWaitSeconds": "0"})
+    try:
+        time.sleep(2)
+        gives_back(bench, case, 1500, 0)
+    finally:
+        bench.cluster.handover_config({"flip.readyWaitSeconds": None})
+
+
+def case_late_ack_silent(bench, case: Case) -> None:
+    gives_back(bench, case, 5000, 30)
+
+
+def case_late_ack_lead(bench, case: Case) -> None:
+    before = last_runs(bench, N1, case.grid)
+    case.grant()
+    fault(bench, N2, ackDelayMs=1500)
+    case.flip()
+    case.owner_is(N2)
+    fault(bench, N2, ackDelayMs=0)
+    case.finish(N2, before, "the state before the flip")
+
+
+def gives_back(bench, case: Case, ack_ms: int, after_s: int) -> None:
+    """No ack comes before T: the grant ends ``after_s`` seconds after the flip was asked for, not earlier."""
     case.grant()
     abandons = flips(bench, N1)["abandons"]
-    fault(bench, N2, ackDelayMs=1500)
+    fault(bench, N2, ackDelayMs=ack_ms)
+    asked = time.monotonic()
     case.flip()
     wait_until(
         lambda: flips(bench, N1)["abandons"] > abandons,
-        30,
-        "late-ack: the owner gives the grant back",
+        30 + after_s,
+        f"{case.name}: the owner gives the grant back",
+    )
+    took = time.monotonic() - asked
+    case.check(
+        f"the owner waited {after_s} s for the target", took >= after_s, f"{took:.1f} s"
     )
     wait_until(
         lambda: row(bench, case.grid)["Grant"] is None,
         30,
-        "late-ack: the Registry clears the grant",
+        f"{case.name}: the Registry clears the grant",
     )
     wait_until(
         lambda: units(bench, N2, case.grid)["role"] == "ghost",
         30,
-        "late-ack: node-2's shadow ends",
+        f"{case.name}: node-2's shadow ends",
     )
     fault(bench, N2, ackDelayMs=0)
     r = row(bench, case.grid)
@@ -1381,7 +1415,8 @@ def case_keep_entity(bench, case: Case) -> None:
     SE-3033: nor does a detail switch replace it where a client has it."""
     results = {}
     approach = {}
-    bench.cluster.handover_config({"ghost.keepEntity": "false"})
+    shell = {"ghost.shellAfterSeconds": "3"}
+    bench.cluster.handover_config({"ghost.keepEntity": "false", **shell})
     try:
         time.sleep(2)
         results["off"] = round_trips(bench, case)
@@ -1395,6 +1430,7 @@ def case_keep_entity(bench, case: Case) -> None:
         bench, Case(bench, case.name + "-approach-on", case.index, offset=17000.0)
     )
     bench.record("keep-entity-detail-approach", approach)
+    bench.cluster.handover_config({"ghost.shellAfterSeconds": None})
     check_detail_approach(case, approach)
     results["on"] = round_trips(
         bench, Case(bench, case.name + "-on", case.index, offset=5000.0)
