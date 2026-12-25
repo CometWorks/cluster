@@ -274,8 +274,15 @@ and a collector and a merge block that were switched off stay off.
 
 `python Test/ghost_end_scenario.py [--cases ...]` (P2-GHOST-END, SE-2849) needs no client. A unit is deleted, closed or
 merged after node-2 refused it or gave its grant back, one grid of a living unit is deleted (after a flip, and as a
-docked ship): the ghost on the other node goes within 25 s. All 20 ghosts stay while node-1 or the Gateway hangs for
-30 s, through a Gateway kill and a planned Gateway swap, and for 2 min after their units were unloaded.
+docked ship), or a unit is unloaded, also on a node it left before (SE-3169): the ghost on the other node goes within
+25 s, that of an unloaded unit after a minute and within 90 s. All 20 ghosts stay while node-1 or the Gateway hangs for
+30 s and through a Gateway kill and a planned Gateway swap.
+
+`python Test/ghost_leftover_scenario.py` (P2-GHOST-LEFTOVER, SE-3169) has one client and three nodes. A station leaves the
+player's node and goes offline. When the player later comes to its old place, the copy it left behind must be gone: it can't
+be seen, ground or shot, also when the station has gone on to a third node. One that is still offline is loaded
+for the player, who can then use it. When the node of a station in view is killed, the station must not vanish until
+another node has loaded it.
 
 `python Test/ghost_money_scenario.py` (P2-GHOST-MONEY, SE-2849) runs the requests that move money or items (contracts,
 store, cash, safe zone, building, hand tools) once at a station of the player's node, where each must work, and once at

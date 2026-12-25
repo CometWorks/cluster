@@ -457,6 +457,31 @@ internal static partial class SelfTest
                 .Any(x => x.Unit == 9102 && x.Type == UnitMessage.Over && x.Epoch == 5),
             "the shadow of an ended unit hears that it is over"
         );
+        // SE-3169: the ghosts of a unit that stays offline go; not while its owner still parks it, not in the first
+        // minute, and not once it is loaded.
+        Tell(TestUnit, TestUnit, 71);
+        long unload = bed.Registry.UnloadUnit(TestUnit);
+        UnitAssert(Ask(TestUnit, 71).Length == 0, "a unit about to go offline keeps its ghosts");
+        SaveTestUnit(bed, "one", 100);
+        bed.Beat("one", Offer(1, unload, 100));
+        UnitAssert(bed.Row.Offline, "the unit is offline");
+        UnitAssert(Ask(TestUnit, 71).Length == 0, "a unit just gone offline keeps its ghosts");
+        for (int i = 0; i < 5; i++) // 10 s each
+            UnitAssert(Ask(TestUnit, 71).Length == 0, "nor in the first minute");
+        UnitAssert(
+            Ask(TestUnit, 71, 91).Order().SequenceEqual([71L, TestUnit]),
+            "a minute later the offline unit's grids are gone, a loaded unit's are not"
+        );
+        bed.Registry.LoadUnit(TestUnit, "one");
+        UnitAssert(Ask(TestUnit, 71).Length == 0, "a loaded unit's grids are not gone");
+        // Offline again: the minute starts anew.
+        unload = bed.Registry.UnloadUnit(TestUnit);
+        SaveTestUnit(bed, "one", 200);
+        bed.Beat("one", Offer(bed.Row.Epoch, unload, 200));
+        UnitAssert(
+            bed.Row.Offline && Ask(TestUnit, 71).Length == 0,
+            "a unit offline again keeps its ghosts"
+        );
     }
 
     /// <summary>Review finding 2: a save newer than the regroup (the final save of the old grouping at a clean stop)

@@ -26,8 +26,12 @@ WA + node-1 + node-2, no client, with flip_scenario.py's timeouts and a 60 s Reg
   hung-gateway     the Gateway hangs for 30 s, and node-1 with it: nobody answers node-2, which keeps every ghost
   gateway-restart  the Gateway is killed and started again: no ghost of the 20 closes or is built again on node-2
   gateway-swap     the same for a planned swap (POST /admin/v1/gateway/swap) onto the same build
-  unloaded         the 20 units are unloaded for 2 min, so nobody feeds their ghosts: how often node-2 asks about one,
-                   and none closes
+  unloaded         the 20 units are unloaded: node-2 keeps their ghosts for 50 s without a blink, then drops them
+                   (SE-3169), and a load builds the grids again
+  moved-unloaded   three units go to node-2, whose grids node-1 then shows as ghosts, with no player near. One is
+                   unloaded: node-1 drops its ghost, and a load on node-1 builds the grid once. One is unloaded and
+                   loaded on node-1 at once: the Registry's answer to node-1's question must not take the new grid. The
+                   third stays loaded, and so does its ghost, until it flips back
 
 Prints a line per check and PASS or FAIL.
 """
@@ -79,10 +83,13 @@ CASES = [
     "gateway-restart",
     "gateway-swap",
     "unloaded",
+    "moved-unloaded",
 ]
 LEASE_SECONDS = "60"
 # The Registry names an ended unit's grids for 15 s; a silent ghost is asked about after ghost.leaseSeconds (10 s).
 GONE_SECONDS = 25
+# A unit offline for a moment keeps its ghosts; the Registry names its grids after 60 s (OfflineGhostsFor).
+OFFLINE_KEPT_SECONDS, OFFLINE_GONE_SECONDS = 50, 90
 HUNG_SECONDS = 30
 CROWD = 20
 
@@ -134,18 +141,20 @@ def close(bench, name: str, grid: int) -> None:
     node(bench, name, f"/lifecycle-test-close?grid={grid}", "POST")
 
 
-def check_gone(bench, label: str, name: str, grids: list[int]) -> None:
-    """The ghosts of the deleted grids go within GONE_SECONDS."""
+def check_gone(
+    bench, label: str, name: str, grids: list[int], within: float = GONE_SECONDS
+) -> None:
+    """The ghosts of the deleted or offline grids go in time."""
     started = time.monotonic()
     left, seconds = grids, None
-    while time.monotonic() - started < GONE_SECONDS:
+    while time.monotonic() - started < within:
         left = [grid for grid in grids if station(bench, name, grid)["present"]]
         if not left:
             seconds = round(time.monotonic() - started, 1)
             break
         time.sleep(0.5)
     bench.check(
-        f"{label}: {name} drops the ghost within {GONE_SECONDS} s",
+        f"{label}: {name} drops the ghost within {within} s",
         not left,
         json.dumps(
             {
@@ -425,7 +434,7 @@ def asked(bench) -> int:
     return node(bench, N2, "/ghosts")["silentAsked"]
 
 
-def without_blink(bench, label: str, index: int, disturb, seconds: float) -> None:
+def without_blink(bench, label: str, index: int, disturb, seconds: float) -> list[int]:
     grids = crowd(bench, label, index)
     churned(bench, index * 20000.0 + 100 * CROWD, reset=True)
     before = asked(bench)
@@ -448,6 +457,7 @@ def without_blink(bench, label: str, index: int, disturb, seconds: float) -> Non
             }
         ),
     )
+    return grids
 
 
 def restart_gateway(bench, _grids: list[int]) -> None:
@@ -515,8 +525,76 @@ def case_gateway_swap(bench, index: int) -> None:
     without_blink(bench, "gateway-swap", index, swap_gateway, 60)
 
 
+def load(bench, label: str, grids: list[int], blocks: dict[int, int]) -> None:
+    """Loads the units on node-1 and checks 20 s later, longer than a late answer takes, that they are whole there."""
+    for grid in grids:
+        bench.cluster.post(f"/registry/units/load?unit={grid}&node={N1}")
+    wait_until(
+        lambda: all(units(bench, N1, grid)["role"] == "sim" for grid in grids),
+        60,
+        f"{label}: node-1 simulates the loaded units",
+    )
+    time.sleep(20)
+    states = {grid: station(bench, N1, grid) for grid in grids}
+    bench.check(
+        f"{label}: node-1 has the loaded grids, whole and simulated",
+        all(
+            state["present"] and not state["ghost"] and state["blocks"] == blocks[grid]
+            for grid, state in states.items()
+        ),
+        json.dumps(states)[:400],
+    )
+
+
 def case_unloaded(bench, index: int) -> None:
-    without_blink(bench, "unloaded", index, unload_all, 120)
+    blocks = {}
+
+    def unload(bench, grids: list[int]) -> None:
+        blocks.update({grid: station(bench, N1, grid)["blocks"] for grid in grids})
+        unload_all(bench, grids)
+
+    grids = without_blink(bench, "unloaded", index, unload, OFFLINE_KEPT_SECONDS)
+    check_gone(
+        bench, "unloaded", N2, grids, OFFLINE_GONE_SECONDS - OFFLINE_KEPT_SECONDS
+    )
+    load(bench, "unloaded", grids, blocks)
+
+
+def case_moved_unloaded(bench, index: int) -> None:
+    label = "moved-unloaded"
+    cases = [Case(bench, label, index, offset=200.0 * at) for at in range(3)]
+    for case in cases:
+        case.grant()
+        case.flip()
+        case.owner_is(N2)
+    parked, quick, stays = [case.grid for case in cases]
+    blocks = {case.grid: station(bench, N2, case.grid)["blocks"] for case in cases}
+    wait_until(
+        lambda: all(ghost(bench, N1, grid) for grid in blocks),
+        30,
+        f"{label}: node-1 shows the units as ghosts",
+    )
+    time.sleep(15)
+    bench.check(
+        f"{label}: node-1 keeps the ghosts of loaded units",
+        all(ghost(bench, N1, grid) for grid in blocks),
+    )
+    unload_all(bench, [quick])
+    load(bench, f"{label}, at once", [quick], blocks)
+    unload_all(bench, [parked])
+    check_gone(bench, label, N1, [parked], OFFLINE_GONE_SECONDS)
+    bench.check(
+        f"{label}: the ghost of the unit that stays loaded is there",
+        ghost(bench, N1, stays),
+    )
+    load(bench, label, [parked], blocks)
+    bench.check(
+        f"{label}: node-2 has no copy of the grid that is node-1's again",
+        not station(bench, N2, parked)["present"],
+    )
+    cases[2].grant(N1)
+    cases[2].flip(N2)
+    cases[2].owner_is(N1)
 
 
 def run(bench, selected: list[str]) -> None:

@@ -17,13 +17,14 @@ for 15 s (`GridsGone`), and a node drops its plain ghost of one at once (`GhostG
 reaches the node that owned the unit before a flip, whose grids became ghosts with no lease running and stayed for
 good. A grid deleted from a unit that lives on, such as a docked ship, is in no such list. So a node asks about
 every plain ghost that got no feed for 5 s, in view or not (`SilentGrids` in the heartbeat, each ghost every 3 s, at
-most 200 per heartbeat), and the Registry adds those that no unit has to `GridsGone` (SE-2849). It names a grid only
+most 200 per heartbeat), and the Registry adds those that no loaded unit has to `GridsGone` (SE-2849). So the ghosts
+of a unit that is offline for a minute go too, also on a node it left earlier with no player near (SE-3169). A unit that
+is offline for a moment, as after its node crashed, keeps them, so no player sees it vanish and come back. It names a grid only
 when every heartbeat it answered in 2 s found the grid in no unit. Such a ghost is gone about 10 s after its grid.
 After a Gateway restart it names none until every loaded unit has told its grids; the log names a unit that keeps it
 waiting once a minute ("has not reported its grids"). A node or Gateway that hangs costs no ghost: its units keep
 their rows, and without an answer the ghost stays. The question adds no request, only up to 200 ids to a heartbeat.
-With more silent ghosts than that on a node, such as those of unloaded units, each is asked about less often: 5,000
-take 25 heartbeats.
+With more silent ghosts than that on a node, each is asked about less often: 5,000 take 25 heartbeats.
 
 A node that stands still for some seconds (a long frame, a garbage collection) sends no report, but it still owns its
 units. Until the Registry holds it for dead, its grids stay in the lists with `Silent` set, at the places it reported
