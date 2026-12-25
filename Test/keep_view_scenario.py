@@ -139,6 +139,7 @@ ON_REQUEST = (
     "broken_left",
     "broken_lost",
     "broken_crew",
+    "broken_hop",
     "remote",
     "passes",
     "wall",
@@ -3238,15 +3239,18 @@ class Rig:
     def broken_crew(self) -> None:
         self.broken(crew=True)
 
-    def broken(self, then: str = "", crew: bool = False) -> None:
+    def broken_hop(self) -> None:
+        self.broken("unseat", hop=True)
+
+    def broken(self, then: str = "", crew: bool = False, hop: bool = False) -> None:
         """A sits in a ship that comes to node-2, which is not ready for A, and breaks apart there. The cockpit comes back
         to node-1 as a unit of its own. SE-3143: node-1 still marks A as gone with the ship: the drop of that switch must not close
         the body in the seat that came back, also when A doesn't sit in it any more (`then`). A's client gives up its copy of
         the ship then, and isn't connected again. `crew`: B sits in another seat, which stays with the ship. Its client
-        keeps the ship.
+        keeps the ship. `hop`: A goes on to node-2 at once, before its client has the piece. That node sends its ghost.
         """
         leg = {"": "broken", "unseat": "broken_left"}.get(then, "broken_lost")
-        leg = "broken_crew" if crew else leg
+        leg = "broken_crew" if crew else "broken_hop" if hop else leg
         bench = self.bench
         x, y, z = self.ship["at"]
         self.follow(A, N1)
@@ -3315,6 +3319,14 @@ class Rig:
             left = then and _poll(
                 lambda: fresh(node, f"respawn-fault: {then} of grid {piece} "), 40
             )
+            if hop:
+                self.node(N2, "/debug/hold-adopt?on=false", "POST")
+                wait_until(
+                    lambda: self.session(A) == N1, 10, "A is back", interval=0.02
+                )
+                bench.cluster.post(
+                    f"/registry/character-units/follow?client={A}&source={N1}&target={N2}&unit=0&grant=-1"
+                )
             dropped = _poll(
                 lambda: fresh(node, f"character of client {A} dropped: body")
                 or fresh(node, f"character of client {A} stays: its seat is"),
