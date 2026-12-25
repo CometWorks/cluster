@@ -765,6 +765,9 @@ def refused(bench) -> None:
     bench.cluster.prepare(wipe=True)
     bench.cluster.start(["wa-1", "node-1"])
     bench.cluster.wait_ready(nodes=["wa-1", "node-1"], serving=True)
+    # Started after the others, so it needs the plugin list handed over: without it, it exits before it asks to join.
+    nodes = {node.node_id: node for node in bench.cluster.config.nodes}
+    bench.cluster.propagate_sources(nodes["wa-1"], [nodes["node-2"]])
     process = bench.cluster.start_node("node-2")
     pattern = r"Node admission rejected: compatibility: [^\"]+"
     try:
