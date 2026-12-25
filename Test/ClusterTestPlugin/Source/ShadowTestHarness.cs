@@ -314,6 +314,7 @@ public void Main(string argument, UpdateType updateSource) {
                         foreach (MyCubeGrid grid in Bodies(grids))
                         {
                             grid.Physics.LinearVelocity = new Vector3(mps, 0, 0);
+                            grid.Physics.AngularVelocity = Vector3.Zero;
                             pushed++;
                         }
                         return new { pushed };

@@ -611,7 +611,10 @@ class Rig:
     # -- cases --------------------------------------------------------
 
     def sit(self) -> None:
-        ship = self.ship["grid"]
+        ship, node = self.ship["grid"], self.session(A)
+        # The leg before may have taken A elsewhere (docks, texts): a body gets aboard only on its own node.
+        if self.owner(ship) != node:
+            self.pin(ship, node)
         self.stand(A, ship, x=0, z=0)
         _enter_nearest_cockpit(self.bench, self.bench.apis[A])
 
@@ -2386,6 +2389,8 @@ class Rig:
             "reconnected": (_session_of(bench, A) or {}).get("connectedAt") != begun,
             "ended": bool(over and waited),
         }
+        # The legs after this one have A stand on another ship: nobody leaves a seat of a ship that spins.
+        self.node(N2, f"/shadow-test-push?grids={ship},{small}&mps=0", "POST")
         bench.record("docks", result)
         print("DOCKS " + json.dumps(result), flush=True)
         bench.check(
