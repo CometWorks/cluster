@@ -74,7 +74,13 @@ from urllib.parse import quote
 import bench as bench_module
 from cluster import wait_until
 from scenarios_ai import _post_json
-from scenarios_core import CLIENT_ID, _character, _enter_nearest_cockpit, _lines
+from scenarios_core import (
+    CLIENT_ID,
+    _character,
+    _enter_nearest_cockpit,
+    _level,
+    _lines,
+)
 from scenarios_wa import _session as _session_of
 from scenarios_region_window_crash import _kill_gateway
 from scenarios_wa_ops import _poll, _try
@@ -411,6 +417,15 @@ class Rig:
 
         wait_until(put, 10, f"the body of {client} is on the node of its row")
         time.sleep(3)
+        # A body that left a tumbling piece is tilted, and without gravity it stays so: it looks past the seat.
+        body = _character(api) or {}
+        if body.get("up", (0, 1, 0))[1] < 0.97:
+            if not body.get("jetpack"):
+                api.set_input_state(keys=["X"], mode="enqueue")
+                time.sleep(2)
+            _level(api)
+            wait_until(put, 10, f"the body of {client} is on the node of its row")
+            time.sleep(1)
         for _ in range(3):
             if not (_character(api) or {}).get("jetpack"):
                 break
