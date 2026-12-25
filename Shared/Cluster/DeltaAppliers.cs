@@ -537,6 +537,55 @@ internal static class DeltaAppliers
             Stopwatch.GetTimestamp() - (long)(saved.ElapsedSoundSeconds * Stopwatch.Frequency);
     }
 
+    // The game's own steps, so that the clients that have the block get them too.
+    private static void ApplyQueue(
+        MyProductionBlock production,
+        MyObjectBuilder_ProductionBlock saved
+    )
+    {
+        List<MyProductionBlock.QueueItem> now = new List<MyProductionBlock.QueueItem>();
+        production.m_nextItemId = saved.NextItemId;
+        foreach (
+            MyObjectBuilder_ProductionBlock.QueueItem item in saved.Queue
+                ?? Array.Empty<MyObjectBuilder_ProductionBlock.QueueItem>()
+        )
+        {
+            MyProductionBlock.QueueItem queued = production.DeserializeQueueItem(item);
+            if (queued.Blueprint != null)
+                now.Add(queued);
+        }
+        List<MyProductionBlock.QueueItem> before = production.m_queue.ToList();
+        production.m_queue.Clear();
+        // The one an earlier simulation here was at.
+        production.m_currentQueueItem = null;
+        if (
+            !before
+                .Select(item => (item.Blueprint, item.Amount))
+                .SequenceEqual(now.Select(item => (item.Blueprint, item.Amount)))
+        )
+        {
+            // Raised with the queue empty: this one runs here as well, and only the clients are to do something.
+            float progress = (production as MyAssembler)?.CurrentProgress ?? 0;
+            for (int index = before.Count - 1; index >= 0; index--)
+                MyMultiplayer.RaiseEvent(
+                    production,
+                    x => x.OnRemoveQueueItem,
+                    index,
+                    before[index].Amount,
+                    progress
+                );
+            for (int index = 0; index < now.Count; index++)
+                MyMultiplayer.RaiseEvent(
+                    production,
+                    x => x.OnAddQueueItemSuccess,
+                    index,
+                    (SerializableDefinitionId)now[index].Blueprint.Id,
+                    now[index].Amount
+                );
+        }
+        production.m_queue.AddRange(now);
+    }
+
     private static void ApplyBlockScalar(
         MyCubeBlock block,
         MyObjectBuilder_CubeBlock builder,
@@ -686,17 +735,7 @@ internal static class DeltaAppliers
                 "Queue"
                     or "NextItemId"
             ):
-                production.m_queue.Clear();
-                production.m_nextItemId = saved.NextItemId;
-                foreach (
-                    MyObjectBuilder_ProductionBlock.QueueItem item in saved.Queue
-                        ?? Array.Empty<MyObjectBuilder_ProductionBlock.QueueItem>()
-                )
-                {
-                    MyProductionBlock.QueueItem queued = production.DeserializeQueueItem(item);
-                    if (queued.Blueprint != null)
-                        production.m_queue.Add(queued);
-                }
+                ApplyQueue(production, saved);
                 return;
             case (MyAssembler assembler, MyObjectBuilder_Assembler saved, "OtherQueue"):
                 assembler.m_otherQueue.Clear();
