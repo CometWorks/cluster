@@ -195,7 +195,6 @@ internal static partial class GhostGrids
                 Interlocked.Increment(ref m_count);
             else
                 ByEntity[grid.EntityId] = ghost;
-            LateIntegrity.Stopped(grid);
             if (pose is GhostPose measured)
             {
                 ghost.Pose = measured;
