@@ -57,7 +57,8 @@ standard modules there, and runs that share one can fail to parse.
 `get-tlc.sh` downloads `tla2tools.jar` into `Models/.tools/` (ignored by git) and checks its SHA-256.
 The version and the hash are pinned at the top of that script; change both to upgrade.
 
-CI runs `Models/check.sh <Model>`, one job per model folder, on every pull request that touches `Models/` (`.github/workflows/models.yml`).
+CI runs `Models/check.sh <Model>`, one job per model folder (GhostFlip and WaLedger are split into several with
+`--part K/N`), on every pull request that touches `Models/` (`.github/workflows/models.yml`).
 
 ## Keeping the models current
 
