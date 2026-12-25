@@ -38,9 +38,9 @@ jobs:
     needs: list
     runs-on: ubuntu-latest
     # These suites can exceed 20 minutes even when every configuration passes. A hosted runner needs 4 to 6 times
-    # the times in the READMEs: GhostFlip's ValidatedOverlap alone about 50 minutes, CharacterUnits' ValidatedLive
-    # about 30 (SE-2947).
-    timeout-minutes: ${{ matrix.model == 'GhostFlip' && 90 || matrix.model == 'CharacterUnits' && 60 || (matrix.model == 'WaLedger' || matrix.model == 'RegionLinkLoss') && 45 || 20 }}
+    # the times in the READMEs: GhostFlip's ValidatedOverlapHoldsLive alone about 45 minutes, CharacterUnits' ValidatedLive
+    # about 40 (SE-2947).
+    timeout-minutes: ${{ matrix.model == 'GhostFlip' && 150 || matrix.model == 'CharacterUnits' && 60 || (matrix.model == 'WaLedger' || matrix.model == 'RegionLinkLoss') && 45 || 20 }}
     strategy:
       fail-fast: false
       matrix:
