@@ -79,6 +79,8 @@ internal static partial class CharacterUnits
             try
             {
                 check(pilot != null, name + ": the seat has no pilot (the fixture is wrong)");
+                // The game does it in the grid's first frame, which this one never has.
+                grid.GetFatBlocks<MyCockpit>().First().Hierarchy.AddChild(pilot);
                 Sent[client] = new SentBody
                 {
                     Client = client,

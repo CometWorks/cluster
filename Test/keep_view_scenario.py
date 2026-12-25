@@ -2079,7 +2079,10 @@ class Rig:
             wait_until(
                 lambda: self.owner(piece), 15, "the cockpit is a unit", interval=0.2
             )
-            self.pin(piece, N1)
+            if then:  # without its seat there is nothing left of it
+                bench.cluster.post(f"/registry/units/pin?unit={piece}&node={N1}")
+            else:
+                self.pin(piece, N1)
             back = round(time.time() - start, 1)
             left = then and _poll(
                 lambda: fresh(node, f"respawn-fault: {then} of grid {piece} "), 40
