@@ -1508,11 +1508,18 @@ internal static partial class KeptView
         if (changes.Names == null)
             return;
         Dictionary<Vector3I, uint> texts = new(changes.Names);
+        // A client numbers the default name of a block that it builds itself: "Gyroscope 5" for the node's "Gyroscope 4".
         foreach (Vector3I at in changes.Build)
-            if (BlockTexts.At(changes.Grid, at) is { } built)
-                texts[at] = BlockTexts.HashOf(built);
+            if (BlockTexts.At(changes.Grid, at) != null)
+                texts[at] = BlockTexts.Unknown;
         view.Texts[changes.Grid.EntityId] = texts;
-        SendTexts(clientId, client, view, changes.Grid, changes.Renamed.ToHashSet());
+        SendTexts(
+            clientId,
+            client,
+            view,
+            changes.Grid,
+            changes.Renamed.Concat(changes.Build).ToHashSet()
+        );
     }
 
     /// <summary>Sends what the client can take now, and leaves the rest in the view.</summary>

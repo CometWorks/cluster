@@ -105,7 +105,7 @@ internal sealed class GridBlocks
         };
 
     /// <summary>The client was sent these cells as they are in <paramref name="grid"/> now.</summary>
-    /// <param name="built">With their texts, as blocks it didn't have.</param>
+    /// <param name="built">As blocks it didn't have, so nobody knows its texts of them.</param>
     internal void Show(MyCubeGrid grid, IEnumerable<Vector3I> cells, bool built = false)
     {
         foreach (Vector3I cell in cells)
@@ -114,9 +114,7 @@ internal sealed class GridBlocks
                 grid.GetCubeBlock(cell) is { } block && block.Position == cell
                     ? HashOf(block)
                     : null,
-                built && BlockTexts.At(grid, cell) is { } terminal
-                    ? BlockTexts.HashOf(terminal)
-                    : null
+                built && BlockTexts.At(grid, cell) != null ? BlockTexts.Unknown : null
             );
     }
 
