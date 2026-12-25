@@ -22,7 +22,7 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   late-ack         every ack arrives after T, with flip.readyWaitSeconds 0: the owner gives the grant back and
                    simulates on
   late-ack-lead    every ack takes 1.5 s: the owner announces T further ahead, and the unit flips
-  late-ack-silent  every ack takes 5 s: the owner simulates on and gives the grant back after flip.readyWaitSeconds
+  late-ack-silent  every ack takes 2.5 s: the owner simulates on and gives the grant back after flip.readyWaitSeconds
   cut-before-t     the link between the nodes is cut before the announcement: the silent shadow asks, the probe ends
                    the grant, the owner keeps the unit at a new epoch
   plugin-move      plugin state arrives once despite a lost started reply
@@ -855,7 +855,8 @@ def case_late_ack(bench, case: Case) -> None:
 
 
 def case_late_ack_silent(bench, case: Case) -> None:
-    gives_back(bench, case, 5000, 30)
+    # Longer than the longest lead (2 s), shorter than flip.queryMs, after which the target asks the Registry.
+    gives_back(bench, case, 2500, 30)
 
 
 def case_late_ack_lead(bench, case: Case) -> None:
