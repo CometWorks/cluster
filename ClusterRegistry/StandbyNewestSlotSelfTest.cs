@@ -131,4 +131,129 @@ internal static partial class SelfTest
                 Directory.Delete(root, true);
         }
     }
+
+    /// <summary>
+    /// SE-3067: each World Authority slot has its own voxel journal and mod Storage. The slot that takes the role over
+    /// is told whose data to copy, and is the data slot only once it confirmed the copy, so a crash before that makes
+    /// the next one copy from the old slot again. Red before SE-3067: a swap promoted a slot with a stale journal and
+    /// nothing told it. A swap onto a standby that cannot copy is refused.
+    /// </summary>
+    private static void TestWorldAuthorityData()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("wa-data: " + what);
+        }
+        const string revision = "config";
+        ManagedSlot Wa(string node, int port) =>
+            new(node, "host-1", node, "127.0.0.1:" + port, NodeRole.WA);
+        ManagedDeployment deployment = new(
+            revision,
+            Guid.NewGuid(),
+            [
+                new("r1", "host-1", "r1", "127.0.0.1:28570", NodeRole.Regular),
+                Wa("wa-1", 28571),
+                Wa("wa-2", 28572),
+            ]
+        );
+        string root = Path.Combine(Path.GetTempPath(), "cluster-wa-data-" + Guid.NewGuid());
+        try
+        {
+            using var fleet = new RollFleet(root, deployment);
+            NodeJoinRequest Asks(string node, string? data, string host = "host-1") =>
+                Join(
+                    node,
+                    deployment.Slots.Single(slot => slot.Node == node).Endpoint,
+                    Guid.NewGuid()
+                ) with
+                {
+                    Role = NodeRole.WA,
+                    ClusterConfigHash = revision,
+                    Host = host,
+                    DataRoot = data,
+                };
+            NodeRegistration Serve(NodeJoinRequest wa)
+            {
+                fleet.Revisions[wa.Node] = revision;
+                return fleet.Registry.RegisterNode(wa);
+            }
+            void StopWorldAuthority()
+            {
+                NodeRegistration wa = fleet.Live(fleet.Registry.WorldAuthority().Node!);
+                fleet.Registry.CloseNode(wa.Node, wa.Epoch);
+                fleet.Registry.MarkEmpty(wa.Node, wa.Epoch);
+            }
+            WorldAuthorityDataSource? Source(NodeRegistration wa) =>
+                fleet.Registry.WorldAuthorityDataSource(wa);
+            string? Refusal(NodeJoinRequest standby)
+            {
+                Check(!fleet.Registry.StandbyPoll(standby), standby.Node + " parks");
+                string? refusal = fleet.Registry.StandbyDataRefusal(fleet.Registry.Standby()!);
+                fleet.Tick(6); // it stops asking
+                return refusal;
+            }
+
+            fleet.Register("r1", revision);
+            NodeRegistration first = Serve(Asks("wa-1", "/data/1"));
+            Check(Source(first) is null, "the first World Authority has its own data");
+            Check(
+                Refusal(Asks("wa-2", null)) != null,
+                "a standby of a build that cannot copy is refused"
+            );
+            Check(
+                Refusal(Asks("wa-2", "/data/2", "host-2")) != null,
+                "a standby on another host is refused"
+            );
+            Check(
+                Refusal(Asks("wa-2", "/data/2")) is null,
+                "a standby that can copy is not refused"
+            );
+
+            StopWorldAuthority();
+            NodeRegistration second = Serve(Asks("wa-2", "/data/2"));
+            Check(
+                Source(second) == new WorldAuthorityDataSource("wa-1", "/data/1"),
+                "the promoted slot copies from the old one: " + Source(second)
+            );
+            fleet.Restart(); // a Gateway swap while it copies
+            Check(Source(second) != null, "still after a Gateway restart");
+
+            // It dies before it has the data: the old slot is still the newest one, whatever the generations say.
+            StopWorldAuthority();
+            fleet.Restart();
+            Check(
+                !fleet.Registry.StandbyPoll(Asks("wa-2", "/data/2")),
+                "a slot that never had the data waits for the one that has"
+            );
+            NodeJoinRequest old = Asks("wa-1", "/data/1");
+            Check(fleet.Registry.StandbyPoll(old), "the slot with the data is promoted");
+            first = Serve(old);
+            Check(Source(first) is null, "and keeps its data");
+
+            StopWorldAuthority();
+            second = Serve(Asks("wa-2", "/data/2"));
+            Check(Source(second) != null, "the next promotion copies again");
+            fleet.Registry.ConfirmWorldAuthorityData(second.Node, second.Epoch, "/data/2");
+            Check(Source(second) is null, "a confirmed copy is not made twice");
+            Check(
+                Throws<RegistryConflictException>(() =>
+                    fleet.Registry.ConfirmWorldAuthorityData(first.Node, first.Epoch, "/data/1")
+                ),
+                "only the World Authority confirms"
+            );
+            fleet.Restart();
+            StopWorldAuthority();
+            first = Serve(Asks("wa-1", "/data/1"));
+            Check(
+                Source(first) == new WorldAuthorityDataSource("wa-2", "/data/2"),
+                "the rollback copies back: " + Source(first)
+            );
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, true);
+        }
+    }
 }

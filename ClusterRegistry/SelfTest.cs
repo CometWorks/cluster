@@ -58,6 +58,7 @@ internal static partial class SelfTest
         ("managed-roll", TestManagedRoll),
         ("managed-standby", TestManagedStandby),
         ("wa-standby-newest-slot", TestStandbyNewestSlot),
+        ("wa-data", TestWorldAuthorityData),
         ("wa-parked-holder", TestParkedWorldAuthorityHolder),
         ("managed-roll-back", TestManagedRollBack),
         ("managed-roll-gateway-only", TestManagedRollGatewayOnly),

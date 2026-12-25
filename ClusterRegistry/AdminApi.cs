@@ -54,6 +54,8 @@ internal sealed partial class DirectGateway
         ["regions"] = "v1",
         ["gatewaySwap"] = "v1",
         ["rollBack"] = "v1",
+        // SE-3067: a promoted World Authority takes over the other slot's voxel journal and mod Storage.
+        ["waDataTransfer"] = "v1",
         ["steamLogon"] = "v1",
     };
 
