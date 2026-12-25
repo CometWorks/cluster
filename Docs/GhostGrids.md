@@ -640,8 +640,27 @@ A client frees the entity ids of a removed grid's blocks at the end of the frame
 grid before that, for good (SE-3114). After a split its copy of the whole station would so keep blocks out of the parts.
 The target therefore removes a grid that lost more than 500 blocks before it sends anything else, and after any loss it
 gives the client the grids that bring blocks with ids only 2.5 s later: by then the Gateway has passed on what it held back during the
-change, and the two can't meet in one frame. Until then the parts look as the client had them. Not covered: a target
-that only has a ghost of the station, as it can't tell whose copy is the older one.
+change, and the two can't meet in one frame. Until then the parts look as the client had them.
+
+A target that only has a ghost of the station can't tell whose copy is the older one, and compares later. The parts do
+tell (SE-3117). A part keeps the places and the entity ids of its blocks, so the target finds them in the list of the
+blocks that came with the client. It takes the part's blocks off the client's station, 5,000 with each message
+(`kept_view_patch` in the log, `movedBlocks` in `GET /cluster/keep-view`), and sends the part right behind them. Without
+that the client refuses the whole part but reports it as loaded, and the player never sees it, not even after the next
+change of node. The station itself stays on the screen.
+
+The part needs no pause after the removal, even if the client handles both in one frame. They come in this order, on one
+ordered channel. The client builds a streamed grid on a thread of its own with a list of ids of its own, and compares
+them with the ids in use only when it adds the grid (`MyEntityCreationThread.ConsumeResult`), after it has freed those of
+everything it removed. Only blocks that are built into a grid the client already has are refused at once. A client can't
+tell the node about a part it refused: it reports the part and its blocks as loaded either way, so nothing could be sent
+again on demand.
+
+While the target has nothing of the station yet, the part waits (`waitedForOldGrid`): the client still shows it in the
+unsplit station. After three times `flip.keepViewSeconds`, or at once if the player sits in the part, the target has the
+client drop the station and sends the part (`kept_view_drop ... reason=its piece waited too long`). Not covered: a
+station whose list had no room in the handover state, and a block that is gone and in no part, which stays on the
+client's screen until the owner's state is there.
 
 A grid that stays loses the parts the client hasn't confirmed yet, one message each, and right after a large area has
 appeared these can be thousands. The Gateway holds 4,096 messages for a client during a change and reconnects it above

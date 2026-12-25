@@ -53,6 +53,9 @@ internal sealed class GridBlocks
     /// <summary>Per cell of a terminal block the hash of its texts (SE-3107). Null when they are not known.</summary>
     internal Dictionary<Vector3I, uint> Names;
 
+    /// <summary>What the client has where, for <see cref="Has"/>: made when first asked for.</summary>
+    private Dictionary<Vector3I, uint> m_byCell;
+
     /// <summary>The state had no room for the names: only <see cref="Texts"/> tells whether one changed.</summary>
     internal bool NamesLeftOut;
 
@@ -190,7 +193,23 @@ internal sealed class GridBlocks
         );
     }
 
-    private static uint HashOf(MySlimBlock block)
+    /// <summary>SE-3117: the client's copy has this very block in this place. A piece that broke off a grid keeps the
+    /// places and the entity ids of its blocks. One in 65,536 other blocks in the same place passes for it.</summary>
+    /// <param name="hash"><see cref="HashOf"/> of the block, whose state may differ.</param>
+    internal bool Has(Vector3I at, uint hash)
+    {
+        if (m_shown.TryGetValue(at, out uint? shown))
+            return shown is { } now && now >> 16 == hash >> 16;
+        if (m_byCell == null)
+        {
+            m_byCell = new Dictionary<Vector3I, uint>(Blocks?.Count ?? 0);
+            foreach ((Vector3I cell, uint each) in Blocks ?? [])
+                m_byCell[cell] = each;
+        }
+        return m_byCell.TryGetValue(at, out uint had) && had >> 16 == hash >> 16;
+    }
+
+    internal static uint HashOf(MySlimBlock block)
     {
         ulong what =
             Cached(Definitions, block.BlockDefinition.Id)

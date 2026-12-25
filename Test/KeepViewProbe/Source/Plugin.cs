@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using HarmonyLib;
+using Sandbox;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
@@ -17,9 +18,11 @@ using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
 using VRage.Game;
+using VRage.Game.Entity;
 using VRage.Game.ModAPI;
 using VRage.Library.Collections;
 using VRage.Network;
+using VRage.ObjectBuilders;
 using VRage.Plugins;
 using VRageMath;
 
@@ -32,8 +35,9 @@ namespace KeepViewProbe;
 /// sound (an emitter started or stopped), sync (more than 60 ms between two state updates from the server), create /
 /// destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250 ms),
 /// texts (what <see cref="Texts"/> lists, on request), body (the player's own character object), bytes (received per second), move (the server's update of a moving grid
-/// arrived) and still (a moving grid stood still on the screen for more than 60 ms; step: how far it then jumped). Safe
-/// zones, floating objects and bags: <see cref="LooseObjects"/>.
+/// arrived) and still (a moving grid stood still on the screen for more than 60 ms; step: how far it then jumped), raze
+/// (the server took blocks off a grid) and load (a grid's data is there, and the client starts to build it), both with
+/// the frame. Safe zones, floating objects and bags: <see cref="LooseObjects"/>.
 /// </summary>
 public class Plugin : IPlugin
 {
@@ -92,6 +96,17 @@ public class Plugin : IPlugin
         if (path == null)
             return;
         long now = Now;
+        // PATH.freeze, "MS": the client stands still that long, once. PATH.slow, "MS": from now on every frame takes that
+        // much longer.
+        if (Numbers(".freeze") is { } freeze)
+        {
+            Write("freeze", $",\"ms\":{freeze[0]}");
+            System.Threading.Thread.Sleep((int)freeze[0]);
+        }
+        if (Numbers(".slow") is { } slower)
+            slow = (int)slower[0];
+        if (slow > 0)
+            System.Threading.Thread.Sleep(slow);
         Control.Sample();
         if (MySession.Static != null && MySession.Static.Ready)
         {
@@ -192,6 +207,7 @@ public class Plugin : IPlugin
 
     private double[] held;
     private long heldUntil;
+    private int slow;
 
     private static Vector3D V(double[] numbers, int at) =>
         new(numbers[at], numbers[at + 1], numbers[at + 2]);
@@ -398,6 +414,38 @@ internal static class SyncPatch
         System.Threading.Interlocked.Add(ref Plugin.Received, packet.BitStream.ByteLength);
         if (last != 0 && now - last > 60)
             Plugin.Write("sync", $",\"gap\":{now - last}");
+    }
+}
+
+[HarmonyPatch(typeof(MyCubeGrid), nameof(MyCubeGrid.RazeBlocksClient))]
+internal static class RazePatch
+{
+    private static void Prefix(MyCubeGrid __instance, List<Vector3I> locations) =>
+        Plugin.Write(
+            "raze",
+            $",\"id\":{__instance.EntityId},\"cells\":{locations.Count},\"frame\":{MySandboxGame.Static.SimulationFrameCounter}"
+        );
+}
+
+[HarmonyPatch(
+    typeof(MyEntities),
+    nameof(MyEntities.InitAsync),
+    typeof(MyEntity),
+    typeof(MyObjectBuilder_EntityBase),
+    typeof(bool),
+    typeof(Action<MyEntity>),
+    typeof(double),
+    typeof(bool)
+)]
+internal static class LoadPatch
+{
+    private static void Prefix(MyObjectBuilder_EntityBase objectBuilder)
+    {
+        if (objectBuilder is MyObjectBuilder_CubeGrid)
+            Plugin.Write(
+                "load",
+                $",\"id\":{objectBuilder.EntityId},\"frame\":{MySandboxGame.Static.SimulationFrameCounter}"
+            );
     }
 }
 

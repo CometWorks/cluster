@@ -31,6 +31,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   pistons_plate  the same with A in a seat of the plate (ask for it alone)
   scripts    A sits in the ship with eight running scripts that hold much memory and storage, three times there and
              back (ask for it)
+  split_behind  a big station falls apart just after A has left its node: A shows all parts (SE-3117, ask for it)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
              (ask for it)
   refused    node-1's end marker never arrives and it takes the ship back, A seated in it: at once, and after the client
@@ -136,6 +137,7 @@ ON_REQUEST = (
     "refused_seats",
     "takebacks",
     "split",
+    "split_behind",
     "taken",
     "armor",
     "leaving",
@@ -2022,6 +2024,97 @@ class Rig:
                 not any(row["clients lack"].values()),
                 json.dumps(row["clients lack"]),
             )
+
+    def hamper(self, client: int, how: str) -> None:
+        """The client stands still once ("freeze") or in every frame from now on ("slow"), for the milliseconds that
+        CLUSTER_TEST_KEEP_FREEZE and CLUSTER_TEST_KEEP_SLOW give."""
+        ms = os.environ.get(f"CLUSTER_TEST_KEEP_{how.upper()}")
+        if ms:
+            path = self.probes[client].path
+            new = path.with_name(f"{path.name}.{how}.new")
+            new.write_text(ms)
+            new.rename(path.with_name(f"{path.name}.{how}"))
+
+    def split_behind(self) -> None:
+        """SE-3117: A has a big station on its screen and leaves the station's node. So many seconds later
+        (CLUSTER_TEST_KEEP_SPLIT_AFTER, one for each round) the station falls apart there. A shows the station and each
+        part as its node has them, on the new node and back on the old one. A freeze of the client from the change on
+        (CLUSTER_TEST_KEEP_FREEZE) has it take the loss of the blocks and the parts in one frame.
+        """
+        bench, rows, ship = self.bench, [], self.ship["grid"]
+        self.sit()
+        x, y, z = self.ship["at"]
+        delays = os.environ.get("CLUSTER_TEST_KEEP_SPLIT_AFTER") or "0.5,0.2,0.8,0.5"
+        for number, after in enumerate(delays.split(",")):
+            self.pin(ship, N2)
+            self.follow(A, N2)
+            known = set(self.grids(N2)) | set(self.grids(N1))
+            whole = self.node(
+                N2,
+                f"/keep-view-spawn?x={x}&y={y + 150 + 60 * number}&z={z}&name=behind{number}&static=true"
+                f"&extra={os.environ.get('CLUSTER_TEST_KEEP_SPLIT_EXTRA') or 6000}",
+                "POST",
+            )["grid"]
+            self.pin(whole, N2)
+            for client in (A, B):
+                wait_until(
+                    lambda: whole in self.probes[client].grids(),
+                    60,
+                    f"{client % 10} shows the station",
+                )
+            time.sleep(3)
+            self.hamper(A, "slow")
+            # Builds a block. The next one takes it off: the game looks for parts that hang on nothing.
+            self.change(whole)
+            time.sleep(1)
+            self.pin(ship, N1)
+            wait_until(lambda: self.session(A) != N2, 30, "A has left node-2", 0.02)
+            self.hamper(A, "freeze")
+            time.sleep(float(after))
+            self.change(whole)
+            owned: set[int] = set()
+
+            def parts() -> bool:
+                owned.update(
+                    grid
+                    for grid, row in self.grids(N2).items()
+                    if grid not in known and not row["ghost"]
+                )
+                return len(owned) >= 6
+
+            wait_until(parts, 30, "it fell apart", 0.1)
+            self.follow(A, N1)
+            row: dict = {"after": after, "whole": whole, "parts": len(owned) - 1}
+            for node in (N1, N2):
+                if node == N2:
+                    self.pin(ship, N2)
+                    self.follow(A, N2)
+                off: dict = {}
+
+                def right() -> bool:
+                    there, probe = self.grids(node), self.probes[A]
+                    shown = probe.grids()
+                    off.clear()
+                    for grid in owned:
+                        has = there.get(grid, {}).get("blocks", "no grid")
+                        sees = len(probe.state(grid)) if grid in shown else "no grid"
+                        if has != sees or has == "no grid":
+                            off[grid] = {"node": has, "client": sees}
+                    return not off
+
+                start = time.time()
+                _poll(right, 40, interval=1)
+                row[node] = {"seconds": round(time.time() - start, 1), "off": dict(off)}
+            rows.append(row)
+            print("BEHIND " + json.dumps(row), flush=True)
+        bench.record("split-behind", rows)
+        for number, row in enumerate(rows):
+            for node in (N1, N2):
+                bench.check(
+                    f"split_behind {number + 1}: on {node} A shows the station and its {row['parts']} parts",
+                    not row[node]["off"],
+                    json.dumps(row[node]),
+                )
 
     def not_once(self, owned: dict[int, int], nodes: list[str]) -> dict:
         """The parts that not exactly one node simulates, or one with another number of blocks: a part can be gone

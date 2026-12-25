@@ -1114,6 +1114,34 @@ internal static partial class ClusterSelfTest
         );
         Assert(had.Current().Sum == had.Sum && had.Count == 4, "the shared list stays");
 
+        // SE-3117: which blocks of a piece the client still has in its copy of the grid that broke apart.
+        GridBlocks broken = new() { Grid = 1 };
+        broken.Add(new Vector3I(0, 0, 0), 0x10001);
+        broken.Add(new Vector3I(1, 0, 0), 0x20001);
+        broken.Add(new Vector3I(2, 0, 0), 0x30001);
+        Assert(
+            broken.Has(new Vector3I(1, 0, 0), 0x20001)
+                && broken.Has(new Vector3I(1, 0, 0), 0x20777)
+                && !broken.Has(new Vector3I(1, 0, 0), 0x30001)
+                && !broken.Has(new Vector3I(3, 0, 0), 0x20001),
+            "a block of the piece by its place and id, damaged or not"
+        );
+        broken.Show(new Vector3I(1, 0, 0), null);
+        broken.Show(new Vector3I(2, 0, 0), 0x40001);
+        broken.Show(new Vector3I(3, 0, 0), 0x50001);
+        Assert(
+            broken.Has(new Vector3I(0, 0, 0), 0x10001)
+                && !broken.Has(new Vector3I(1, 0, 0), 0x20001)
+                && !broken.Has(new Vector3I(2, 0, 0), 0x30001)
+                && broken.Has(new Vector3I(2, 0, 0), 0x40001)
+                && broken.Has(new Vector3I(3, 0, 0), 0x50001),
+            "with what the client was sent since: a block goes from its copy once"
+        );
+        Assert(
+            !new GridBlocks { Grid = 1, Blocks = null }.Has(new Vector3I(0, 0, 0), 0x10001),
+            "a copy without a list says nothing"
+        );
+
         // SE-3111: messages to a client that leaves with unconfirmed parts, over all its grids: a removal for each such part
         // of a grid that stays, and one for a grid that goes. The Gateway holds 4,096.
         static (int Stay, int Messages) Leaves(params int[] open)
