@@ -46,7 +46,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import threading
 import time
 
 import remote as multiregion
@@ -414,7 +413,7 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
             bed.place(bed.bound_body(PILOT)[1], y=-10000)
             bed.until(lambda: bed.row(PILOT).get("Node") == home[0], 180)
             time.sleep(8)
-            # Placement would send the station after the player, who stands beside it
+            # Placement would send the station after the player, who stands and dies beside it
             bench.cluster.post(f"/registry/units/pin?unit={grids['a']}&node={home[0]}")
             follow = f"client={PILOT}&source={home[0]}&target={home[1]}&unit=0&grant=-1"
             bench.cluster.post(f"/registry/character-units/follow?{follow}")
@@ -429,9 +428,6 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
             arm(steps[0])
             steps = steps[1:]
         _, body = bed.die()
-        # Placement still sees the player beside the station for a moment
-        release = threading.Timer(4, bench.cluster.post, [f"/registry/units/pin?unit={grids['a']}&node="])
-        release.start()
         screen = _medical_click(bench, api, names[steps[0]])
         took = []
         for step in steps[1:]:
@@ -441,7 +437,6 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
                     arm(step)
                 continue
             if step == "moves":
-                release.join()
                 bed.pin(grids[target], home[1], f"station {target} on another node")
             elif step == "refused":
                 owner = bed.node(home[0], f"/debug/respawn-owner?grid={grids['a2']}", "POST")["owner"]
@@ -548,7 +543,9 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
             {"bodies": found, "screens": screens, "connected": [before, connected()]},
         )
         homes = [bed.owner(grids["a"]), bed.owner(grids["b"])]
-        if label not in ("station-moves", *NODE_DIES):
+        if sequences[label][0] == "home":
+            bench.cluster.post(f"/registry/units/pin?unit={grids['a']}&node=")
+        elif label not in ("station-moves", *NODE_DIES):
             bed.check(f"{label}: both stations are where they were", homes == home[:2], homes)
 
 
