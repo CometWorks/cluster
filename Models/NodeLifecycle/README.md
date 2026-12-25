@@ -35,7 +35,7 @@ U-F2). See [Findings](#findings).
 - `ClusterRegistry/StallShield.cs` (`ShieldLeasesAfterStall`) and `PlanRetention`, the long pass of F5
 - `Shared/Cluster/GhostGrids.Flip.cs` (`ReconcileUnit`, `Resume`, `TickFlips`, the HeldGuard),
   `GhostGrids.Final.cs` (`FinalPass` with `TakeFinals`, `FinalSavesWritten`), `UnitNodeState.cs`
-- The node's registry loop: `RegistryLoop` (heartbeat, the drain's `nodes/empty`, the 409 fence),
+- The node's registry loop: `RegistryLoop` (heartbeat, the drain's `nodes/empty` with `Shared/Cluster/EmptyReport.cs`, the 409 fence),
   `NoteRegistryReachable`, `NoteRegistryFailure`, `SimulationHeld` and `FenceForRejection`. They were
   members of `Shared/Cluster/PartitionPersistence.cs` at `f8be0742`.
 - `Shared/Cluster/ClusterRuntime.cs`: `RegistrationHeartbeat`, `FailNode`, `ArmExitWatchdog`,
@@ -64,7 +64,7 @@ code keeps three partial views instead:
 | Spawning or Joining → Failed, retried with backoff | The executor reports `Failed`; the slot counts it and waits `SpawnBackoff` (5 s doubling to 10 min). A node that is refused or gets no answer for `nodeReadyTimeout` exits by itself. Quasar.Host kills a node that is not Serving within the bundle's `readyTimeoutSeconds` (`ready_timeout`); a managed deploy sets it to the start budget plus the catch-up maximum it gives the node, 600 + 1200 s ([SE-2727](https://tasks.cometworks.se/tasks/SE-2727)) | `ApplyExecutorObservations`, `SpawnBackoff`, `ClusterRuntime.FailNode`, `Cli/managed_deployment.py` (`NODE_READY_TIMEOUT_SECONDS`) |
 | Ready → Closed | `CloseNode` (rotation, scale-in, operator), a save failure reported in a heartbeat, a simulation stall of 45 s | `CloseNode`, `Heartbeat` |
 | Closed → Empty | The node's final pass saves every unit it simulates, then it posts `nodes/empty`; the Registry requires Closed and answers 503 (not yet) while the node owns a unit whose final save is not in | `FinalPass`, `FinalSavesWritten`, `RegistryLoop`, `MarkEmpty`, `UnitsHoldingEmpty` |
-| Empty → Terminating → Gone | The node exits by itself (exit watchdog, 60 s); the slot's incumbent is marked `Kill` and the executor reports `Gone` | `MarkEmpty`, `ArmExitWatchdog`, `ApplyExecutorObservations` |
+| Empty → Terminating → Gone | The node exits by itself (exit watchdog, 60 s), on the answer to its report or on the next heartbeat that says Empty. The slot's incumbent is marked `Kill` if its drain was planned, and the executor reports `Gone`. A node the Registry closed by itself (a save failure, a stall) has no kill planned | `EmptyReport`, `MarkEmpty`, `ArmExitWatchdog`, `ApplyExecutorObservations` |
 | Ready or Closed → Suspect → Ready | No Suspect state. A node whose lease lapsed stays Active or Closed until the next sweep, but since SE-2343 every request reads it as Dead (`RequireNode`, 409), unless the sweep would keep the lease: a held lease, the start-up hold, a sweep late enough to shield the leases | `ExpireLeases`, `RequireNode`, `LeaseLapsed` |
 | Suspect → Dead | The sweep (once per second) marks every Active or Closed node with a lapsed lease Dead and reassigns its units at the end of the same pass | `ExpireLeases`, `ReconcileUnits` |
 | Dead → end, epoch retired | The row stays Dead until the node id registers again, which replaces the row at epoch + 1 | `RegisterNode` |
@@ -120,7 +120,7 @@ the TTL, or the rest of a network window that holds the node's lease), and holds
 | `Tick` | A heartbeat period passes. Enabled only when every node that can heartbeat has done so (`Punctual`) and every unreachable node has set its hold after `HoldAfter` periods | §4.3 | the 1 s loops |
 | `Spawn`, `SpawnFail`, `BackoffElapsed` | The executor starts the slot's process; the process fails before it registers; the backoff ends | §6.2, §9.8 | `ApplyExecutorObservations`, `SpawnBackoff` |
 | `Register` | A new incarnation replaces the row at epoch + 1, Active, with a fresh lease. The unit row of the old epoch now names a lost owner, and the next sweep reassigns it | §4.2 | `RegisterNode` |
-| `PBeat` | The ownership heartbeat and its answer: renews the node lease, releases the hold, tells the node that it is Closed, and names the unit's owner at the unit epoch. The owner starts the resume of a unit it does not hold, unless `held` is that epoch; another node closes its grids and drops its resume. 409 for a stale epoch, a lapsed lease or a Dead node fences the process | §4.3, §4.5 | `RegistryLoop`, `Heartbeat`, `GhostGrids.Flip` `ReconcileUnit`, `Resume`, `TickFlips` (while `IsServing`, which a Closed node still is) |
+| `PBeat` | The ownership heartbeat and its answer: renews the node lease, releases the hold, tells the node that it is Closed, and names the unit's owner at the unit epoch. The owner starts the resume of a unit it does not hold, unless `held` is that epoch; another node closes its grids and drops its resume. A Closed node told Empty leaves (`EmptyHeard`). 409 for a stale epoch, a lapsed lease or a Dead node fences the process | §4.3, §4.5 | `RegistryLoop`, `Heartbeat`, `GhostGrids.Flip` `ReconcileUnit`, `Resume`, `TickFlips` (while `IsServing`, which a Closed node still is) |
 | `LBeat` | The registration heartbeat: renews the node lease only. The same 409 | §4.3 | `RegistrationHeartbeat`, `Heartbeat` with `liveness` |
 | `BeatTimeout` | A request got no answer: the node holds | §9.5 | `NoteRegistryReachable`, `NoteRegistryFailure` |
 | `Sweep` | Every node with a lapsed lease is Dead; at the end of the same pass a lost owner's unit (Dead, Empty, gone or at another epoch) goes to a candidate at the next unit epoch | §4.4, §4.5 | `ExpireLeases`, `ReconcileUnits`, `ReassignTarget`, `UnitNodeLost` |
@@ -129,7 +129,8 @@ the TTL, or the rest of a network window that holds the node's lease), and holds
 | `UnitResumed` | The resume completes and the node simulates the unit. Also in `Leaving`: the resume of a node that already reported Empty runs on | | `GhostGrids.Flip.Resume` (`BuildResumed`, run by `TickBuilds`) |
 | `FinalSaveUnit` | A Closed node final-saves the unit whose grids are live and stops them | §6.5 | `GhostGrids.Final` `FinalPass` with `TakeFinals` (waits for a unit in `Resuming`; a close that throws still keeps the save, and a pass that throws runs again), `FinalSavesWritten` (a new pass for a unit that became live after the last one) |
 | `MarkEmpty` | A Closed node with no live unit reports Empty. Without `EmptyWaitsResume` a pending resume does not stop it and the Registry does not ask about units. With it the node waits for its resumes, and the Registry answers "not yet" (503, no fence) while the node owns the unit at the row's epoch and `held` is not that epoch. Accepted: `Leaving`; refused (409): `Exiting` | §6.5 | `RegistryLoop` (the drain), `GatewayRegistry.MarkEmpty`, `UnitsHoldingEmpty` (owned at the row's epoch with a newer save by another node or epoch, or a grant into the node) |
-| `Exit`, `Kill` | A fenced or Empty process exits by itself; the executor kills the process of a Dead or Empty incarnation | §4.5, §6.6 | `ArmExitWatchdog`, `PlanKillOfHungNode`, `NodeIncumbentAction.Kill` |
+| `MarkEmptyLost` | With `LoseAnswers`: the Registry takes the report and its answer is lost. The row is Empty, the process goes on as Closed with its hold set | | `EmptyReport`, `RegistryLoop` (a timed out request) |
+| `Exit`, `Kill` | A fenced or Empty process exits by itself; the executor kills the process of a Dead or Empty incarnation, an Empty one not with `ClosedUnplanned` | §4.5, §6.6 | `ArmExitWatchdog`, `PlanKillOfHungNode`, `NodeIncumbentAction.Kill` |
 | `Crash`, `Freeze`, `BeatStick`, `GameStall`, `RunOn` | The process dies; stops and later runs on; its ownership heartbeat loop hangs; its game thread hangs. `RunOn` after a game-thread stall sets `recheck` | §9.1, §9.2 | `LeaseSelfFence.Frame` |
 | `LinkCut`, `LinkRestore` | The node's link to the Gateway | §4.4 | |
 | `GatewayCrash`, `GatewayStart` | The Gateway stops (a crash, a restart, or a Gateway swap onto another build, which exits on purpose); it comes back with its rows and expires nothing for one TTL | §9.5 | `_expiryHoldUntil`, `GatewaySwap.cs` |
@@ -179,6 +180,14 @@ the epoch of each one and a renewal that arrives late only makes a lease longer.
 | `ReassignActive` | the sweep hands the unit only to an Active node with a live lease (`ReassignTarget` since the U-F2 fix) | the previous owner first when it is not lost, Closed included (`ReassignTarget` before the fix) |
 | `EmptyHolds` | proposed: a node that reported Empty holds its simulation until it exits | the node runs on until it exits or its lease self-fence holds it (as built) |
 | `EmptyWaitsResume` | the U-F1 fix as built: the final pass waits for a resume in progress, and the Registry refuses Empty (503, no fence) while the node owns the unit at the row's epoch without having held it there | Empty while a resume runs (before the fix) |
+
+Three more switches are definitions in the module that a configuration can override:
+
+| Switch | Default | Set to the other value |
+| --- | --- | --- |
+| `LoseAnswers` | FALSE | the answer to an Empty report can get lost (`MarkEmptyLost`) |
+| `ClosedUnplanned` | FALSE | the Registry closed the node by itself, so no kill of the Empty process is planned |
+| `EmptyHeard` | TRUE, the U-F3 fix as built: a Closed node that a heartbeat tells Empty exits | it acts on Closed only and stays (before the fix) |
 
 The fixes of F1, F3, F4 and F5 have no switch: they are what the model does (`SelfFenced` and
 `recheck`; `Accepted`; `HoldAfter`; `RegistryStallEnd`).
@@ -231,6 +240,7 @@ bounded by their constants.
 | --- | --- | --- |
 | SE-2946 | The partition code is gone; the cluster runs on units only | The `Units` switch, the partition lease, `Claim`, `SaveRefused`, `DrainRelease`, S1 and the partition configurations are gone; `rpart` is `urow`, its generation the unit epoch (`MaxGen` is `MaxUnitEpoch`), `claim` is `resuming`, `Load` is `UnitResumed`, and the action `Resume` of a frozen or stalled process is `RunOn`. `HandoverLease.tla` and its two runs are gone with the partition handover |
 | SE-3016 | A node builds the units it resumes over several frames (`unit.buildBudgetMs`); a unit waiting for its build stays in `Resuming` | No transition changes: `resuming[n]` already lasts any number of steps before `UnitResumed` |
+| [SE-3181](https://tasks.cometworks.se/tasks/SE-3181) | A closing node that a heartbeat tells Empty exits as after the answer to its report | `MarkEmptyLost`, `EmptyHeard`, `ClosedUnplanned` (U-F3) |
 | SE-2943 | Unit mode: the unit row lives on its owner node's lease, `ReconcileUnits` in the sweep, the final pass and the Empty report of a drain | U-F1 and U-F2, the three switches |
 | [SE-2727](https://tasks.cometworks.se/tasks/SE-2727) | A managed bundle's ready deadline is the start budget plus the node's catch-up maximum | No transition changes: the deadline makes `Failed` happen only after the node's own bounded wait, and Serving is not a model state |
 | PR 324, SE-2104 | Gateway swap: the Gateway exits on purpose and another build takes over the registry within seconds | `GatewayCrash` then `GatewayStart`. The new process holds lease expiry for one TTL like any restarted Gateway |
@@ -269,6 +279,15 @@ and 6 GB, `UnitsFixedLarge` with 14 workers and 16 GB.
 | `UnitsFixedLive.cfg` (CI) | 3, 1; 1, 0, 0, 1, 0, 0, 1, 0; 4 | `ReassignActive`, `EmptyWaitsResume` | L1 to L5, U2, U3 | pass | 876,640, 178,684 | 99 s |
 | `UnitsStallLive.cfg` | 2, 1; 1, 0, 0, 0, 0, 0, 1, 1; 4 | `ReassignActive`, `EmptyWaitsResume` | L1 to L5, U2, U3 | pass | 317,496, 76,512 | 59 s |
 | `UnitsFixedLarge.cfg` | 3, 1; 1, 1, 1, 1, 1, 1, 1, 1; 5 | `ReassignActive`, `EmptyHolds` | S2, S3, S4, S6, S7, U1 | pass | 1,509,371,146, 277,655,266 | 1,541 s |
+
+2026-12-25, ai1 (Linux, 32 cores), SE-3181, 4 workers and 4 GB heap per run. The earlier configurations give the same
+results as before.
+
+| Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| `UnitsLostEmptyBefore.cfg` (CI) | as `UnitsFixedLive` | `LoseAnswers`, `ClosedUnplanned`, not `EmptyHeard` | L3 | violated (U-F3) | 168,519, 45,249 | 5 s |
+| `UnitsLostEmpty.cfg` (CI) | as `UnitsFixedLive` | `LoseAnswers`, `ClosedUnplanned` | L1 to L5, U2, U3 | pass | 944,324, 199,324 | 81 s |
+| `UnitsLostEmptySafe.cfg` (CI) | as `UnitsFixed` | `LoseAnswers`, `ClosedUnplanned` | S2, S3, S4, S6, S7, U1 | pass | 8,578,884, 1,632,924 | 19 s |
 
 The state counts of the runs that end in a violation vary a little between runs, and so do the
 length and the steps of their traces.
@@ -408,6 +427,19 @@ and it is not retiring (self-test `unit-control-closed-previous`).
 MarkEmpty followed by the next sweep is no two-copy window by itself: the final pass stopped every
 live unit before the Empty report, so between the report and the sweep nobody simulates the unit
 (at most one sweep of downtime). The only two-copy window the model finds is U-F1.
+
+### U-F3. A node whose Empty answer got lost never exits (L3)
+
+[SE-3181](https://tasks.cometworks.se/tasks/SE-3181), fixed. `UnitsLostEmptyBefore`: a node is closed, saves its unit
+and reports Empty; the Registry takes the report and the request times out at the node. Its next heartbeats are answered
+Empty, but the node acted on Closed only, so it ran on and renewed its lease. A planned drain healed that by itself, as
+`MarkEmpty` turns the slot's `Draining` into `Kill`. A node the Registry had closed by itself kept its slot for good.
+
+The fix: a node that has sent its report takes an Empty heartbeat answer as the lost one and exits
+(`EmptyReport`). Self-test `lost-empty-answer`, rig
+`Test/lost_empty_answer_scenario.py`.
+
+If the Gateway stops for good before that heartbeat, nobody tells the node, and it runs on until it is killed.
 
 ### Found while reading, outside the model
 
