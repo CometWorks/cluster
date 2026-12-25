@@ -1,0 +1,1248 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using HarmonyLib;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Multiplayer;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Replication;
+using Sandbox.Game.Replication.StateGroups;
+using Sandbox.Game.World;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
+using VRage;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.Library.Collections;
+using VRage.Library.Utils;
+using VRage.Network;
+using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
+using VRage.Replication;
+using VRage.Serialization;
+using VRage.Utils;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-3007: a client keeps its grids when another node takes it over, and when a node replaces the entity of a grid the
+/// client sees. The old copy leaves the client's view here without a destroy (<see cref="Release"/>, <see cref="Hold"/>)
+/// and is held for the client. When the game is about to create the new copy for the client, the client's copy is taken
+/// over instead (<see cref="Claim"/>): both have the same network ids (<see cref="StableNetworkIds"/>), the changed blocks
+/// go as the game's own events (<see cref="GridBlocks"/>), the state groups are sent whole. SE-3072: safe zones, floating
+/// objects and bags as well.
+/// <para>
+/// What the new node does not have after <c>flip.keepViewSeconds</c> is destroyed on the client, as everything was before.
+/// Each fallback is for one grid, is logged as <c>kept_view_*</c> and counted (<see cref="Status"/>).
+/// </para>
+/// Game thread only.
+/// </summary>
+internal static class KeptView
+{
+    /// <summary>More than this in one view: the rest is streamed again. The handover state has a limit of 100,000.</summary>
+    internal const int MaxReplicables = 60000;
+
+    /// <summary>How long a client keeps another player's body that this node has as another entity (a puppet instead of
+    /// the body, or the reverse) and that hasn't come yet. It stands still meanwhile.</summary>
+    private const long BodyHoldMs = 3000;
+
+    /// <summary>SE-3072: how long a client keeps a safe zone this node doesn't have, and one that arrives a floating object
+    /// or a bag. What went with a unit is here before the client: such an object was picked up, merged or despawned, or
+    /// stayed behind.</summary>
+    private const long ZoneHoldMs = 5000,
+        LooseHoldMs = 3000;
+
+    private sealed class Held
+    {
+        public ClientReplicableState State;
+        public long Deadline;
+    }
+
+    private sealed class View
+    {
+        public readonly Dictionary<ulong, Held> ByKey = new();
+
+        /// <summary>Every network id the client uses for what is held, state groups included.</summary>
+        public readonly Dictionary<uint, ulong> Ids = new();
+
+        /// <summary>The blocks of the client's copy of a grid, while they are not known to be the owner's: the grid is
+        /// held, or this node shows a shell of it, or a ghost that differs.</summary>
+        public readonly Dictionary<long, GridBlocks> Blocks = new();
+
+        /// <summary>SE-3114: until then the client is given no blocks with ids of their own that it lacks
+        /// (<see cref="WaitsForIds"/>).</summary>
+        public long IdsFreeMs;
+
+        /// <summary>Pilots on their way to the client as standing bodies: each sits down once the client has it.</summary>
+        public readonly List<IMyReplicable> Seating = new();
+
+        /// <summary>The grids whose copy the client kept: this node never sent it their pilots.</summary>
+        public readonly HashSet<long> Kept = new();
+
+        public void Add(ClientReplicableState state, long deadline)
+        {
+            Forget(state.Key);
+            ByKey[state.Key] = new Held
+            {
+                State = state,
+                Deadline = state.IsBody
+                    ? Math.Min(deadline, Environment.TickCount64 + BodyHoldMs)
+                    : deadline,
+            };
+            Ids[state.NetworkId] = state.Key;
+            for (int i = 0; i < state.Groups; i++)
+                Ids[StableNetworkIds.IdOf(StableNetworkIds.GroupKey(state.Key, i))] = state.Key;
+        }
+
+        public ClientReplicableState Forget(ulong key)
+        {
+            if (!ByKey.Remove(key, out Held held))
+                return null;
+            Ids.Remove(held.State.NetworkId);
+            for (int i = 0; i < held.State.Groups; i++)
+                Ids.Remove(StableNetworkIds.IdOf(StableNetworkIds.GroupKey(key, i)));
+            return held.State;
+        }
+    }
+
+    private static readonly Dictionary<ulong, View> Views = new();
+
+    private static readonly SortedDictionary<string, long> Counters = new();
+
+    /// <summary>Clients whose position was their body's at least once since they arrived (<see cref="KeepPosition"/>).</summary>
+    private static readonly HashSet<ulong> AtBody = new();
+
+    internal static void Count(string name, long by = 1)
+    {
+        lock (Counters)
+            Counters[name] = Counters.TryGetValue(name, out long was) ? was + by : by;
+    }
+
+    internal static bool Enabled => StableNetworkIds.Enabled;
+
+    private static long Deadline =>
+        Environment.TickCount64 + ClusterConfig.GetInt("flip.keepViewSeconds") * 1000L;
+
+    private static View ViewOf(ulong client)
+    {
+        if (!Views.TryGetValue(client, out View view))
+            Views[client] = view = new View();
+        return view;
+    }
+
+    private static void Log(string text) => GhostGrids.Log(text);
+
+    // ================================================================== letting go
+
+    /// <summary>The replicables below and with <paramref name="root"/> that the client has whole, the root first; null when
+    /// the root is not one of them. One it only has in part is left out with all below it; <paramref name="open"/> says how
+    /// many, each a removal of its own when the root is kept.</summary>
+    private static List<IMyReplicable> Whole(
+        MyReplicationServer server,
+        MyClient client,
+        IMyReplicable root,
+        Func<IMyReplicable, bool> takes,
+        out int open
+    )
+    {
+        open = 0;
+        List<IMyReplicable> all = new List<IMyReplicable>();
+        if (Takes(root))
+            all.Add(root);
+        for (int i = 0; i < all.Count; i++)
+            foreach (IMyReplicable child in server.m_replicables.GetChildren(all[i]))
+                if (Takes(child))
+                    all.Add(child);
+                else if (client.Replicables.ContainsKey(child))
+                    open++;
+        return all.Count == 0 ? null : all;
+
+        bool Takes(IMyReplicable one) =>
+            client.Replicables.TryGetValue(one, out MyReplicableClientData data)
+            && !data.IsPending
+            && !data.IsStreaming
+            && !ReplicationNetworkIdPatch.IsDetachedProxy(one)
+            && StableNetworkIds.Has(server, one, StableNetworkIds.KeyOf(one))
+            && takes(one);
+    }
+
+    /// <summary>SE-3111: the most removals of single parts for a client that leaves. The Gateway holds 4,096 messages for a
+    /// client that changes its node and reconnects it above that.</summary>
+    internal const int MaxRemovals = 1000;
+
+    /// <summary>Which grids stay with a client, by the number of parts it hasn't confirmed yet: those with the fewest first,
+    /// until <see cref="MaxRemovals"/> are used up over all of them. Any other goes whole, with one message.</summary>
+    internal static bool[] FewestRemovals(IReadOnlyList<int> open)
+    {
+        bool[] stays = new bool[open.Count];
+        long removals = 0;
+        foreach (int i in Enumerable.Range(0, open.Count).OrderBy(i => open[i]))
+            stays[i] = (removals += open[i]) <= MaxRemovals;
+        return stays;
+    }
+
+    /// <summary>What the client keeps when it leaves for another node: every grid and living body it has whole, its own
+    /// standing body only as <see cref="CarriedBody"/> allows. Roots stand before what hangs under them. At most
+    /// <paramref name="most"/> replicables, with what is held for the client.</summary>
+    internal static List<List<IMyReplicable>> Leaving(
+        ulong clientId,
+        MyCharacter standing,
+        int most
+    )
+    {
+        MyReplicationServer server = Server();
+        List<List<IMyReplicable>> trees = new();
+        if (!TryClient(server, clientId, out MyClient client))
+            return trees;
+        bool body = standing != null && CarriedBody.MayStay(clientId, standing);
+        int count = Views.TryGetValue(clientId, out View view) ? view.ByKey.Count : 0,
+            refused = 0;
+        bool floorLeaves = false;
+        List<(IMyReplicable Root, List<IMyReplicable> Tree, int Open)> found = new();
+        int had = count;
+        foreach (IMyReplicable root in client.Replicables.Keys.ToArray())
+        {
+            if (
+                !(
+                    root is MyCubeGridReplicable or MyCharacterReplicable or MySafeZoneReplicable
+                    || GhostGrids.CarriesLoose && IsLoose(root)
+                )
+                || root.GetParent() != null
+            )
+                continue;
+            int open = 0;
+            List<IMyReplicable> tree =
+                had >= most
+                    ? null
+                    : Whole(
+                        server,
+                        client,
+                        root,
+                        one =>
+                            one is not MyCharacterReplicable { Instance: var each }
+                            || !each.IsDead && (each != standing || body),
+                        out open
+                    );
+            had += tree?.Count ?? 0;
+            found.Add((root, tree, open));
+        }
+        bool[] stays = FewestRemovals(found.ConvertAll(each => each.Open));
+        for (int i = 0; i < found.Count; i++)
+        {
+            (IMyReplicable root, List<IMyReplicable> tree, _) = found[i];
+            if (!stays[i])
+                Count("releaseUnconfirmed");
+            if (!stays[i] || tree == null || count + tree.Count > most)
+            {
+                refused++;
+                floorLeaves |=
+                    standing != null
+                    && root is MyCubeGridReplicable { Instance: { } grid }
+                    && grid.PositionComp.WorldAABB.GetInflated(3)
+                        .Contains(standing.PositionComp.GetPosition()) == ContainmentType.Contains;
+                continue;
+            }
+            count += tree.Count;
+            trees.Add(tree);
+        }
+        // On a planet a body kept without its floor sinks on its player's screen until the grid is back.
+        if (floorLeaves && body && !CarriedBody.Floats(standing))
+            trees.RemoveAll(tree =>
+                tree[0] is MyCharacterReplicable { Instance: var each } && each == standing
+            );
+        Count("released", trees.Count);
+        Count("releaseRefused", refused);
+        return trees;
+    }
+
+    /// <summary>Whether the state can be sent. <paramref name="last"/>: it has nothing in it that could be left out, so
+    /// the client loses what is held for it instead.</summary>
+    internal static bool Fits(ulong clientId, ClientHandoverState state, bool last)
+    {
+        Views.TryGetValue(clientId, out View view);
+        long bytes =
+            ClientHandoverCodec.KeptBytes(state.Replicables)
+            + (
+                view == null
+                    ? 0
+                    : ClientHandoverCodec.KeptBytes(view.ByKey.Values.Select(held => held.State))
+            );
+        if (bytes <= ClientHandoverCodec.MaxKeptBytes)
+            return true;
+        Count("tooBig");
+        Log(
+            $"kept_view_too_big client={clientId} bytes={bytes} replicables={state.Replicables.Count}"
+        );
+        if (last)
+            DropHeld(clientId, "size");
+        return last;
+    }
+
+    /// <summary>The client loses what is held for it.</summary>
+    internal static void DropHeld(ulong clientId, string reason)
+    {
+        if (Views.TryGetValue(clientId, out View view))
+            foreach (ulong key in view.ByKey.Keys.ToArray())
+                DestroyHeld(Server(), clientId, view, key, reason);
+    }
+
+    /// <summary>Marks the entries of <paramref name="state"/> that belong to <paramref name="trees"/> as kept, and adds the
+    /// blocks of the grids.</summary>
+    private static void Mark(
+        MyReplicationServer server,
+        ulong clientId,
+        ClientHandoverState state,
+        List<List<IMyReplicable>> trees
+    )
+    {
+        Views.TryGetValue(clientId, out View view);
+        Dictionary<uint, ClientReplicableState> byId = state.Replicables.ToDictionary(x =>
+            x.NetworkId
+        );
+        foreach (List<IMyReplicable> tree in trees)
+        {
+            ulong root = StableNetworkIds.KeyOf(tree[0]);
+            foreach (IMyReplicable one in tree)
+            {
+                ClientReplicableState entry = byId[server.GetNetworkIdByObject(one).Value];
+                entry.Key = StableNetworkIds.KeyOf(one);
+                entry.RootKey = root;
+                entry.Groups = (byte)server.m_replicableGroups[one].Count;
+                entry.Stamp = Properties(server, one)
+                    .SelectMany(group => group.m_propertyTimestamps)
+                    .Select(time => time.Milliseconds)
+                    .DefaultIfEmpty()
+                    .Max();
+                if (one is MyCharacterReplicable { Instance: { } body })
+                {
+                    entry.IsBody = true;
+                    entry.Identity = body.GetPlayerIdentityId();
+                }
+                else if (one is MySafeZoneReplicable { Instance: { } zone })
+                {
+                    entry.IsZone = true;
+                    entry.Stamp = BlockZoneReplicas.SettingsOf(
+                        (MyObjectBuilder_SafeZone)zone.GetObjectBuilder()
+                    );
+                }
+                else
+                    entry.IsLoose = IsLoose(one);
+            }
+            if (tree[0] is MyCubeGridReplicable { Instance: { } grid })
+                state.Grids.Add(
+                    view != null && view.Blocks.TryGetValue(grid.EntityId, out GridBlocks unmatched)
+                        ? unmatched.Current()
+                        : GridBlocks.Of(grid)
+                );
+        }
+    }
+
+    /// <summary>The source's last step for a client that moves to another node: <paramref name="state"/> says what the
+    /// client keeps, and all of it leaves the client's view here without a destroy.</summary>
+    internal static void Release(
+        ulong clientId,
+        ClientHandoverState state,
+        List<List<IMyReplicable>> trees
+    )
+    {
+        MyReplicationServer server = Server();
+        Mark(server, clientId, state, trees);
+        foreach (List<IMyReplicable> tree in trees)
+            ReplicationServerPatch.LetGo(clientId, tree[0]);
+        if (!Views.Remove(clientId, out View view))
+            return;
+        // Held here since a grid was replaced or closed, or missing in this node's shell of a grid: it goes along.
+        state.Replicables.AddRange(view.ByKey.Values.Select(held => held.State));
+        HashSet<long> listed = state.Grids.Select(grid => grid.Grid).ToHashSet();
+        state.Grids.AddRange(
+            view.Blocks.Values.Where(grid => !listed.Contains(grid.Grid))
+                .Select(grid => grid.Current())
+        );
+        // The codec's order: a root, then what hangs under it.
+        List<ClientReplicableState> ordered = state
+            .Replicables.Where(entry => entry.Key == 0)
+            .ToList();
+        foreach (
+            IGrouping<ulong, ClientReplicableState> tree in state
+                .Replicables.Where(entry => entry.Key != 0)
+                .GroupBy(entry => entry.RootKey)
+        )
+            if (tree.Any(entry => entry.Key == tree.Key))
+                ordered.AddRange(tree.OrderByDescending(entry => entry.Key == tree.Key));
+            else
+                foreach (ClientReplicableState left in tree)
+                    Destroy(server, clientId, left.NetworkId);
+        state.Replicables.Clear();
+        state.Replicables.AddRange(ordered);
+    }
+
+    /// <summary>The entity of a grid closes here and another one of the same grid is to come: the clients that have it keep
+    /// it. Called before the close. <paramref name="ghost"/>: it is a plain ghost with all blocks.</summary>
+    internal static void Hold(MyEntity entity, bool ghost = false)
+    {
+        if (
+            !Enabled
+            || entity is not MyCubeGrid grid
+            || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root
+        )
+            return;
+        // The zones of its blocks close with it.
+        foreach (MySafeZoneBlock block in grid.GetFatBlocks<MySafeZoneBlock>())
+            if (
+                MyEntities.TryGetEntityById(
+                    block.m_safeZoneManager?.SafeZoneEntityId ?? 0,
+                    out MySafeZone zone,
+                    false
+                )
+                && zone.SafeZoneBlockId == block.EntityId
+            )
+                HoldWhole(zone);
+        GridBlocks blocks = null;
+        foreach (MyClient client in server.m_clientStates.Values.ToArray())
+        {
+            if (!client.IsReady || !client.Replicables.ContainsKey(root))
+                continue;
+            ulong id = client.State.EndpointId.Id.Value;
+            List<IMyReplicable> tree = Whole(
+                server,
+                client,
+                root,
+                one => one is not MyCharacterReplicable { Instance: { IsDead: true } },
+                out _
+            );
+            if (tree == null)
+            {
+                Count("holdRefused");
+                continue;
+            }
+            View view = ViewOf(id);
+            if (!view.Blocks.ContainsKey(grid.EntityId))
+            {
+                view.Blocks[grid.EntityId] = (blocks ??= GridBlocks.Of(grid)).Own();
+                view.Blocks[grid.EntityId].OfGhost = ghost;
+            }
+            HoldTree(server, client, tree, Deadline);
+        }
+    }
+
+    private static bool IsLoose(IMyReplicable root) =>
+        root
+            is MyFloatingObjectReplicable
+                or MyInventoryBagReplicable
+                or MyCargoContainerInventoryBagReplicable;
+
+    /// <summary>SE-3072: a safe zone, a floating object or a bag closes here, and it comes back or goes where the clients
+    /// that <paramref name="goes"/> names go. Called before the close.</summary>
+    internal static void HoldWhole(MyEntity entity, Func<ulong, bool> goes = null)
+    {
+        if (
+            !Enabled
+            || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || MyExternalReplicable.FindByObject(entity) is not IMyReplicable root
+        )
+            return;
+        foreach (MyClient client in server.m_clientStates.Values.ToArray())
+            if (
+                client.IsReady
+                && goes?.Invoke(client.State.EndpointId.Id.Value) != false
+                && Whole(server, client, root, _ => true, out _) is { } tree
+            )
+                HoldTree(
+                    server,
+                    client,
+                    tree,
+                    entity is MySafeZone
+                        ? Math.Min(Deadline, Environment.TickCount64 + ZoneHoldMs)
+                        : Deadline
+                );
+    }
+
+    private static void HoldTree(
+        MyReplicationServer server,
+        MyClient client,
+        List<IMyReplicable> tree,
+        long deadline
+    )
+    {
+        ulong id = client.State.EndpointId.Id.Value;
+        HashSet<IMyReplicable> taken = tree.ToHashSet();
+        ClientHandoverState state = ReplicationClientViewPatch.ExportKept(server, client, tree);
+        Mark(server, id, state, new List<List<IMyReplicable>> { tree });
+        // The rest goes from the client now: nobody would name it again.
+        foreach (IMyReplicable one in tree)
+        foreach (IMyReplicable child in server.m_replicables.GetChildren(one))
+            if (!taken.Contains(child) && client.Replicables.ContainsKey(child))
+                Destroy(server, id, server.GetNetworkIdByObject(child).Value);
+        server.RemoveForClient(tree[0], client, false);
+        View view = ViewOf(id);
+        foreach (ClientReplicableState entry in state.Replicables)
+            view.Add(entry, deadline);
+        Count("held");
+    }
+
+    // ================================================================== taking over
+
+    /// <summary>The target, before the adopt: takes the kept part out of <paramref name="state"/>.</summary>
+    internal static List<ClientReplicableState> Take(ClientHandoverState state)
+    {
+        List<ClientReplicableState> kept = state.Replicables.FindAll(entry => entry.Key != 0);
+        if (kept.Count != 0)
+            state.Replicables.RemoveAll(entry => entry.Key != 0);
+        return kept;
+    }
+
+    /// <summary>The target, after the adopt: what this node has already is taken over now, the rest when it comes.</summary>
+    internal static void Arrive(
+        ulong clientId,
+        List<ClientReplicableState> kept,
+        List<GridBlocks> grids
+    )
+    {
+        // Whatever was held here from an earlier visit, the client's copies of now are in this list.
+        Views.Remove(clientId);
+        AtBody.Remove(clientId);
+        MyReplicationServer server = Server();
+        if (kept.Count == 0 || !TryClient(server, clientId, out MyClient client))
+            return;
+        GhostGrids.RenewLeases();
+        View view = ViewOf(clientId);
+        long deadline = Deadline;
+        foreach (ClientReplicableState entry in kept)
+            view.Add(
+                entry,
+                entry.IsZone ? Math.Min(deadline, Environment.TickCount64 + ZoneHoldMs)
+                    : entry.IsLoose ? Math.Min(deadline, Environment.TickCount64 + LooseHoldMs)
+                    : deadline
+            );
+        foreach (GridBlocks grid in grids)
+            view.Blocks[grid.Grid] = grid;
+        DropShrunk(server, clientId, view);
+        int roots = 0,
+            claimed = 0;
+        foreach (ClientReplicableState root in kept.Where(entry => entry.Key == entry.RootKey))
+        {
+            roots++;
+            if (
+                server.GetObjectByNetworkId(new NetworkId(root.NetworkId)) is not IMyReplicable here
+                || StableNetworkIds.KeyOf(here) != root.Key
+            )
+                continue;
+            server.AddForClient(here, client.State.EndpointId, client, true);
+            if (!client.Replicables.TryGetValue(here, out _) || view.ByKey.ContainsKey(root.Key))
+                continue;
+            claimed++;
+            if (root.Layer >= 0 && root.Layer < client.UpdateLayers.Length)
+            {
+                client.ReplicableToLayer[here] = client.UpdateLayers[root.Layer];
+                client.UpdateLayers[root.Layer].Replicables.Add(here);
+            }
+        }
+        // Its own body the client gets anew when this node doesn't have it. Another player's may be a puppet here, or
+        // come in a moment: it stays until then (TickBodies).
+        long own = MySession.Static.Players.TryGetIdentityId(clientId);
+        foreach (ClientReplicableState entry in kept)
+            if (entry.IsBody && entry.Identity == own && view.ByKey.ContainsKey(entry.Key))
+                DestroyHeld(server, clientId, view, entry.Key, "body");
+        Log(
+            $"kept_view_arrive client={clientId} replicables={kept.Count} roots={roots} claimed={claimed} waiting={view.ByKey.Count}"
+        );
+    }
+
+    /// <summary>SE-3092: a client's packet names the entity it sees the world from. When that isn't its player's here (the
+    /// pilot isn't in the control system of a grid that was just built), the game leaves the client without a position,
+    /// and the next pass destroys all it sees. It is where its body is then.</summary>
+    internal static void KeepPosition(MyClientState state)
+    {
+        if (
+            state.Position.HasValue
+            || !Enabled
+            || state.GetPlayer()?.Character is not { MarkedForClose: false, Closed: false } body
+        )
+            return;
+        state.m_positionEntityServer = body;
+        Count("positions");
+        if (AtBody.Add(state.EndpointId.Id.Value))
+            Log(
+                $"kept_view_position client={state.EndpointId.Id.Value} gate={state.ClusterLastGate}"
+            );
+    }
+
+    /// <summary>The game is about to create <paramref name="replicable"/> for the client. True: the client has its copy
+    /// already, and it was taken over.</summary>
+    internal static bool Claim(
+        MyReplicationServer server,
+        IMyReplicable replicable,
+        MyClient client
+    )
+    {
+        if (Views.Count == 0 || client?.State == null)
+            return false;
+        ulong clientId = client.State.EndpointId.Id.Value;
+        if (
+            !Views.TryGetValue(clientId, out View view)
+            // The game's own checks (AddForClient): it does nothing for these.
+            || !replicable.IsReadyForReplication
+            || client.HasReplicable(replicable)
+            || !replicable.IsValid
+            || !replicable.ShouldReplicate(new MyClientInfo(client))
+        )
+            return false;
+        if (WaitsForIds(clientId, view, replicable))
+            return true;
+        ulong key = StableNetworkIds.KeyOf(replicable);
+        if (key != 0 && view.ByKey.TryGetValue(key, out Held held))
+        {
+            string refused =
+                !StableNetworkIds.Has(server, replicable, key) ? "ids"
+                : server.m_replicableGroups[replicable].Count != held.State.Groups ? "groups"
+                : RootKeyOf(replicable) != held.State.RootKey ? "root"
+                : null;
+            // What a restored zone lacks until its block has power again comes then (BlockSafeZones.Restore).
+            MySafeZone zone = (replicable as MySafeZoneReplicable)?.Instance;
+            MyObjectBuilder_SafeZone settings = (MyObjectBuilder_SafeZone)zone?.GetObjectBuilder();
+            if (
+                settings != null
+                && (
+                    BlockZoneReplicas.SettingsOf(settings) == held.State.Stamp
+                    || MyEntities.TryGetEntityById(
+                        zone.SafeZoneBlockId,
+                        out MySafeZoneBlock block,
+                        false
+                    ) && BlockSafeZones.AwaitingPower(block)
+                )
+            )
+                settings = null;
+            // The client would not take them.
+            if (settings != null && BlockZoneReplicas.Overlaps(zone, settings))
+                refused ??= "zones overlap";
+            GridBlocks.Changes changes = null;
+            MyCubeGrid grid = (replicable as MyCubeGridReplicable)?.Instance;
+            if (refused == null && grid != null)
+            {
+                if (GhostGrids.IsShell(grid))
+                    Count("claimedShell");
+                else if (view.Blocks.TryGetValue(grid.EntityId, out GridBlocks blocks))
+                {
+                    changes = GridBlocks.Differences(blocks, grid);
+                    HashSet<Vector3I> damaged = GhostGrids.DamagedLately(grid);
+                    // A ghost shows what its grid was when it was built, plus damage. The client may come from the
+                    // grid's owner and know better: it gets the damage of the last seconds, the rest is compared once
+                    // the owner's state is here. A copy of the ghost before this one is older in every block.
+                    if (damaged == null && changes == null)
+                        refused = "blocks";
+                    if (damaged != null && !blocks.OfGhost)
+                        changes?.Only(damaged);
+                    if (damaged == null || changes != null && (changes.Same || blocks.OfGhost))
+                        view.Blocks.Remove(grid.EntityId);
+                    else
+                        Count("claimedOldGhost");
+                }
+            }
+            if (refused == null)
+            {
+                TakeOver(server, replicable, client, view.Forget(key));
+                if (settings != null)
+                    GridBlocks.Only(
+                        clientId,
+                        () =>
+                            MyMultiplayer.RaiseStaticEvent(
+                                (IMyEventOwner x) =>
+                                    MySessionComponentSafeZones.UpdateSafeZone_Broadcast,
+                                settings
+                            )
+                    );
+                if (grid != null)
+                {
+                    view.Kept.Add(grid.EntityId);
+                    if (changes != null)
+                    {
+                        PatchBlocks(clientId, changes);
+                        if (view.Blocks.TryGetValue(grid.EntityId, out GridBlocks open))
+                            open.Show(
+                                grid,
+                                changes.Remove.Concat(changes.Build).Concat(changes.Change)
+                            );
+                    }
+                }
+                foreach (
+                    IMyReplicable child in server.m_replicables.GetChildren(replicable).ToArray()
+                )
+                    // A grid's other children come with its streaming group's next send, as the game does it. That can
+                    // take seconds, and a player in a seat is missing until then.
+                    if (
+                        grid == null
+                        || child is MyCharacterReplicable
+                        || view.ByKey.ContainsKey(StableNetworkIds.KeyOf(child))
+                    )
+                        server.AddForClient(child, client.State.EndpointId, client, true);
+                return true;
+            }
+            DestroyHeld(server, clientId, view, key, refused);
+        }
+        // A new object under an id the client still uses for something held.
+        if (view.Ids.Count != 0)
+        {
+            Collide(server.GetNetworkIdByObject(replicable).Value);
+            if (server.m_replicableGroups.TryGetValue(replicable, out List<IMyStateGroup> groups))
+                foreach (IMyStateGroup group in groups)
+                    Collide(server.GetNetworkIdByObject(group).Value);
+        }
+        if (replicable is MyCubeGridReplicable { Instance: { } created })
+        {
+            view.Kept.Remove(created.EntityId);
+            view.Blocks.Remove(created.EntityId);
+        }
+        else if (replicable is MyCharacterReplicable { Instance: { } pilot })
+            return SeatInKeptGrid(server, replicable, pilot, client, view);
+        return false;
+
+        void Collide(uint id)
+        {
+            if (view.Ids.TryGetValue(id, out ulong other))
+                DestroyHeld(server, clientId, view, other, "id used by another object");
+        }
+    }
+
+    /// <summary>Game thread: the ghost <paramref name="grid"/> now shows what happened to these cells, and so do the
+    /// clients that have it. One whose copy is still to be compared with the owner's state has them noted: a block that
+    /// went and was built again is missing on the client (SE-3116).</summary>
+    internal static void Shown(MyCubeGrid grid, List<Vector3I> cells)
+    {
+        if (cells.Count == 0 || Views.Count == 0)
+            return;
+        IMyReplicable root = MyExternalReplicable.FindByObject(grid);
+        foreach ((ulong clientId, View view) in Views)
+            if (
+                root != null
+                && view.Blocks.TryGetValue(grid.EntityId, out GridBlocks blocks)
+                // Not while its copy is held: it gets no events then, and what it lacks is compared when it is claimed.
+                && TryClient(Server(), clientId, out MyClient client)
+                && client.Replicables.ContainsKey(root)
+            )
+                blocks.Show(grid, cells);
+    }
+
+    /// <summary>
+    /// SE-3114: a grid that lost more blocks than are patched since the client got it, a station that split for example,
+    /// goes before anything else is sent. The client frees the ids of their blocks only at the end of the frame
+    /// in which it removes them, and until then it refuses the same blocks in another grid, for good. So after any
+    /// loss the grids that bring blocks with ids wait <see cref="IdsWaitMs"/>.
+    /// </summary>
+    private static void DropShrunk(MyReplicationServer server, ulong clientId, View view)
+    {
+        foreach ((long id, GridBlocks had) in view.Blocks.ToArray())
+        {
+            if (
+                !MyEntities.TryGetEntityById(id, out MyEntity entity)
+                || entity is not MyCubeGrid { MarkedForClose: false } grid
+                // A plain ghost can be older than what the client has.
+                || GhostGrids.DamagedLately(grid) != null
+                || had.Count <= grid.CubeBlocks.Count
+            )
+                continue;
+            view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
+            if (had.Count - grid.CubeBlocks.Count <= GridBlocks.MaxPatches)
+                continue; // Its lost blocks go with the patch, at once.
+            DestroyHeld(server, clientId, view, StableNetworkIds.KeyOfGrid(id), "shrunk");
+            view.Blocks.Remove(id);
+        }
+    }
+
+    /// <summary>Longer than the Gateway holds back what the new node sends during a change: what comes out of that at
+    /// once is one frame for the client.</summary>
+    private const int IdsWaitMs = 2500;
+
+    /// <summary>The game isn't to give the client this grid yet; it asks again with every refresh. Not for the grid the
+    /// client sits in.</summary>
+    private static bool WaitsForIds(ulong clientId, View view, IMyReplicable replicable)
+    {
+        if (
+            view.IdsFreeMs == 0
+            || replicable is not MyCubeGridReplicable { Instance: { } grid }
+            || Environment.TickCount64 >= view.IdsFreeMs
+            || grid.GetFatBlocks<MyCockpit>().Any(seat => seat.Pilot?.ControlSteamId == clientId)
+        )
+            return false;
+        bool brings = view.Blocks.TryGetValue(grid.EntityId, out GridBlocks had)
+            ? GridBlocks
+                .Differences(had, grid)
+                ?.Build.Any(at => grid.GetCubeBlock(at)?.FatBlock != null) != false
+            : grid.GetFatBlocks().Count > 0;
+        if (brings)
+            Count("waitedForIds");
+        return brings;
+    }
+
+    private static IEnumerable<MyPropertySyncStateGroup> Properties(
+        MyReplicationServer server,
+        IMyReplicable replicable
+    ) => server.m_replicableGroups[replicable].OfType<MyPropertySyncStateGroup>();
+
+    private static ulong RootKeyOf(IMyReplicable replicable)
+    {
+        IMyReplicable root = replicable;
+        while (root.GetParent() is { } parent)
+            root = parent;
+        return StableNetworkIds.KeyOf(root);
+    }
+
+    /// <summary>A stamp the client takes for newer than <paramref name="ms"/>, the last one it got.</summary>
+    internal static MyTimeSpan NewerThan(double ms) => MyTimeSpan.FromMilliseconds(ms + 1);
+
+    /// <summary>The client has this replicable: known here as delivered, its state groups sent whole.</summary>
+    private static void TakeOver(
+        MyReplicationServer server,
+        IMyReplicable replicable,
+        MyClient client,
+        ClientReplicableState held
+    )
+    {
+        // A property that last changed here before it changed at the node the client comes from: the client would take
+        // this node's value for an old one. The client's own stamp isn't enough: a stamp travels as milliseconds, and the
+        // game's conversion there and back can lose a tick, so the client would refuse the value at every node change.
+        MyTimeSpan stamp = NewerThan(held.Stamp);
+        foreach (MyPropertySyncStateGroup group in Properties(server, replicable))
+            for (int i = 0; i < group.m_propertyTimestamps.Count; i++)
+                if (group.m_propertyTimestamps[i] < stamp)
+                    group.m_propertyTimestamps[i] = stamp;
+        server.AddClientReplicable(replicable, client, false);
+        replicable.OnReplication();
+        ReplicationClientViewPatch.ImportKept(server, client, replicable, held);
+        MyReplicableClientData data = client.Replicables[replicable];
+        data.IsPending = false;
+        data.IsStreaming = false;
+        client.PendingReplicables--;
+        Count(
+            replicable switch
+            {
+                MyCubeGridReplicable => "claimedGrids",
+                MySafeZoneReplicable => "claimedZones",
+                _ when IsLoose(replicable) => "claimedLoose",
+                _ => "claimedParts",
+            }
+        );
+    }
+
+    private static void PatchBlocks(ulong clientId, GridBlocks.Changes changes)
+    {
+        GridBlocks.Send(clientId, changes);
+        if (changes.Texts)
+            Count("textsDiffer");
+        if (changes.Count > 0)
+        {
+            Count("patchedGrids");
+            Count("patchedBlocks", changes.Count);
+        }
+        if (changes.Count > 0 || changes.Texts)
+            Log(
+                $"kept_view_patch client={clientId} grid={changes.Grid.EntityId} removed={changes.Remove.Count} built={changes.Build.Count} changed={changes.Change.Count} texts={changes.Texts}"
+            );
+    }
+
+    /// <summary>
+    /// A pilot in a grid the client kept. The game sends a seated body as "the pilot of that seat", because the grid's
+    /// stream brought the body along; here no stream did. It goes out as a body of its own that stands at the seat, and
+    /// the seat's own event puts it in once the client has it (<see cref="TickBodies"/>).
+    /// </summary>
+    private static bool SeatInKeptGrid(
+        MyReplicationServer server,
+        IMyReplicable replicable,
+        MyCharacter pilot,
+        MyClient client,
+        View view
+    )
+    {
+        if (
+            m_standing
+            || pilot.Parent is not MyCockpit seat
+            || !view.Kept.Contains(seat.CubeGrid.EntityId)
+            || !client.Replicables.ContainsKey(replicable.GetParent())
+        )
+            return false;
+        m_standing = true;
+        try
+        {
+            server.AddForClient(replicable, client.State.EndpointId, client, true);
+        }
+        finally
+        {
+            m_standing = false;
+        }
+        view.Seating.Add(replicable);
+        Count("pilotsSeated");
+        return true;
+    }
+
+    private static bool m_standing;
+
+    /// <summary>Another player's body that this node has as another entity: the client keeps the old one until it has the
+    /// new one, so the player never sees the place empty.</summary>
+    private static void TickBodies(
+        MyReplicationServer server,
+        ulong clientId,
+        MyClient client,
+        View view
+    )
+    {
+        foreach (IMyReplicable pilot in view.Seating.ToArray())
+        {
+            bool there = client.Replicables.TryGetValue(pilot, out MyReplicableClientData data);
+            if (there && (data.IsPending || data.IsStreaming))
+                continue;
+            view.Seating.Remove(pilot);
+            if (
+                !there
+                || pilot is not MyCharacterReplicable { Instance: { Parent: MyCockpit seat } body }
+            )
+                continue;
+            // First, or the client would put the old one out of the seat, onto its feet.
+            Succeed(body.GetPlayerIdentityId());
+            GridBlocks.Only(
+                clientId,
+                () =>
+                    MyMultiplayer.RaiseEvent(
+                        seat,
+                        x => x.NotifyClientPilotChanged,
+                        body.EntityId,
+                        seat.m_pilotRelativeWorld,
+                        seat.m_sitAnimation
+                    )
+            );
+        }
+        if (!view.ByKey.Values.Any(held => held.State.IsBody))
+            return;
+        foreach ((IMyReplicable one, MyReplicableClientData data) in client.Replicables.ToArray())
+            if (
+                !data.IsPending
+                && !data.IsStreaming
+                && one is MyCharacterReplicable { Instance: { } body }
+                && !view.Seating.Contains(one)
+            )
+                Succeed(body.GetPlayerIdentityId());
+
+        void Succeed(long identity)
+        {
+            foreach (Held old in view.ByKey.Values.ToArray())
+                if (old.State.IsBody && old.State.Identity == identity)
+                    DestroyHeld(server, clientId, view, old.State.Key, "succeeded");
+        }
+    }
+
+    /// <summary>A standing body, or the puppet of one, closes here and the same player's other one is to come: the clients
+    /// that have it keep it that long. Called before the close.</summary>
+    internal static void HoldBody(MyCharacter body)
+    {
+        if (
+            !Enabled
+            || body == null
+            || body.IsDead
+            || body.Parent != null
+            || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || MyExternalReplicable.FindByObject(body) is not IMyReplicable root
+        )
+            return;
+        foreach (MyClient client in server.m_clientStates.Values.ToArray())
+            if (
+                client.IsReady
+                && client.State.CharacterReplicable != root
+                && Whole(server, client, root, _ => true, out _) is { } tree
+            )
+                HoldTree(server, client, tree, Deadline);
+    }
+
+    /// <summary>Writes a seated pilot as a standing body (<see cref="SeatInKeptGrid"/>). False: not asked for.</summary>
+    internal static bool SaveStanding(MyCharacter pilot, BitStream stream, Endpoint endpoint)
+    {
+        if (!m_standing || pilot?.Parent == null)
+            return false;
+        MyObjectBuilder_Character builder;
+        using (
+            MyReplicationLayer.StartSerializingReplicable(
+                MyExternalReplicable.FindByObject(pilot),
+                endpoint
+            )
+        )
+            builder = (MyObjectBuilder_Character)pilot.GetObjectBuilder();
+        builder.MovementState = MyCharacterMovementEnum.Standing;
+        builder.PositionAndOrientation = new MyPositionAndOrientation(pilot.WorldMatrix);
+        stream.WriteBool(false);
+        MyObjectBuilder_EntityBase value = builder;
+        MySerializer.Write(stream, ref value, MyObjectBuilderSerializerKeen.Dynamic);
+        return true;
+    }
+
+    // ================================================================== giving up
+
+    private static void DestroyHeld(
+        MyReplicationServer server,
+        ulong clientId,
+        View view,
+        ulong key,
+        string reason
+    )
+    {
+        if (view.Forget(key) is not { } state)
+            return;
+        bool root = state.Key == state.RootKey;
+        if (root)
+        {
+            foreach (long grid in view.Blocks.Keys.ToArray())
+                if (StableNetworkIds.KeyOfGrid(grid) == key)
+                    view.Blocks.Remove(grid);
+            // The client destroys what hangs under it as well.
+            foreach (
+                ulong below in view
+                    .ByKey.Values.Where(x => x.State.RootKey == key)
+                    .Select(x => x.State.Key)
+                    .ToArray()
+            )
+                view.Forget(below);
+        }
+        Destroy(server, clientId, state.NetworkId);
+        Count((root ? "droppedRoot:" : "droppedPart:") + reason);
+        if (root)
+            Log(
+                $"kept_view_drop client={clientId} networkId={state.NetworkId} body={state.IsBody} reason={reason}"
+            );
+    }
+
+    /// <summary>
+    /// The game tells every client of an object's end, also those that don't have it from here. A client that keeps the
+    /// object has it under the same id, so it must not hear of the end of this node's old copy.
+    /// </summary>
+    internal static void SpareHolders(
+        MyReplicationServer server,
+        IMyReplicable obj,
+        List<EndpointId> recipients
+    )
+    {
+        if (!Enabled)
+            return;
+        uint id = server.GetNetworkIdByObject(obj).Value;
+        recipients.RemoveAll(client =>
+            // Not ready: on its way here (nothing is adopted yet, and the Gateway passes on what this node sends it
+            // meanwhile) or away from here. Nothing of its view is this node's to end.
+            TryClient(server, client.Value, out MyClient state)
+                && !state.IsReady
+                && state != ReplicationClientViewPatch.Pruning
+            || Holds(client.Value, id)
+        );
+    }
+
+    /// <summary>The client kept an object with this id through its change to this node, which hasn't taken it over yet.
+    /// </summary>
+    internal static bool Holds(ulong client, uint id) =>
+        Views.TryGetValue(client, out View view) && view.Ids.ContainsKey(id);
+
+    /// <summary>
+    /// The client says that it has the object. The game looks it up by its id alone, and a grid that was built again has
+    /// the id of the copy before it: a message about that one can still be under way. Taken for the new copy, it would
+    /// make the client's view say that the client has a grid it doesn't (<see cref="Whole"/>). False: it isn't about this
+    /// copy, whose stream isn't out yet.
+    /// </summary>
+    internal static bool TakesReady(
+        MyReplicationServer server,
+        MyClient client,
+        Endpoint endpoint,
+        IMyReplicable obj
+    )
+    {
+        if (!client.Replicables.TryGetValue(obj, out MyReplicableClientData data))
+            return true;
+        if (!data.IsPending)
+        {
+            client.PendingReplicables++; // The game takes one off for every message.
+            return true;
+        }
+        if (
+            !server.m_replicableGroups.TryGetValue(obj, out List<IMyStateGroup> groups)
+            || groups.All(group => ReplicationClientViewPatch.StreamSent(group, endpoint))
+        )
+            return true;
+        Count("readyIgnored");
+        if (Interlocked.Increment(ref m_readyIgnored) <= 20)
+            Log($"kept_view_ready_ignored client={endpoint.Id.Value} object={obj.GetType().Name}");
+        return false;
+    }
+
+    private static int m_readyIgnored;
+
+    private static void Destroy(MyReplicationServer server, ulong clientId, uint networkId) =>
+        ReplicationClientViewPatch.SendDestroy(
+            server,
+            new Endpoint(new EndpointId(clientId), 0),
+            networkId
+        );
+
+    /// <summary>A grid that is gone for good: the clients that wait for its next copy lose theirs now.</summary>
+    internal static void Gone(long grid)
+    {
+        if (
+            Views.Count == 0
+            || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+        )
+            return;
+        ulong key = StableNetworkIds.KeyOfGrid(grid);
+        foreach ((ulong client, View view) in Views)
+            DestroyHeld(server, client, view, key, "grid gone");
+    }
+
+    /// <summary>Every update.</summary>
+    internal static void Tick()
+    {
+        GridBlocks.Tick();
+        if (Views.Count == 0)
+            return;
+        if (MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server)
+        {
+            Views.Clear();
+            return;
+        }
+        long now = Environment.TickCount64;
+        foreach ((ulong clientId, View view) in Views.ToArray())
+        {
+            if (!TryClient(server, clientId, out MyClient client))
+            {
+                Views.Remove(clientId);
+                continue;
+            }
+            TickBodies(server, clientId, client, view);
+            foreach (Held held in view.ByKey.Values.Where(x => now >= x.Deadline).ToArray())
+                // What this node's shell of a grid lacks waits for the full ghost.
+                if (
+                    held.State.Key != held.State.RootKey
+                    && !view.ByKey.ContainsKey(held.State.RootKey)
+                    && view.Blocks.Count != 0
+                    && view.Blocks.Keys.Any(grid =>
+                        StableNetworkIds.KeyOfGrid(grid) == held.State.RootKey
+                    )
+                )
+                    held.Deadline = Deadline;
+                else
+                    DestroyHeld(server, clientId, view, held.State.Key, "expired");
+            Match(server, clientId, view);
+        }
+    }
+
+    /// <summary>A grid the client kept over an old ghost or a shell, and the same entity now has its owner's state.</summary>
+    private static void Match(MyReplicationServer server, ulong clientId, View view)
+    {
+        foreach (long id in view.Blocks.Keys.ToArray())
+        {
+            if (
+                !MyEntities.TryGetEntityById(id, out MyEntity entity)
+                || entity is not MyCubeGrid { MarkedForClose: false } grid
+                || GhostGrids.IsShell(grid)
+                || GhostGrids.DamagedLately(grid) != null
+                || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root
+                || !TryClient(server, clientId, out MyClient client)
+                || !client.Replicables.ContainsKey(root)
+            )
+                continue;
+            GridBlocks.Changes changes = GridBlocks.Differences(view.Blocks[id], grid);
+            view.Blocks.Remove(id);
+            if (changes != null)
+                PatchBlocks(clientId, changes);
+            else
+            {
+                // Too much to patch: the game streams the grid again.
+                Count("droppedRoot:blocks");
+                Log($"kept_view_drop client={clientId} grid={id} reason=blocks");
+                server.RemoveForClient(root, client, true);
+            }
+        }
+    }
+
+    private static MyReplicationServer Server() =>
+        (MyReplicationServer)MyMultiplayer.Static.ReplicationLayer;
+
+    private static bool TryClient(MyReplicationServer server, ulong client, out MyClient view) =>
+        server.m_clientStates.TryGetValue(new Endpoint(new EndpointId(client), 0), out view);
+
+    /// <summary><c>GET /cluster/keep-view</c>. The Gateway reads <c>keeps</c> before it has the source keep a view.</summary>
+    internal static object Status()
+    {
+        lock (Counters)
+            return new
+            {
+                keeps = Enabled,
+                stableIds = StableNetworkIds.Given,
+                takenIds = StableNetworkIds.Taken,
+                hashed = GridBlocks.Cost,
+                waiting = Views.ToDictionary(x => x.Key.ToString(), x => x.Value.ByKey.Count),
+                shells = Views.ToDictionary(x => x.Key.ToString(), x => x.Value.Blocks.Count),
+                // How many network ids each client knows: what the odds of two objects with one id depend on.
+                ids = MyMultiplayer.GetReplicationServer() is { } server
+                    ? server.m_clientStates.ToDictionary(
+                        x => x.Key.Id.Value.ToString(),
+                        x =>
+                            x.Value.Replicables.Keys.Sum(one =>
+                                1 + (server.m_replicableGroups.GetValueOrDefault(one)?.Count ?? 0)
+                            )
+                    )
+                    : null,
+                counters = new SortedDictionary<string, long>(Counters),
+            };
+    }
+}
+
+[HarmonyPatch(typeof(MyCharacterReplicable), nameof(MyCharacterReplicable.OnSave))]
+internal static class StandingPilotSavePatch
+{
+    [HarmonyPrefix]
+    private static bool Prefix(
+        MyCharacterReplicable __instance,
+        BitStream stream,
+        Endpoint clientEndpoint,
+        ref bool __result
+    )
+    {
+        if (!KeptView.SaveStanding(__instance.Instance, stream, clientEndpoint))
+            return true;
+        __result = true;
+        return false;
+    }
+}
+
+[HarmonyPatch(typeof(MyReplicationServer), "SendReplicationDestroy")]
+internal static class KeptDestroyPatch
+{
+    [HarmonyPrefix]
+    private static bool Prefix(
+        MyReplicationServer __instance,
+        IMyReplicable obj,
+        List<EndpointId> recipients
+    )
+    {
+        KeptView.SpareHolders(__instance, obj, recipients);
+        return recipients.Count > 0;
+    }
+}
+
+[HarmonyPatch(typeof(MyReplicationServer), nameof(MyReplicationServer.ReplicableReady))]
+internal static class KeptReadyPatch
+{
+    [HarmonyPrefix]
+    private static bool Prefix(MyReplicationServer __instance, MyPacket packet)
+    {
+        if (!KeptView.Enabled)
+            return true;
+        BitStream stream = packet.BitStream;
+        long position = stream.BitPosition;
+        NetworkId id = stream.ReadNetworkId();
+        bool loaded = stream.ReadBool();
+        stream.SetBitPositionRead(position);
+        if (
+            !loaded
+            || !__instance.m_clientStates.TryGetValue(packet.Sender, out MyClient client)
+            || __instance.GetObjectByNetworkId(id) is not IMyReplicable obj
+            || KeptView.TakesReady(__instance, client, packet.Sender, obj)
+        )
+            return true;
+        packet.Return();
+        return false;
+    }
+}

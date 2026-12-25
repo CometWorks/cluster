@@ -248,23 +248,70 @@ def _no_reconnect(bench, label: str) -> None:
                 not _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected"))
 
 
+def _level(api) -> None:
+    """Rolls the floating body upright, as a player does with Q and E. It keeps its tilt across a node change and a ride
+    in a seat, and every aim adds a little: from a lying body's eyes the look goes past a seat."""
+    key, last = "E", -2.0
+    for _ in range(60):
+        body = _character(api) or {}
+        if body.get("state") != "flying" or body["up"][1] > 0.97:
+            break
+        (x, y, z), (ahead, climb, side) = body["position"], body["forward"]
+        if abs(climb) > 0.1:
+            flat = math.hypot(ahead, side) or 1
+            try:
+                api.character_look_at(x + 100 * ahead / flat, y, z + 100 * side / flat, tolerance=2)
+            except Exception:  # noqa: BLE001 - the body lies: it looks up a bit better after the next turn
+                pass
+            last = -2.0
+            continue
+        if body["up"][1] < last - 0.01:
+            key = "Q" if key == "E" else "E"
+        last = body["up"][1]
+        api.set_input_state(keys=[key], mode="override")
+        time.sleep(0.15)
+        api.clear_input_state()
+        time.sleep(0.15)
+
+
+def _use_seat(bench, api, seat) -> bool:
+    """Sits down in a seat within reach. The look goes to a few points of the block, as arriving isn't aiming and a
+    cockpit has an inventory as well: its use opens a window, and nobody moves until that is closed."""
+    x, y, z = seat
+    for up in (0, -0.4, 0.4, -0.8):
+        api.character_look_at(x, y + up, z)
+        time.sleep(0.4)
+        answer = api.character_use() or {}
+        if not answer.get("used"):
+            continue
+        kind = str((answer.get("target") or {}).get("type"))
+        try:
+            return wait_until(lambda: (_character(api) or {}).get("state") == "sitting",
+                              2 if "Inventory" in kind else 8, "the character to sit")
+        except ClusterError:
+            bench.dismiss_blocking_screens(next(c for c, a in bench.apis.items() if a is api))
+    return False
+
+
 def _enter_nearest_cockpit(bench, api, speed: str = "walk") -> dict:
     cockpit = next(iter(api.find_nearby_blocks(block_type="Cockpit", max_distance=10, limit=1)), None)
     if cockpit is None:
         raise ClusterError("no cockpit within 10 m of the client")
     x, y, z = cockpit["worldPosition"]
-    move = api.character_move_to(x, y, z, speed=speed, timeout=30)
-    bench.record("cockpit-move", move)
-    # Arriving is not aiming: `use` raycasts from the camera. Look, use, and retry - a character still
-    # bobbing on its jetpack at the 2 m reach boundary legitimately misses a single attempt.
-    for _ in range(5):
-        api.character_look_at(x, y, z)
-        api.character_use()
-        try:
-            wait_until(lambda: (_character(api) or {}).get("state") == "sitting", 8, "the character to sit")
+    # Within reach there is nothing to walk. A floating body flies there, which brakes, and stops short of the seat:
+    # walked against it, it only drifts off.
+    move = None
+    for _ in range(4):
+        if _use_seat(bench, api, (x, y, z)):
             break
-        except ClusterError:
-            continue
+        _level(api)
+        floats = (_character(api) or {}).get("jetpack")
+        move = api.character_move_to(
+            x, y, z, speed="fly" if floats else speed, timeout=30, reach=2.4 if floats else 2.0
+        )
+        bench.record("cockpit-move", move)
+    else:
+        _use_seat(bench, api, (x, y, z))
     state = (_character(api) or {}).get("state")
     if state != "sitting":
         raise ClusterError(f"the character did not enter the cockpit (state={state}, cockpit={cockpit}, move={move})")

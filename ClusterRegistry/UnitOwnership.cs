@@ -153,21 +153,21 @@ internal sealed partial class GatewayRegistry
                     });
                     continue;
                 }
-                RequireRegroupable(row, part.Unit, part.Epoch, from);
-                if (_state.UnitSaves.TryGetValue(part.Unit, out UnitSave? same))
+                _state.UnitSaves.TryGetValue(part.Unit, out UnitSave? same);
+                // SE-3102: already done, also when the unit got a grant, or a new epoch from a withdrawn one, since: a
+                // refusal would tell the node that nothing of the request was written.
+                if (row?.Owner == from && same?.Stamp == part.Stamp)
                 {
-                    if (same.Stamp == part.Stamp)
-                    {
-                        kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
-                        continue;
-                    }
-                    // Review finding 2: a save newer than the pass (a final save of the old grouping) wins; the node
-                    // plans again from what it holds now. Overwriting it lost or duplicated grids.
-                    if (same.Stamp > part.Stamp)
-                        throw new RegistryConflictException(
-                            $"unit {part.Unit} has a newer save ({same.Stamp}) than the regroup ({part.Stamp})"
-                        );
+                    kept.Add(new UnitRegroupRow(part.Unit, row.Epoch));
+                    continue;
                 }
+                RequireRegroupable(row, part.Unit, part.Epoch, from);
+                // Review finding 2: a save newer than the pass (a final save of the old grouping) wins; the node
+                // plans again from what it holds now. Overwriting it lost or duplicated grids.
+                if (same?.Stamp > part.Stamp)
+                    throw new RegistryConflictException(
+                        $"unit {part.Unit} has a newer save ({same.Stamp}) than the regroup ({part.Stamp})"
+                    );
                 todo.Add(() =>
                 {
                     StoreRegroupSave(
@@ -495,8 +495,23 @@ internal sealed partial class GatewayRegistry
                 );
     }
 
+    /// <summary>SE-3007: the node and epoch each unit ended at since the Gateway started.</summary>
+    private readonly Dictionary<long, (string Node, long Epoch)> _unitEndedAt = [];
+
+    /// <summary>The unit ended on <paramref name="node"/> after it had come there with <paramref name="grant"/>: it docked
+    /// in the first moments, and whoever is aboard is aboard the unit it became part of.</summary>
+    internal bool EndedAfterMove(long unit, string node, long grant)
+    {
+        lock (_lock)
+            return !_state.Units.ContainsKey(unit)
+                && _unitEndedAt.TryGetValue(unit, out var end)
+                && end.Node == node
+                && end.Epoch >= grant;
+    }
+
     private void EndUnit(UnitRow row, string why)
     {
+        _unitEndedAt[row.Unit] = (row.Owner.Node, row.Epoch);
         _state.UnitsEnded[row.Unit] = row.Next;
         _state.Units.Remove(row.Unit);
         _state.UnitSaves.Remove(row.Unit);
@@ -1361,13 +1376,14 @@ internal sealed partial class GatewayRegistry
         DateTime
     > _unitGrantedAt = new();
 
-    /// <summary>SE-2881: the unit's place as its current owner last reported it, if within 10 s.</summary>
-    internal UnitPlace? UnitPlaceOf(long unit)
+    /// <summary>SE-2881: the unit's place as its current owner last reported it, if within 10 s
+    /// (<paramref name="asOf"/>, SE-3007: before that time).</summary>
+    internal UnitPlace? UnitPlaceOf(long unit, DateTime? asOf = null)
     {
         lock (_lock)
             return
                 _unitPlaces.TryGetValue(unit, out var place)
-                && DateTime.UtcNow - place.At < TimeSpan.FromSeconds(10)
+                && (asOf ?? DateTime.UtcNow) - place.At < TimeSpan.FromSeconds(10)
                 && _state.Units.TryGetValue(unit, out UnitRow? row)
                 && !row.Offline
                 ? place.Place

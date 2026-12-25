@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -317,8 +318,21 @@ public static class DirectTransportNodeLinkPatch
             globalUnordered = peer.GetPacketsCountInReliableQueue(0, false),
             orderedTotal,
             unorderedTotal,
+            clients = m_server is { } server ? ClientQueues(State(server)) : null,
             mtu = peer.Mtu,
             ping = peer.Ping,
+        };
+    }
+
+    /// <summary>SE-3131: what waited for the Gateway's credit, over all clients since the start.</summary>
+    private static object ClientQueues(NodeLinkState<NetPeer> nodeLink)
+    {
+        (long late, int peak, long refusedStates) = nodeLink.TotalUse();
+        return new
+        {
+            peakBytes = peak,
+            overStateLimit = late,
+            refusedStates,
         };
     }
 
@@ -357,18 +371,43 @@ public static class DirectTransportNodeLinkPatch
         );
         if (!reliable && envelope.Length > peer.GetMaxSinglePacketSize(DeliveryMethod.Unreliable))
             delivery = DeliveryMethod.ReliableUnordered;
-        if (
-            !nodeLink.SendOrQueue(
-                remoteUser,
-                new PendingRelay(envelope, LinkChannel(remoteUser), delivery),
-                out PendingRelay immediate
+        // Held over the send as well: credit on the network thread would let the next message pass this one.
+        lock (nodeLink)
+        {
+            if (
+                nodeLink.SendOrQueue(
+                    remoteUser,
+                    new PendingRelay(envelope, LinkChannel(remoteUser), delivery),
+                    out PendingRelay immediate
+                )
             )
-        )
-            return true;
-        if (immediate.Data != null)
-            peer.Send(immediate.Data, immediate.Channel, immediate.Delivery);
-        result = true;
-        return false;
+            {
+                if (immediate.Data != null)
+                    peer.Send(immediate.Data, immediate.Channel, immediate.Delivery);
+                result = true;
+                return false;
+            }
+        }
+        if (nodeLink.Use(remoteUser).Lost && AskReconnect(remoteUser))
+        {
+            Console.WriteLine(
+                $"[ClusterPlugin] node_link_queue_full client={remoteUser} limitBytes={NodeLinkState<NetPeer>.ReliableLimit} action=reconnect (SE-3131)"
+            );
+            ControlReassertService.ReconnectAfterLoss(remoteUser, "node-link-queue-full");
+        }
+        return true;
+    }
+
+    private static readonly ConcurrentDictionary<ulong, long> ReconnectAsked = new();
+
+    /// <summary>Once every 10 s for a client: the Gateway may not have got the last request.</summary>
+    private static bool AskReconnect(ulong client)
+    {
+        long now = Environment.TickCount64;
+        if (ReconnectAsked.TryGetValue(client, out long last) && now - last < 10_000)
+            return false;
+        ReconnectAsked[client] = now;
+        return true;
     }
 
     public static bool AcceptSessionPrefix(object __instance, ulong remotePeerId, ref bool result)
@@ -659,6 +698,7 @@ public static class DirectTransportNodeLinkPatch
             if (attached)
             {
                 log("Accepted client " + packet.ClientId + " through cluster node link");
+                NodeLinkQueue.Released(packet.ClientId, null);
                 SessionRequestQueued[packet.ClientId] = false;
                 sessionRequest(packet.ClientId);
             }
@@ -672,7 +712,23 @@ public static class DirectTransportNodeLinkPatch
         else if (packet.Kind == NodeLinkMessage.Detach)
         {
             bool wasHeld = nodeLink.IsHeld(packet.ClientId);
-            if (nodeLink.Detach(packet.ClientId, peer))
+            bool detached;
+            PendingRelay[] waiting;
+            (int Late, int Peak, bool Lost) use;
+            (int Objects, int Events, int Sent, int SentBytes) flushed = default;
+            lock (nodeLink)
+            {
+                use = nodeLink.Use(packet.ClientId);
+                detached = nodeLink.Detach(packet.ClientId, peer, out waiting);
+                if (detached)
+                    flushed = NodeLinkQueue.Flush(
+                        peer,
+                        LinkChannel(packet.ClientId),
+                        packet.ClientId,
+                        waiting
+                    );
+            }
+            if (detached)
             {
                 if (wasHeld)
                 {
@@ -683,6 +739,30 @@ public static class DirectTransportNodeLinkPatch
                             + " held after link loss was detached by the Gateway; its next attach starts a new session"
                     );
                 }
+                // The answer goes behind the rest, on the same channel.
+                log(
+                    "Gateway detached client "
+                        + packet.ClientId
+                        + " waitedForCredit="
+                        + waiting.Length
+                        + "/"
+                        + waiting.Sum(relay => relay.Data.Length)
+                        + "B peak="
+                        + use.Peak
+                        + "B overStateLimit="
+                        + use.Late
+                        + " sentWithoutCredit="
+                        + flushed.Sent
+                        + "/"
+                        + flushed.SentBytes
+                        + "B"
+                        + " droppedNewObjects="
+                        + flushed.Objects
+                        + " droppedEvents="
+                        + flushed.Events
+                        + " queuedPackets="
+                        + peer.GetPacketsCountInReliableQueue(LinkChannel(packet.ClientId), true)
+                );
                 AttachBindingRemoved?.Invoke(packet.ClientId);
                 connectionFailed(packet.ClientId, "Gateway detached client");
             }
@@ -694,10 +774,15 @@ public static class DirectTransportNodeLinkPatch
         }
         else if (packet.Kind == NodeLinkMessage.Credit)
         {
-            foreach (
-                PendingRelay pending in nodeLink.GrantCredit(packet.ClientId, packet.Credit, peer)
-            )
-                peer.Send(pending.Data, pending.Channel, pending.Delivery);
+            lock (nodeLink)
+                foreach (
+                    PendingRelay pending in nodeLink.GrantCredit(
+                        packet.ClientId,
+                        packet.Credit,
+                        peer
+                    )
+                )
+                    peer.Send(pending.Data, pending.Channel, pending.Delivery);
         }
         else if (packet.Kind is NodeLinkMessage.AttachAck or NodeLinkMessage.DetachAck)
         {

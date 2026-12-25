@@ -18,6 +18,8 @@ pub struct ProxyOptions {
     /// Once, this long after the first client datagram, move every client to a new upstream socket
     /// (a NAT rebinding as the server sees it).
     pub rebind_after_ms: u64,
+    /// This long after the first client datagram, forward nothing any more (0: never).
+    pub dead_after_ms: u64,
 }
 
 struct Rng(u64);
@@ -116,6 +118,11 @@ pub fn run(o: ProxyOptions) -> io::Result<()> {
                 );
                 *s = fresh;
             }
+        }
+        if o.dead_after_ms > 0
+            && first_packet.is_some_and(|t| t.elapsed() >= Duration::from_millis(o.dead_after_ms))
+        {
+            queue.clear();
         }
         let now = Instant::now();
         let mut i = 0;

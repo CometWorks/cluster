@@ -31,6 +31,8 @@ internal static class CarriedBody
         if (!ClusterConfig.GetBool("character.keepBody") || body == null)
             return null;
         string refused = Refusal(client, body, out List<IMyReplicable> all);
+        if (refused == null && !Floats(body))
+            refused = "it may stand on a floor the client is about to lose";
         if (refused == null)
             return all;
         Console.WriteLine(
@@ -44,15 +46,6 @@ internal static class CarriedBody
         all = null;
         if (body.IsDead || body.Parent != null || body.IsOnLadder)
             return "dead, seated or on a ladder";
-        if (
-            !Floats(
-                body.JetpackRunning,
-                MyGravityProviderSystem
-                    .CalculateNaturalGravityInPoint(body.PositionComp.GetPosition())
-                    .Length()
-            )
-        )
-            return "it may stand on a floor the client is about to lose";
         MyReplicationServer server = Server();
         if (
             !server.m_clientStates.TryGetValue(
@@ -75,6 +68,18 @@ internal static class CarriedBody
             return "still on its way to the client";
         return Ids(server, all) == null ? "a part of it has no id of its own" : null;
     }
+
+    /// <summary>SE-3007: whether the client may keep its body when it keeps the grids around it.</summary>
+    internal static bool MayStay(ulong client, MyCharacter body) =>
+        Refusal(client, body, out _) == null;
+
+    internal static bool Floats(MyCharacter body) =>
+        Floats(
+            body.JetpackRunning,
+            MyGravityProviderSystem
+                .CalculateNaturalGravityInPoint(body.PositionComp.GetPosition())
+                .Length()
+        );
 
     /// <summary>Whether the body stays where it is while the client has no grids: they all leave its view with the source.
     /// On a planet a kept body sank 5 m on its player's screen until the station was back. A gravity generator is a block

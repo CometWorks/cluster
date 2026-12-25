@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::Output;
-use crate::consts::{DEFAULT_WINDOW_SIZE, DeliveryMethod, MAX_SEQUENCE, relative_sequence_number};
+use crate::consts::{CHANNELED_HEADER_SIZE, DEFAULT_WINDOW_SIZE, DeliveryMethod, MAX_SEQUENCE, relative_sequence_number};
 use crate::packet::{
     Pool, channel_id, is_fragmented, property, sequence, set_property, set_sequence,
 };
@@ -63,6 +63,24 @@ impl Channel {
         }
     }
 
+    /// Takes back what `drop` picks of the packets that wait for the window. They have no sequence number yet, so the
+    /// receiver sees no gap, and the others keep their order. Fragments stay: half a message helps nobody.
+    pub(crate) fn drop_waiting(&mut self, pool: &mut Pool, mut drop: impl FnMut(&[u8]) -> bool) -> usize {
+        let outgoing = match self {
+            Channel::Reliable(c) => &mut c.outgoing,
+            Channel::Sequenced(c) => &mut c.outgoing,
+        };
+        let before = outgoing.len();
+        outgoing.retain_mut(|(_, raw)| {
+            let taken = !is_fragmented(raw) && drop(&raw[CHANNELED_HEADER_SIZE..]);
+            if taken {
+                pool.put(std::mem::take(raw));
+            }
+            !taken
+        });
+        before - outgoing.len()
+    }
+
     /// Packets sent but not acknowledged yet (reliable channels) or the retained last packet.
     pub(crate) fn packets_in_flight(&self) -> usize {
         match self {
@@ -77,7 +95,9 @@ impl Channel {
         let oldest = match self {
             Channel::Reliable(c) => {
                 let first = &c.pending[(c.local_window_start % WINDOW) as usize];
-                if first.packet.is_some() {
+                if limits.reliable_age_from_transmit {
+                    first.packet.as_ref().and(first.first_sent)
+                } else if first.packet.is_some() {
                     first.enqueued
                 } else {
                     c.outgoing.front().map(|p| p.0)
@@ -135,13 +155,15 @@ impl Channel {
 struct PendingPacket {
     packet: Option<Vec<u8>>,
     enqueued: Option<Instant>,
+    first_sent: Option<Instant>,
     time_stamp: Option<Instant>,
     is_sent: bool,
 }
 
 impl PendingPacket {
-    fn init(&mut self, packet: Vec<u8>, at: Instant) {
+    fn init(&mut self, packet: Vec<u8>, at: Instant, now: Instant) {
         self.enqueued = Some(at);
+        self.first_sent = Some(now);
         self.packet = Some(packet);
         self.is_sent = false;
     }
@@ -265,7 +287,7 @@ impl ReliableChannel {
             let (at, mut p) = self.outgoing.pop_front().unwrap();
             set_sequence(&mut p, self.local_seq as u16);
             p[3] = self.id;
-            self.pending[(self.local_seq % WINDOW) as usize].init(p, at);
+            self.pending[(self.local_seq % WINDOW) as usize].init(p, at, ctx.now);
             self.local_seq = (self.local_seq + 1) % MAX_SEQUENCE;
         }
         let mut flag = false;

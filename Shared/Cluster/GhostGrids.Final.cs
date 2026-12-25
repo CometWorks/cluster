@@ -150,6 +150,8 @@ internal static partial class GhostGrids
     private static void TakeFinals()
     {
         bool waiting = Volatile.Read(ref m_regrouping) != 0;
+        // SE-3102: a regroup may have no answer for minutes. After this long only its units still wait for it.
+        bool unanswered = waiting && WallMs - m_finalsSinceMs >= NewGridsPatienceMs;
         // SE-2968: a grid pasted or split off since the last unit pass is in no unit, so no save has it. The pass runs
         // once more and stores its unit and save together, before the grid its blocks came from is saved without them.
         long[] unplaced = waiting
@@ -177,8 +179,10 @@ internal static partial class GhostGrids
         List<long> ended = new();
         foreach ((long unit, long epoch) in UnitService.Owned())
         {
-            if (waiting)
+            if (waiting && !unanswered)
                 break;
+            if (unanswered && Regrouping.ContainsKey(unit))
+                continue;
             if (FinalSaves.TryGetValue(unit, out FinalSave? taken))
             {
                 FinalUnitStep.Action step = FinalUnitStep.Decide(
@@ -264,7 +268,7 @@ internal static partial class GhostGrids
             foreach (
                 Action close in new Action[]
                 {
-                    () => CloseWithPilots(grids),
+                    () => CloseWithPilots(grids, returns: true),
                     () => PluginHandoverService.Left(gridIds),
                     () => CloseLoose(unit),
                 }
@@ -294,7 +298,7 @@ internal static partial class GhostGrids
             };
             Log("final state of unit " + unit + " taken at epoch " + epoch + ", its grids closed");
         }
-        if (ended.Count > 0)
+        if (ended.Count > 0 && !unanswered)
         {
             SubmitRegroup(
                 new UnitRegroupPlanner.Plan(

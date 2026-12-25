@@ -29,6 +29,13 @@ impl Mock {
     fn take(&mut self) -> Vec<Out> {
         std::mem::take(&mut self.out)
     }
+
+    /// Without the report at the end of a switch, which has its own test.
+    fn take_relayed(&mut self) -> Vec<Out> {
+        let mut out = self.take();
+        out.retain(|x| !matches!(x, Out::Event(Event::SwitchPackets { .. })));
+        out
+    }
 }
 
 /// The message id stands in for the packet in `Out`: every test frame carries a distinct first
@@ -224,7 +231,7 @@ fn planned_holds_preserve_reliable_traffic_and_expire_only_state() {
         assert!(io.take().is_empty(), "{hold}");
         io.paused = false;
         s.apply(&SessionUpdate { attach_pending: Some(false), ..routed(1) }, now + Duration::from_secs(60), &mut io);
-        assert_eq!(io.take(), vec![
+        assert_eq!(io.take_relayed(), vec![
             Out::Client(1), Out::Credit(1, 14), Out::Credit(1, 14),
             Out::Client(3), Out::Credit(1, 14), Out::Node(1, 1), Out::Node(1, 3)
         ], "{hold}");
@@ -425,7 +432,7 @@ fn server_packets_buffer_during_a_switch_then_flush_or_discard() {
         &mut io,
     );
     assert_eq!(
-        io.take(),
+        io.take_relayed(),
         vec![Out::Client(2), Out::Credit(2, 22), Out::Client(3), Out::Credit(2, 22), Out::Client(4), Out::Credit(2, 22)]
     );
 
@@ -526,7 +533,7 @@ fn both_directions_discard_old_state_and_refund_node_credit() {
         s.on_node_packet(1, state(tag), at, &mut io).unwrap();
     }
     s.apply(&routed(1), now + Duration::from_millis(500), &mut io);
-    assert_eq!(io.take(), vec![Out::Credit(1, 30), Out::Client(2), Out::Credit(1, 30), Out::Node(1, 2)]);
+    assert_eq!(io.take_relayed(), vec![Out::Credit(1, 30), Out::Client(2), Out::Credit(1, 30), Out::Node(1, 2)]);
 }
 
 #[test]
@@ -544,4 +551,32 @@ fn reliable_backlogs_have_packet_limits_even_for_tiny_messages() {
     io.queue = 8192;
     s.on_node_packet(1, raw(1, 1), now, &mut io).unwrap();
     assert_eq!(io.take(), vec![Out::Event(Event::BacklogOverflow(Which::Server))]);
+}
+
+/// SE-3098: the end of a switch tells what of the node being left came late, and what was held.
+#[test]
+fn switch_end_reports_late_and_held_packets() {
+    let now = Instant::now();
+    let mut io = Mock::new();
+    let mut s = session(now);
+    s.apply(&routed(1), now, &mut io);
+    s.on_node_packet(1, raw(1, 4), now, &mut io).unwrap();
+    let switching = |value| SessionUpdate { switching: Some(value), ..Default::default() };
+    let hold = |value| SessionUpdate { buffer_server: Some(value), ..Default::default() };
+    s.apply(&switching(true), now, &mut io);
+    s.on_node_packet(1, raw(2, 4), now, &mut io).unwrap();
+    s.on_node_packet(1, game(9, 3), now, &mut io).unwrap();
+    s.apply(&hold(true), now, &mut io);
+    s.on_node_packet(1, raw(4, 4), now, &mut io).unwrap();
+    s.apply(&SessionUpdate { link: Some(Some(2)), ..Default::default() }, now, &mut io);
+    s.on_node_packet(2, raw(5, 4), now, &mut io).unwrap();
+    io.take();
+    s.apply(&switching(false), now + Duration::from_millis(40), &mut io);
+    let ended = io.take();
+    assert_eq!(ended, vec![Out::Event(Event::SwitchPackets { late_sent: 1, late_held: 1, held: 2, held_ms: 40 })]);
+    s.apply(&hold(false), now, &mut io);
+    io.take();
+    s.apply(&switching(true), now, &mut io);
+    s.apply(&switching(false), now, &mut io);
+    assert_eq!(io.take(), vec![], "no packet during the switch, no report");
 }

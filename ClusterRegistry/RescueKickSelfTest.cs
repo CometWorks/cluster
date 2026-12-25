@@ -57,7 +57,7 @@ internal static partial class SelfTest
             Check(
                 !gateway.RescueFromAnotherNodeForSelfTest(1, null)
                     && !gateway.RescueFromAnotherNodeForSelfTest(1, ""),
-                "a rescue naming no node is carried out"
+                "a rescue naming no node is carried out, as after a lost message (SE-3131)"
             );
             gateway.AddSessionForSelfTest(2, IPEndPoint.Parse("127.0.0.1:39999"));
             Check(

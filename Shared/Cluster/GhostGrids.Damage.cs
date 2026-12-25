@@ -236,7 +236,14 @@ internal static partial class GhostGrids
         // SE-2916: the ghost no longer shows the builder it remembers.
         ghost.State = null;
         ghost.Revision++;
-        int applied = 0;
+        if (KeptView.Enabled)
+        {
+            long now = Environment.TickCount64;
+            ghost.Damaged.RemoveAll(x => now - x.At >= DamagedKeepMs);
+            foreach (int[] flat in new[] { message.Changed, message.Destroyed, message.Removed })
+                ghost.Damaged.AddRange(Cells(flat).Select(cell => (now, cell)));
+        }
+        List<Vector3I> shown = new List<Vector3I>();
         int same = 0;
         int index = 0;
         foreach (Vector3I cell in Cells(message.Changed))
@@ -255,7 +262,7 @@ internal static partial class GhostGrids
                 continue;
             }
             block.SetIntegrity_Server(build, integrity, MyIntegrityChangeEnum.Damage, 0);
-            applied++;
+            shown.Add(block.Position);
         }
         Vector3I min = Vector3I.MaxValue;
         Vector3I max = Vector3I.MinValue;
@@ -277,7 +284,7 @@ internal static partial class GhostGrids
             else
                 grid.EnqueueRemovedBlock(block.Position);
             grid.RemoveBlockInternal(block, close: true, markDirtyDisconnects: false);
-            applied++;
+            shown.Add(block.Position);
         }
         if (min != Vector3I.MaxValue)
         {
@@ -285,8 +292,9 @@ internal static partial class GhostGrids
             grid.SendRemovedBlocks();
             grid.Physics?.AddDirtyArea(min, max);
         }
+        KeptView.Shown(grid, shown);
         Interlocked.Add(ref m_damageCellsReceived, cells / 3);
-        Interlocked.Add(ref m_damageCellsApplied, applied);
+        Interlocked.Add(ref m_damageCellsApplied, shown.Count);
         Interlocked.Add(ref m_damageCellsSame, same);
         return null;
     }

@@ -127,24 +127,25 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `Report` | `UnitNodeState.Report`: a simulating node reports its role on every heartbeat |
 | `RegWithdraw` | `GatewayRegistry.WithdrawUnit` (`POST /registry/units/withdraw`): placement withdraws a pending grant by probing its target |
 | `Tick` with a grant (the deltas) | `GhostGrids.TickShadows` and `SendShadow` (SE-2851): the owner streams the unit's states to the grant's target, started and stopped by `UnitService.Reconcile` |
-| `OnDelta` | `GhostGrids.ApplyShadow`, guarded by `UnitNodeState.OnDelta` (through `UnitService.OnShadowState`) |
+| `OnDelta` | `GhostGrids.ApplyShadow`, guarded by `UnitNodeState.OnDelta` (through `UnitService.OnShadowState`). SE-3116: 409 `players`, nothing applied, while a ghost here that the unit would replace still has a player who leaves (`WaitsForPlayers`), at most 15 s: a delta that is late |
 | `AutoSave`, `save` | `GhostGrids.TickUnitSaves` writes `POST /registry/units/save`; `GatewayRegistry.SaveUnit` keeps the newest stamp, from the owner or the owner before the last flip. SE-2893: the owner skips or defers periodic saves (unchanged unit, budget); `AutoSave` has no fairness, so the model already allows any save to be left out |
 | `ver` | The state's stamp: wall-time ticks, raised above every stamp the node has seen (`GhostGrids.NextStamp`, `SeenStamp`) |
 | `Announce` | `GhostGrids.TickFlips` and `SendAnnounce` (SE-2852, `Shared/Cluster/GhostGrids.Flip.cs`): T is `flip.leadMs` ahead in wall time |
 | `OnAnnounce` | `GhostGrids.OnAnnounce` (`POST /cluster/ghost-announce`), guarded by `UnitNodeState.MayAck` |
-| `HoldAnnounce` | `GhostGrids.OnAnnounce` answers 409 `overlap` when `OverlapAtT` finds the unit inside a grid simulated there at T (`StartOverlap`, `Shared/Cluster/UnitOverlap.cs`, at rest `ShapeOverlap` in `GhostGrids.Overlap.cs`; `flip.overlapGuard`), and 409 `voxels` while this node has not applied the rock cut near the unit up to the position the announcement names (`HoldsCuts`; `voxel.fenceSeconds`). The `Overlap` switch stands for both reasons |
-| `OnHeld`, `flip.holds`, `MaxHolds` | `SendAnnounce` keeps the attempt answered 409 `overlap` or `voxels` (`FlipState.Held`). While the World Authority owes the source an answer for cuts near the unit, `TickFlips` holds the attempt itself, without a message; the model sees an announcement and its "held". `TickFlips` then calls `HeldAnnouncement`, which announces again after 100 ms without waiting for T and counts the answer in `FlipState.Holds` for `flip.overlapWaitSeconds` from the first one. `Announce` and `Abandon` compare `Attempt - Holds` with `flip.attempts` |
+| `HoldAnnounce` | `GhostGrids.OnAnnounce` answers 409 `overlap` when `OverlapAtT` finds the unit inside a grid simulated there at T (`StartOverlap`, `Shared/Cluster/UnitOverlap.cs`, at rest `ShapeOverlap` in `GhostGrids.Overlap.cs`; `flip.overlapGuard`), and 409 `voxels` while this node has not applied the rock cut near the unit up to the position the announcement names (`HoldsCuts`; `voxel.fenceSeconds`). SE-3116: 409 `ids` while a grid simulated there holds entity ids of the unit's blocks (`HeldHere`, `GhostGrids.BlockIds.cs`). The `Overlap` switch stands for all three reasons |
+| `OnHeld`, `flip.holds`, `MaxHolds` | `SendAnnounce` keeps the attempt answered 409 `overlap`, `voxels` or `ids` (`FlipState.Held`). While the World Authority owes the source an answer for cuts near the unit, `TickFlips` holds the attempt itself, without a message; the model sees an announcement and its "held". `TickFlips` then calls `HeldAnnouncement`, which announces again after 100 ms without waiting for T and counts the answer in `FlipState.Holds` for `flip.overlapWaitSeconds` from the first one. `Announce` and `Abandon` compare `Attempt - Holds` with `flip.attempts` |
 | `OnAck` | The announcement's answer, kept only for its own attempt (`FlipState.Acked`) |
 | `AtT` | `TickFlips` at T: `StopUnit` with the ack (`UnitNodeState.Stop`), else the next attempt |
 | Plugin callbacks at `AtT`, `OnEnd`, `OnStarted` and recovery | `StopUnitNow` captures `PluginHandoverService.Leaving` once after Stop. `SendEnd` and the stopped save carry the same hints. `StartFromShadow` delivers `Arrived` after promotion or rebuild. `DropStopped` calls `Left`, while `Resume` calls `Stayed` for the returning source. The callbacks have no separate ownership transitions. `IgcDeliveryService.UnitStopped`, `UnitReleased` and `UnitArriving` are called at the same points; [FlipMail](#flipmail) models them. |
 | `Abandon` | `TickFlips` after `flip.attempts` announcements: `UnitNodeState.Abandon` |
 | `end` message | `SendEnd`: the final state on the shadow stream with the end marker, repeated until the target answers. With rock cut near the unit since the ack, `AwaitsCuts` sends it when the target has that rock, always before `flip.queryMs`: the message is on its way for longer, no state of its own |
 | `OnEnd` | `GhostGrids.ApplyShadow` with the end marker: `UnitNodeState.OnEnd`, then `StartFromShadow`. The target keeps the resting pose during physics activation (`KeepAsleep`). `Test/unit_rest_pair_scenario.py` checks the effect of gravity outside the model. |
-| `RefuseEnd` | `GhostGrids.ApplyShadow` with the end marker, before `UnitNodeState.OnEnd`: `OverlapAtEnd` finds the final state inside a grid simulated there, and the answer is 409 `overlap`; or `HoldsCuts` finds cuts near the unit that are not applied here, and the answer is 409 `voxels`. The source then queries at once (`StoppedUnit.Refused` in `TickFlips`) instead of after `flip.queryMs`; the model's `Query` has no timer, so that is the same step. A repeated end marker has the stamp the shadow holds and is refused (`UnitNodeState.OnDelta`), where the model may start on it |
+| `RefuseEnd` | `GhostGrids.ApplyShadow` with the end marker, before `UnitNodeState.OnEnd`: `OverlapAtEnd` finds the final state inside a grid simulated there, and the answer is 409 `overlap`; or `HoldsCuts` finds cuts near the unit that are not applied here, and the answer is 409 `voxels`; or `HeldHere` finds blocks of the unit in a grid simulated there, and the answer is 409 `ids` (SE-3116). The source then queries at once (`StoppedUnit.Refused` in `TickFlips`) instead of after `flip.queryMs`; the model's `Query` has no timer, so that is the same step. A repeated end marker has the stamp the shadow holds and is refused (`UnitNodeState.OnDelta`), where the model may start on it |
 | `StopSave`, `MayDrop` | `StopUnit` writes the final state as the auto-save; `GhostGrids.StoppedSaved` is the `mayDrop` of `OnDecision` |
 | `OnStarted` | The end marker's answer (`started`), then `UnitNodeState.OnStarted` in `TickFlips` |
 | `Query` | `UnitService.SetQuery`: a stopped owner without "started", a shadow without a state or end marker, after `flip.queryMs` |
-| `Resume` | `GhostGrids.ReconcileUnit` and `Resume`: the newest of the stopped copy, the shadow and the Registry's auto-save, by stamp; once the node serves (`TickFlips` retries a unit it owns but holds no grids of). SE-3016: the build waits in the node's queue (`Builds`, `TickBuilds`, `unit.buildBudgetMs` per frame) with the unit still in `Resuming`; the model's step is the build, and the wait is the time the step is enabled and not taken, as the read of the save was before |
+| `Resume` | `GhostGrids.ReconcileUnit` and `Resume`: the newest of the stopped copy, the shadow and the Registry's auto-save, by stamp; once the node serves (`TickFlips` retries a unit it owns but holds no grids of). SE-3016: the build waits in the node's queue (`Builds`, `TickBuilds`, `unit.buildBudgetMs` per frame) with the unit still in `Resuming`; the model's step is the build, and the wait is the time the step is enabled and not taken, as the read of the save was before. SE-3116: `WaitsForIds` leaves a unit to the next retry, up to 10 times, while a grid simulated here has blocks of it |
+| Floating objects and bags near the unit (SE-3072) | Part of the unit's state in the model: `StopUnitNow` closes them at T with `TakeLoose`, and the end marker, the stopped copy and the stop's save carry them. `StartFromShadow` and `BuildResumed` build them (`BuildLoose`), so they are where the unit runs. The choice of the unit when several leave at once is `UnitRegroupPlanner.GoesAlong` on the game thread, one unit after the other |
 | Safe zone of a simulated block | `StopUnitNow` closes grids with safe zone blocks at T. `BlockSafeZones.AddedToScene` and `Restore` exclude ghosts. `InPlaceCause` requires a rebuild so the owner alone restores the zone from the final builder. Nearby nodes enforce the reported settings with unsaved `BlockZoneReplicas`. These copies have no ownership role or upkeep, and one that overlaps the restored zone does not keep it off. The model covers ownership, not report latency or zone settings. |
 | `role` = `sim` | The unit's grids are simulated entities on the node (`GhostGrids.Materialize`, or SE-2916 `StartInPlace` from the shadow's entities); every other role closes them or, at T, turns them into ghosts that are not simulated (`ToGhosts`) |
 | `reg.owner` = `Offline`, `reg.unl` | `UnitRow.Offline` (`Owner` is `GatewayRegistry.OfflineOwner`), `Unload` (pending, 0 without) and `Unloads` |
@@ -417,6 +418,9 @@ merge), else to a new unit named after its lowest grid.
 | `label`, `view`, `held` | `UnitService.UnitGridIds` and `GridsByUnit`, `UnitNodeState`'s epoch, `GhostGrids.Held` |
 | `rest`, `close`, `Land`, `Lift`, `Depart`, `Edge`, `Group` | `GhostGrids.RestJoin` and `UnitRegroupPlanner.RestLinked`: grids at rest within `unit.restJoinMeters`, grids of one unit within `unit.restLeaveMeters` |
 | `Regroup` | `GhostGrids.Regroup` (node, plan from `UnitRegroupPlanner.Make`) and `UnitOwnership.RegroupUnits` (Registry, `POST /registry/units/regroup`) |
+| `AnswerLost`, `out`, `Answered`, the `ResendRegroup` switch | SE-3102: the Registry took the regroup and the answer is lost (a timeout). `GhostGrids.PostRegroup` sends the same request until it is answered. `RegroupUnits` finds a part with the stamp it holds, or an ended unit in `UnitsEnded`, and answers it as done; `ApplyRegroup` then follows the old plan. The model has only the repeat after an applied request, no refusal of it: a grant between the two is covered by the self-test `unit-regroup-merge` |
+| `OutUnits` | `GhostGrids.Regrouping`: no auto-save, park, flip or `Resume` of these units while the answer is out |
+| `HearOwner` | The heartbeat names the node the owner of a unit whose regroup it has no answer for: `UnitNodeState` turns `Sim` |
 | `Holding(n)`, the `HoldToEnd` switch | The holding set in `GhostGrids.Regroup`: owned units with `Held` at the row's epoch |
 | `AutoSave` | `GhostGrids.WriteUnitSave`; a save of an ended unit is refused with 410 (`UnitEndedException`) |
 | `Resume` and the `HeldGuard` switch | `GhostGrids.ReconcileUnit` returns when `Held[unit]` is the row's epoch |
@@ -437,7 +441,7 @@ merge), else to a new unit named after its lowest grid.
 | U2 | `OneHome` | No grid is in the auto-saves of two units, so a resume of either can't duplicate it |
 | U3 | `NoLostGrid` | A grid that was saved once stays in the auto-save of a unit with a row until it is closed |
 | U4 | `NoResurrect` | A closed grid comes back only with a crash (or a refused end) that rolls its unit back, never because its owner resumed a unit it held |
-| U5 | `LabelOwned` | A node counts a grid only in a unit it owns at the row's epoch |
+| U5 | `LabelOwned` | A node counts a grid only in a unit it owns at the row's epoch, except while the answer to its regroup is out |
 | U6 | `RestTogether` | A unit pass puts grids that rest on each other into one unit, lock or no lock |
 | U7 | `NoFlap` | A unit pass never splits grids of one unit that are still within the leave gap |
 
@@ -466,6 +470,8 @@ states it had before the change.
 | `UnitsCloseRefused` | same; `CloseWitness = FALSE` | `NoEndRefused` violated | 2,877, 1,310 | 1 s |
 | `UnitsReconcile` | 2, 3, 2, 1, 0, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 530,532, 121,046 | 13 s |
 | `UnitsStaleReconcile` | same; `ReconcileGuard = FALSE` | U3 violated | 36,367, 10,622 | 1 s |
+| `UnitsAnswerLost` | 2, 3, 2, 1, 0, 1, 0; `MaxLostAnswers = 1` | U1 to U7 hold | 639,699, 129,833 | 8 s |
+| `UnitsAnswerReplanned` | same; `ResendRegroup = FALSE` | U3 violated | 5,552, 2,410 | 1 s |
 | `UnitsRestIgnored` | 2, 3, 2, 1, 1, 1, 0; `RestGroups = FALSE` | U6 violated | 280, 159 | 1 s |
 | `UnitsNoHysteresis` | same; `Hysteresis = FALSE` | U7 violated | 2,858, 1,296 | 1 s |
 | `UnitsReconcileCrash` (manual) | 2, 3, 2, 1, 1, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 10,074,807, 2,390,047 | 206 s |
@@ -512,6 +518,15 @@ states it had before the change.
    `Test/unit_final_scenario.py`. A node that owned the ship's unit before a flip keeps a ghost state of it, so the
    same close waits for the ship when it comes back inside the station's unit. Rule: a node that doesn't own a unit
    closes the unit's root grid only while it counts that grid in the unit or in none (`ReconcileGuard`).
+
+8. **A ship leaves while the answer to its docking is lost (U3, `UnitsAnswerReplanned`, SE-3102).** The Registry took
+   the regroup: the ship's unit ended and the station's save holds the ship. The node got no answer, kept both units
+   and planned again 5 s later. The ship had undocked, so the plan was empty: the node went on simulating a unit with
+   no row, and the station's next save was without the ship. Rule: the node sends the same request until it is
+   answered, and starts no other regroup and no save, flip or resume of its units until then (`ResendRegroup`).
+   `P2-REGROUP-ANSWER` shows both. The opposite case, a unit made and the answer lost, breaks U2 in the model without
+   the rule, as the model's `HearOwner` only names the owner. In the code the heartbeat's reconcile also counts the live
+   grids in the unit, so the node recovers there by itself (the rig's `split` case passes without the fix).
 
 ## FlipMail
 

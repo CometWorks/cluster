@@ -170,6 +170,45 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-3098: what the Gateway makes of the old node's answer about a room selected late. The client is held
+    /// meanwhile, so a node that hangs or is gone costs it 2 s at most.</summary>
+    private static void TestLateRoom()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("late-room: " + what);
+        }
+        using var release = new ManualResetEventSlim();
+        using var bed = new UnitsOnlyGatewayBed();
+        NodeRegistration two = bed.Registry.Nodes().Single(x => x.Node == "two");
+        string? Ask(NodeRegistration node) =>
+            ((Task<string?>)bed.Call("LateRoom", node, 501UL)!).GetAwaiter().GetResult();
+        bed.Answer = route =>
+            route == "two/character-late-room?client=501" ? (200, "{\"preview\":\"room\"}") : null;
+        Check(Ask(two) == "room", "the room selected late");
+        bed.Answer = _ => (200, "{\"preview\":null}");
+        Check(Ask(two) == null, "none was selected");
+        bed.Answer = null;
+        Check(Ask(two) == null, "an older node has no such route");
+        Check(
+            Ask(two with { ControlEndpoint = $"http://127.0.0.1:{FreeTcpPort()}/two" }) == null,
+            "the node is gone"
+        );
+        bed.Answer = _ =>
+        {
+            release.Wait(TimeSpan.FromSeconds(20));
+            return (200, "{\"preview\":\"room\"}");
+        };
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Check(Ask(two) == null, "the node hangs");
+        Check(
+            watch.Elapsed.TotalSeconds < 4,
+            $"a hanging node took {watch.Elapsed.TotalSeconds:f1} s"
+        );
+        release.Set();
+    }
+
     /// <summary>A dead player whose switch off the retiring node was refused, because it had respawned there, is switched
     /// when it dies there again.</summary>
     private static void TestRetiringBodylessAgain()
@@ -347,6 +386,123 @@ internal static partial class SelfTest
             all == "two/character-release,one/character-die,two/character-drop",
             "another node has the body, only the death goes there: " + all
         );
+        // SE-3007: the unit docked on the target before the follow looked: the body goes there all the same.
+        registry.RegroupUnits(
+            "one",
+            one.Epoch,
+            new UnitRegroup([RegroupPart(3, 0, 100, 1)], [new UnitRegroupEnd(7, grant)])
+        );
+        Check(registry.UnitOwner(7) == null, "the unit ended");
+        string Follow(string source, string target)
+        {
+            asked.Clear();
+            object follow = Activator.CreateInstance(
+                typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
+                502UL,
+                source,
+                target,
+                7L,
+                grant,
+                DateTime.UtcNow,
+                false
+            )!;
+            ((Task)bed.Call("FollowBody", follow)!).Wait(10_000);
+            return string.Join(",", asked);
+        }
+        all = Follow("two", "one");
+        Check(
+            all.StartsWith("two/character-release") && all.EndsWith("two/character-drop"),
+            "the follow of a unit that docked on the target goes on: " + all
+        );
+        all = Follow("one", "two");
+        Check(all == "", "a unit that ended on the source leaves the body there: " + all);
+
+        // The unit moved on while the client's follow still ran: the newest of the calls runs next.
+        registry.CreateUnit(8, "two");
+        registry.CreateUnit(9, "one");
+        object Next(string source, string target, long unit, long epoch) =>
+            Activator.CreateInstance(
+                typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
+                502UL,
+                source,
+                target,
+                unit,
+                epoch,
+                DateTime.UtcNow,
+                false
+            )!;
+        using var release = new ManualResetEventSlim();
+        Func<string, (int, string)?> answer = bed.Answer;
+        bed.Answer = route =>
+        {
+            if (route.StartsWith("one/character-release"))
+                release.Wait(5000);
+            return answer(route);
+        };
+        asked.Clear();
+        bool Start(object follow) =>
+            (bool)
+                bed.Call(
+                    "StartFollow",
+                    follow,
+                    Delegate.CreateDelegate(
+                        typeof(DirectGateway)
+                            .GetMethod(
+                                "StartFollow",
+                                BindingFlags.NonPublic | BindingFlags.Instance
+                            )!
+                            .GetParameters()[1]
+                            .ParameterType,
+                        bed.Gateway,
+                        "FollowBody"
+                    ),
+                    true
+                )!;
+        Check(Start(Next("one", "two", 8, 1)), "a follow starts");
+        Check(!Start(Next("one", "two", 8, 1)), "its repeated call is not another follow");
+        Check(Start(Next("two", "one", 9, 1)), "a follow of another unit is remembered");
+        Check(Start(Next("two", "one", 9, 1)), "and so is a newer one");
+        release.Set();
+        Check(SpinWait.SpinUntil(() => follows.Count == 0, 5000), "both end");
+        all = string.Join(",", asked.Where(x => x.EndsWith("release")));
+        Check(
+            all == "one/character-release,two/character-release",
+            "one follow after the other: " + all
+        );
+
+        // The target died before the follow began, and the source has the unit back: the follow ends all the same.
+        asked.Clear();
+        Check(Start(Next("one", "gone", 9, 0)), "a follow to a node that is gone starts");
+        Check(SpinWait.SpinUntil(() => follows.Count == 0, 5000), "and ends");
+        Check(asked.IsEmpty, "the body stays where it is: " + string.Join(",", asked));
+    }
+
+    /// <summary>SE-3135: a source that doesn't drop its copy in time fails the follow, which costs the player its
+    /// connection, only while the client is still on the source.</summary>
+    private static void TestLateDrop()
+    {
+        using var bed = new UnitsOnlyGatewayBed();
+        bed.Answer = route =>
+            route.StartsWith("two/character-drop") ? (500, "the game thread is busy") : null;
+        object follow = Activator.CreateInstance(
+            typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
+            502UL,
+            "two",
+            "one",
+            7L,
+            2L,
+            DateTime.UtcNow,
+            false
+        )!;
+        NodeRegistration two = bed.Registry.Nodes().Single(x => x.Node == "two");
+        bool Fails(bool switched) =>
+            ((Task)bed.Call("DropCopy", follow, two, switched)!)
+                .ContinueWith(x => x.IsFaulted)
+                .Result;
+        if (Fails(switched: true) || !Fails(switched: false))
+            throw new InvalidOperationException(
+                "late-drop: a failed drop fails the follow before the switch, and only then"
+            );
     }
 
     /// <summary>An offline player's body alone leaves a retiring node as the node's live body. The Registry's save, up to

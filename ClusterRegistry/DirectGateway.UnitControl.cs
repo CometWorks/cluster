@@ -87,6 +87,7 @@ internal sealed partial class DirectGateway
             missing == null && !_automaticSuspended
                 ? ScaleInPass(reports)
                 : [.. registry.RetiringNodes()];
+        _unheardNodes = [.. silent.Select(x => x.Node)];
         PlaceUnits(reports);
         CostModel model = _costModel;
         string? rotation = RotationCause();
@@ -537,7 +538,7 @@ internal sealed partial class DirectGateway
             if (moving)
                 EndBodyMove();
             registry.CharacterMoveEnded(follow.Client, arrived.Value ? follow.Target : null);
-            _characterFollows.TryRemove(follow.Client, out _);
+            EndFollow(follow.Client);
             _characterFollowLog.Enqueue(
                 new
                 {

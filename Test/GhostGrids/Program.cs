@@ -801,6 +801,19 @@ foreach (
     );
 }
 
+// SE-3072: which floating objects and bags go along when a unit leaves.
+{
+    const double none = double.PositiveInfinity;
+    bool Goes(double unit, double others = none, double going = none, double staying = none) =>
+        UnitRegroupPlanner.GoesAlong(unit, others, going, staying, 1000);
+    Check("what lies in the unit goes, whoever is near", Goes(0, 0, 900, 1));
+    Check("beside it, with nobody else there", Goes(50));
+    Check("a unit that stays is nearer, or as near", !Goes(50, 20) && !Goes(50, 50));
+    Check("a player who stays is nearer than those who go", !Goes(50, 500, 30, 5));
+    Check("a player who goes is nearer, or nobody who stays is in reach", Goes(50, 500, 5, 30));
+    Check("a player who stays far away doesn't hold it", Goes(50, 500, none, 5000));
+}
+
 // Review finding 8: what becomes of a loose entity; no partition takes part in it.
 {
     UnitRegroupPlanner.LooseRide R(UnitRegroupPlanner.LooseKind kind, double distance) =>

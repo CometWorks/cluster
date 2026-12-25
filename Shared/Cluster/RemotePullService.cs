@@ -26,6 +26,10 @@ public static class RemotePullService
     private static readonly Dictionary<(Endpoint, long), Demand> Pending = new();
     private static readonly Dictionary<(ulong, long), long> LastDemand = new();
     private static readonly Dictionary<ulong, Queue<long>> WakeTimes = new();
+
+    // The dead players who left this node: when, and the room they asked it for since then, if any.
+    private static readonly Dictionary<ulong, (Preview Room, long At)> Left = new();
+    private const long LeftMs = 60000;
     private static readonly Dictionary<string, long> Counters = new();
     private static readonly HttpClient Gateway = ClusterHttp.Client(TimeSpan.FromSeconds(120));
     private static readonly string Node =
@@ -48,6 +52,7 @@ public static class RemotePullService
     {
         ClusterRuntime.AuthorizeRegistryClient(Gateway);
         ClusterReplicationDemand.Request = Request;
+        ClusterReplicationDemand.LateRoom = NoteLateRoom;
     }
 
     private static void Count(string outcome)
@@ -66,15 +71,6 @@ public static class RemotePullService
             };
     }
 
-    /// <summary>SE-1124: a client taken back after a failed preview switch asks for the same spawn point again at once
-    /// (its new medical screen selects it), inside the cooldown that would drop the request.</summary>
-    internal static void ForgetDemands(ulong user)
-    {
-        lock (Sync)
-            foreach (var key in LastDemand.Keys.Where(x => x.Item1 == user).ToArray())
-                LastDemand.Remove(key);
-    }
-
     /// <summary>SE-3063: ends the preview of a medical room that dead <paramref name="user"/> waits for and gives it to
     /// the node its session goes to (<see cref="AddPreview"/>): the client's screen asks once per selected room. Null
     /// for none.</summary>
@@ -82,6 +78,14 @@ public static class RemotePullService
     {
         lock (Sync)
         {
+            long now = Environment.TickCount64;
+            foreach (
+                ulong gone in Left.Where(x => now - x.Value.At >= LeftMs)
+                    .Select(x => x.Key)
+                    .ToArray()
+            )
+                Left.Remove(gone);
+            Left[user] = (null, now);
             Demand preview = Pending.Values.FirstOrDefault(x =>
                 x.Sender.Id.Value == user && x.Medical != 0 && !x.Cancelled
             );
@@ -96,11 +100,44 @@ public static class RemotePullService
         }
     }
 
+    /// <summary>SE-3098: the Gateway holds a client's packets only once this node has let the client go. A room selected
+    /// in between came here for nobody, and the client's screen doesn't ask again. The game may still know the client: it
+    /// forgets it with the disconnect.</summary>
+    private static void NoteLateRoom(Endpoint sender, long entity, long medical, byte flags)
+    {
+        lock (Sync)
+            if (Left.TryGetValue(sender.Id.Value, out var left))
+                Left[sender.Id.Value] = (new Preview(entity, medical, flags), left.At);
+    }
+
+    /// <summary>The room <paramref name="user"/> asked for after <see cref="TakePreview"/>, null for none. The Gateway
+    /// asks once the client is detached: its last packets came before that.</summary>
+    internal static string TakeLateRoom(ulong user)
+    {
+        lock (Sync)
+        {
+            if (
+                !Left.Remove(user, out var left)
+                || left.Room == null
+                || Environment.TickCount64 - left.At >= LeftMs
+            )
+                return null;
+            Count("preview-late");
+            return JsonSerializer.Serialize(left.Room);
+        }
+    }
+
+    /// <summary><paramref name="user"/> is here again: what it asked for on its last way out is void.</summary>
+    internal static void ForgetLateRoom(ulong user)
+    {
+        lock (Sync)
+            Left.Remove(user);
+    }
+
     /// <summary>Goes on with a preview another node held for a client that came here.</summary>
     internal static void AddPreview(ulong user, string taken)
     {
         Preview preview = JsonSerializer.Deserialize<Preview>(taken);
-        ForgetDemands(user);
         Count("preview-came");
         Request(
             new Endpoint(new EndpointId(user), 0),
@@ -143,16 +180,35 @@ public static class RemotePullService
                     cancelled.Cancelled = true;
                 return;
             }
-            if (Pending.ContainsKey(key))
+            if (
+                Pending.TryGetValue(key, out Demand same)
+                && (medical == 0 || same.Medical == medical)
+            )
                 return;
-            if (Pending.Values.Any(x => x.Sender.Id.Value == sender.Id.Value))
+            // The respawn screen asks once for the room a dead player selects and keeps its button disabled until the
+            // client has it. So a room is never refused: it replaces what the player waited for before, however soon.
+            if (medical != 0)
+                foreach (
+                    Demand old in Pending
+                        .Values.Where(x => x.Sender.Id.Value == sender.Id.Value)
+                        .ToArray()
+                )
+                {
+                    old.Cancelled = true;
+                    Pending.Remove((old.Sender, old.Entity));
+                }
+            else if (Pending.Values.Any(x => x.Sender.Id.Value == sender.Id.Value))
             {
                 Count("refused-rate");
                 return;
             }
             long now = Environment.TickCount64;
             var cooldownKey = (sender.Id.Value, entity);
-            if (LastDemand.TryGetValue(cooldownKey, out long last) && now - last < 10000)
+            if (
+                medical == 0
+                && LastDemand.TryGetValue(cooldownKey, out long last)
+                && now - last < 10000
+            )
                 return;
             foreach (
                 var old in LastDemand
@@ -227,7 +283,13 @@ public static class RemotePullService
                     {
                         var server = (MyReplicationServer)MyMultiplayer.Static.ReplicationLayer;
                         if (
-                            (demand.Medical == 0 && GhostGrids.IsGhostGrid(demand.Entity))
+                            // SE-3098: a room's preview may be a ghost, but a shadow is about to be replaced. If its
+                            // unit doesn't come after all, it is a ghost again.
+                            (
+                                demand.Medical == 0
+                                    ? GhostGrids.IsGhostGrid(demand.Entity)
+                                    : GhostGrids.IsShadowGrid(demand.Entity)
+                            )
                             || server.m_callback.GetReplicableByEntityId(demand.Entity) == null
                         )
                             return 0;

@@ -30,8 +30,8 @@ namespace ClusterTestPlugin;
 /// way a projector's weld does (<c>BuildBlockRequestInternal</c> with <c>isProjection</c>), whose top part comes as a new
 /// grid. <c>POST /lifecycle-test-bar</c> spawns armor - reactor - armor - armor, whose reactor
 /// <c>/test-remove-block</c> takes out (a split). <c>POST /lifecycle-test-pair</c> spawns a station and a ship with
-/// connectors 0.3 m apart, <c>POST /lifecycle-test-connect</c> locks them. <c>POST /lifecycle-test-close?grid=</c> closes a
-/// grid. <c>POST /lifecycle-test-body</c> stands a
+/// connectors 0.3 m apart (<c>seat=true</c>: the ship has a passenger seat), <c>POST /lifecycle-test-connect</c> locks
+/// them. <c>POST /lifecycle-test-close?grid=</c> closes a grid. <c>POST /lifecycle-test-body</c> stands a
 /// character nobody controls (a logged-off body). <c>GET /lifecycle-test-state?ids=</c> and
 /// <c>GET /lifecycle-test-loose?x=&amp;y=&amp;z=&amp;radius=</c> show the unit, the partition and the physical group
 /// of each entity, and the loose entities, bodies and grids near a point with the unit that adopted them.
@@ -109,10 +109,12 @@ internal static class UnitLifecycleTestRoutes
                 );
                 long owner = long.Parse(TestRoutes.Query(context, "owner", "0"));
                 string name = TestRoutes.Query(context, "name", "se2939-station");
+                bool medbay = TestRoutes.Query(context, "medbay", "0") == "1";
+                bool seat = TestRoutes.Query(context, "seat", "false") == "true";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Pair(at, lift, owner, name))
+                    TestRoutes.OnGameThread(() => Pair(at, lift, owner, name, medbay, seat))
                 );
             }
         );
@@ -443,7 +445,14 @@ internal static class UnitLifecycleTestRoutes
     /// <summary>A station and a ship whose connectors are 0.3 m apart, or <paramref name="lift"/> m further: a ship
     /// at rest that close is in the station's unit already (unit.restJoinMeters). With an <paramref name="owner"/> the
     /// ship is that player's and has an antenna and a remote control, and both have a charged battery (SE-3026).</summary>
-    private static object Pair(Vector3D at, double lift, long owner, string name)
+    private static object Pair(
+        Vector3D at,
+        double lift,
+        long owner,
+        string name,
+        bool medbay,
+        bool seat
+    )
     {
         var station = new RichTestHarness.GridBuilder(name, at, owner) { IsStatic = true };
         for (int x = -1; x <= 1; x++)
@@ -477,6 +486,8 @@ internal static class UnitLifecycleTestRoutes
         );
         ship.Armor(0, 1, 0);
         ship.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 0, 2, 0);
+        if (seat)
+            ship.Add<MyObjectBuilder_Cockpit>("PassengerSeatLarge", 0, 1, 1);
         if (owner != 0)
         {
             ship.Add<MyObjectBuilder_RemoteControl>("LargeBlockRemoteControl", 1, 1, 0);
@@ -495,15 +506,40 @@ internal static class UnitLifecycleTestRoutes
                 .Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", -1, 1, -1)
                 .CurrentStoredPower = 3f;
         }
+        // A base with a respawn point, and a seat in the ship docked to it.
+        if (medbay)
+        {
+            for (int x = 2; x <= 5; x++)
+            for (int z = -2; z <= 2; z++)
+                station.Armor(x, 0, z);
+            station.Add<MyObjectBuilder_MedicalRoom>("LargeMedicalRoom", 3, 1, 0).CustomName =
+                name + "-medbay";
+            station
+                .Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", -1, 1, -1)
+                .CurrentStoredPower = 3f;
+            ship.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", 1, 1, 0);
+            ship.Add<MyObjectBuilder_BatteryBlock>(
+                "LargeBlockBatteryBlock",
+                -1,
+                1,
+                0
+            ).CurrentStoredPower = 3f;
+        }
         var stationGrid = (MyCubeGrid)station.Build();
         var shipGrid = (MyCubeGrid)ship.Build();
         return new
         {
             station = stationGrid.EntityId,
             ship = shipGrid.EntityId,
+            medbay = stationGrid
+                .GetFatBlocks<SpaceEngineers.Game.Entities.Blocks.MyMedicalRoom>()
+                .FirstOrDefault()
+                ?.EntityId
+                ?? 0,
             stationConnector = stationGrid.GetFatBlocks<MyShipConnector>().First().EntityId,
             shipConnector = shipGrid.GetFatBlocks<MyShipConnector>().First().EntityId,
             remote = shipGrid.GetFatBlocks<MyRemoteControl>().FirstOrDefault()?.EntityId ?? 0,
+            seat = shipGrid.GetFatBlocks<MyCockpit>().FirstOrDefault()?.EntityId ?? 0,
         };
     }
 

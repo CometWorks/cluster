@@ -8,12 +8,15 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Replication;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Network;
 using VRage.ObjectBuilders;
 using VRageMath;
 
@@ -44,6 +47,7 @@ internal static partial class GhostGrids
     private static long m_nextLifecycleMs;
     private static long m_lifecycleNotBeforeMs;
     private static int m_regrouping;
+    private const int RegroupRetryMs = 5000;
 
     /// <summary>Units a regroup request is on its way for: no periodic save, park or flip of them meanwhile.</summary>
     private static readonly ConcurrentDictionary<long, bool> Regrouping = new();
@@ -546,29 +550,7 @@ internal static partial class GhostGrids
                     .ToArray(),
                 Why = why,
             };
-            string gateway = Environment
-                .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
-                ?.TrimEnd('/');
-            using HttpResponseMessage response = ClusterRuntime
-                .RegistryClient.PostAsync(
-                    gateway
-                        + "/registry/units/regroup?node="
-                        + Uri.EscapeDataString(NodeId)
-                        + "&epoch="
-                        + Interlocked
-                            .Read(ref ClusterRuntime.RegistryNodeEpoch)
-                            .ToString(CultureInfo.InvariantCulture),
-                    new StringContent(
-                        JsonSerializer.Serialize(body),
-                        Encoding.UTF8,
-                        "application/json"
-                    )
-                )
-                .GetAwaiter()
-                .GetResult();
-            string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-            if (!response.IsSuccessStatusCode)
-                throw new InvalidOperationException((int)response.StatusCode + " " + answer.Trim());
+            string answer = PostRegroup(JsonSerializer.Serialize(body), why);
             Dictionary<long, long> created = UnitRegroupPlanner.CreatedOf(answer);
             // SE-2942 test seam (unit.regroupHoldMs, default 0): the Registry took the regroup, the node applies it
             // that much later, for the rig that stops the cluster in between.
@@ -584,9 +566,69 @@ internal static partial class GhostGrids
             Log("unit pass (" + why + ") refused or failed: " + exception.Message);
             Post(() =>
             {
-                m_lifecycleNotBeforeMs = Environment.TickCount64 + 5000;
+                m_lifecycleNotBeforeMs = Environment.TickCount64 + RegroupRetryMs;
                 EndRegroup(plan);
             });
+        }
+    }
+
+    /// <summary>Its own client: the body holds whole bases, which can take longer than the 10 s of
+    /// <see cref="ClusterRuntime.RegistryClient"/> to reach a Registry in another region.</summary>
+    private static readonly HttpClient RegroupHttp = RegroupClient();
+
+    private static HttpClient RegroupClient()
+    {
+        HttpClient client = ClusterHttp.Client(TimeSpan.FromSeconds(60));
+        ClusterRuntime.AuthorizeRegistryClient(client);
+        return client;
+    }
+
+    /// <summary>
+    /// Off the game thread (SE-3102, UnitLifecycle's <c>AnswerLost</c>): sends a regroup until the Registry answers it.
+    /// One without an answer (a timeout, a lost connection, a 5xx) may have been applied. The same request again, with
+    /// the same stamps, finds that done and gets the answer. A new plan can't repeat it: a ship that docked and left
+    /// again meanwhile is in none, so the node would simulate a unit the Registry has ended, which no save takes. The
+    /// units in it stay in <see cref="Regrouping"/> until then, and the node starts no other regroup. A refusal ends
+    /// it, also the one for a node that is not live at the epoch of the request. A stop waits for it no longer than
+    /// for its final saves (<see cref="FinalSavesWritten"/>).
+    /// </summary>
+    private static string PostRegroup(string body, string why)
+    {
+        string url =
+            Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")?.TrimEnd('/')
+            + "/registry/units/regroup?node="
+            + Uri.EscapeDataString(NodeId)
+            + "&epoch="
+            + Interlocked
+                .Read(ref ClusterRuntime.RegistryNodeEpoch)
+                .ToString(CultureInfo.InvariantCulture);
+        while (true)
+        {
+            string lost;
+            try
+            {
+                using HttpResponseMessage response = RegroupHttp
+                    .PostAsync(url, new StringContent(body, Encoding.UTF8, "application/json"))
+                    .GetAwaiter()
+                    .GetResult();
+                string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                if (UnitFaults.Take(ref UnitFaults.DropRegroup))
+                    throw new HttpRequestException("test fault: the answer is lost");
+                if (response.IsSuccessStatusCode)
+                    return answer;
+                lost = (int)response.StatusCode + " " + answer.Trim();
+                if ((int)response.StatusCode < 500)
+                    throw new InvalidOperationException(lost);
+            }
+            catch (Exception exception)
+                when (exception is HttpRequestException or OperationCanceledException)
+            {
+                lost = exception.Message;
+            }
+            Interlocked.Increment(ref m_regroupErrors);
+            m_lastRegroupError = lost;
+            Log("unit pass (" + why + ") has no answer, sent again: " + lost);
+            Thread.Sleep(RegroupRetryMs);
         }
     }
 
@@ -664,7 +706,7 @@ internal static partial class GhostGrids
 
     /// <summary>A loose entity: no grid, no character.</summary>
     internal static bool IsLooseEntity(MyEntity entity) =>
-        entity is MyFloatingObject or MyInventoryBagEntity or MyMeteor or MyMissile;
+        IsItemOrBag(entity) || entity is MyMeteor or MyMissile;
 
     /// <summary>The body a player's session controls: never closed with its unit (the session would lose it).</summary>
     private static bool IsControlledBody(MyEntity entity) =>
@@ -673,17 +715,17 @@ internal static partial class GhostGrids
 
     /// <summary>Loose entities that may be saved with a unit: a meteor or missile is gone in seconds.</summary>
     private static bool KeepsLoose(MyEntity entity) =>
-        entity
-            is MyFloatingObject
-                or MyInventoryBagEntity
-                or MyCharacter { IsDead: false, Parent: null }
+        (IsItemOrBag(entity) || entity is MyCharacter { IsDead: false, Parent: null })
         // SE-3032: a ghost character is another node's body.
         && !GhostCharacters.IsGhost(entity);
 
     private static UnitRegroupPlanner.LooseKind KindOf(MyEntity entity) =>
         entity switch
         {
-            MyFloatingObject => UnitRegroupPlanner.LooseKind.Floating,
+            // SE-3072: a destroyed container's loot bag counts as one, the game clears both away.
+            MyFloatingObject or MyCargoContainerInventoryBagEntity => UnitRegroupPlanner
+                .LooseKind
+                .Floating,
             MyInventoryBagEntity => UnitRegroupPlanner.LooseKind.Bag,
             MyCharacter => UnitRegroupPlanner.LooseKind.LoneBody,
             _ => UnitRegroupPlanner.LooseKind.Transient,
@@ -987,6 +1029,80 @@ internal static partial class GhostGrids
         return kept.ToArray();
     }
 
+    /// <summary>Game thread, SE-3085: the living bodies in the unit's seats now, in the grids that a rebuild closes.</summary>
+    private static List<(long Seat, MyCharacter Body)> SeatedIn(
+        MyObjectBuilder_CubeGrid[] builders
+    ) =>
+        builders
+            .SelectMany(grid => grid.CubeBlocks)
+            .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
+            .Select(seat =>
+                (seat.EntityId, (MyEntities.GetEntityById(seat.EntityId) as MyCockpit)?.Pilot)
+            )
+            .Where(seat =>
+                seat.Pilot is { MarkedForClose: false, IsDead: false }
+                && !GhostCharacters.IsGhost(seat.Pilot)
+            )
+            .ToList();
+
+    /// <summary>
+    /// Game thread, SE-3085: a unit was built again here. Closing its old grids put the bodies beside their seats, and
+    /// <see cref="CleanResume"/> took their copies out of the builders. They sit down again in the seats built now. Left
+    /// standing, a pilot loses the ship, and its client is shown next to nothing for some seconds. A body stays where it
+    /// is when its seat is gone or taken.
+    /// A client that has to get the grid anew loses the standing body first and gets it back in its seat, as at a flip.
+    /// With the body still there, the game client controls a seat whose grid isn't in its scene yet, and crashes: its HUD
+    /// reads the power system the grid doesn't have.
+    /// </summary>
+    private static void SeatAgain(long unit, List<(long Seat, MyCharacter Body)> seated)
+    {
+        foreach ((long id, MyCharacter body) in seated)
+        {
+            if (
+                body.MarkedForClose
+                || body.IsDead
+                || body.Parent is MyCockpit
+                || MyEntities.GetEntityById(id) is not MyCockpit { Pilot: null } seat
+            )
+                continue;
+            int resent = 0;
+            if (
+                MyMultiplayer.Static?.ReplicationLayer is MyReplicationServer server
+                && MyExternalReplicable.FindByObject(body) is IMyReplicable character
+            )
+            {
+                IMyReplicable grid = MyExternalReplicable.FindByObject(seat.CubeGrid);
+                server.RemoveForClients(
+                    character,
+                    client =>
+                    {
+                        if (
+                            !client.HasReplicable(character)
+                            || grid != null && client.IsReplicableReady(grid)
+                        )
+                            return false;
+                        resent++;
+                        return true;
+                    },
+                    true
+                );
+            }
+            seat.AttachPilot(body, seat.m_sitAnimation);
+            Log(
+                "unit "
+                    + unit
+                    + ": body "
+                    + body.EntityId
+                    + (seat.Pilot == body ? " sits" : " could not sit down")
+                    + " again in seat "
+                    + id
+                    + ", "
+                    + resent
+                    + " clients get it with the grid"
+            );
+        }
+    }
+
     /// <summary>Off the game thread: a unit is built only once this node has the World Authority's identities, for the
     /// bodies aboard. After a cluster start units can load before the list arrives.</summary>
     private static async Task AwaitIdentities(long unit, Func<bool> wanted)
@@ -1132,5 +1248,7 @@ internal static partial class GhostGrids
             newGrids = UnitService.NewGrids().Length,
             regrouping = Regrouping.Keys.ToArray(),
             adoptedLoose = Adopted.Count,
+            looseSent = m_looseSent,
+            looseArrived = m_looseArrived,
         };
 }

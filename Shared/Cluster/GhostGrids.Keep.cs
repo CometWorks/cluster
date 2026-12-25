@@ -150,6 +150,7 @@ internal static partial class GhostGrids
     /// starts from the pose it has now, so its clients see it move on until the target's feed takes over.
     /// </summary>
     private static void ToGhosts(
+        long unit,
         string target,
         List<MyCubeGrid> grids,
         MyObjectBuilder_CubeGrid[] builders
@@ -181,6 +182,8 @@ internal static partial class GhostGrids
                 Built = Detail.Full,
                 Entity = grid,
                 KeepIds = true,
+                Left = unit,
+                LeftMs = Environment.TickCount64,
                 Disabled = disabled,
                 Blocks = grid.BlocksCount,
                 MaxSpeed = grid.IsStatic
@@ -240,6 +243,8 @@ internal static partial class GhostGrids
             ghost.Source = owner;
             ghost.Auto = true;
             Watched[ghost.SourceGrid] = owner;
+            // SE-3116: what the owner's grid lost before this node subscribes.
+            ghost.CompareMs = Environment.TickCount64 + 5000;
         }
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
         return true;

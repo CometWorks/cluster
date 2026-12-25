@@ -33,14 +33,23 @@ public static class MyReplicationServerReplicableRequestPatch
         long interacted = hasInteracted ? stream.ReadInt64() : 0;
         stream.SetBitPositionRead(position);
         // ClusterPlugin patch point: ClusterReplicationDemand.Request
-        bool ghost = add && !hasMedicalRoom && GhostGrids.IsGhostGrid(entityId);
+        bool waits =
+            add
+            && (
+                hasMedicalRoom
+                    ? GhostGrids.IsShadowGrid(entityId)
+                    : GhostGrids.IsGhostGrid(entityId)
+            );
+        if (add && hasMedicalRoom)
+            ClusterReplicationDemand.LateRoom?.Invoke(packet.Sender, entityId, medicalRoom, flags);
         if (
             __instance.m_clientStates.ContainsKey(packet.Sender)
-            && (!add || ghost || __instance.m_callback.GetReplicableByEntityId(entityId) == null)
+            && (!add || waits || __instance.m_callback.GetReplicableByEntityId(entityId) == null)
         )
             hook(packet.Sender, entityId, add, medicalRoom, interacted, flags);
-        // A ghost has a replicable but cannot accept control. Replay only on the simulated grid.
-        if (ghost)
+        // A ghost has a replicable but cannot accept control, and a shadow is replaced when its unit starts here. Replay
+        // only on the simulated grid.
+        if (waits)
         {
             packet.Return();
             return false;

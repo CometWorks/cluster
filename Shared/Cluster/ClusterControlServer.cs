@@ -969,7 +969,8 @@ internal sealed partial class ClusterControlServer
                         ?? throw new ArgumentException("Missing client query parameter")
                 );
                 string state = ClusterProtocol.ControlBody.Read(context, "state") ?? string.Empty;
-                int count = Invoke(() => AdoptClient(client, state));
+                ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
+                int count = Invoke(() => AdoptClient(client, snapshot));
                 WriteText(context, 200, "adopted " + count + " replicables\n");
                 return;
             }
@@ -1002,11 +1003,14 @@ internal sealed partial class ClusterControlServer
                 // same call. Off the listener thread, which serves the node's other control requests meanwhile.
                 string respawn = context.Request.QueryString["respawn"];
                 string preview = context.Request.QueryString["preview"];
+                // SE-3007: character-bind in the same call, a round trip less for the player.
+                bool bind = context.Request.QueryString["bind"] == "true";
                 ThreadPool.QueueUserWorkItem(_ =>
                     AdoptWhenReady(
                         context,
                         client,
                         state,
+                        bind,
                         adopt,
                         Math.Clamp(waitMs, 0, 20000),
                         respawn,
@@ -1753,6 +1757,15 @@ internal sealed partial class ClusterControlServer
                     "application/json",
                     Encoding.UTF8.GetBytes(JsonSerializer.Serialize(watched))
                 );
+                return;
+            }
+            if (
+                path.EndsWith("/keep-view", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                string kept = Invoke(() => JsonSerializer.Serialize(KeptView.Status()));
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(kept));
                 return;
             }
             if (
@@ -3276,9 +3289,9 @@ internal sealed partial class ClusterControlServer
         return removed;
     }
 
-    private static int AdoptClient(ulong client, string state)
+    private static int AdoptClient(ulong client, ClientHandoverState snapshot)
     {
-        ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
+        RemotePullService.ForgetLateRoom(client);
         int count = ReplicationServerPatch.Adopt(client, snapshot);
         RemotePlayerMirrorService.NoteArrival(client, snapshot.MirrorHeld); // SE-1192
         if (snapshot.ControlledEntityId != 0)
@@ -3371,6 +3384,7 @@ internal sealed partial class ClusterControlServer
         HttpListenerContext context,
         ulong client,
         string state,
+        bool bind,
         bool adopt,
         int waitMs,
         string respawn,
@@ -3380,6 +3394,14 @@ internal sealed partial class ClusterControlServer
         try
         {
             Stopwatch waited = Stopwatch.StartNew();
+            // A state with the blocks of a large base takes a while to read: not on the game thread.
+            ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
+            if (bind)
+                Invoke(() =>
+                {
+                    CharacterUnits.Bind(snapshot);
+                    return 0;
+                });
             while (true)
             {
                 try
@@ -3388,7 +3410,7 @@ internal sealed partial class ClusterControlServer
                         throw new InvalidOperationException("held by the test seam hold-adopt");
                     Invoke(() =>
                     {
-                        PrepareClientAdoption(client, state);
+                        ReplicationServerPatch.PrepareAdoption(client, snapshot);
                         return 0;
                     });
                     break;
@@ -3418,7 +3440,11 @@ internal sealed partial class ClusterControlServer
                 WriteText(context, 200, "ready\n");
                 return;
             }
-            int count = Invoke(() => AdoptClient(client, state));
+            long readyMs = waited.ElapsedMilliseconds;
+            int count = Invoke(() => AdoptClient(client, snapshot));
+            Log(
+                $"adopt-ready client={client} readyMs={readyMs} adoptedMs={waited.ElapsedMilliseconds}"
+            );
             if (respawn != null)
                 RespawnRegistryService.AddPending(respawn);
             if (preview != null)
@@ -3474,6 +3500,7 @@ internal sealed partial class ClusterControlServer
     /// <param name="carried">SE-3032: what the client keeps, its own body; it leaves the view here without a destroy.</param>
     internal static string DetachClientView(ulong client, List<IMyReplicable> carried = null)
     {
+        KeptView.DropHeld(client, "cleared"); // The next node doesn't hear of it.
         // KnownSectors are deliberately left empty so the destination node re-streams its own planet sectors.
         ClientHandoverState snapshot = ReplicationServerPatch.ExportDetached(client, carried);
         snapshot.MirrorHeld = RemotePlayerMirrorService.HeldBy(client); // SE-1192
@@ -3487,6 +3514,38 @@ internal sealed partial class ClusterControlServer
             $"client-view detach client={client} destroyed={destroyed} carried={snapshot.Replicables.Count}"
         );
         return encoded;
+    }
+
+    /// <summary>SE-3007: <see cref="DetachClientView"/> for a client that keeps its grids, its body and the asteroids
+    /// around it. <paramref name="standing"/>: its body when it stands here still. The caller encodes the state, not on
+    /// the game thread: with the blocks of a large base that takes a while.</summary>
+    internal static ClientHandoverState DetachKeeping(ulong client, MyCharacter standing)
+    {
+        Stopwatch watch = Stopwatch.StartNew();
+        List<List<IMyReplicable>> trees;
+        List<IMyReplicable> voxels;
+        ClientHandoverState snapshot;
+        // Nothing has left the view yet: a state that would be too big for the codec is taken again with less in it.
+        for (int most = KeptView.MaxReplicables; ; most /= 2)
+        {
+            trees = KeptView.Leaving(client, standing, most);
+            snapshot = ReplicationServerPatch.ExportKeeping(client, trees, out voxels);
+            if (KeptView.Fits(client, snapshot, last: most == 0))
+                break;
+        }
+        snapshot.MirrorHeld = RemotePlayerMirrorService.HeldBy(client); // SE-1192
+        AdminPlayerMarkers.Withdraw(client); // SE-1596
+        long listed = watch.ElapsedMilliseconds;
+        int destroyed = ReplicationServerPatch.Prune(client, snapshot);
+        long pruned = watch.ElapsedMilliseconds;
+        KeptView.Release(client, snapshot, trees);
+        foreach (IMyReplicable voxel in voxels)
+            ReplicationServerPatch.LetGo(client, voxel);
+        ReplicationServerPatch.Finish(client);
+        Log(
+            $"client-view detach client={client} destroyed={destroyed} kept={snapshot.Replicables.Count} grids={snapshot.Grids.Count} voxels={voxels.Count} listedMs={listed} prunedMs={pruned} ms={watch.ElapsedMilliseconds}"
+        );
+        return snapshot;
     }
 
     internal static int AdoptClientView(ulong client, string state, bool ownBindings = false)

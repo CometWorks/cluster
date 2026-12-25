@@ -117,6 +117,124 @@ internal static class NodeLinkCodec
         return result;
     }
 
+    /// <summary>The object that a written frame is about, when it is the game's REPLICATION_CREATE (4: type, object,
+    /// parent) of a part or RPC (3: object, 0 for a static event) for this client, in one part. The game's frame on
+    /// channel 2: [0xCE][crc flag][crc 4][part][parts][message id][receiver index], then the ids, 7 bits a byte.</summary>
+    public static bool TryReadObject(
+        ReadOnlySpan<byte> frame,
+        ulong clientId,
+        out bool isNew,
+        out uint objectId
+    )
+    {
+        isNew = false;
+        objectId = 0;
+        if (
+            frame.Length <= 20
+            || frame[0] != (byte)NodeLinkMessage.Relay
+            || BinaryPrimitives.ReadUInt64LittleEndian(frame[1..]) != clientId
+            || frame[9] != 2
+            || frame[10] != 0xCE
+            || frame[16] != 0
+            || frame[17] != 1
+            || frame[18] is not (3 or 4)
+        )
+            return false;
+        isNew = frame[18] == 4;
+        int at = 20;
+        return (!isNew || TryReadId(frame, ref at, out _))
+            && TryReadId(frame, ref at, out objectId)
+            && objectId != 0
+            && (!isNew || TryReadId(frame, ref at, out uint parent) && parent != 0);
+    }
+
+    /// <summary>The object that the game's REPLICATION_DESTROY (5: object) for this client is about.</summary>
+    public static bool TryReadRemoval(ReadOnlySpan<byte> frame, ulong clientId, out uint objectId)
+    {
+        objectId = 0;
+        int at = 20;
+        return frame.Length > at
+            && IsFor(frame, clientId)
+            && frame[9] == 2
+            && frame[10] == 0xCE
+            && frame[16] == 0
+            && frame[17] == 1
+            && frame[18] == 5
+            && TryReadId(frame, ref at, out objectId)
+            && objectId != 0;
+    }
+
+    /// <summary>A game message for this client.</summary>
+    public static bool IsFor(ReadOnlySpan<byte> frame, ulong clientId) =>
+        frame.Length > 9
+        && frame[0] == (byte)NodeLinkMessage.Relay
+        && BinaryPrimitives.ReadUInt64LittleEndian(frame[1..]) == clientId;
+
+    /// <summary>For the first part of a written frame that is the game's SERVER_STATE_SYNC (7) for this client with a
+    /// stream in it: the state group it is for. The header before the group (MyClient.WritePacketHeader) isn't aligned to
+    /// bytes; without its terminator in the right place the answer is false.</summary>
+    public static bool TryReadStream(ReadOnlySpan<byte> frame, ulong clientId, out uint groupId)
+    {
+        groupId = 0;
+        if (
+            frame.Length <= 20
+            || frame[0] != (byte)NodeLinkMessage.Relay
+            || BinaryPrimitives.ReadUInt64LittleEndian(frame[1..]) != clientId
+            || frame[9] != 2
+            || frame[10] != 0xCE
+            || frame[16] != 0
+            || frame[18] != 7
+        )
+            return false;
+        int bit = 20 * 8;
+        if (ReadBits(frame, ref bit, 1) == 0) // streaming
+            return false;
+        bit += 8; // packet id
+        if (ReadBits(frame, ref bit, 1) != 0)
+            bit += 208; // statistics
+        bit += 3 * 64 + 3 * 32; // times; simulation ratio and loads
+        if (ReadBits(frame, ref bit, 16) != 51385)
+            return false;
+        for (int shift = 0; shift < 35 && bit + 8 <= frame.Length * 8; shift += 7)
+        {
+            uint part = ReadBits(frame, ref bit, 8);
+            groupId |= (part & 0x7F) << shift;
+            if (part < 0x80)
+                return groupId != 0;
+        }
+        return false;
+    }
+
+    private static uint ReadBits(ReadOnlySpan<byte> frame, ref int bit, int count)
+    {
+        uint value = 0;
+        for (int i = 0; i < count; i++, bit++)
+            if (bit < frame.Length * 8)
+                value |= (uint)(frame[bit >> 3] >> (bit & 7) & 1) << i;
+        return value;
+    }
+
+    /// <summary>A later part of a game message of more than 1 MB: it has no message id.</summary>
+    public static bool IsLaterPart(ReadOnlySpan<byte> frame) =>
+        frame.Length > 18
+        && frame[0] == (byte)NodeLinkMessage.Relay
+        && frame[9] == 2
+        && frame[10] == 0xCE
+        && frame[16] != 0;
+
+    private static bool TryReadId(ReadOnlySpan<byte> frame, ref int at, out uint id)
+    {
+        id = 0;
+        for (int shift = 0; shift < 35 && at < frame.Length; shift += 7)
+        {
+            byte part = frame[at++];
+            id |= (uint)(part & 0x7F) << shift;
+            if (part < 0x80)
+                return true;
+        }
+        return false;
+    }
+
     public static NodeLinkPacket Read(byte[] data)
     {
         if (data == null || data.Length < 9)
@@ -179,6 +297,13 @@ internal static class NodeLinkCodec
 internal sealed class NodeLinkState<TPeer>
     where TPeer : class
 {
+    /// <summary>What may wait for a client's credit before states are refused: the next one is as good.</summary>
+    public const int StateLimit = 4 * 1024 * 1024;
+
+    /// <summary>What may wait before a message is refused that the game sends once (SE-3131): a "new object" or a
+    /// removal. A client that is so far behind has to reconnect, or it would miss that message for good.</summary>
+    public const int ReliableLimit = 32 * 1024 * 1024;
+
     /// <summary>More relays than any cluster has; a cap so a misbehaving peer cannot grow the set.</summary>
     public const int MaximumPeers = 16;
 
@@ -188,6 +313,15 @@ internal sealed class NodeLinkState<TPeer>
     private readonly Dictionary<ulong, Queue<PendingRelay>> m_pending =
         new Dictionary<ulong, Queue<PendingRelay>>();
     private readonly Dictionary<ulong, int> m_pendingBytes = new Dictionary<ulong, int>();
+
+    /// <summary>Per client since its attach: messages that waited only because <see cref="ReliableLimit"/> is above
+    /// <see cref="StateLimit"/>, the most bytes that waited, and whether one was refused.</summary>
+    private readonly Dictionary<ulong, (int Late, int Peak, bool Lost)> m_use =
+        new Dictionary<ulong, (int Late, int Peak, bool Lost)>();
+    private long m_lateMessages;
+    private long m_refusedStates;
+    private int m_peakBytes;
+
     private readonly Dictionary<TPeer, string> m_peers = new Dictionary<TPeer, string>();
 
     /// <summary>SE-2197: clients of a lost link held for the link-loss window; true once their queue overflowed.</summary>
@@ -248,6 +382,7 @@ internal sealed class NodeLinkState<TPeer>
                 m_pending.Remove(clientId);
                 m_pendingBytes.Remove(clientId);
             }
+            m_use.Remove(clientId);
             m_clients[clientId] = peer ?? SinglePeer();
             return true;
         }
@@ -256,11 +391,13 @@ internal sealed class NodeLinkState<TPeer>
     /// <summary>Detaches a client. With <paramref name="peer"/>, only when it is attached through that
     /// link: a late Detach from the relay the client left does not detach it from the new one. A held
     /// client has no live link, so a Detach from any link ends its hold: the Gateway gave that binding
-    /// up, and a later Attach must start a new session, not resume the old one (SE-2199 freeze case 2).</summary>
-    public bool Detach(ulong clientId, TPeer peer = null)
+    /// up, and a later Attach must start a new session, not resume the old one (SE-2199 freeze case 2).
+    /// <paramref name="waiting"/>: what waited for credit, in order; nothing for a held client.</summary>
+    public bool Detach(ulong clientId, TPeer peer, out PendingRelay[] waiting)
     {
         lock (m_sync)
         {
+            waiting = Array.Empty<PendingRelay>();
             if (
                 peer != null
                 && !m_held.ContainsKey(clientId)
@@ -269,13 +406,35 @@ internal sealed class NodeLinkState<TPeer>
             )
                 return false;
             m_credits.Remove(clientId);
-            m_pending.Remove(clientId);
+            if (
+                m_pending.Remove(clientId, out Queue<PendingRelay> queue)
+                && !m_held.ContainsKey(clientId)
+            )
+                waiting = queue.ToArray();
             m_pendingBytes.Remove(clientId);
             m_held.Remove(clientId);
             return m_clients.Remove(clientId);
         }
     }
 
+    public bool Detach(ulong clientId, TPeer peer = null) => Detach(clientId, peer, out _);
+
+    /// <summary>How the client's queue was used since its attach; see <see cref="m_use"/>.</summary>
+    public (int Late, int Peak, bool Lost) Use(ulong clientId)
+    {
+        lock (m_sync)
+            return m_use.GetValueOrDefault(clientId);
+    }
+
+    /// <summary>The same over all clients since the start, with the states refused.</summary>
+    public (long Late, int Peak, long RefusedStates) TotalUse()
+    {
+        lock (m_sync)
+            return (m_lateMessages, m_peakBytes, m_refusedStates);
+    }
+
+    /// <summary>False: not attached, or too much waits. <paramref name="immediate"/> has data when there is credit and
+    /// nothing waits: nothing passes a message that does.</summary>
     public bool SendOrQueue(ulong clientId, PendingRelay relay, out PendingRelay immediate)
     {
         lock (m_sync)
@@ -283,26 +442,49 @@ internal sealed class NodeLinkState<TPeer>
             immediate = default(PendingRelay);
             if (!m_clients.ContainsKey(clientId))
                 return false;
+            (int late, int peak, bool lost) = m_use.GetValueOrDefault(clientId);
+            if (lost)
+                return false; // it reconnects; what comes after a lost message has no use
             int credit = m_credits.GetValueOrDefault(clientId);
-            if (credit >= relay.Data.Length)
-            {
-                m_credits[clientId] = credit - relay.Data.Length;
-                immediate = relay;
-                return true;
-            }
             if (!m_pending.TryGetValue(clientId, out Queue<PendingRelay> queue))
+            {
+                if (credit >= relay.Data.Length)
+                {
+                    m_credits[clientId] = credit - relay.Data.Length;
+                    immediate = relay;
+                    return true;
+                }
                 m_pending[clientId] = queue = new Queue<PendingRelay>();
+            }
             int pendingBytes = m_pendingBytes.GetValueOrDefault(clientId);
-            if (pendingBytes > 4 * 1024 * 1024 - relay.Data.Length)
+            if (pendingBytes > StateLimit - relay.Data.Length)
             {
                 // A held client cannot take more: it is let go when it comes back (Resume says overflowed).
-                if (!m_held.ContainsKey(clientId))
+                if (m_held.ContainsKey(clientId))
+                {
+                    m_held[clientId] = true;
+                    return true;
+                }
+                if (relay.Delivery != DeliveryMethod.ReliableOrdered)
+                {
+                    m_refusedStates++;
                     return false;
-                m_held[clientId] = true;
-                return true;
+                }
+                if (pendingBytes > ReliableLimit - relay.Data.Length)
+                {
+                    m_use[clientId] = (late, peak, true);
+                    m_pending.Remove(clientId);
+                    m_pendingBytes.Remove(clientId);
+                    return false;
+                }
+                late++;
+                m_lateMessages++;
             }
             queue.Enqueue(relay);
-            m_pendingBytes[clientId] = pendingBytes + relay.Data.Length;
+            pendingBytes += relay.Data.Length;
+            m_pendingBytes[clientId] = pendingBytes;
+            m_use[clientId] = (late, Math.Max(peak, pendingBytes), false);
+            m_peakBytes = Math.Max(m_peakBytes, pendingBytes);
             return true;
         }
     }

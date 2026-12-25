@@ -547,6 +547,13 @@ impl Peer {
             .map_or(0, |c| c.packets_in_queue())
     }
 
+    pub(crate) fn drop_waiting(&mut self, idx: usize, pool: &mut Pool, drop: impl FnMut(&[u8]) -> bool) -> usize {
+        self.channels
+            .get_mut(idx)
+            .and_then(|c| c.as_mut())
+            .map_or(0, |c| c.drop_waiting(pool, drop))
+    }
+
     pub(crate) fn channel_in_flight(&self, idx: usize) -> usize {
         self.channels
             .get(idx)
@@ -643,7 +650,11 @@ impl Peer {
             self.register_channel(idx);
             return Ok(());
         }
-        let mut p = pool.get(header + data.len());
+        // A packet that has to wait gets a buffer of its own size: the pool's are 1.4 KB each, and a queue on a far node's
+        // link holds tens of thousands of small ones (SE-3103).
+        let size = header + data.len();
+        let waits = idx.is_some_and(|i| self.channel_queue_len(i as usize) > 0);
+        let mut p = if waits { vec![0; size] } else { pool.get(size) };
         set_property(&mut p, property);
         p[header..].copy_from_slice(data);
         match idx {
@@ -1027,7 +1038,7 @@ impl Peer {
             if let Some(limits) = self.send_limits
                 && ch.expire(ctx.now, limits, sctx.pool)
             {
-                return Some(DisconnectReason::Timeout);
+                return Some(DisconnectReason::ReliableStall);
             }
             if ch.send_next_packets(&mut sctx) {
                 channel_send_queue.push_back(idx);

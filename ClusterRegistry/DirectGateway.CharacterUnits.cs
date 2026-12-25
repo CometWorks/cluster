@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -96,7 +97,7 @@ internal sealed partial class DirectGateway
                     out long sentAt
                 )
                     ? RetryFollow(follow, sentAt, context.Request.QueryString["seated"] == "true")
-                    : StartFollow(follow, FollowBody);
+                    : StartFollow(follow, FollowBody, next: true);
                 WriteJson(context, 202, new { started });
                 return;
             }
@@ -139,11 +140,46 @@ internal sealed partial class DirectGateway
 
     private void EndBodyMove() => Interlocked.Decrement(ref _bodyMoves);
 
-    private bool StartFollow(CharacterFollow follow, Func<CharacterFollow, Task> steps)
+    /// <summary>SE-3007: per client, the follow its source asked for while another one still ran: the unit moved on before
+    /// the client had arrived. The newest counts. Changed together with <see cref="_characterFollows"/>, under
+    /// <see cref="_followLock"/>.</summary>
+    private readonly ConcurrentDictionary<ulong, CharacterFollow> _nextFollows = new();
+    private readonly object _followLock = new();
+
+    /// <param name="next">Runs right after the follow that is under way, if there is one.</param>
+    private bool StartFollow(
+        CharacterFollow follow,
+        Func<CharacterFollow, Task> steps,
+        bool next = false
+    )
     {
-        if (!_characterFollows.TryAdd(follow.Client, follow))
-            return false;
+        lock (_followLock)
+            if (!_characterFollows.TryAdd(follow.Client, follow))
+            {
+                CharacterFollow running = _characterFollows[follow.Client];
+                // A source repeats a call whose answer got lost.
+                if (!next || (running.Unit, running.Grant) == (follow.Unit, follow.Grant))
+                    return false;
+                _nextFollows[follow.Client] = follow;
+                return true;
+            }
         _ = Task.Run(() => steps(follow));
+        return true;
+    }
+
+    /// <summary>The follow is over, and the remembered one starts. False when there is none.</summary>
+    private bool EndFollow(ulong client)
+    {
+        CharacterFollow? next;
+        lock (_followLock)
+        {
+            _characterFollows.TryRemove(client, out _);
+            if (_nextFollows.TryRemove(client, out next))
+                _characterFollows[client] = next;
+        }
+        if (next == null)
+            return false;
+        _ = Task.Run(() => FollowBody(next));
         return true;
     }
 
@@ -217,7 +253,7 @@ internal sealed partial class DirectGateway
         {
             if (moving)
                 EndBodyMove();
-            _characterFollows.TryRemove(follow.Client, out _);
+            EndFollow(follow.Client);
             Console.WriteLine(
                 $"Character of client {follow.Client}: still sent from {follow.Source} with unit {follow.Unit}, the body is "
                     + (
@@ -265,6 +301,29 @@ internal sealed partial class DirectGateway
         }
     }
 
+    /// <summary>SE-3007: whether the node takes over what a client keeps (the node's KeptView). One from before it, one with
+    /// the key off and one that doesn't answer in time don't, and the source clears the client's view.</summary>
+    private async Task<bool> KeepsViews(GatewayRegistry registry, string target)
+    {
+        try
+        {
+            // In here: a target that is gone must not throw before FollowBody's try, or the follow never ends.
+            NodeRegistration node = ControlNode(registry, target);
+            using HttpResponseMessage answer = await _http
+                .GetAsync(node.ControlEndpoint!.TrimEnd('/') + "/cluster/keep-view")
+                .WaitAsync(TimeSpan.FromSeconds(1));
+            return answer.IsSuccessStatusCode
+                && JsonDocument
+                    .Parse(await answer.Content.ReadAsStringAsync())
+                    .RootElement.GetProperty("keeps")
+                    .GetBoolean();
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     private async Task FollowBody(CharacterFollow follow)
     {
         GatewayRegistry registry = _registry!;
@@ -272,6 +331,8 @@ internal sealed partial class DirectGateway
         string outcome = "failed";
         long startedMs = -1,
             switchedMs = -1;
+        // When each step of the switch was done, all from the start of the follow. A failed switch shows the ones it got to.
+        var steps = new StringBuilder();
         // A hop the target never got a body of: the source keeps the body if the hop fails.
         bool hopKept = follow.Grant < 0;
         var arrived = new StrongBox<bool>();
@@ -284,6 +345,8 @@ internal sealed partial class DirectGateway
         // CharacterUnits HoldSendJoin: a join waits from here until the target reports the body.
         if (hopKept)
             registry.CharacterMoveStarted(follow.Client);
+        // Asked while the unit's start is waited for, so it costs the player nothing.
+        Task<bool> keeps = KeepsViews(registry, follow.Target);
         try
         {
             // A hop: the source keeps the session of the body as sent from now on, as at a flip's T.
@@ -316,6 +379,27 @@ internal sealed partial class DirectGateway
                 UnitRow? row = registry.UnitOwner(follow.Unit);
                 if (row != null && row.Owner.Node == follow.Target && row.Epoch >= follow.Grant)
                     break;
+                // SE-3007: it started and docked before this look. Resuming would leave the client on the source, where
+                // nothing is left to control. A repeated follow knows already that the body is on the target.
+                if (
+                    row == null
+                    && (
+                        follow.Retry
+                        || registry.EndedAfterMove(follow.Unit, follow.Target, follow.Grant)
+                    )
+                )
+                    break;
+                // It went on to a third node before this look: the body goes straight there.
+                if (
+                    row is { Grant: null, Offline: false }
+                    && row.Epoch > follow.Grant
+                    && row.Owner.Node != follow.Source
+                )
+                {
+                    follow = follow with { Target = row.Owner.Node, Grant = row.Epoch };
+                    keeps = KeepsViews(registry, follow.Target);
+                    break;
+                }
                 // Resume: the target never started, and the source keeps the unit and the body.
                 if (
                     row == null
@@ -345,7 +429,7 @@ internal sealed partial class DirectGateway
                 await BeginBodyMove();
                 moving = true;
             }
-            (outcome, switchedMs) = await CarryBody(follow, watch, arrived);
+            (outcome, switchedMs) = await CarryBody(follow, watch, arrived, keeps, steps);
             // A hop whose body sat down or died on the source meanwhile: the source keeps it and the session.
             if (outcome == "kept")
                 return;
@@ -353,7 +437,13 @@ internal sealed partial class DirectGateway
         }
         catch (Exception failure)
         {
-            Interlocked.Increment(ref _characterFollowsFailed);
+            bool movedOn =
+                _clients.TryGetValue(follow.Client, out ClientSession? kept)
+                && kept.UnadoptedView != null;
+            if (movedOn)
+                outcome = "moved-on";
+            else
+                Interlocked.Increment(ref _characterFollowsFailed);
             // Once the target has the body, even a refused adoption must end the source's Transit reports.
             if (arrived.Value || hopKept)
             {
@@ -389,6 +479,7 @@ internal sealed partial class DirectGateway
             // The client's route is its row, which the node holding the body reports: a reconnect lands there.
             if (
                 !there
+                && !movedOn
                 && (!follow.Retry || SessionOn(follow.Client, follow.Source))
                 && _clients.TryGetValue(follow.Client, out ClientSession? stranded)
             )
@@ -403,7 +494,6 @@ internal sealed partial class DirectGateway
                 EndBodyMove();
             if (hopKept)
                 registry.CharacterMoveEnded(follow.Client, arrived.Value ? follow.Target : null);
-            _characterFollows.TryRemove(follow.Client, out _);
             _characterFollowLog.Enqueue(
                 new
                 {
@@ -420,8 +510,15 @@ internal sealed partial class DirectGateway
             while (_characterFollowLog.Count > 50)
                 _characterFollowLog.TryDequeue(out _);
             Console.WriteLine(
-                $"character_follow client={follow.Client} unit={follow.Unit} {follow.Source}->{follow.Target} outcome={outcome} startedMs={startedMs} switchedMs={switchedMs} totalMs={watch.ElapsedMilliseconds}"
+                $"character_follow client={follow.Client} unit={follow.Unit} {follow.Source}->{follow.Target} outcome={outcome} startedMs={startedMs} switchedMs={switchedMs} totalMs={watch.ElapsedMilliseconds}{steps}"
             );
+            // A client whose view is still on its way needs another follow, or it starts over.
+            if (
+                !EndFollow(follow.Client)
+                && _clients.TryGetValue(follow.Client, out ClientSession? between)
+                && between.UnadoptedView != null
+            )
+                ForceReconnect(between, $"its body went on from {follow.Target} before it arrived");
         }
     }
 
@@ -432,11 +529,14 @@ internal sealed partial class DirectGateway
     private async Task<(string Outcome, long SwitchedMs)> CarryBody(
         CharacterFollow follow,
         Stopwatch watch,
-        StrongBox<bool>? arrived
+        StrongBox<bool>? arrived,
+        Task<bool>? keepsViews = null,
+        StringBuilder? steps = null
     )
     {
         GatewayRegistry registry = _registry!;
         long switchedMs = -1;
+        void Done(string step) => steps?.Append($" {step}Ms={watch.ElapsedMilliseconds}");
         // SE-2943: a source closed meanwhile still runs until it is Empty, and lets the body go.
         NodeRegistration source = ControlNode(registry, follow.Source, closed: true);
         NodeRegistration target = ControlNode(registry, follow.Target);
@@ -446,12 +546,20 @@ internal sealed partial class DirectGateway
         // A body alone (a hop, grant -1, or a send, unit 0): the source refuses its release when the body sat down,
         // died or rides a flip meanwhile, and keeps it and the session.
         bool alone = follow.Grant < 0 || follow.Unit == 0;
+        bool keep = session != null && await (keepsViews ?? KeepsViews(registry, follow.Target));
+        // SE-3007: the client never arrived at the source: its view is still the one from the node before.
+        string? unadopted =
+            session == null ? null : Interlocked.Exchange(ref session.UnadoptedView, null);
+        if (unadopted != null && !keep)
+            throw new InvalidOperationException(
+                $"{target.Node} doesn't take over the view the client has"
+            );
         JsonElement released;
         try
         {
             released = await PostNode(
                 source,
-                $"character-release?client={follow.Client}&online={(session != null ? "true" : "false")}{(alone ? "&alone=true" : "")}",
+                $"character-release?client={follow.Client}&online={(session != null && unadopted == null ? "true" : "false")}{(alone ? "&alone=true" : "")}{(keep ? "&keep=true" : "")}",
                 null
             );
         }
@@ -463,7 +571,8 @@ internal sealed partial class DirectGateway
             released.TryGetProperty("state", out JsonElement s)
             && s.ValueKind == JsonValueKind.String
                 ? s.GetString()
-                : null;
+                : unadopted;
+        Done("released");
         await CarryDeath(follow.Client, released, target);
         if (
             released.TryGetProperty("body", out JsonElement body)
@@ -479,14 +588,40 @@ internal sealed partial class DirectGateway
             arrived.Value = true;
         if (session != null && state != null)
         {
-            state = (await PostNode(target, $"character-bind?client={follow.Client}", state))
-                .GetProperty("state")
-                .GetString()!;
-            await MoveSessionToBody(session, target, state);
+            string bind = $"character-bind?client={follow.Client}";
+            if (keep)
+                // Only tells the target that the client's join is a move. The answer isn't waited for: between regions
+                // that is a round trip in which the player stands still. The adopt binds the state.
+                _ = PostNode(target, bind, "")
+                    .ContinueWith(
+                        x => Console.WriteLine($"{bind} failed: {x.Exception!.Message}"),
+                        TaskContinuationOptions.OnlyOnFaulted
+                    );
+            else
+                state = (await PostNode(target, bind, state)).GetProperty("state").GetString()!;
+            Done("bound");
+            await MoveSessionToBody(session, target, state, bind: keep, done: Done);
             switchedMs = watch.ElapsedMilliseconds;
         }
-        await PostNode(source, $"character-drop?client={follow.Client}", null);
+        await DropCopy(follow, source, switched: switchedMs >= 0);
         return (session != null && state != null ? "switched" : "moved", switchedMs);
+    }
+
+    /// <summary>SE-3135: the source lets go of its copy of the body. That may fail once the client has switched, when the
+    /// source stands still for longer than a node call may take: the player is on the target already. The source asks
+    /// again, and <see cref="RetryFollow"/> has the copy dropped.</summary>
+    private async Task DropCopy(CharacterFollow follow, NodeRegistration source, bool switched)
+    {
+        try
+        {
+            await PostNode(source, $"character-drop?client={follow.Client}", null);
+        }
+        catch (Exception late) when (switched)
+        {
+            Console.Error.WriteLine(
+                $"Character follow of client {follow.Client}: it is on {follow.Target}, and {follow.Source} still has its copy: {late.Message}"
+            );
+        }
     }
 
     /// <summary>The destination adopts the client with its body's handover state. For a dead player,
@@ -495,7 +630,9 @@ internal sealed partial class DirectGateway
         ClientSession session,
         NodeRegistration target,
         string? state,
-        NodeRegistration? deadSource = null
+        NodeRegistration? deadSource = null,
+        bool bind = false,
+        Action<string>? done = null
     )
     {
         IPEndPoint backend = EndpointParser.Parse(
@@ -532,20 +669,59 @@ internal sealed partial class DirectGateway
             {
                 started = true;
                 session.SwitchingBackend = true;
-                session.BufferServerPackets = true;
+                // SE-3098: a dead player's client gets the source's last removals at once. Held until the switch ends,
+                // they can leave it a grid that its respawn screen then doesn't ask for. Its packets are held from the
+                // detach on: the acknowledgment comes after the removals, and the target is attached after it.
+                session.BufferServerPackets =
+                    deadSource == null || session.Link?.Endpoint.Equals(backend) != false;
                 session.SuppressJoinMessages = true;
                 session.RegistryRoute = null;
                 session.RegistryRouteValidated = false;
             }
-            SwitchBackend(session, backend);
-            AttachBackend(session);
-            await PostNode(
-                target,
-                $"adopt-ready?client={session.ClientId}&adopt=true&waitMs={(long)AdoptReadyWait.TotalMilliseconds}"
-                    + (respawn == null ? "" : "&respawn=" + Uri.EscapeDataString(respawn))
-                    + (preview == null ? "" : "&preview=" + Uri.EscapeDataString(preview)),
-                state
+            SwitchBackend(
+                session,
+                backend,
+                out _,
+                done: step =>
+                {
+                    if (step == "detached")
+                        lock (session.RelayLock)
+                            session.BufferServerPackets = true;
+                    done?.Invoke(step);
+                }
             );
+            if (deadSource != null)
+                preview = await LateRoom(deadSource, session.ClientId) ?? preview;
+            AttachBackend(session);
+            for (var asking = Stopwatch.StartNew(); ; )
+                try
+                {
+                    await PostNode(
+                        target,
+                        $"adopt-ready?client={session.ClientId}&adopt=true&waitMs={(long)AdoptReadyWait.TotalMilliseconds}"
+                            + (bind ? "&bind=true" : "")
+                            + (respawn == null ? "" : "&respawn=" + Uri.EscapeDataString(respawn))
+                            + (preview == null ? "" : "&preview=" + Uri.EscapeDataString(preview)),
+                        state
+                    );
+                    break;
+                }
+                // Nothing was adopted: the target answers this before it begins.
+                catch (InvalidOperationException notReady)
+                    when (notReady.Message.Contains("answered 503", StringComparison.Ordinal)
+                        && (deadSource != null || !_nextFollows.ContainsKey(session.ClientId))
+                        && asking.Elapsed < AdoptReadyLimit - AdoptReadyWait / 2
+                    ) { }
+                catch (InvalidOperationException notReady)
+                    when (notReady.Message.Contains("answered 503", StringComparison.Ordinal)
+                        && deadSource == null
+                        && _nextFollows.ContainsKey(session.ClientId)
+                    )
+                {
+                    // The body left the target again. The next follow takes the view along.
+                    session.UnadoptedView = state;
+                    throw;
+                }
         }
         finally
         {
@@ -572,6 +748,30 @@ internal sealed partial class DirectGateway
             }
             if (!healthy)
                 session.Client?.Disconnect();
+        }
+    }
+
+    /// <summary>How long a dead player's switch waits for <see cref="LateRoom"/>: its client is held meanwhile.</summary>
+    private static readonly TimeSpan LateRoomWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>SE-3098: the medical room a dead player selected after <paramref name="source"/> let it go and before
+    /// the Gateway held its packets. The source has them all: it acknowledged the detach, which came after them. Null
+    /// for none, and when the source doesn't answer: the player can select the room again.</summary>
+    private async Task<string?> LateRoom(NodeRegistration source, ulong client)
+    {
+        try
+        {
+            JsonElement late = await PostNode(source, $"character-late-room?client={client}", null)
+                .WaitAsync(LateRoomWait);
+            return late.TryGetProperty("preview", out JsonElement room) ? room.GetString() : null;
+        }
+        catch (Exception e)
+        {
+            // An older node has no such route.
+            Console.WriteLine(
+                $"Client {client}: no answer from {source.Node} about a room selected late: {e.Message}"
+            );
+            return null;
         }
     }
 

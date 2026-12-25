@@ -10,4 +10,7 @@ namespace VRage.Network;
 public static class ClusterReplicationDemand
 {
     public static Action<Endpoint, long, bool, long, long, byte> Request;
+
+    /// <summary>A medical room (entity, room, flags) that a client asks for, whether or not it still has a view here.</summary>
+    public static Action<Endpoint, long, long, byte> LateRoom;
 }

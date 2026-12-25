@@ -1380,6 +1380,10 @@ internal sealed partial class DirectGateway
                 session.DuplicateServerData++;
                 Interlocked.Increment(ref _duplicateServerData);
                 return;
+            case "switchPackets":
+                // SE-3098: late are the old node's packets that came after the switch began, such as removals.
+                Console.WriteLine($"Client {session.ClientId} switch packets: {detail}");
+                return;
         }
     }
 

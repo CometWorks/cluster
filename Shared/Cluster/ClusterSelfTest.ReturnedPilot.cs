@@ -1,0 +1,124 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
+using VRage;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.Game.ModAPI;
+using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+internal static partial class ClusterSelfTest
+{
+    private static void ReturnedPilot()
+    {
+        Exception failure = null;
+        using var done = new System.Threading.ManualResetEventSlim();
+        Sandbox.MySandboxGame.Static.Invoke(
+            () =>
+            {
+                try
+                {
+                    CharacterUnits.ReturnedPilotRules(Assert);
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+                finally
+                {
+                    done.Set();
+                }
+            },
+            "self-test returned-pilot"
+        );
+        Assert(
+            done.Wait(TimeSpan.FromSeconds(30)),
+            "the game thread did not run the section within 30 s"
+        );
+        if (failure != null)
+            throw failure;
+    }
+}
+
+internal static partial class CharacterUnits
+{
+    /// <summary>
+    /// SE-2849, node self-test "returned-pilot", game thread: a ship leaves with its pilot, breaks apart on the other
+    /// node, and the piece with the seat comes back as another unit before the Gateway's drop of the first departure. The
+    /// drop closes the copy when the seat did not come back, and leaves the pilot alone when it did, also after a hit
+    /// that the old copy took. The grids never enter the scene.
+    /// </summary>
+    internal static void ReturnedPilotRules(Action<bool, string> check)
+    {
+        const ulong client = 2849; // no Steam id
+        const long gone = 0x7FFF_0000_0000_0B21; // a unit this node does not know
+
+        void Case(string name, bool returned, bool late, bool lives)
+        {
+            var seat = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Cockpit>(
+                "LargeBlockCockpit"
+            );
+            seat.Pilot = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Character>();
+            seat.Pilot.CharacterModel = "Default_Astronaut";
+            seat.Pilot.SubtypeName = "Default_Astronaut";
+            var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+            builder.GridSizeEnum = MyCubeSize.Large;
+            builder.PositionAndOrientation = seat.Pilot.PositionAndOrientation =
+                new MyPositionAndOrientation(new Vector3D(0, 0, -1e7), Vector3.Forward, Vector3.Up);
+            builder.CubeBlocks.Add(seat);
+            var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilder(builder, fadeIn: false);
+            MyCharacter pilot = grid?.GetFatBlocks<MyCockpit>().FirstOrDefault()?.Pilot;
+            try
+            {
+                check(pilot != null, name + ": the seat has no pilot (the fixture is wrong)");
+                Sent[client] = new SentBody
+                {
+                    Client = client,
+                    Character = pilot.EntityId,
+                    Unit = gone,
+                    Seated = true,
+                    Released = late,
+                };
+                if (late)
+                {
+                    check(
+                        DefersDeath(
+                            pilot,
+                            new MyDamageInformation(false, 1000, MyDamageType.Bullet, 0)
+                        ),
+                        name + ": the hit was not deferred"
+                    );
+                    pilot.StatComp.Health.Value = 0;
+                }
+                bool dropped = Drop(client, returned ? [grid] : []);
+                check(!Sent.ContainsKey(client), name + ": the entry is still there");
+                check(
+                    dropped != lives && pilot.MarkedForClose != lives && !Dies(pilot),
+                    $"{name}: dropped={dropped} closed={pilot.MarkedForClose} dies={Dies(pilot)}"
+                );
+                check(
+                    !lives || pilot.StatComp.Health.Value > 0,
+                    name + ": the pilot has no health left"
+                );
+            }
+            finally
+            {
+                Sent.TryRemove(client, out _);
+                if (pilot is { MarkedForClose: false })
+                    pilot.Close();
+                grid?.Close();
+            }
+        }
+
+        Case("the seat stayed away", returned: false, late: false, lives: false);
+        Case("the seat came back", returned: true, late: false, lives: true);
+        Case("the seat came back after a late hit", returned: true, late: true, lives: true);
+    }
+}

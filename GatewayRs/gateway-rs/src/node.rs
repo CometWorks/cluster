@@ -355,6 +355,7 @@ impl NodeThread {
             }
             NodeCmd::Detach { endpoint, client_id } => {
                 if let Some(link) = self.shared.links.id(&endpoint) {
+                    self.drop_useless(link, client_id);
                     self.send(link, client_id, &Envelope::Detach { client_id }, DeliveryMethod::ReliableOrdered);
                 }
             }
@@ -406,6 +407,17 @@ impl NodeThread {
                     "nodeSendErrors": self.sockets.send_errors,
                 }));
             }
+        }
+    }
+
+    /// Clears the way for a client's Detach: see [`nodelink::useless_after_detach`].
+    fn drop_useless(&mut self, link: LinkId, client_id: u64) {
+        let Some(peer) = self.links.get(&link).filter(|l| l.connected).and_then(|l| l.peer) else { return };
+        let (channel, method) = (nodelink::channel_of(client_id, self.channels), DeliveryMethod::ReliableOrdered);
+        let dropped = self.endpoint.drop_waiting(peer, channel, method, |frame| nodelink::useless_after_detach(frame, client_id));
+        if dropped > 0 {
+            let left = self.endpoint.reliable_queue_len(peer, channel, true);
+            eprintln!("Node link {}: dropped {dropped} waiting confirmations of client {client_id} at its detach, {left} frames left", self.shared.links.name(link));
         }
     }
 

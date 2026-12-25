@@ -15,7 +15,8 @@ namespace Shared.Patches;
 /// Maintains the two MyClientState diagnostic fields (<see cref="MyClientStateSeams"/>): a prefix on the
 /// private <c>Read</c> stamps the frame and presets "unresolved"; a transpiler swaps the single
 /// <c>GetControllingPlayer</c> call of Read for a helper that records which branch of the silent input
-/// gate was taken. Vanilla control flow is unchanged; the stamps only happen while clustered.
+/// gate was taken. Vanilla control flow is unchanged; the stamps only happen while clustered. A postfix gives a client the
+/// game left without a position its body's (<see cref="KeptView.KeepPosition"/>).
 /// </summary>
 [HarmonyPatch(typeof(MyClientState), "Read", new[] { typeof(BitStream), typeof(bool) })]
 public static class MyClientStatePatch
@@ -24,6 +25,12 @@ public static class MyClientStatePatch
     private static void ReadPrefix(MyClientState __instance)
     {
         MyClientStateSeams.BeginRead(__instance);
+    }
+
+    [HarmonyPostfix]
+    private static void ReadPostfix(MyClientState __instance)
+    {
+        KeptView.KeepPosition(__instance);
     }
 
     [HarmonyTranspiler]

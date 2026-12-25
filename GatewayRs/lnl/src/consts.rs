@@ -156,6 +156,9 @@ pub enum DisconnectReason {
     PeerNotFound = 11,
     /// Local send limit, never transmitted to the peer.
     QueueOverflow = 12,
+    /// A reliable packet reached `SendLimits::reliable_age` without an acknowledgment; never transmitted. `Timeout` is
+    /// silence only.
+    ReliableStall = 13,
 }
 
 /// `ConnectionState` (the C# enum is a flags enum; a peer is always in exactly one state).

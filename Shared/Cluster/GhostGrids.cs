@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.GameSystems;
 using Sandbox.Game.Replication;
@@ -73,6 +74,27 @@ internal static partial class GhostGrids
         public float MaxSpeed;
         public bool Placed;
         public bool Rebuilding;
+
+        /// <summary>SE-3116: its block count is still to be compared with the owner's, until this time with a
+        /// subscription every half second; 0 when that is done.</summary>
+        public long CompareMs;
+
+        /// <summary>How often it was built again as it had too many blocks, when that may happen next, and what differed:
+        /// the counts of the ghost and the grid, and the ghost's revision.</summary>
+        public int Refreshes;
+        public long RefreshAfterMs;
+        public (int Here, int There, int Revision) Differed;
+
+        /// <summary>It has more blocks than its grid.</summary>
+        public bool TooMany;
+
+        /// <summary>It was built without some blocks of its snapshot, whose ids something else here had.</summary>
+        public bool Lacking;
+
+        /// <summary>The unit whose stop at T left this entity here, and when (ms): its players may still be in it
+        /// (<see cref="Occupied"/>). 0 for a ghost that was built as one.</summary>
+        public long Left;
+        public long LeftMs;
         public int Phase;
         public int Moves;
 
@@ -91,6 +113,9 @@ internal static partial class GhostGrids
         /// <summary>SE-2916: the builder the full ghost of a unit shows (header and blocks, as the source wrote it), or
         /// null when unknown. The first state of a shadow is applied to the ghost as a delta on it.</summary>
         public GridState State;
+
+        /// <summary>SE-3007: the cells the source's damage changed here lately, and when (ms).</summary>
+        public readonly List<(long At, Vector3I Cell)> Damaged = new();
 
         /// <summary>SE-2916: bumped by every change to the ghost's blocks; a state encoded for an older revision is
         /// dropped.</summary>
@@ -224,6 +249,11 @@ internal static partial class GhostGrids
     internal static bool Any => Volatile.Read(ref m_count) != 0;
 
     internal static bool IsGhostGrid(long gridId) => ByEntity.ContainsKey(gridId);
+
+    /// <summary>Game thread: the grid stands here as the shadow of a unit that comes to this node. The unit can be built
+    /// again when it starts here, and what a client pinned goes with the shadow.</summary>
+    internal static bool IsShadowGrid(long gridId) =>
+        Ghosts.TryGetValue(gridId, out Ghost ghost) && ghost.Unit != 0;
 
     /// <summary>True for a ghost grid and anything in its hierarchy (blocks, subparts).</summary>
     internal static bool IsGhost(MyEntity entity)
@@ -535,8 +565,15 @@ internal static partial class GhostGrids
             && meters < m_fullRange * (ghost.Built == Detail.Full ? 1.1 : 0.9)
                 ? Detail.Full
                 : Detail.Shell;
-        if (wanted == ghost.Built)
+        if (wanted == ghost.Built || Occupied(ghost.Entity))
             return;
+        (ghost.Refreshes, ghost.RefreshAfterMs, ghost.Differed) = (0, 0, default);
+        Rebuild(ghost, wanted);
+    }
+
+    /// <summary>Game thread: the ghost is fetched and built again.</summary>
+    private static void Rebuild(Ghost ghost, Detail wanted)
+    {
         ghost.Rebuilding = true;
         string source = ghost.Source;
         long grid = ghost.SourceGrid;
@@ -550,7 +587,13 @@ internal static partial class GhostGrids
                     if (!Ghosts.TryGetValue(grid, out Ghost current) || current != ghost)
                         return;
                     ghost.Rebuilding = false;
-                    if (ghost.Unit != 0 || ghost.Source != source || !ghost.Auto)
+                    // SE-3116: with a player in it, it is compared or looked at again.
+                    if (
+                        ghost.Unit != 0
+                        || ghost.Source != source
+                        || !ghost.Auto
+                        || Occupied(ghost.Entity)
+                    )
                         return;
                     Install(source, grid, ghost.Auto, wanted, snapshot);
                     Interlocked.Increment(ref m_rebuilds);
@@ -638,14 +681,39 @@ internal static partial class GhostGrids
         return new { closed };
     }
 
-    private static void Drop(MyCubeGrid entity)
+    /// <summary>The grid is a ghost with its outer blocks only.</summary>
+    internal static bool IsShell(MyCubeGrid grid) =>
+        ByEntity.TryGetValue(grid.EntityId, out Ghost ghost) && ghost.Built == Detail.Shell;
+
+    /// <summary>SE-3007: null when the grid is simulated here or is its owner's full state (a shadow). For a plain ghost,
+    /// which shows nothing of what changed since it was built but damage: the cells damaged within the last
+    /// <see cref="DamagedKeepMs"/>.</summary>
+    internal static HashSet<Vector3I> DamagedLately(MyCubeGrid grid) =>
+        ByEntity.TryGetValue(grid.EntityId, out Ghost ghost) && ghost.Unit == 0
+            ? ghost
+                .Damaged.Where(x => Environment.TickCount64 - x.At < DamagedKeepMs)
+                .Select(x => x.Cell)
+                .ToHashSet()
+            : null;
+
+    private const long DamagedKeepMs = 30_000;
+
+    /// <param name="returns">SE-3007: another ghost of the grid is about to come: the clients keep their copy.</param>
+    private static void Drop(MyCubeGrid entity, bool returns = false)
     {
         if (entity == null)
             return;
-        if (ByEntity.TryRemove(entity.EntityId, out _))
+        if (returns)
+            KeptView.Hold(entity);
+        if (ByEntity.TryRemove(entity.EntityId, out Ghost ghost))
             Interlocked.Decrement(ref m_count);
         // SE-2994: the cluster's own close, of a picture.
-        ClusterCloseScope.Run(() => entity.Close());
+        ClusterCloseScope.Run(() =>
+        {
+            if (ghost != null)
+                Vacate(entity, ghost);
+            entity.Close();
+        });
     }
 
     private static byte[] FetchSnapshot(string source, long grid, Detail detail)
@@ -713,6 +781,14 @@ internal static partial class GhostGrids
             };
         if (MyEntities.GetEntityById(grid) is MyEntity existing && existing != ghost.Entity)
             throw new InvalidOperationException("Grid " + grid + " is simulated on this node");
+        // The callers wait for it. Whoever doesn't: the player would lose the seat and the controls.
+        if (unit == 0 ? Occupied(ghost.Entity) : HoldsUnits(ghost.Entity))
+            throw new InvalidOperationException(
+                "The ghost of grid "
+                    + grid
+                    + " still has a player who leaves with unit "
+                    + ghost.Left
+            );
         ghost.Source = source;
         ghost.Auto = auto;
         ghost.Rebuilding = false;
@@ -735,14 +811,21 @@ internal static partial class GhostGrids
             // Closed now, not at the end of the frame: until the close its ids are taken.
             if (ByEntity.TryRemove(old.EntityId, out _))
                 Interlocked.Decrement(ref m_count);
+            // SE-3116: a client that keeps a copy with blocks that are in other grids by now would refuse them there.
+            if (!ghost.TooMany)
+                KeptView.Hold(old, ghost.Unit == 0 && ghost.Built == Detail.Full);
+            ghost.TooMany = false;
             ClusterCloseScope.Run(() =>
             {
+                Vacate(old, ghost);
                 old.Close();
                 MyEntities.DeleteRememberedEntities();
             });
             ghost.Entity = null;
             old = null;
         }
+        if (keep)
+            FreeIds("ghost of grid " + grid, Ids(builder), [grid], unit == 0 ? Yields : MakesWay);
         MyCubeGrid entity =
             MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) as MyCubeGrid
             ?? throw new InvalidOperationException("Could not build the ghost of " + grid);
@@ -766,6 +849,9 @@ internal static partial class GhostGrids
             ByEntity[entity.EntityId] = ghost;
         MyEntities.Add(entity);
         ghost.Entity = entity;
+        ghost.CompareMs = Environment.TickCount64 + 5000;
+        ghost.Lacking = entity.BlocksCount < builder.CubeBlocks.Count;
+        ghost.Left = 0;
         ghost.Built = detail;
         ghost.Unit = unit;
         ghost.KeepIds = keep;
@@ -912,6 +998,8 @@ internal static partial class GhostGrids
                         .GetResult();
                     if (!response.IsSuccessStatusCode)
                         Log("subscribe to " + pair.Key + " answered " + (int)response.StatusCode);
+                    else if (ReadCounts(response) is { } counts)
+                        Post(() => CompareCounts(pair.Key, counts));
                 }
                 m_lastSources = bySource
                     .Where(pair => pair.Value.Length > 0)
@@ -984,7 +1072,12 @@ internal static partial class GhostGrids
         subscriber.Grids = grids;
         subscriber.ExpiresMs =
             Environment.TickCount64 + ClusterConfig.GetInt("ghost.leaseSeconds") * 1000L;
-        return new { node, grids = grids.Length };
+        return new
+        {
+            node,
+            grids = grids.Length,
+            blocks = DamageFeed ? FedCounts(grids) : null,
+        };
     }
 
     private static void TickSource(long now, long wall)

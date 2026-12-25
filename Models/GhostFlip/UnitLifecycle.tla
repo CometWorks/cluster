@@ -46,15 +46,18 @@ CONSTANTS
                     \* unit (ground down, deleted, stored), and the end guard takes that end. FALSE: the guard
                     \* refuses it like a loss, and the closed grids come back from the old save.
     MaxReconciles,  \* SE-2965: reconciles queued (the game thread runs each one later)
+    MaxLostAnswers, \* SE-3102: regroups the Registry takes whose answer never reaches the node (a timeout)
+    ResendRegroup,  \* SE-3102: TRUE: the node sends that regroup again until it has the answer, and leaves its
+                    \* units as they are meanwhile. FALSE: it plans a new one from what it holds then.
     ReconcileGuard  \* SE-2965: TRUE: the reconcile of a unit the node does not own closes the unit's root
                     \* grid only while the node counts that grid in the unit or in none. FALSE: whenever
                     \* the root grid is simulated here, also as a grid of the unit it was merged into.
 
 ASSUME /\ Grids \subseteq Nat /\ 0 \notin Grids
-       /\ {MaxOps, MaxCloses, MaxCrashes, MaxFlips, MaxDrops, MaxReconciles} \subseteq Nat
+       /\ {MaxOps, MaxCloses, MaxCrashes, MaxFlips, MaxDrops, MaxReconciles, MaxLostAnswers} \subseteq Nat
        /\ AtomicRegroup \in BOOLEAN /\ HeldGuard \in BOOLEAN /\ HoldToEnd \in BOOLEAN
        /\ RestGroups \in BOOLEAN /\ Hysteresis \in BOOLEAN /\ EndGuard \in BOOLEAN
-       /\ ReconcileGuard \in BOOLEAN /\ CloseWitness \in BOOLEAN
+       /\ ReconcileGuard \in BOOLEAN /\ CloseWitness \in BOOLEAN /\ ResendRegroup \in BOOLEAN
 
 None == "none"
 
@@ -78,12 +81,20 @@ VARIABLES
     lost,       \* SE-2994: node -> the units it holds that lost a grid here without a close by the game
     ops, closes, crashes, flips, drops,    \* budgets used
     queued,     \* SE-2965: node -> the units with a reconcile queued for the game thread
-    recs        \* reconciles queued so far (budget)
+    recs,       \* reconciles queued so far (budget)
+    out,        \* SE-3102: node -> the regroup the Registry took and the node still sends, or NoRegroup
+    losses      \* answers lost so far (budget)
 
 vars == <<alive, world, rest, close, label, view, held, owner, ep, next, save, granted, built, dead, saved,
-          wrote, lost, ops, closes, crashes, flips, drops, queued, recs>>
+          wrote, lost, ops, closes, crashes, flips, drops, queued, recs, out, losses>>
 
 NoWrite == <<None, 0>>
+
+\* A regroup still out: the unit of each grid in a unit it creates or changes (0 for the others), the epochs
+\* of the units it creates (0 for the others) and the units it ends.
+NoRegroup == [label |-> [g \in Grids |-> 0], made |-> [u \in Grids |-> 0], ended |-> {}]
+\* The units it touches (GhostGrids.Regrouping): no save, flip or resume of them meanwhile.
+OutUnits(n) == ({out[n].label[g] : g \in Grids} \cup out[n].ended) \ {0}
 
 Min(S) == CHOOSE x \in S : \A y \in S : x <= y
 Sim(n) == UNION world[n]
@@ -138,6 +149,8 @@ Init ==
     /\ ops = 0 /\ closes = 0 /\ crashes = 0 /\ flips = 0 /\ drops = 0
     /\ queued = [n \in Nodes |-> {}]
     /\ recs = 0
+    /\ out = [n \in Nodes |-> NoRegroup]
+    /\ losses = 0
 
 -----------------------------------------------------------------------------
 (* What happens to the grids on a node (the game) *)
@@ -240,8 +253,10 @@ EndBlocked(n) ==
 \* no grant pending, and only for new ids that have no row.
 \* Regroup and AutoSave include the built-in timers in each saved version.
 \* A regroup changes membership on the same node, not plugin ownership.
-Regroup(n) ==
+\* The Registry takes it whether or not its answer reaches the node; the node follows only an answer.
+Take(n, answered) ==
     /\ alive[n]
+    /\ out[n] = NoRegroup
     /\ LET nl == NewLabel(n)
            newU == {nl[g] : g \in Sim(n)}
            old == Labels(n, Sim(n)) \cup (IF HoldToEnd THEN Holding(n) ELSE Owned(n))
@@ -255,17 +270,19 @@ Regroup(n) ==
         /\ EndBlocked(n) = {}
         /\ \A u \in touched : owner[u] = n /\ ep[u] = view[n][u] /\ granted[u] = None
         /\ \A u \in created : owner[u] = None
-        /\ label' = [label EXCEPT ![n] = nl]
+        /\ label' = IF answered THEN [label EXCEPT ![n] = nl] ELSE label
         /\ owner' = [u \in Grids |-> IF u \in ended THEN None
                                      ELSE IF u \in created THEN n ELSE owner[u]]
         /\ ep' = [u \in Grids |-> IF u \in created THEN next[u]
                                   ELSE IF u \in ended THEN 0 ELSE ep[u]]
         /\ next' = [u \in Grids |-> IF u \in created THEN next[u] + 1 ELSE next[u]]
-        /\ view' = [view EXCEPT ![n] = [u \in Grids |-> IF u \in created THEN next[u]
-                                                         ELSE IF u \in ended THEN 0
-                                                         ELSE view[n][u]]]
-        /\ held' = [held EXCEPT ![n] = [u \in Grids |-> IF u \in created THEN next[u]
-                                                         ELSE held[n][u]]]
+        /\ view' = IF ~answered THEN view
+                   ELSE [view EXCEPT ![n] = [u \in Grids |-> IF u \in created THEN next[u]
+                                                              ELSE IF u \in ended THEN 0
+                                                              ELSE view[n][u]]]
+        /\ held' = IF ~answered THEN held
+                   ELSE [held EXCEPT ![n] = [u \in Grids |-> IF u \in created THEN next[u]
+                                                              ELSE held[n][u]]]
         /\ save' = [u \in Grids |->
                       IF u \in ended THEN {}
                       ELSE IF u \in created \cup changed
@@ -279,8 +296,47 @@ Regroup(n) ==
                        ELSE IF u \in created \cup changed /\ AtomicRegroup
                             THEN <<n, IF u \in created THEN next[u] ELSE ep[u]>>
                        ELSE wrote[u]]
-        /\ lost' = [lost EXCEPT ![n] = @ \ ended]
+        /\ lost' = IF answered THEN [lost EXCEPT ![n] = @ \ ended] ELSE lost
+        /\ ~answered =>
+             out' = IF ~ResendRegroup THEN out
+                    ELSE [out EXCEPT ![n] =
+                            [label |-> [g \in Grids |-> IF nl[g] \in created \cup changed THEN nl[g] ELSE 0],
+                             made |-> [u \in Grids |-> IF u \in created THEN next[u] ELSE 0],
+                             ended |-> ended]]
     /\ UNCHANGED <<alive, world, rest, close, granted, built, dead, ops, closes, crashes, flips, drops>>
+
+Regroup(n) == Take(n, TRUE)
+
+\* SE-3102: the Registry took the regroup and the answer is lost (the request timed out).
+AnswerLost(n) ==
+    /\ losses < MaxLostAnswers
+    /\ Take(n, FALSE)
+    /\ losses' = losses + 1
+    /\ UNCHANGED <<queued, recs>>
+
+\* The same request again finds its parts done, and the node follows the answer. Grids may have docked,
+\* come apart or closed since: the next pass sorts those out.
+Answered(n) ==
+    LET o == out[n] IN
+    /\ alive[n]
+    /\ o # NoRegroup
+    /\ label' = [label EXCEPT ![n] = [g \in Grids |-> IF g \in Sim(n) /\ o.label[g] # 0
+                                                       THEN o.label[g] ELSE @[g]]]
+    /\ view' = [view EXCEPT ![n] = [u \in Grids |-> IF o.made[u] # 0 THEN o.made[u]
+                                                     ELSE IF u \in o.ended THEN 0 ELSE @[u]]]
+    /\ held' = [held EXCEPT ![n] = [u \in Grids |-> IF o.made[u] # 0 THEN o.made[u] ELSE @[u]]]
+    /\ lost' = [lost EXCEPT ![n] = @ \ o.ended]
+    /\ out' = [out EXCEPT ![n] = NoRegroup]
+    /\ UNCHANGED <<alive, world, rest, close, owner, ep, next, save, granted, built, dead, saved, wrote, ops,
+                   closes, crashes, flips, drops, queued, recs, losses>>
+
+\* The heartbeat names the node the owner of a unit it has no answer for yet.
+HearOwner(n, u) ==
+    /\ alive[n]
+    /\ owner[u] = n /\ view[n][u] # ep[u]
+    /\ view' = [view EXCEPT ![n][u] = ep[u]]
+    /\ UNCHANGED <<alive, world, rest, close, label, held, owner, ep, next, save, granted, built, dead, saved,
+                   wrote, lost, ops, closes, crashes, flips, drops>>
 
 \* The Registry refuses the whole pass (all or none) and takes each such unit offline from its save;
 \* a load puts it on a live node m at a new epoch, which resumes it (one step here). The node hears
@@ -292,6 +348,7 @@ Regroup(n) ==
 EndRefused(n) ==
     LET B == EndBlocked(n) IN
     /\ alive[n]
+    /\ out[n] = NoRegroup
     /\ B # {}
     /\ \A u \in B : owner[u] = n /\ ep[u] = view[n][u] /\ granted[u] = None
     /\ \E m \in Nodes :
@@ -328,6 +385,7 @@ Drop(n, u) ==
 \* The owner's periodic auto-save of a unit.
 AutoSave(n, u) ==
     /\ alive[n]
+    /\ u \notin OutUnits(n)
     /\ view[n][u] # 0 /\ owner[u] = n /\ ep[u] = view[n][u]
     /\ GridsOf(n, u) # {}
     /\ save[u] # GridsOf(n, u)
@@ -341,6 +399,7 @@ AutoSave(n, u) ==
 \* (it materializes the saved grids, replacing any entity of the same id).
 Resume(n, u) ==
     /\ alive[n]
+    /\ u \notin OutUnits(n)
     /\ view[n][u] # 0 /\ owner[u] = n /\ ep[u] = view[n][u]
     /\ u \notin Sim(n)
     /\ HeldGuard => held[n][u] # ep[u]
@@ -375,6 +434,7 @@ Flip(u) ==
     IN
     /\ m \in Nodes /\ n \in Nodes
     /\ alive[n] /\ alive[m] /\ view[n][u] = ep[u]
+    /\ u \notin OutUnits(n)
     /\ u \in s /\ Group(n, u) = s
     /\ s \cap Sim(m) = {}
     /\ world' = [world EXCEPT ![n] = {C \in @ : C \cap s = {}},
@@ -494,15 +554,18 @@ Step ==
     \/ \E n \in Nodes : Link(n) \/ Unlink(n) \/ Land(n) \/ Lift(n) \/ Depart(n) \/ Regroup(n)
                         \/ Crash(n) \/ Restart(n) \/ EndRefused(n)
     \/ \E n \in Nodes, u \in Grids : AutoSave(n, u) \/ Resume(n, u) \/ Grant(u, n)
-                                     \/ RegReassign(u, n) \/ Drop(n, u)
+                                     \/ RegReassign(u, n) \/ Drop(n, u) \/ HearOwner(n, u)
     \/ \E u \in Grids : Flip(u) \/ GiveBack(u)
 
-\* No other step touches the queue, but a crash loses the node's.
+\* No other step touches the queue or the regroup still out, but a crash loses the node's.
 Next ==
     \/ /\ Step
        /\ queued' = [n \in Nodes |-> IF alive'[n] THEN queued[n] ELSE {}]
-       /\ UNCHANGED recs
-    \/ \E n \in Nodes, u \in Grids : QueueReconcile(n, u) \/ RunReconcile(n, u)
+       /\ out' = [n \in Nodes |-> IF alive'[n] THEN out[n] ELSE NoRegroup]
+       /\ UNCHANGED <<recs, losses>>
+    \/ /\ \E n \in Nodes, u \in Grids : QueueReconcile(n, u) \/ RunReconcile(n, u)
+       /\ UNCHANGED <<out, losses>>
+    \/ \E n \in Nodes : AnswerLost(n) \/ Answered(n)
 
 Spec == Init /\ [][Next]_vars
 
@@ -519,6 +582,7 @@ TypeOK ==
     /\ \A u \in Grids : wrote[u][1] \in Nodes \cup {None}
     /\ \A n \in Nodes : queued[n] \subseteq Grids
     /\ \A n \in Nodes : lost[n] \subseteq Grids
+    /\ \A n \in Nodes : OutUnits(n) \subseteq Grids
 
 \* U1: no grid is simulated by two live nodes.
 OneSim ==
@@ -543,9 +607,10 @@ NoResurrect ==
 NoEndRefused ==
     \A n \in Nodes : alive[n] => EndBlocked(n) = {}
 
-\* U5: a node counts a grid only in a unit it owns at the row's epoch.
+\* U5: a node counts a grid only in a unit it owns at the row's epoch, except while it still waits for the
+\* answer to its regroup.
 LabelOwned ==
-    \A n \in Nodes : alive[n] =>
+    \A n \in Nodes : alive[n] /\ out[n] = NoRegroup =>
         \A g \in Sim(n) : label[n][g] = 0 \/ (owner[label[n][g]] = n
                                               /\ ep[label[n][g]] = view[n][label[n][g]])
 \* U6 (Viktor's rule): a unit pass puts grids that rest on each other into one unit, so they are

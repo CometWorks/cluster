@@ -203,6 +203,8 @@ internal sealed partial class DirectGateway
         TimeSpan idle = TimeSpan.FromSeconds(HandoverSetting("unit.idleSeconds", 120));
         DateTime now = DateTime.UtcNow;
         var served = reports.Select(x => x.Node.Node).ToHashSet();
+        foreach ((ServedNode node, _) in reports)
+            _nodeSilences.Heard(node.Node, node.Epoch, now);
         // SE-2899: a player passing by fast (a trade lane) wakes no unit and pulls none to its node until it slows down.
         // SE-2913: fast for placement is unit.fastMps (500 m/s), not the partitions' fast.enterMps: a ship flying at
         // 360 m/s past a station still pulls the units it may hit.
@@ -216,7 +218,7 @@ internal sealed partial class DirectGateway
         int cap = Math.Max(1, (int)HandoverSetting("unit.maxPendingMoves", 8));
         var retiring = registry.RetiringNodes().ToHashSet();
         UnitRow[] rows = registry.Units();
-        _nearbyGrids = NearbyGrids(rows, registry.UnitPlaceOf, players, served, wake);
+        DiscoverGrids(registry, rows, served, fastMps, wake, now);
         DiscoverCharacters(registry, rows, served);
         var pending = rows.Where(row => row.Grant != null)
             .GroupBy(row => row.Grant!.Target.Node)

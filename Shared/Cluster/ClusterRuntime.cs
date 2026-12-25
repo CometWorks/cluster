@@ -1929,6 +1929,7 @@ public static class ClusterRuntime
         GpsNameCapSweep.Update(); // SE-2000: the WA keeps at most gps.maxPerName entries per name of gps.cappedNames per player
         EncounterDirectorService.Update();
         VoxelJournalService.Instance?.Update();
+        KeptView.Tick(); // SE-3007
         ReplicationClientViewPatch.UpdateWaitingVoxels(); // T-0368: carried asteroids a target adopts once it has generated and caught them up
         HavokBodyAudit.Update(); // T-0266: 1 Hz scan for live bodies whose native object is already gone
         Shared.Patches.VoxelClipmapWaitSetPatch.Update(); // T-0274: voxel clipmap wait-set count, 5 min

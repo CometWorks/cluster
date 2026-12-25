@@ -171,7 +171,8 @@ internal static partial class GhostGrids
         Dictionary<long, GridState> grids,
         Dictionary<long, GridState> baseline,
         bool end = false,
-        string pluginStates = null
+        string pluginStates = null,
+        LooseState[] loose = null
     )
     {
         using MemoryStream memory = new MemoryStream();
@@ -230,6 +231,9 @@ internal static partial class GhostGrids
                 writer.Write(grid);
             if (end && pluginStates != null)
                 writer.Write(pluginStates);
+            // Only for a target that said it reads them (TakesLooseField). StopUnitNow always gives plugin states.
+            if (end && pluginStates != null && loose is { Length: > 0 })
+                WriteLoose(writer, loose);
         }
         return Zip(memory.ToArray());
     }
@@ -253,6 +257,7 @@ internal static partial class GhostGrids
         /// <summary>SE-2852: the source's final state, the end marker: the target starts on it.</summary>
         public bool End;
         public string PluginStates;
+        public LooseState[] Loose;
         public bool Snapshot => BaseStamp == 0;
     }
 
@@ -294,6 +299,8 @@ internal static partial class GhostGrids
             message.Gone.Add(reader.ReadInt64());
         if (message.End && reader.BaseStream.Position < reader.BaseStream.Length)
             message.PluginStates = reader.ReadString();
+        if (message.End && reader.BaseStream.Position < reader.BaseStream.Length)
+            message.Loose = ReadLoose(reader);
         return message;
     }
 
@@ -1340,6 +1347,12 @@ internal static partial class GhostGrids
                     stream.States++;
                     stream.LastError = null;
                 }
+                else if (
+                    (int)response.StatusCode == 409
+                    && answer.Contains("\"players\"", StringComparison.Ordinal)
+                )
+                    // It waits for a player there and has applied nothing: what it holds is still the baseline.
+                    stream.LastError = "409 " + answer;
                 else
                 {
                     // The target holds another baseline or refuses this grant: the next state is a snapshot.
@@ -1402,6 +1415,9 @@ internal static partial class GhostGrids
         public Dictionary<long, GridState> Grids = new();
         public long States;
         public string PluginStates;
+
+        /// <summary>SE-3072: what came along with the end marker; null before it.</summary>
+        public LooseState[] Loose;
         public long Patched;
         public long Rebuilt;
 
@@ -1466,6 +1482,8 @@ internal static partial class GhostGrids
                     held = shadow?.Stamp ?? 0,
                 }
             );
+        if (!message.End && WaitsForPlayers(message))
+            return (409, new { applied = false, reason = "players" });
         if (
             !UnitService.OnShadowState(
                 message.Unit,
@@ -1600,6 +1618,7 @@ internal static partial class GhostGrids
         shadow.Stamp = message.Stamp;
         shadow.WallTicks = message.WallTicks;
         shadow.PluginStates = message.PluginStates;
+        shadow.Loose = message.Loose;
         shadow.LastStateMs = Environment.TickCount64;
         shadow.States++;
         shadow.Patched += patched;
@@ -1669,6 +1688,36 @@ internal static partial class GhostGrids
                     applied = true,
                     started = false,
                     reason = "overlap",
+                }
+            );
+        }
+        // RefuseEnd once more, SE-3116: a grid simulated here has blocks of the unit, which could not be built again.
+        if (
+            message.End
+            && UnitService.MayStart(message.Unit, message.Grant)
+            && HeldHere(shadow) is { } blocker
+        )
+        {
+            Interlocked.Increment(ref m_idRefusals);
+            Log(
+                "unit "
+                    + message.Unit
+                    + " is not started at the end marker of grant "
+                    + message.Grant
+                    + ": "
+                    + blocker
+                    + "; "
+                    + source
+                    + " resumes it"
+            );
+            ClusterRuntime.HastenHeartbeats();
+            return (
+                409,
+                new
+                {
+                    applied = true,
+                    started = false,
+                    reason = "ids",
                 }
             );
         }

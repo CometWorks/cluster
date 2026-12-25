@@ -64,6 +64,11 @@ records them on 16 threads through `EntityEventRegistryPatch.Recording` while th
 and closes listeners of its own, replays them on the game thread, and prints PASS when nothing threw,
 no worker wrote the registry and every listener is registered. About a second, no game process.
 
+The text of a definition id asked for by many threads at once (SE-3155):
+`dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/DefinitionIdText/DefinitionIdTextChecks.csproj`
+applies `MyDefinitionIdPatch` and has 8 threads read 20,000 new ids. With `-- game` it runs on the game's own cache
+and has to fail: threads never come back. No game process.
+
 The empty placement hull fix (SE-2906) has a small one:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/EmptyPlacementHull/EmptyPlacementHullChecks.csproj`
 applies `EmptyPlacementHullPatch` to the game's `MyCubeBlockCollector` and checks that only the static
@@ -126,9 +131,19 @@ and an admin token, and the rig also checks that no node refused a ghost call fo
 until placement asks for its unload, and come back: while the owner still prepares the park (the unload is withdrawn,
 the station is never parked and the client sees it in every sample) and once the owner has parked it (the offer is
 refused and the owner thaws it).
+`python Test/regroup_answer_scenario.py [--cases ship,pilot,split,closed]` (P2-REGROUP-ANSWER, SE-3102) loses the answer
+to a regroup the Registry took. A ship docks and leaves again before the node sends the regroup once more, empty and with
+the player in its seat; it undocks; it undocks and is deleted. Each time the ship must have a row and a new save within
+20 s, or stay deleted, and the other node must load the ships from their saves once their node is killed. With `--stop`
+(P2-REGROUP-ANSWER-STOP) no answer gets through and the cluster stops cleanly: the stop must end in its time and lose no
+grid.
 The `P2-STAYHOME-*` rows (`Test/stay_home_scenario.py`, SE-3063) run on the two-region rig with the delay on. A player
 of the far region respawns at a station that stays home, docks at it, has its node recycled, finds it saved on a far
 node after a restart, and meets it with no home node serving and with `unit.stayHome` off.
+In `P2-STAYHOME-QUICK` it changes its mind on the respawn screen: several stations and a drop pod in quick succession,
+and Respawn while its session is under way. `CLUSTER_TEST_QUICK=name,...` runs some of the sequences.
+In the `P2-STAYHOME-BASE*` rows (SE-3098) it selects a station and then a base in its own region with others there: the
+base stays, unless its node retires.
 `python Test/unit_respawn_scenario.py [--cases ...]` (P2-UNIT-RESPAWN, SE-2911) has a player with no client respawn at
 the medical room of a unit: offline, simulated on the other node, switched off, and pinned to the other node. The
 first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
@@ -211,11 +226,16 @@ proposed option defaults.
 `python Test/ghost_seat_request_scenario.py` (P2-GHOST-SEAT-REQUEST, SE-3032) has one client press use at the seats of
 a ship that another node simulates. With the hop off, each seat is refused and the player stays free to move. With the
 hop on, the player ends up in the seat on the ship's node and flies the ship. A player beside their own parked ship
-gets the seat once the ship and the station are on one node. The times until then are printed.
+gets the seat once the ship and the station are on one node. The times until then are printed. While an administrator
+pins the station to its node, each press is refused and the player is told that the seat is on another server.
 `python Test/gear_relock_scenario.py` (P2-GEAR-RELOCK, SE-2432) needs no client. Ships locked to the ground and to a
 generated asteroid go offline and are loaded on the other node, twice, then flip with their grids built again, then come
 back from a clean restart. After each start they are locked to the same body and have not moved, and a ship whose gear
 was unlocked is still unlocked.
+`python Test/retiring_body_scenario.py --body aboard` (P2-RETIRING-BODY, SE-3095) logs a client off on the deck of its
+ship and recycles the ship's node. The node has to close once the ship and the body are gone from it, not after the
+drain's patience of 5 minutes. With `--removed --login 30` the body is removed while the player is away, and the login
+has to end on the respawn screen without a forced reconnect.
 `python Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS, SE-3032) runs on the
 Earth fixture with two rendering clients: node-2 shows the second client a ghost of the first client's character,
 which node-1 simulates. It checks that the stock client lists the ghost where the character is and follows it while it

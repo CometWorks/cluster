@@ -18,6 +18,10 @@ SettledFollow.cfg        FollowCleanup.tla pass                  ci
 MissingPilot.cfg         FollowCleanup.tla violates:RouteSettles ci
 SettledMissingPilot.cfg  FollowCleanup.tla pass                  ci
 LateTransit.cfg          FollowCleanup.tla violates:RouteSettles ci
+ReturnedPilot.cfg        ReturnedPilot.tla pass                  ci
+LateDrop.cfg             ReturnedPilot.tla violates:PilotLives  ci
+BrokenUnit.cfg           ReturnedPilot.tla violates:PilotLives  ci
+LateHit.cfg              ReturnedPilot.tla violates:PilotLives  ci
 SentAskedAgain.cfg       SentSettles.tla  pass                    ci
 SentForgotten.cfg        SentSettles.tla  violates:SourceLetsGo   ci
 DeadOnArrival.cfg        SentSettles.tla  violates:RouteSettles   ci
@@ -46,3 +50,7 @@ RefusedHop.cfg           HopReport.tla    pass                    ci
 JoinBuilt.cfg            JoinUnbuilt.tla  pass                    ci
 JoinUnbuilt.cfg          JoinUnbuilt.tla  violates:NoEarlyScreen  ci
 JoinWaitsForever.cfg     JoinUnbuilt.tla  violates:JoinEnds       ci
+BodyLeftWithUnit.cfg     RetiringBody.tla pass                    ci
+HeldByOldRow.cfg         RetiringBody.tla violates:Closes         ci
+ClosedOnBody.cfg         RetiringBody.tla violates:ClosesEmpty    ci
+SessionByOldRow.cfg      RetiringBody.tla violates:NoNeedlessReconnect ci

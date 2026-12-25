@@ -288,6 +288,16 @@ internal static partial class GhostCharacters
             Interlocked.Exchange(ref m_nextSubscribeMs, 0);
     }
 
+    /// <summary>SE-3007: a body left for <paramref name="source"/> just now: watched there from now on, as if the
+    /// Registry had listed it, which it does within its next heartbeats when somebody here is near.</summary>
+    internal static void Expect(string source, long character)
+    {
+        if (!Enabled || !KeptView.Enabled || string.IsNullOrEmpty(source) || source == NodeId)
+            return;
+        Watched[character] = new Watching(source, false, Environment.TickCount64);
+        Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+    }
+
     /// <summary>Game thread: the body of <paramref name="character"/> is about to be built on this node (a hop, a
     /// send). Its ghost goes first, so the body does not come up inside its own picture.</summary>
     internal static void MakeWay(long character)
@@ -665,6 +675,8 @@ internal static partial class GhostCharacters
         Ghosts.Remove(ghost.Source);
         if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
             Interlocked.Decrement(ref m_count);
+        if (reason == CloseReason.Hopped)
+            KeptView.HoldBody(ghost.Entity);
         if (!ghost.Entity.MarkedForClose)
             ClusterCloseScope.Run(() => ghost.Entity.Close());
         Interlocked.Increment(ref m_closed);

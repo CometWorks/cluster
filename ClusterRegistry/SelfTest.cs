@@ -93,7 +93,11 @@ internal static partial class SelfTest
         ("character-hop-refused", TestCharacterHopRefused),
         ("character-hop-wakes", TestCharacterHopWakes),
         ("retiring-bodyless-again", TestRetiringBodylessAgain),
+        ("late-room", TestLateRoom),
+        ("late-removal", () => TestLateRemoval(external: false)), // SE-3098
+        ("late-removal-external", () => TestLateRemoval(external: true)),
         ("character-follow-retry", TestCharacterFollowRetry),
+        ("late-drop", TestLateDrop),
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("respawn-neighbors", TestRespawnNeighbors), // SE-3020
@@ -218,6 +222,7 @@ internal static partial class SelfTest
         ("unit-save-fenced", TestUnitSaveFenced),
         ("unit-cleanup-scope", TestUnitCleanupScope),
         ("ghost-discovery", TestGhostDiscovery),
+        ("node-idle-connections", TestNodeIdleConnections),
         ("ghost-character-discovery", TestGhostCharacterDiscovery),
         ("unit-offline-credit-once", TestUnitOfflineCreditOnce),
         ("unit-save-backup-restore", TestUnitSaveBackupRestore),
@@ -250,6 +255,8 @@ internal static partial class SelfTest
         ("unit-control-drain", TestUnitControlDrain),
         ("rotation-aboard-switch", TestRotationAboardSwitch),
         ("character-closed-epoch", TestCharacterClosedEpoch),
+        ("retiring-body-aboard", TestRetiringBodyAboard),
+        ("removed-body-aboard", TestRemovedBodyAboard),
         ("character-lost-epoch", TestCharacterLostEpoch),
         ("node-kill-aboard", TestNodeKillAboard),
         ("rescue-kick-node", TestRescueKickNode),

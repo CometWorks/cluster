@@ -1,11 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.EntityComponents;
+using Sandbox.Game.Replication;
+using Sandbox.Game.Replication.StateGroups;
 using VRage.Game;
+using VRage.Library.Utils;
 using VRage.Network;
 using VRage.ObjectBuilders;
+using VRage.Replication;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -85,6 +90,9 @@ internal static partial class ClusterSelfTest
         ("network-id-lockfree", NetworkIdLockFree),
         ("inventory-message-ids", InventoryMessageIds),
         ("carried-body-ids", CarriedBodyIds),
+        ("keep-view", KeepView), // SE-3007
+        ("keep-view-ready", KeepViewReady), // SE-3007
+        ("leftover-components", LeftoverComponents), // SE-3137
         ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
@@ -126,6 +134,7 @@ internal static partial class ClusterSelfTest
         ("unit-save-order", GhostGrids.SaveOrderSelfTest),
         ("ghost-seats", GhostGrids.EmptySeatsRules), // SE-2955
         ("ghost-character-feed", GhostCharacters.FeedVersionRules), // SE-3032
+        ("returned-pilot", ReturnedPilot), // SE-2849
     };
 
     /// <summary>
@@ -916,6 +925,326 @@ internal static partial class ClusterSelfTest
         );
         theirs["7/e"] = [14];
         Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a replicable more there");
+    }
+
+    /// <summary>
+    /// SE-3007: a client's message that it has an object is taken as soon as the whole stream is out, and for everything
+    /// without a stream. The stream is the game's own, of 3 MB, which the game cuts into three parts.
+    /// </summary>
+    private static void KeepViewReady()
+    {
+        static object New(Type type) =>
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+        static T With<T>(string field, object value)
+        {
+            object made = New(typeof(T));
+            AccessTools.Field(typeof(T), field).SetValue(made, value);
+            return (T)made;
+        }
+        var endpoint = new Endpoint(76561199500022280UL, 0);
+        var server = With<MyReplicationServer>(
+            "m_replicableGroups",
+            new Dictionary<IMyReplicable, List<IMyStateGroup>>()
+        );
+        var client = With<MyClient>(
+            "Replicables",
+            new VRage.Collections.MyConcurrentDictionary<IMyReplicable, MyReplicableClientData>()
+        );
+
+        // As AddClientReplicable does; "sends" is false for an object the game sends whole, a split grid for example.
+        MyStreamingEntityStateGroup<T> Add<T>(IMyReplicable obj, bool sends = true)
+            where T : IMyStreamableReplicable
+        {
+            var group = new MyStreamingEntityStateGroup<T>(default, obj);
+            if (sends)
+                group.m_clientStreamData = new() { [endpoint] = new() };
+            server.m_replicableGroups[obj] = new List<IMyStateGroup> { group };
+            client.Replicables[obj] = new MyReplicableClientData();
+            client.PendingReplicables++;
+            return group;
+        }
+        bool Takes(IMyReplicable obj) => KeptView.TakesReady(server, client, endpoint, obj);
+
+        void Streams<T>(IMyReplicable obj, int bytes, int parts)
+            where T : IMyStreamableReplicable
+        {
+            string what = $"{typeof(T).Name}, {bytes} bytes: ";
+            MyStreamingEntityStateGroup<T> group = Add<T>(obj);
+            Assert(!Takes(obj), what + "nothing is sent, the message is about an earlier copy");
+            var data = group.m_clientStreamData[endpoint];
+            data.CreatingData = true;
+            Assert(!Takes(obj), what + "the stream is being written");
+            byte[] content = new byte[bytes];
+            new Random(1).NextBytes(content);
+            var whole = new VRage.Library.Collections.BitStream();
+            whole.ResetWrite();
+            whole.WriteBytes(content, 0, bytes);
+            group.WriteClientData(whole, data);
+            for (byte packet = 0; packet < parts; packet++)
+            {
+                Assert(!Takes(obj), what + $"{packet} of {parts} parts are sent");
+                Send(packet);
+                // The client's answer to the last part can come together with the message.
+                Assert(Takes(obj) == (packet == parts - 1), what + "taken with the last part");
+                data.LastSent = null;
+            }
+            Assert(Takes(obj), what + "all is sent and answered");
+            foreach (var part in data.SendPackets.Values.ToArray())
+                data.FailedIncompletePackets.Add(part);
+            Assert(Takes(obj), what + "parts are to be sent again");
+            Send(100);
+            Assert(Takes(obj), what + "a part was sent again");
+
+            void Send(byte packet)
+            {
+                var sent = new VRage.Library.Collections.BitStream();
+                sent.ResetWrite();
+                group.ProcessWrite(int.MaxValue, sent, endpoint, packet, null);
+                Assert(sent.BitPosition > 1000, what + "a part went out");
+                sent.Dispose();
+            }
+        }
+        Streams<MyCubeGridReplicable>(new MyCubeGridReplicable(), 3_000_000, 3);
+        Streams<MyCubeGridReplicable>(new MyCubeGridReplicable(), 5_000, 1);
+        Streams<MyVoxelReplicable>(new MyVoxelReplicable(), 3_000_000, 3);
+
+        var split = new MyCubeGridReplicable();
+        Add<MyCubeGridReplicable>(split, sends: false);
+        Assert(Takes(split), "a grid that isn't streamed");
+        var body = new MyCharacterReplicable();
+        client.Replicables[body] = new MyReplicableClientData();
+        Assert(Takes(body), "an object without state groups");
+        server.m_replicableGroups[body] = new List<IMyStateGroup>
+        {
+            (IMyStateGroup)New(typeof(MyPropertySyncStateGroup)),
+        };
+        Assert(Takes(body), "an object with other state groups only");
+        Assert(Takes(new MyCubeGridReplicable()), "one the client doesn't have is the game's");
+
+        // The client kept its copy and this one was taken over: nobody waits, and the count stays right.
+        var kept = new MyCubeGridReplicable();
+        var stream = Add<MyCubeGridReplicable>(kept);
+        client.Replicables[kept].IsPending = false;
+        client.PendingReplicables = 5;
+        Assert(Takes(kept) && client.PendingReplicables == 6, "a late message for a kept copy");
+        Assert(ReplicationClientViewPatch.MarkStreamed(stream, endpoint), "marked as streamed");
+        client.Replicables[kept].IsPending = true;
+        Assert(
+            Takes(kept) && client.PendingReplicables == 6,
+            "a stream that is marked as sent holds nothing up"
+        );
+    }
+
+    private static void KeepView()
+    {
+        ulong grid = StableNetworkIds.KeyOfGrid(42);
+        uint id = StableNetworkIds.IdOf(grid);
+        Assert(
+            id == StableNetworkIds.IdOf(StableNetworkIds.KeyOfGrid(42)),
+            "the same id each time"
+        );
+        Assert(
+            Enumerable
+                .Range(0, 10000)
+                .All(i => StableNetworkIds.IdOf(StableNetworkIds.KeyOfGrid(i + 1)) >= 1u << 28),
+            "above every id the Registry hands out"
+        );
+        Assert(
+            StableNetworkIds.GroupKey(grid, 0) != StableNetworkIds.GroupKey(grid, 1),
+            "a state group has its own id"
+        );
+
+        static GridBlocks Blocks(params (Vector3I, uint)[] blocks)
+        {
+            GridBlocks all = new() { Grid = 42 };
+            foreach ((Vector3I at, uint hash) in blocks)
+                all.Add(at, hash);
+            return all;
+        }
+        GridBlocks had = Blocks(
+            (new Vector3I(0, 0, 0), 0x10001),
+            (new Vector3I(-3, 0, 0), 0x20001),
+            (new Vector3I(2, 0, 0), 0x30001),
+            (new Vector3I(3, 0, 0), 0x40001)
+        );
+        GridBlocks now = Blocks(
+            (new Vector3I(3, 0, 0), 0x50001),
+            (new Vector3I(-3, 0, 0), 0x20002),
+            (new Vector3I(0, 0, 0), 0x10001),
+            (new Vector3I(4, 0, 0), 0x60001)
+        );
+        List<Vector3I> remove = new(),
+            build = new(),
+            change = new();
+        Assert(GridBlocks.Compare(had, now, remove, build, change), "few enough to send");
+        Assert(
+            remove.ToHashSet().SetEquals([new Vector3I(2, 0, 0), new Vector3I(3, 0, 0)])
+                && build.ToHashSet().SetEquals([new Vector3I(3, 0, 0), new Vector3I(4, 0, 0)])
+                && change.SequenceEqual([new Vector3I(-3, 0, 0)]),
+            "removed, replaced, new and changed blocks"
+        );
+        GridBlocks shuffled = Blocks(had.Blocks.AsEnumerable().Reverse().ToArray());
+        Assert(shuffled.Sum == had.Sum, "the order of the blocks doesn't matter");
+        shuffled.Blocks = null;
+        Assert(GridBlocks.Compare(shuffled, had, remove, build, change), "equal without the list");
+        Assert(!GridBlocks.Compare(shuffled, now, remove, build, change), "unequal without it");
+        // SE-3116: off and built again, damaged and repaired: the grid is as it was, and the client has to be told.
+        GridBlocks shown = had.Own();
+        shown.Show(new Vector3I(2, 0, 0), null);
+        shown.Show(new Vector3I(-3, 0, 0), 0x20002);
+        shown.Show(new Vector3I(9, 0, 0), null);
+        remove.Clear();
+        build.Clear();
+        change.Clear();
+        Assert(
+            GridBlocks.Compare(shown.Current(), had, remove, build, change)
+                && remove.Count == 0
+                && build.SequenceEqual([new Vector3I(2, 0, 0)])
+                && change.SequenceEqual([new Vector3I(-3, 0, 0)]),
+            "what the client was shown meanwhile"
+        );
+        Assert(had.Current().Sum == had.Sum && had.Count == 4, "the shared list stays");
+
+        // SE-3111: messages to a client that leaves with unconfirmed parts, over all its grids: a removal for each such part
+        // of a grid that stays, and one for a grid that goes. The Gateway holds 4,096.
+        static (int Stay, int Messages) Leaves(params int[] open)
+        {
+            bool[] stays = KeptView.FewestRemovals(open);
+            return (
+                stays.Count(x => x),
+                open.Where((parts, i) => stays[i]).Sum() + stays.Count(x => !x)
+            );
+        }
+        Assert(Leaves(19_000, 0, 3, 0) == (3, 4), "one huge grid goes, the others stay");
+        Assert(Leaves(1000) == (1, 1000) && Leaves(1001) == (0, 1), "the limit itself");
+        Assert(
+            Leaves(Enumerable.Repeat(85, 56).ToArray()) == (11, 935 + 45),
+            "many small grids count together"
+        );
+        Assert(
+            Leaves(Enumerable.Range(0, 300).Select(i => i % 3 == 0 ? 0 : 400).ToArray())
+                == (102, 800 + 198),
+            "confirmed grids stay whatever the others have"
+        );
+        Assert(Leaves() == (0, 0), "no grids");
+
+        // A property's stamp as a client gets it: from one node, then from the next one.
+        static MyTimeSpan Received(MyTimeSpan sent) =>
+            MyTimeSpan.FromMilliseconds(sent.Milliseconds);
+        Assert(
+            Enumerable
+                .Range(1, 100_000)
+                .Select(i => MyTimeSpan.FromTicks(i * 7_654_321_987L))
+                .All(sent => Received(KeptView.NewerThan(sent.Milliseconds)) >= Received(sent)),
+            "the client takes the next node's value of a property"
+        );
+
+        ClientHandoverState state = new();
+        state.Replicables.Add(new ClientReplicableState { NetworkId = 7 });
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = id,
+                Key = grid,
+                RootKey = grid,
+                Groups = 4,
+            }
+        );
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = id + 1,
+                Key = 99,
+                RootKey = grid,
+                Groups = 2,
+                IsBody = true,
+                Identity = 77,
+                Stamp = 12.5,
+            }
+        );
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = 8,
+                Key = 100,
+                IsLoose = true,
+            }
+        );
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = 9,
+                Key = 101,
+                IsZone = true,
+                Stamp = StableNetworkIds.HashOf("settings") >> 11,
+            }
+        );
+        state.Grids.Add(had);
+        ClientHandoverState read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
+        Assert(
+            read.Replicables[0].Key == 0
+                && read.Replicables[1]
+                    is { Key: var root, RootKey: var own, Groups: 4, IsBody: false }
+                && root == grid
+                && own == grid
+                && read.Replicables[2]
+                    is {
+                        Key: 99,
+                        RootKey: var above,
+                        Groups: 2,
+                        IsBody: true,
+                        Identity: 77,
+                        Stamp: 12.5
+                    }
+                && above == grid,
+            "what the client keeps survives the codec"
+        );
+        Assert(
+            read.Replicables[3] is { Key: 100, IsLoose: true, IsZone: false, IsBody: false }
+                && read.Replicables[4] is { Key: 101, IsZone: true, IsLoose: false } zone
+                && zone.Stamp == StableNetworkIds.HashOf("settings") >> 11,
+            "a loose object and a zone with the hash of its settings survive the codec"
+        );
+        Assert(GhostGrids.LooseSurvivesTheWire(), "loose entities survive the end marker");
+        Assert(
+            read.Grids.Count == 1
+                && read.Grids[0].Sum == had.Sum
+                && read.Grids[0].Blocks.SequenceEqual(had.Blocks),
+            "the blocks survive the codec"
+        );
+
+        // As much as a client may keep: the state is written, and only the largest grids go without their blocks.
+        ClientHandoverState full = new();
+        long most = ClientHandoverCodec.MaxKeptBytes;
+        for (
+            uint i = 1;
+            ClientHandoverCodec.KeptBytes([new() { InventoryMessageIds = { 1 } }]) * i < most;
+            i++
+        )
+            full.Replicables.Add(
+                new ClientReplicableState
+                {
+                    NetworkId = i,
+                    Key = i,
+                    RootKey = i,
+                    IsBody = true,
+                    InventoryMessageIds = { i },
+                }
+            );
+        foreach (int count in new[] { 150_000, 100, 90_000 })
+        {
+            GridBlocks one = new() { Grid = count };
+            for (int i = 0; i < count; i++)
+                one.Add(new Vector3I(i % 1000, i / 1000, 0), (uint)i);
+            full.Grids.Add(one);
+        }
+        read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(full));
+        Assert(
+            read.Replicables.Count == full.Replicables.Count
+                && read.Grids.Select(one => one.Blocks?.Count).SequenceEqual([null, 100, 90_000])
+                && read.Grids[0].Sum == full.Grids[0].Sum,
+            "a full state is written without the blocks of the largest grid"
+        );
     }
 
     private static void GridPlaceWire()

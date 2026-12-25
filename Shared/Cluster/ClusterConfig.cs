@@ -212,6 +212,17 @@ public static class ClusterConfig
         // when placement doesn't bring the unit to it within character.hopSeconds.
         ["character.hopMeters"] = "50",
         ["character.hopSeconds"] = "3",
+        // SE-3007: a client keeps its grids, and its own body, when it changes nodes or a node replaces a grid's entity;
+        // changed blocks are sent as events (KeptView.cs). What the new node doesn't have after keepViewSeconds goes from
+        // the client. The Gateway uses it only for a target that has the key on. false: all of it is destroyed and
+        // streamed again. Works at once, without a restart. Switched on again, a node still streams what it registered
+        // while the key was off.
+        ["flip.keepView"] = "true",
+        ["flip.keepViewSeconds"] = "10",
+        // SE-3072: the floating objects and bags near a unit go with it in a flip, and the clients that go along keep them.
+        // false: they stay on the old node, and those clients lose them. The node the unit leaves reads it at each flip,
+        // the new one when it answers the announcement: the old way unless both have it on.
+        ["flip.carryLoose"] = "true",
         // SE-3032: true: a body on foot that changes nodes stays on its player's client. false: the client loses it at
         // the change and gets it streamed again by the new node. The node the body leaves reads it at each change. Turn
         // it on once every node runs a build with this key.
