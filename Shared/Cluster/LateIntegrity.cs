@@ -21,9 +21,10 @@ namespace ClusterPlugin;
 /// same frame as a later repair is taken off after that repair, so it counts twice. Both happen around a change of node,
 /// and no comparison finds them: the node takes what it sent for what the client has.
 /// <para>
-/// So a block that changed around the moment a client got the grid has its integrity sent to that client once more, when the
-/// block has been left alone for <see cref="QuietMs"/>, and every <see cref="LongestMs"/> while it isn't. The node the
-/// client leaves marks such blocks in the handover state (<see cref="Unsure"/>).
+/// So a block that changed around the moment a client got the grid, or its node stopped simulating it, has its integrity
+/// sent to that client once more, when the block has been left alone for <see cref="QuietMs"/>, and every
+/// <see cref="LongestMs"/> while it isn't. The node the client leaves marks such blocks in the handover state
+/// (<see cref="Unsure"/>).
 /// </para>
 /// </summary>
 internal static class LateIntegrity
@@ -125,6 +126,24 @@ internal static class LateIntegrity
             watch.Extend(now);
         else
             grids[grid.EntityId] = new Watch(now);
+    }
+
+    /// <summary>Game thread: this node stops simulating the grid and keeps it as a ghost. The last hits sent from here and
+    /// what the new node tells about the same blocks can reach a client in one frame.</summary>
+    internal static void Stopped(MyCubeGrid grid)
+    {
+        if (
+            !KeptView.Enabled
+            || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root
+        )
+            return;
+        // Dealt, and never taken off here: a ghost isn't updated.
+        foreach (MySlimBlock block in grid.m_blocksForDamageApplication)
+            Changed(block);
+        foreach (MyClient client in server.m_clientStates.Values)
+            if (client.Replicables.ContainsKey(root))
+                Got(client.State.EndpointId.Id.Value, grid);
     }
 
     /// <summary>Game thread: the client was just sent these cells, and events from before may reach it in the same

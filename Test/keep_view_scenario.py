@@ -43,6 +43,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
   streamed   blocks are damaged while a big station is on its way to the clients, and while the clients stand still for a
              second, which is only counted. Nobody changes the node (SE-3106, ask for it)
+  beside     the station changes its node while its blocks are repaired and hit all the time. The players stay on their
+             nodes, and 15 s later the blocks have the integrity their node knows (SE-3106)
   pace       A sits, twice there and back, while blocks, names and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
@@ -90,6 +92,7 @@ LEGS = (
     "slow",
     "pace",
     "repairs",
+    "beside",
     "texts",
     "repeat",
 )
@@ -1036,6 +1039,27 @@ class Rig:
                 if block.split("|")[:2] != (theirs.get(at) or "|").split("|")[:2]:
                     off[f"{client % 10} {at}"] = [block, theirs.get(at)]
         return off
+
+    def beside(self) -> None:
+        station = self.station["grid"]
+        rounds, wrong = int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS", 8)), []
+        for _ in range(rounds):
+            source = self.owner(station)
+            node = N2 if source == N1 else N1
+            for each in (source, node):
+                self.node(each, f"/keep-view-hits?grid={station}&ms=3000", "POST")
+            self.pin(station, node)
+            time.sleep(15)
+            off = {}
+            for home in {self.session(client) for client in self.clients}:
+                off |= self.integrity_off(station, home)
+            wrong.append(off)
+            print("BESIDE " + json.dumps(off), flush=True)
+        self.bench.check(
+            "beside: the blocks' integrity is what the client's node knows",
+            not any(wrong),
+            f"{sum(map(bool, wrong))} of {rounds} rounds: {json.dumps(wrong)[:600]}",
+        )
 
     def streamed(self) -> None:
         """Each block is hit once while a big grid is on its way to the client, then while the client stands still for a

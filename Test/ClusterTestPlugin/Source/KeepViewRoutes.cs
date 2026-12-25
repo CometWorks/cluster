@@ -413,6 +413,26 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Wound(grid, what)));
             }
         );
+        // POST /keep-view-hits?grid=&ms=: for that long, and while this node simulates the grid, every armor block of the row
+        // is repaired and hit again as often as the game thread takes it.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-hits",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                long until = Environment.TickCount64 + TestRoutes.Long(context, "ms");
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    for (int i = 0; Environment.TickCount64 < until; i++)
+                    {
+                        TestRoutes.OnGameThread(() => Hits(grid, i));
+                        System.Threading.Thread.Sleep(10);
+                    }
+                });
+                TestRoutes.Json(context, 200, new { hits = true });
+            }
+        );
         // POST /keep-view-texts?grid=&what=build|write|late|wing|fill: build adds the blocks with other texts than the grid has, write
         // gives all a first text, late adds a cockpit, wing 700 blocks, and fill gives those 2,048 characters each.
         TestRoutes.Add(
@@ -804,6 +824,35 @@ internal static class KeepViewRoutes
             );
         }
         return new { what };
+    }
+
+    private static object Hits(long id, int step)
+    {
+        if (
+            MyEntities.GetEntityById(id) is not MyCubeGrid { MarkedForClose: false } grid
+            || GhostGrids.IsGhost(grid)
+        )
+            return null;
+        for (int x = -3; x < 3; x++)
+            if (grid.GetCubeBlock(new Vector3I(x, -1, 3)) is { } block)
+            {
+                block.IncreaseMountLevel(
+                    block.MaxIntegrity,
+                    0,
+                    null,
+                    0,
+                    false,
+                    MyOwnershipShareModeEnum.None
+                );
+                block.DoDamage(
+                    block.MaxIntegrity * (0.2f + 0.05f * (step % 3)),
+                    MyDamageType.Bullet,
+                    true,
+                    null,
+                    0
+                );
+            }
+        return null;
     }
 
     private static object AddTexts(long id, string what)
