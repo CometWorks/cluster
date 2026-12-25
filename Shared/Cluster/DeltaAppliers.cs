@@ -242,6 +242,9 @@ internal static class DeltaAppliers
                         what + ": inventory builder is " + builder.GetType().Name
                     );
                 inventory.Init(inventoryBuilder);
+                // The game tells the block of every item, and so of none: a gas generator would go on with the ice it had.
+                if (inventory.ItemCount == 0 && !inventory.RemoveEntityOnEmpty)
+                    inventory.OnContentsChanged();
                 return;
             case Sandbox.Game.Components.MyUseObjectsComponent useObjects:
                 // Deserialize only stores the builder; the detectors are built in OnAddedToScene,
