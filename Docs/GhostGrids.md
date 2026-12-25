@@ -662,7 +662,8 @@ again, and a grid that isn't on the node is called up for `offline.callUpSeconds
 seat is simulated on the first node again meanwhile, in the same unit or, after the ship broke apart, in another one, the
 pilot is that node's own again. Its entry as a body that left goes in that frame (`stays: its seat is simulated here
 again`). The Gateway's `character-drop` for the first departure can come seconds later. It names only the client, and by
-then the pilot may have left the seat or lost the cockpit. If a drop ever closes such a pilot, the line says `PILOT LOST`.
+then the pilot may have left the seat or lost the cockpit. A body that is lost shows in the Gateway's log: `no node
+reported it for 10 s; the body went with it`.
 
 **Fallbacks** are for one grid each: more than 500 changed blocks, another number of state groups, a taken id, a copy
 the client had only in part, nothing on the target in time. They stream the grid again as before. `GET

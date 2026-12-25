@@ -1850,8 +1850,14 @@ class Rig:
                 continue
             back = back or at
             rows = [each for each in gone[client] if at - 50 < each[0] < back + 5000]
-            # The removals come together; the old copy of the body goes a little later.
-            got = sum(count for t, count in rows if t < rows[0][0] + 100)
+            # The removals come together; other objects come and go before and after that.
+            got = max(
+                (
+                    sum(count for t, count in rows if first <= t < first + 100)
+                    for first, _ in rows
+                ),
+                default=0,
+            )
             if got < int(row["sent"]):
                 lost.append([row["node"], row["at"], row["sent"], got])
         return len(left), lost
@@ -2097,7 +2103,9 @@ class Rig:
         # Longer than a node waits before it asks for a missing body. Without its seat A's client is connected again after
         # 20 s, because its view still names the ship it left in: known, and shown in the result.
         time.sleep(45 if then else 15)
-        after = pilot(N1)
+        # On its feet it may have moved on to its ship's node since, with its player
+        there = next((n for n in (N1, N2) if pilot(n)), N1) if then else N1
+        after = pilot(there)
         for line in fresh(gateway, "character_follow client=") + (dropped or []):
             print("BROKEN " + line[:300], flush=True)
         result = {
@@ -2136,8 +2144,8 @@ class Rig:
         bench.check(
             f"{leg}: the player "
             + ("is connected" if then else "stays connected")
-            + ", on node-1",
-            result["session"] == N1
+            + f", on {there}",
+            result["session"] == there
             and (then or not result["reconnected"] and not result["forced"]),
             json.dumps(result)[:400],
         )
