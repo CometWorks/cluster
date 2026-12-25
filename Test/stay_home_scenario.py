@@ -413,6 +413,8 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
             bed.place(bed.bound_body(PILOT)[1], y=-10000)
             bed.until(lambda: bed.row(PILOT).get("Node") == home[0], 180)
             time.sleep(8)
+            # Placement would send the station after the player, who stands beside it
+            bench.cluster.post(f"/registry/units/pin?unit={grids['a']}&node={home[0]}")
             follow = f"client={PILOT}&source={home[0]}&target={home[1]}&unit=0&grant=-1"
             bench.cluster.post(f"/registry/character-units/follow?{follow}")
             moved = bed.until(
@@ -426,6 +428,7 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
             arm(steps[0])
             steps = steps[1:]
         _, body = bed.die()
+        bench.cluster.post(f"/registry/units/pin?unit={grids['a']}&node=")
         screen = _medical_click(bench, api, names[steps[0]])
         took = []
         for step in steps[1:]:
