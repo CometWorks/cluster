@@ -152,6 +152,7 @@ With `CLUSTER_MR_CLIENT_REGION` the player joins through the far region's relay,
 The legs `broken`, `broken_left` and `broken_lost` of `P2-KEEP-VIEW` (`CLUSTER_TEST_KEEP_LEGS`, SE-3143) have a ship break
 apart on the target while its pilot's seat comes back; in the last two the pilot leaves the seat, or loses it, right
 before the first node drops its copy. After each of them the player has to move and to sit down in another ship.
+`CLUSTER_TEST_KEEP_SURVIVAL=1` runs them in a Survival world. In `broken_lost` the pilot dies there, with the cockpit.
 In `broken_crew` another player sits in a seat that stays with the ship and
 flies it on. In `remote` the ship stays whole, and its pilot flies another grid by remote control meanwhile. Run at most
 two of them in one run.

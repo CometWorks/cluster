@@ -3255,6 +3255,9 @@ def run(bench, keep: str, legs: list[str]) -> None:
         # It guards the game's piston code, which hides what the cluster asks of it. A node also runs without the plugin
         # when it can't be fetched.
         magnetar_config.HUB_PLUGINS.remove(magnetar_config.BUGFIXES_ID)
+    # The live world is Survival: a node reconnects a client that controls nothing only there.
+    if os.environ.get("CLUSTER_TEST_KEEP_SURVIVAL") == "1":
+        bench.cluster.config.world_template = bench_module.survival_template(bench)
     if {"rotate", "taken"} & set(legs):
         bench.start_cluster()  # all of it, or node control stays off
     else:
