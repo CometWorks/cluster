@@ -304,35 +304,54 @@ internal sealed partial class DirectGateway
     /// <summary>What each node last answered to "do you take over what a client keeps", and in which epoch.</summary>
     private readonly ConcurrentDictionary<string, (long Epoch, bool Keeps)> _keepsViews = new();
 
-    /// <summary>SE-3007: whether the node takes over what a client keeps (the node's KeptView). One from before it and one
-    /// with the key off don't, and the source clears the client's view. One that stands still, such as a spare that builds
-    /// all that comes at a swap, does what it said before (SE-3139: a player lost 152 grids and bodies that way).</summary>
-    private async Task<bool> KeepsViews(GatewayRegistry registry, string target)
+    /// <summary>How long a target that has never answered is asked: the player is still served by the old node, or waits
+    /// for the same target anyway.</summary>
+    internal static TimeSpan KeepsViewsPatience = TimeSpan.FromSeconds(20);
+
+    /// <summary>SE-3007: whether the node takes over what a client keeps (the node's KeptView), and why not. One from
+    /// before it and one with the key off don't, and the source clears the client's view. One that stands still, such as a
+    /// spare that builds all that comes at a swap, does what it said before (SE-3139: a player lost 152 grids and bodies
+    /// that way). Silence alone is no answer (SE-3168): it is asked again until it says something.</summary>
+    private async Task<(bool Keeps, string? Why)> KeepsViews(
+        GatewayRegistry registry,
+        string target
+    )
     {
+        var asking = Stopwatch.StartNew();
         string silent;
-        try
+        do
         {
-            // In here: a target that is gone must not throw before FollowBody's try, or the follow never ends.
-            NodeRegistration node = ControlNode(registry, target);
             try
             {
-                return await AskKeepsViews(node).WaitAsync(TimeSpan.FromSeconds(1));
+                // In here: a target that is gone must not throw before FollowBody's try, or the follow never ends.
+                NodeRegistration node = ControlNode(registry, target);
+                try
+                {
+                    return await AskKeepsViews(node).WaitAsync(TimeSpan.FromSeconds(1))
+                        ? (true, null)
+                        : (false, "it said no");
+                }
+                catch (Exception failure)
+                {
+                    if (
+                        _keepsViews.TryGetValue(node.Node, out var known)
+                        && known.Epoch == node.Epoch
+                    )
+                        return (known.Keeps, known.Keeps ? null : "it said no before");
+                    silent = failure.Message;
+                }
             }
-            catch (Exception failure)
+            catch (InvalidOperationException gone)
             {
-                if (_keepsViews.TryGetValue(node.Node, out var known) && known.Epoch == node.Epoch)
-                    return known.Keeps;
-                silent = failure.Message;
+                silent = gone.Message;
+                break;
             }
-        }
-        catch (InvalidOperationException gone)
-        {
-            silent = gone.Message;
-        }
+            await Task.Delay(100);
+        } while (asking.Elapsed < KeepsViewsPatience);
         Console.WriteLine(
-            $"WARNING: {target} hasn't said yet whether it takes over views ({silent}): a client that goes there now loses its view"
+            $"WARNING: {target} hasn't said in {asking.ElapsedMilliseconds} ms whether it takes over views ({silent}): a client that goes there now loses its view"
         );
-        return false;
+        return (false, "no answer: " + silent);
     }
 
     private async Task<bool> AskKeepsViews(NodeRegistration node)
@@ -396,12 +415,13 @@ internal sealed partial class DirectGateway
         if (hopKept)
             registry.CharacterMoveStarted(follow.Client);
         // Asked while the unit's start is waited for, so it costs the player nothing.
-        Task<bool> keeps = KeepsViews(registry, follow.Target);
+        Task<(bool, string?)> keeps = KeepsViews(registry, follow.Target);
         try
         {
             // A hop: the source keeps the session of the body as sent from now on, as at a flip's T.
             if (follow.Grant < 0)
             {
+                await keeps;
                 await BeginBodyMove();
                 moving = true;
                 await WakeTarget(follow);
@@ -580,7 +600,7 @@ internal sealed partial class DirectGateway
         CharacterFollow follow,
         Stopwatch watch,
         StrongBox<bool>? arrived,
-        Task<bool>? keepsViews = null,
+        Task<(bool Keeps, string? Why)>? keepsViews = null,
         StringBuilder? steps = null
     )
     {
@@ -596,7 +616,12 @@ internal sealed partial class DirectGateway
         // A body alone (a hop, grant -1, or a send, unit 0): the source refuses its release when the body sat down,
         // died or rides a flip meanwhile, and keeps it and the session.
         bool alone = follow.Grant < 0 || follow.Unit == 0;
-        bool keep = session != null && await (keepsViews ?? KeepsViews(registry, follow.Target));
+        (bool keep, string? cleared) =
+            session == null
+                ? (false, "no client")
+                : await (keepsViews ?? KeepsViews(registry, follow.Target));
+        if (session != null)
+            steps?.Append(keep ? " view=kept" : $" view=cleared why=\"{cleared}\"");
         // SE-3007: the client never arrived at the source: its view is still the one from the node before.
         string? unadopted =
             session == null ? null : Interlocked.Exchange(ref session.UnadoptedView, null);

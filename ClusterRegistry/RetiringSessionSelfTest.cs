@@ -302,7 +302,9 @@ internal static partial class SelfTest
         using var bed = new UnitsOnlyGatewayBed();
         void Check(bool wanted, string what)
         {
-            if (((Task<bool>)bed.Call("KeepsViews", bed.Registry, "two")!).Result != wanted)
+            var answer =
+                (Task<(bool Keeps, string? Why)>)bed.Call("KeepsViews", bed.Registry, "two")!;
+            if (answer.Result.Keeps != wanted || answer.Result.Why == null != wanted)
                 throw new InvalidOperationException("keeps-views: " + what);
         }
         void Learn() => ((Task)bed.Call("LearnWhoKeepsViews")!).Wait();
@@ -320,7 +322,25 @@ internal static partial class SelfTest
                 ControlEndpoint = two.ControlEndpoint,
             }
         );
-        Check(false, "a node that started again hasn't said anything yet");
+        TimeSpan patience = DirectGateway.KeepsViewsPatience;
+        DirectGateway.KeepsViewsPatience = TimeSpan.Zero;
+        try
+        {
+            Check(false, "a node that started again hasn't said anything yet");
+        }
+        finally
+        {
+            DirectGateway.KeepsViewsPatience = patience;
+        }
+        int asked = 0;
+        bed.KeepView = () => ++asked < 3 ? starting : yes;
+        Check(true, "a node that has never answered is asked until it does");
+        bed.Registry.RegisterNode(
+            Join("two", two.Endpoint, Guid.NewGuid()) with
+            {
+                ControlEndpoint = two.ControlEndpoint,
+            }
+        );
         bed.KeepView = () => starting;
         Learn();
         bed.KeepView = () => yes;
