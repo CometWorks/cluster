@@ -340,14 +340,17 @@ def _check_pause(bench, nodes, label):
         return None
 
     def sample():
-        rows = [bench.cluster.node(node, "/node-state", timeout=3) for node in nodes]
+        try:
+            rows = [bench.cluster.node(node, "/node-state", timeout=3) for node in nodes]
+        except (OSError, ClusterError):  # a server busy with its last save answers late: ask again
+            return None
         if all(row.get("maintenanceId") and row["simulationHeld"] for row in rows):
             return [row["frame"] for row in rows]
         return None
 
     first = wait_until(sample, 10, f"{label} simulation pause", interval=0.1)
     time.sleep(0.25)
-    second = sample()
+    second = wait_until(sample, 10, f"{label} simulation still paused", interval=0.1)
     bench.check(
         f"{label}: gameplay frames stopped on {nodes}",
         first == second,
@@ -361,7 +364,10 @@ def _check_resumed(bench, nodes, frames, label):
         return
 
     def resumed():
-        rows = [bench.cluster.node(node, "/node-state", timeout=3) for node in nodes]
+        try:
+            rows = [bench.cluster.node(node, "/node-state", timeout=3) for node in nodes]
+        except (OSError, ClusterError):
+            return False
         return all(
             not row["simulationHeld"] and row["frame"] > frame
             for row, frame in zip(rows, frames)
