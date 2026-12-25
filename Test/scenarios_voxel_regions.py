@@ -29,9 +29,10 @@ from pathlib import Path
 
 from cluster import wait_until
 from hostenv import HOST
-from scenarios_core import _move_unit, _lines, _partitions
+from scenarios_core import _lines
 from scenarios_offline import _put_config
 from scenarios_planet import (
+    _client_node,
     _earthlike,
     _hash,
     _node,
@@ -261,22 +262,18 @@ def _run(bench) -> None:
     )
 
     # handover: node-2 serves the client from the carried marker
-    partition = next(
-        (
-            p["id"]
-            for p in _partitions(bench, "node-1")
-            if CLIENT_ID in (p.get("clients") or [])
-        ),
-        None,
-    )
     _require(
-        bench, "handover: the client's partition is on node-1", partition is not None
+        bench,
+        "handover: the client's character is on node-1",
+        _client_node(bench, CLIENT_ID) == "node-1",
     )
     loads_before = len(_client_lines(bench, PLANET_LOAD))
     reports_before = len(_lines(bench, "node-2", rf"voxel_regions client={CLIENT_ID} "))
     bench.record(
         "handover",
-        _move_unit(bench, partition, "node-2", timeout=300),
+        bench.cluster.post(
+            f"/registry/character-units/follow?client={CLIENT_ID}&source=node-1&target=node-2&unit=0&grant=-1"
+        ),
     )
     served = _try(
         lambda: wait_until(

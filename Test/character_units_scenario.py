@@ -57,7 +57,9 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             respawn screen, stays on it until the ship is there, then clicks Respawn: it is in its old body, with its
             gold. CLUSTER_TEST_WAITING=rejoin leaves and joins again instead of the click; =early respawns before the
             ship is there: the old body is removed and its gold lies in a bag. =split does that with the new body on
-            another node than the ship, then loses the ship's node: one bag, no old body
+            another node than the ship, then loses the ship's node: one bag, no old body. In all of these the ship
+            comes after character.joinBuildSeconds (60 s), which a join waits for it. =held brings it before that: the
+            join is held, no respawn screen shows, and the client is in its old body in the cockpit, with its gold
   underway  run alone. SE-3032: the player stands on a ship under way that changes nodes: at rest, at 30 and 100 m/s, turning,
             at 5 m/s2 along the deck and with the deck dropping, in a closed room, on a rotor's top, and when the source
             takes the ship back. It keeps its place on the ship as the server sees it. A player on a station or a second
@@ -66,7 +68,8 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             Without a change the accelerating ship shows what the game does alone.
             CLUSTER_TEST_UNDERWAY_RED=true also runs each with character.keepPlaceOnGrid off
             CLUSTER_TEST_UNDERWAY_PART picks parts: 1 = 30 m/s, 2 = beside another unit, 3 = 100 m/s, room and rest,
-            4 = rotor, taken back, accelerating, 5 = on a loose block, 6 = the deck dropping, character.keepBody on
+            4 = rotor, taken back, accelerating, 5 = on a loose block, 6 = the deck dropping, character.keepBody on,
+            7 = taken back and built again 3 s later, 8 = the same with the player offline
   hungaboard run alone. The game thread of the node with the pilot, its ship and a station hangs for good (the process and
             its heartbeats go on). The Registry must notice, the other node takes both units and the player over, each
             once and with what was saved, and the hung process ends by itself. The client is left alone meanwhile: the
@@ -1070,13 +1073,22 @@ def hop_away(run: Run, node: str, ship: list) -> dict:
     """Starts NODE again and has the player's body alone hop to it, to an outpost far from the ship."""
     bench = run.bench
     source = node_of(bench)
+
+    def row() -> dict:
+        rows = _try(bench.cluster.get, "/registry/nodes")
+        rows = rows if isinstance(rows, list) else []
+        return next((r for r in rows if r.get("Node") == node), {})
+
+    # The row of the lost process stays until the new one registers at the next epoch.
+    lost = row().get("Epoch")
     bench.cluster.restart_node(node)
-    wait_until(
-        # A node that is down answers {"error": ...}.
-        lambda: "bodies" in (_try(bench.cluster.node, node, "/character-units") or {}),
-        300,
-        f"{node} answers again",
-    )
+
+    def serving() -> bool:
+        now = row()
+        return bool(now.get("Serving")) and now.get("Epoch") not in (None, lost)
+
+    wait_until(serving, 300, f"{node} serves again")
+    time.sleep(10)  # a grid spawned while its world settles is gone a second later
     if (_character(run.api) or {}).get("state") == "sitting":
         run.api.character_use()
         time.sleep(2)
@@ -2012,7 +2024,9 @@ def case_waiting(run: Run) -> None:
     )
     time.sleep(6)
     variant = os.environ.get("CLUSTER_TEST_WAITING", "stay")
-    fault(bench, there, resumeHoldMs=420000 if variant == "split" else 150000)
+    # The client asks to join 20 to 40 s after the kill and waits 60 s for the ship. held: it comes within these 60 s.
+    holds = {"split": 480000, "held": 60000}
+    fault(bench, there, resumeHoldMs=holds.get(variant, 210000))
 
     def loads() -> int:
         return len(_lines(bench, there, rf"unit {run.grid} simulated here from "))
@@ -2058,6 +2072,9 @@ def case_waiting(run: Run) -> None:
         legs["puppets"],
     )
     run.api = bench.start_client(CLIENT_ID)
+    if variant == "held":
+        held_join(run, there, body, gold, legs, lambda: loads() > before, seen)
+        return
     screen = _poll(lambda: medical_screens(bench) > 0, 120)
     legs["waiting"] = seen()
     legs["thrownOut"] = _lines(bench, there, "ALARM control_liveness_failed")
@@ -2088,7 +2105,7 @@ def case_waiting(run: Run) -> None:
         "waiting: the ship was still waiting when the player was looked at",
         loads() == before,
     )
-    wait_until(lambda: loads() > before, 450 if variant == "split" else 200, "the ship")
+    wait_until(lambda: loads() > before, 500 if variant == "split" else 260, "the ship")
     time.sleep(15)
     legs["loaded"] = seen()
     if variant == "rejoin":
@@ -2159,6 +2176,9 @@ def case_waiting(run: Run) -> None:
             and body_row(bench).get("Character") == new
             and not any(living(bench, body).values()),
         )
+        # Known red from 0.4.30 on, until the hotfix: e6af8a3c is reverted there, because its patch left players
+        # without a character after a node change. The old body that loads with the ship takes over the player's
+        # game, which has no body once that one is removed; a rejoin helps. The items are not affected.
         run.check(
             "waiting: the player's game has the new body before and after the ship loads",
             legs["early"]["client"] == new and legs["end"]["client"] == new,
@@ -2208,6 +2228,46 @@ def case_waiting(run: Run) -> None:
     )
     run.check(
         "waiting: it sits in the cockpit",
+        (legs["endClient"] or {}).get("state") == "sitting",
+    )
+
+
+def held_join(run: Run, there: str, body: int, gold: float, legs, loaded, seen) -> None:
+    """The join waits for the ship: looked at from the client's start until it sits in its old body."""
+    bench = run.bench
+    screens = []
+
+    def sitting() -> bool:
+        screens.append(medical_screens(bench))
+        return (_character(run.api) or {}).get("state") == "sitting"
+
+    _poll(sitting, 180)
+    # The screen would come with the world, a moment before the body.
+    until = time.monotonic() + 15
+    while time.monotonic() < until:
+        screens.append(medical_screens(bench))
+        time.sleep(1)
+    legs["end"], legs["endClient"] = seen(), _character(run.api)
+    legs["held"] = [
+        line
+        for line in _lines(bench, "gateway", "Client|Holding join|Route lookup")
+        if str(CLIENT_ID) in line and "to build it" in line
+    ][-3:]
+    legs["screens"] = [len(screens), max(screens)]
+    bench.record("waiting", legs)
+    detail = json.dumps(legs)
+    print("  [INFO] waiting: " + detail, flush=True)
+    run.check("held: the join waited for the ship to be built", legs["held"], detail)
+    run.check("held: the ship came", loaded())
+    run.check("held: no respawn screen at any time", max(screens) == 0)
+    run.check(
+        "held: the player is in the old body with its gold",
+        legs["end"]["character"] == body
+        and legs["end"]["client"] == body
+        and legs["end"]["gold"] == gold,
+    )
+    run.check(
+        "held: it sits in the cockpit",
         (legs["endClient"] or {}).get("state") == "sitting",
     )
 
@@ -3036,7 +3096,33 @@ def case_underway(run: Run) -> None:
         spawned_ships.append(ship)
         return ship
 
-    def leg(layout: str, axis: str, motion: str, change: bool, turn: int) -> dict:
+    def take_back(grid: int, here: str, target: str, hold: float) -> bool:
+        """The target never gets the end marker: the source stops, then takes the ship back and goes on. HOLD: it builds
+        the ship that many seconds after it owns it again."""
+        bench.cluster.handover_config({"flip.attempts": "1000", "flip.queryMs": "3000"})
+        # In either order: a body that stays before its ship is built is what the held legs look for.
+        waited = {
+            text: len(_lines(bench, here, text))
+            for text in (
+                rf"character of client {CLIENT_ID} stays: unit {grid} resumed",
+                rf"unit {grid} simulated here from",
+            )
+        }
+        fault(bench, here, end=1000000, resumeHoldMs=int(1000 * hold))
+        bench.cluster.post(f"/registry/units/pin?unit={grid}&node={target}")
+        back = _poll(
+            lambda: all(
+                len(_lines(bench, here, text)) > times for text, times in waited.items()
+            ),
+            40 + hold,
+            interval=0.1,
+        )
+        bench.cluster.post(f"/registry/units/pin?unit={grid}&node=")
+        return bool(back)
+
+    def leg(
+        layout: str, axis: str, motion: str, change: bool, turn: int, hold: float = 0
+    ) -> dict:
         """motion: rest, 3, 30 or 100 (m/s), turning (30 m/s and 0.3 rad/s), accelerating (5 m/s2) or resumes (30 m/s,
         and the source takes the ship back)."""
         ship = ship_for(layout, axis)
@@ -3125,18 +3211,7 @@ def case_underway(run: Run) -> None:
             time.sleep(1.2)
             asked = time.monotonic()
             if motion == "resumes":
-                # The target never gets the end marker: the source stops, then takes the ship back and goes on.
-                bench.cluster.handover_config(
-                    {"flip.attempts": "1000", "flip.queryMs": "3000"}
-                )
-                resumed = rf"character of client {CLIENT_ID} stays: unit {grid} resumed"
-                times = len(_lines(bench, here, resumed))
-                fault(bench, here, end=1000000)
-                bench.cluster.post(f"/registry/units/pin?unit={grid}&node={target}")
-                moved = _poll(
-                    lambda: len(_lines(bench, here, resumed)) > times, 40, interval=0.1
-                )
-                bench.cluster.post(f"/registry/units/pin?unit={grid}&node=")
+                moved = take_back(grid, here, target, hold)
                 target = here
             elif stays:
                 run.flip("underway", target)
@@ -3168,7 +3243,7 @@ def case_underway(run: Run) -> None:
                 and math.dist(seen["place"], ship["at"]) < 5
             )
         if motion == "resumes":
-            fault(bench, here, end=0)
+            fault(bench, here, end=0, resumeHoldMs=0)
             _poll(lambda: node_of(bench) == unit_owner(bench, grid), 30)
             target = node_of(bench)
         bench.cluster.node(
@@ -3238,7 +3313,14 @@ def case_underway(run: Run) -> None:
         return row
 
     def rows(
-        layout, axis, motion, times, change=True, keep_place=True, keep_body=False
+        layout,
+        axis,
+        motion,
+        times,
+        change=True,
+        keep_place=True,
+        keep_body=False,
+        hold=0,
     ):
         bench.cluster.handover_config(
             {
@@ -3247,7 +3329,7 @@ def case_underway(run: Run) -> None:
             }
         )
         time.sleep(5)
-        mine = [leg(layout, axis, motion, change, turn) for turn in range(times)]
+        mine = [leg(layout, axis, motion, change, turn, hold) for turn in range(times)]
         for row in mine:
             row |= {"keepPlace": keep_place, "keepBody": keep_body}
         legs.extend(mine)
@@ -3265,7 +3347,7 @@ def case_underway(run: Run) -> None:
         label = (
             f"{layout}, {motion}{' against ' + axis if motion == 'accelerating' else ''}, "
             f"{'change' if change else 'NO change'}, keepPlaceOnGrid={str(keep_place).lower()}"
-            f"{', keepBody=true' if keep_body else ''}"
+            f"{', keepBody=true' if keep_body else ''}{f', built {hold} s late' if hold else ''}"
         )
         detail = (
             f"{len(failed)} of {len(mine)} off; server first/1 s/end {[row['serverOffM'] for row in mine]} m; "
@@ -3279,6 +3361,79 @@ def case_underway(run: Run) -> None:
         else:
             print(f"RED {label}: {detail}", flush=True)
 
+    def offline_leg(hold: float) -> None:
+        """The player is gone while its body stands on the deck: the source took the body out of the world at T."""
+        ship = ship_for("deck", "x")
+        grid = run.grid = ship["grid"]
+        here = node_of(bench)
+        if unit_owner(bench, grid) != here:
+            run.flip("underway: the ship comes back", here)
+            time.sleep(2)
+        aboard = f"/fast-test-aboard?ship={grid}&carrier={grid}&entity={body}"
+        spot = "&x={}&y={}&z={}".format(*ship["at"])
+        for at in ("", spot):
+            bench.cluster.node(here, f"{aboard}{at}&vx=0&vy=0&vz=0", "POST")
+            time.sleep(0.5)
+        for _ in range(4):
+            if not (_character(run.api) or {}).get("jetpack"):
+                break
+            run.api.set_input_state(keys=["X"], mode="enqueue")
+            time.sleep(2)
+        stood = _poll(lambda: body_row(bench).get("Carrier") == grid, 15)
+        bench.kill_client(CLIENT_ID)
+        wait_until(
+            lambda: _session_of(bench, CLIENT_ID) is None,
+            60,
+            "the Gateway ends the session",
+        )
+        time.sleep(3)
+        for at in ("", spot):
+            bench.cluster.node(here, f"{aboard}{at}&vx=30&vy=0&vz=0", "POST")
+            time.sleep(0.5)
+        time.sleep(1.5)
+        start = place(here, grid)
+        sent = rf"standing on unit {grid} sent to .*player offline"
+        times = len(_lines(bench, here, sent))
+        back = take_back(grid, here, N1 if here == N2 else N2, hold)
+        time.sleep(3)
+        fault(bench, here, end=0, resumeHoldMs=0)
+        taken = len(_lines(bench, here, sent)) > times
+        end = _try(place, here, grid) or {}
+        found = bool(end.get("found"))
+        off = round(math.dist(start["place"], end["place"]), 2) if found else None
+        row = {
+            "stood": bool(stood),
+            "taken": taken,
+            "back": back,
+            "offM": off,
+            "start": start,
+            "end": end,
+            "row": body_row(bench),
+        }
+        bench.record("underway-offline", row)
+        run.check(
+            f"underway: deck, resumes with the player offline, built {hold} s late: its body keeps its place",
+            stood
+            and taken
+            and back
+            and found
+            and off <= 1
+            and end["health"] >= start["health"],
+            f"{off} m off; " + json.dumps(row)[:600],
+        )
+        run.api = bench.start_client(CLIENT_ID)
+        bench.wait_spawned(CLIENT_ID)
+        there = _poll(
+            lambda: body_row(bench).get("Character") == body
+            and body_row(bench).get("Carrier") == grid,
+            15,
+        )
+        run.check(
+            "underway: deck, resumes with the player offline: it joins again in that body, on the ship",
+            bool(there),
+            json.dumps(body_row(bench)),
+        )
+
     both = (False, True) if red else (True,)
 
     def pairs(*plan, times=4):
@@ -3286,7 +3441,7 @@ def case_underway(run: Run) -> None:
             for keep_place in both:
                 rows(layout, axis, motion, times, keep_place=keep_place)
 
-    part = os.environ.get("CLUSTER_TEST_UNDERWAY_PART", "123456")
+    part = os.environ.get("CLUSTER_TEST_UNDERWAY_PART", "12345678")
     if "5" in part:
         pairs(("crate", "x", "30"), times=2)
     if "1" in part:
@@ -3316,6 +3471,11 @@ def case_underway(run: Run) -> None:
         pairs(("deck", "y", "accelerating"))
         rows("deck", "x", "30", 4, keep_body=True)
         rows("room", "x", "accelerating", 4, keep_body=True)
+    if "7" in part:
+        rows("deck", "x", "resumes", 4, hold=3)
+    # Last: its client starts anew.
+    if "8" in part:
+        offline_leg(hold=3)
 
 
 def bodyless_ms(api, stop: threading.Event, gaps: list) -> None:

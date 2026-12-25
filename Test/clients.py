@@ -117,6 +117,9 @@ GAME_CFG = """<?xml version="1.0" encoding="utf-8"?>
 </MyObjectBuilder_ConfigData>
 """
 
+#: The launches that crashed since the last bench closed: a scenario that starts its client again would hide them.
+CRASHES: list[str] = []
+
 CRASH_ENV = {
     "DOTNET_DbgEnableMiniDump": "1",
     "DOTNET_DbgMiniDumpType": "2",
@@ -380,6 +383,7 @@ class Client:
         if self.alive():
             raise ClientError(f"client {self.key} is already running")
         self.kill_leftovers()
+        self.note_crash()
         self.prepare()
         if self.log.exists() and self.log.stat().st_size:
             self.log.rename(self.log.with_name(f"{self.log.name}.{time.strftime('%Y%m%d-%H%M%S')}"))
@@ -420,6 +424,18 @@ class Client:
     def game_logs(self) -> list[Path]:
         return sorted(self.user_data.glob("SpaceEngineers_*.log"), key=lambda path: path.stat().st_mtime)
 
+    def note_crash(self) -> None:
+        """Adds this launch to CRASHES, once, when it ended in an unhandled exception or left a dump."""
+        if self.process is None:
+            return
+        self.process = None
+        log = self.log.read_bytes() if self.log.exists() else b""
+        found = re.search(rb"^Unhandled exception.*(?:\n +at .*)?|^Fatal error\..*", log, re.M)
+        dumps = [path.name for path in self.dumps.glob(f"client-{self.key}.*.dmp")
+                 if path.stat().st_mtime >= self.launched_at]
+        if found or dumps:
+            CRASHES.append(f"client {self.key}: " + (found[0].decode(errors="replace") if found else ", ".join(dumps)))
+
     def stop(self) -> None:
         """SIGKILL the client's process group, then anything that still carries its HOME."""
         if self.process is not None:
@@ -432,6 +448,7 @@ class Client:
             except subprocess.TimeoutExpired:
                 pass
         self.kill_leftovers()
+        self.note_crash()
 
     def kill_leftovers(self) -> list[int]:
         """Processes of THIS client that outlived their group (an orphan keeps the Remote API port

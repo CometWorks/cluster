@@ -191,6 +191,16 @@ can't be stored in ship storage, the wreckage cleaner removes a unit wreck on it
 names the unit of a unit grid. It also checks the NPC census of a unit across a flip and an unload, the proxy scan
 throttle's unit spheres, and a voxel reset that removes loose ore. `--partitions-off` converts the fixture world to
 units first and runs every case on units alone.
+`python Test/first_login_scenario.py` (P2-FIRST-LOGIN, SE-2849) checks what a player has after a login on a node that has
+not had them since its start: three GPS markers and a faction reputation on the client, and the controls of the ship the
+player logged off in. It joins again with the ship loaded, with the ship offline, with the ship on the other node, after
+a restart of the cluster, and with a message of the day over the game. `CLUSTER_TEST_LOGIN` picks the steps
+(`rejoin,unloaded,other,restart,message`).
+`python Test/login_unloading_scenario.py` (P2-LOGIN-UNLOADING, SE-2849) logs a player in while the ship they sit in
+unloads. The player gets the respawn screen. Joining again changes nothing while the ship is offline (a NOTE line, no
+check). With the ship loaded before the join the player is back in the seat with every item. After a click on Respawn
+the old body goes once the ship loads, and one bag at the ship holds what it carried. `CLUSTER_TEST_LOGIN=bag` runs the
+last part alone.
 `python Test/convert_units_scenario.py` (P2-UNIT-CONVERT, SE-2882) stops a cluster with two such stations, one with a
 rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
 node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on

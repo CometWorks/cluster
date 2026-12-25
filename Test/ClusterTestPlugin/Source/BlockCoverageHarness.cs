@@ -604,7 +604,7 @@ internal static class BlockCoverageHarness
     }
 
     /// <summary>The second grid of a linked block: a connector facing this one, a slab under a landing
-    /// gear, a laser antenna 300 m above.</summary>
+    /// gear, a laser antenna 300 m above and 40 m aside.</summary>
     private static long SpawnPartner(MyCubeGrid grid, MyCubeBlock block, long owner, string kind)
     {
         MyCubeSize size = grid.GridSizeEnum;
@@ -642,9 +642,11 @@ internal static class BlockCoverageHarness
             }
             case "laser":
             {
+                // Not straight above: the game can't aim a laser antenna exactly along its up axis. It gets NaN as the
+                // elevation and stays in rot_Rec.
                 partner = NewGrid(
                     grid.DisplayName + "-partner",
-                    world.Translation + new Vector3D(0, 300, 0),
+                    world.Translation + new Vector3D(40, 300, 0),
                     size,
                     false
                 );
