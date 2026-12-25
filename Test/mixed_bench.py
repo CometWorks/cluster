@@ -20,6 +20,7 @@ build that runs now (``--old``) and the candidate (``--new``), both unpacked rel
      standing on it. The session and the body follow the ship and nobody reconnects; each move is timed.
    * ``MIX-UNIT-FLIGHT``                 ships under a script, under AI and docking to a station move old -> new -> old
      in mid-flight and are compared with equal ships that stay (flight_handover_scenario.py).
+   * ``MIX-UNIT-BLOCKS``                 every functional block type moves old -> new -> old and stays the same.
    * ``MIX-GW-SWAP``                     SE-2104: the Gateway process is replaced by the new build with a short
      global freeze (POST /admin/v1/gateway/swap) while the nodes send global commands and two clients play,
      then swapped back. No node restarts, no command fails, both clients come back to their characters on
@@ -183,6 +184,7 @@ from scenarios_core import (
     _join,
     _lines,
     _no_reconnect,
+    _owners,
 )  # noqa: E402
 
 #: build name -> (plugin binaries folder, extra plugins per role); filled per scenario by main().
@@ -1176,6 +1178,72 @@ def _unit_flight(bench) -> None:
     flight.run(bench, ["script", "dock", "patrol"], "flip", proxies=False)
 
 
+def unit_blocks(bench) -> None:
+    """SE-3067: a unit with each functional block type (pistons, rotors and wheels with their tops) changes nodes
+    old -> new -> old and is the same after each move. No node may fail at an end marker.
+    """
+    from scenarios_blocks import _setup, partitions_of, wait_settled
+
+    assign(bench, {"wa-1": OLD, "node-1": OLD, "node-2": NEW})
+    fixtures = _setup(bench)[2]
+    units = sorted({unit for _, unit in partitions_of(bench, fixtures.grids).values()})
+    # Both ways start from the same node.
+    for unit in units:
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node=node-1")
+    _all_on(bench, units, "node-1")
+    for target, label in (("node-2", f"{OLD}->{NEW}"), ("node-1", f"{NEW}->{OLD}")):
+        time.sleep(5)
+        before = fixtures.snapshot()
+        for unit in units:
+            bench.cluster.post(f"/registry/units/pin?unit={unit}&node={target}")
+        _all_on(bench, units, target)
+        wait_settled(bench, fixtures.grids)
+        time.sleep(5)
+        fixtures.compare(label, before, fixtures.snapshot())
+        failing = {
+            key: legs[label]
+            for key, legs in fixtures.results.items()
+            if legs.get(label, "").startswith("fail")
+        }
+        bench.check(
+            f"{label}: each of {len(fixtures.rows)} block types is the same after its move",
+            not failing,
+            json.dumps(failing)[:3000],
+        )
+    markers = [
+        line[:400]
+        for node in ("node-1", "node-2")
+        for line in (bench.cluster.config.root / f"{node}.log")
+        .read_text(errors="replace")
+        .splitlines()
+        if "end marker of unit" in line
+    ]
+    bad = [
+        line for line in markers if ": 200 " not in line or '"repeated":true' in line
+    ]
+    bench.check(
+        "every end marker was applied at once",
+        bool(markers) and not bad,
+        json.dumps(bad)[:3000],
+    )
+    bench.exercised(units=len(units), endMarkers=len(markers))
+
+
+def _all_on(bench, units: list[int], target: str) -> None:
+    def there() -> bool:
+        rows, held = {row["Unit"]: row for row in _owners(bench)}, bench.node_units(
+            target
+        )
+        return all(
+            rows[unit]["Node"] == target
+            and not rows[unit]["Grant"]
+            and held.get(unit, {}).get("role") == "sim"
+            for unit in units
+        )
+
+    wait_until(there, 600, f"{len(units)} units on {target}")
+
+
 def refused(bench) -> None:
     """Contracts that do not match: the Gateway refuses the new build's node, the old one serves."""
     assign(bench, {"wa-1": OLD, "node-1": OLD, "node-2": NEW})
@@ -1245,6 +1313,11 @@ SCENARIOS = {
     "MIX-UNIT-FLIGHT": (
         _unit_flight,
         "Ships in mid-flight move between the builds, both ways",
+        "mix",
+    ),
+    "MIX-UNIT-BLOCKS": (
+        unit_blocks,
+        "Every functional block type moves between the builds, both ways",
         "mix",
     ),
     "MIX-GW-SWAP": (
