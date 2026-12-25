@@ -1059,17 +1059,23 @@ class Rig:
             return result
 
         def check(when: str) -> None:
-            _poll(lambda: set(read().values()) == {want}, 6, interval=0.5)
-            # Settled: nothing corrects or spoils it any more.
-            time.sleep(2)
-            off = {k: v for k, v in read().items() if v != want}
+            # Late enough that nothing corrects or spoils it any more.
+            time.sleep(5)
+            # A copy of another node's grid keeps the texts it was built with.
+            near = self.session(B) == self.owner(grid)
+            off = {
+                k: v
+                for k, v in read().items()
+                if v != want and (near or not k.startswith("bystander"))
+            }
             print(f"PANEL {when}: want {want} off {json.dumps(off)}", flush=True)
             if off:
                 wrong.append([when, want, off])
 
         want = read()["node lcd"] or ""
         for i in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS", 10))):
-            for by in ("player", "script"):
+            # Who comes first finds what the node change left.
+            for by in ("player", "script") if i % 2 else ("script", "player"):
                 tag = f"|{by[0]}{i}"
                 self.node(
                     self.owner(grid),
