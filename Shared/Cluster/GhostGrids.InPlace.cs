@@ -438,7 +438,9 @@ internal static partial class GhostGrids
     // ------------------------------------------------------------------ subgrids and pilots
 
     /// <summary>Game thread, all grids of the unit are in the world: every rotor, hinge and wheel holds its top again. A ghost
-    /// can't attach one, and forgets it when the other grid was not there yet.</summary>
+    /// can't attach one, and forgets it when the other grid was not there yet. A piston built just now is left out: it loads
+    /// its moving parts in its first update and attaches its top right after that. One block that fails costs the others and
+    /// the rest of the start nothing: the game tries it again.</summary>
     private static void AttachTops(
         IEnumerable<MyEntity> entities,
         MyObjectBuilder_CubeGrid[] builders
@@ -455,14 +457,36 @@ internal static partial class GhostGrids
             MyMechanicalConnectionBlockBase block in grid.GetFatBlocks<MyMechanicalConnectionBlockBase>()
         )
         {
-            if (!tops.TryGetValue(block.EntityId, out long? top) || top is null or 0)
+            if (
+                !tops.TryGetValue(block.EntityId, out long? top)
+                || top is null or 0
+                || block is MyPistonBase { Subpart3: null }
+            )
                 continue;
-            if (block.m_connectionState.Value.TopBlockId != top)
-                block.m_connectionState.Value = new MyMechanicalConnectionBlockBase.State
-                {
-                    TopBlockId = top,
-                };
-            block.UpdateAttachState();
+            try
+            {
+                if (block.m_connectionState.Value.TopBlockId != top)
+                    block.m_connectionState.Value = new MyMechanicalConnectionBlockBase.State
+                    {
+                        TopBlockId = top,
+                    };
+                block.UpdateAttachState();
+            }
+            catch (Exception exception)
+            {
+                block.UpdateAttach = true;
+                block.NeedsUpdate |= MyEntityUpdateEnum.BEFORE_NEXT_FRAME;
+                Log(
+                    "grid "
+                        + grid.EntityId
+                        + ": "
+                        + block.GetType().Name
+                        + " "
+                        + block.EntityId
+                        + " did not attach its top: "
+                        + exception
+                );
+            }
         }
     }
 
