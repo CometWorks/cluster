@@ -68,6 +68,8 @@ public static class ClusterConfig
         ["ghost.childrenEvery"] = "6",
         ["ghost.weaponRangeMeters"] = "2000",
         ["ghost.shellAfterSeconds"] = "60",
+        // SE-3161: how long a frame may build ghosts, in ms. A grid takes 0.1 ms per block. 0 = each in one frame.
+        ["ghost.buildMs"] = "10",
         // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and
         // a ghost changes between shell and full only beyond the game's sync distance (SE-3033). False builds it again at
         // each switch and changes the detail at weaponRangeMeters.

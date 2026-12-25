@@ -205,7 +205,8 @@ internal static partial class GhostGrids
         if (Nearby.Count == 0 || Fetching.Count >= 4 || now < m_nextFetch)
             return;
         m_nextFetch = now + 50;
-        foreach (var pair in Nearby)
+        // SE-3161: the builds take their time, so what is next to a player comes first.
+        foreach (var pair in Nearby.OrderBy(pair => pair.Value.Gap))
         {
             long grid = pair.Key;
             if (
@@ -225,7 +226,26 @@ internal static partial class GhostGrids
                 {
                     byte[] snapshot = FetchSnapshot(source, grid, detail);
                     MyObjectBuilder_CubeGrid builder = ReadSnapshot(grid, snapshot);
-                    Post(() => InstallNearby(source, grid, detail, builder, snapshot.Length));
+                    Post(() =>
+                    {
+                        if (IsWanted(source, grid))
+                            BuildSliced(
+                                builder,
+                                detail,
+                                keepIds: true,
+                                sliced =>
+                                    InstallNearby(
+                                        source,
+                                        grid,
+                                        detail,
+                                        builder,
+                                        snapshot.Length,
+                                        sliced
+                                    )
+                            );
+                        else
+                            Fetching.Remove(grid);
+                    });
                 }
                 catch (Exception error)
                 {
@@ -241,25 +261,30 @@ internal static partial class GhostGrids
         }
     }
 
-    private static void InstallNearby(
+    private static bool IsWanted(string source, long grid) =>
+        Nearby.TryGetValue(grid, out var view) && view.Source == source && CanDiscover(grid);
+
+    private static bool InstallNearby(
         string source,
         long grid,
         Detail detail,
         MyObjectBuilder_CubeGrid builder,
-        int bytes
+        int bytes,
+        (SlicedBuild, GridState)? sliced
     )
     {
         Fetching.Remove(grid);
-        if (!Nearby.TryGetValue(grid, out var view) || view.Source != source || !CanDiscover(grid))
-            return;
+        if (!IsWanted(source, grid))
+            return false;
         try
         {
-            Install(source, grid, true, detail, builder, bytes, keepIds: true);
+            Install(source, grid, true, detail, builder, bytes, keepIds: true, sliced: sliced);
             Ghosts[grid].Discovered = true;
             Ghosts[grid].LastNear = Environment.TickCount64;
             Watched[grid] = source;
             RetryAfter.Remove(grid);
             Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+            return true;
         }
         catch
         {

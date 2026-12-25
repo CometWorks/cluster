@@ -2464,6 +2464,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `ghost.childrenEvery` | 6 | a moving ghost's blocks that keep their own world matrix are moved every Nth pose move (each move when it comes to rest) |
 | `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player, or within 1.2 times the game's sync distance if that is more and `ghost.keepEntity` is on |
 | `ghost.shellAfterSeconds` | 60 | with `auto` detail a full ghost becomes a shell this long after the last player left that range |
+| `ghost.buildMs` | 10 | a frame builds ghosts for at most this long, block by block, the nearest first; a grid takes about 0.1 ms per block. Adding the finished grid to the world still takes one frame (20 ms for 1,400 blocks, 100 ms for 6,000). 0 = each grid is built in one frame |
 | `ghost.keepEntity` | true | a unit's grid keeps its entity through ghost, shadow, sim and stop, and a ghost changes its detail only beyond the game's sync distance (see "Keeping the entity"); `false`: every switch builds the grid again and the detail changes at the weapon range |
 | `ghost.replaceBoostFrames` | 180 | a grid built in place of one the clients had, and a ghost that starts to move, is sent at the game's high priority this long (see "How it works", step 7); 0 = off |
 | `ghostCharacter.enabled` | true | ghost characters (see "Ghost characters"); `false`: none is built, fed or accepted |
