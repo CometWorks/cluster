@@ -41,6 +41,26 @@ internal static class DeltaAppliers
         HashSet<string> enabled
     )
     {
+        Dictionary<MyEntity, uint> texts = BlockTexts.Before(entity, newBuilder);
+        try
+        {
+            ApplyPaths(entity, oldBuilder, newBuilder, paths, enabled);
+        }
+        finally
+        {
+            // SE-3107: the clients that have the ghost.
+            BlockTexts.SendChanged(texts);
+        }
+    }
+
+    private static void ApplyPaths(
+        MyEntity entity,
+        MyObjectBuilder_EntityBase oldBuilder,
+        MyObjectBuilder_EntityBase newBuilder,
+        List<string> paths,
+        HashSet<string> enabled
+    )
+    {
         bool pose = false,
             components = false;
         HashSet<long> blockComponents = new HashSet<long>();
@@ -390,7 +410,9 @@ internal static class DeltaAppliers
                 character.EnvironmentOxygenLevelSync.SetLocalValue(cb.EnvironmentOxygenLevel);
                 return;
             case (_, _, "DisplayName"):
-                entity.DisplayName = newBuilder.Name;
+                entity.DisplayName = newBuilder is MyObjectBuilder_CubeGrid named
+                    ? named.DisplayName
+                    : newBuilder.Name;
                 return;
             case (_, _, "Name"):
                 entity.Name = newBuilder.Name;

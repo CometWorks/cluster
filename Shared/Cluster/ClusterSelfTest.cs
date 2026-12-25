@@ -1147,6 +1147,41 @@ internal static partial class ClusterSelfTest
             "the client takes the next node's value of a property"
         );
 
+        had.Names = new() { [new Vector3I(0, 0, 0)] = 1, [new Vector3I(-3, 0, 0)] = 2 };
+        Dictionary<Vector3I, uint> current = new()
+        {
+            [new Vector3I(0, 0, 0)] = 1,
+            [new Vector3I(-3, 0, 0)] = 3,
+            [new Vector3I(4, 0, 0)] = 4,
+        };
+        List<Vector3I> Renamed(GridBlocks client) =>
+            GridBlocks.Renamed(
+                client.Names,
+                at => current.TryGetValue(at, out uint hash) ? hash : null
+            );
+        Assert(
+            Renamed(had).SequenceEqual([new Vector3I(-3, 0, 0)]),
+            "a changed text, and not that of a block that is built with it"
+        );
+        GridBlocks withGhost = had.Own();
+        withGhost.Show(new Vector3I(0, 0, 0), null);
+        withGhost.Show(new Vector3I(-3, 0, 0), 5);
+        withGhost.Show(new Vector3I(4, 0, 0), 6, 3);
+        Assert(
+            Renamed(withGhost.Current())
+                .OrderBy(at => at.X)
+                .SequenceEqual([new Vector3I(-3, 0, 0), new Vector3I(4, 0, 0)]),
+            "a hit block keeps its old text, one that a ghost showed has the ghost's"
+        );
+
+        string[] texts = ["", "a", "abcd", "abce", "abcda", "abcdb", "abcd\0"];
+        Assert(
+            texts.Select(text => BlockTexts.HashOf([text])).Distinct().Count() == texts.Length
+                && BlockTexts.HashOf(["ab", "c"]) != BlockTexts.HashOf(["a", "bc"])
+                && BlockTexts.HashOf([new string('x', 9)]) == BlockTexts.HashOf(["xxxxxxxxx"]),
+            "texts by their content"
+        );
+
         ClientHandoverState state = new();
         state.Replicables.Add(new ClientReplicableState { NetworkId = 7 });
         state.Replicables.Add(
@@ -1251,8 +1286,10 @@ internal static partial class ClusterSelfTest
         Assert(
             read.Grids.Count == 1
                 && read.Grids[0].Sum == had.Sum
-                && read.Grids[0].Blocks.SequenceEqual(had.Blocks),
-            "the blocks survive the codec"
+                && read.Grids[0].Blocks.SequenceEqual(had.Blocks)
+                && !read.Grids[0].NamesLeftOut
+                && read.Grids[0].Names.OrderBy(x => x.Value).SequenceEqual(had.Names),
+            "the blocks and their names survive the codec"
         );
 
         // As much as a client may keep: the state is written, and only the largest grids go without their blocks.

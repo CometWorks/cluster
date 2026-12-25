@@ -81,8 +81,9 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, new { });
             }
         );
-        // POST /keep-view-change?grid=&step=N[&served=MS[&again=MS]]: one of each kind of change a client has to see. N picks the
-        // armor blocks, so each call changes others.
+        // POST /keep-view-change?grid=&step=N[&grow=true][&served=MS[&again=MS]]: one of each kind of change a client has to
+        // see. N picks the armor blocks, so each call changes others. grow: no block goes, however often it is called. When
+        // one goes, the game splits off what isn't mounted: the light, the panel, the sound block and the extra slabs.
         TestRoutes.Add(
             "POST",
             "/keep-view-change",
@@ -112,7 +113,7 @@ internal static class KeepViewRoutes
                             $"keep-view-change: a snapshot of {GhostGrids.m_snapshotBytesOut - sent} bytes went out"
                         );
                         System.Threading.Thread.Sleep(int.Parse(served));
-                        TestRoutes.OnGameThread(() => Change(grid, step));
+                        TestRoutes.OnGameThread(() => Change(grid, step, false));
                         // again=MS: that long after it a second split, as /keep-view-cut makes it.
                         string again = TestRoutes.Query(context, "again", "");
                         if (again == "")
@@ -123,7 +124,12 @@ internal static class KeepViewRoutes
                     TestRoutes.Json(context, 200, new { waits = true });
                     return;
                 }
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Change(grid, step)));
+                bool grow = TestRoutes.Query(context, "grow", "false") == "true";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Change(grid, step, grow))
+                );
             }
         );
         // POST /keep-view-cut?grid=: the floor loses its hold on the first slab.
@@ -392,6 +398,46 @@ internal static class KeepViewRoutes
                     context,
                     200,
                     TestRoutes.OnGameThread(() => Programmables(grid, count))
+                );
+            }
+        );
+        // POST /keep-view-wound?grid=&what=build|hit|repair: two armor blocks and two gyroscopes under the floor. hit damages
+        // the first of each and destroys the second, repair makes both as build made them.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-wound",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                string what = TestRoutes.Query(context, "what", "hit");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Wound(grid, what)));
+            }
+        );
+        // POST /keep-view-texts?grid=&what=build|write|late|wing|fill: build adds the blocks with other texts than the grid has, write
+        // gives all a first text, late adds a cockpit, wing 700 blocks, and fill gives those 2,048 characters each.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-texts",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                string what = TestRoutes.Query(context, "what", "build");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => AddTexts(grid, what)));
+            }
+        );
+        // GET /keep-view-texts?grid= -> {KEY: TEXT}, as the client's probe lists them.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-texts",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        KeepViewProbe.Texts.Read((MyCubeGrid)MyEntities.GetEntityById(grid))
+                    )
                 );
             }
         );
@@ -672,14 +718,14 @@ internal static class KeepViewRoutes
         return new { blocks = grid.BlocksCount };
     }
 
-    private static object Change(long id, int step)
+    private static object Change(long id, int step, bool grow)
     {
         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
         var row = new Vector3I(step % 6 - 3, -1, 3);
         // Ground down and built up again from time to time: the block stays for the next steps.
         MySlimBlock armor = grid.GetCubeBlock(row);
         float integrity = 0;
-        if (armor != null)
+        if (armor != null && !(grow && armor.Integrity < armor.MaxIntegrity * 0.5f))
         {
             armor.IncreaseMountLevel(
                 armor.MaxIntegrity * 0.1f,
@@ -709,7 +755,7 @@ internal static class KeepViewRoutes
         // A new block below the row, and the one of the step before is taken off.
         var at = new Vector3I(step % 6 - 3, -2, 3);
         MySlimBlock old = grid.GetCubeBlock(new Vector3I((step + 5) % 6 - 3, -2, 3));
-        if (old != null)
+        if (old != null && !grow)
             grid.RazeBlock(old.Position);
         Build(grid, at);
         grid.GetFatBlocks<MyCargoContainer>()
@@ -718,8 +764,93 @@ internal static class KeepViewRoutes
             .AddItems(1 + step % 3, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
         // The light hangs on nothing: a ship that was cut has none.
         if (grid.GetFatBlocks<MyInteriorLight>().FirstOrDefault() is { } light)
+        {
             light.Enabled = !light.Enabled;
+            light.SetCustomName("Light " + step);
+            light.CustomData = "step=" + step;
+        }
         return new { step, integrity };
+    }
+
+    private static object Wound(long id, string what)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        (Vector3I Hurt, Vector3I Gone, MyDefinitionId? Type)[] pairs =
+        [
+            (new(-3, -1, -3), new(-2, -1, -3), null),
+            (new(-1, -1, -3), new(1, -1, -3), new(typeof(MyObjectBuilder_Gyro), "LargeBlockGyro")),
+        ];
+        foreach ((Vector3I hurt, Vector3I gone, MyDefinitionId? type) in pairs)
+        {
+            if (what == "hit")
+            {
+                foreach ((Vector3I at, float share) in new[] { (hurt, 0.4f), (gone, 10f) })
+                {
+                    MySlimBlock block = grid.GetCubeBlock(at);
+                    block.DoDamage(block.MaxIntegrity * share, MyDamageType.Bullet, true, null, 0);
+                }
+                continue;
+            }
+            Build(grid, hurt, type);
+            Build(grid, gone, type);
+            MySlimBlock first = grid.GetCubeBlock(hurt);
+            first?.IncreaseMountLevel(
+                first.MaxIntegrity,
+                0,
+                null,
+                0,
+                false,
+                MyOwnershipShareModeEnum.None
+            );
+        }
+        return new { what };
+    }
+
+    private static object AddTexts(long id, string what)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        // Under the floor's edge, away from what Change and Wound use.
+        (Vector3I At, MyDefinitionId Type)[] blocks =
+            what == "late"
+                ? [(new(-3, -1, -1), new(typeof(MyObjectBuilder_Cockpit), "LargeBlockCockpit"))]
+                :
+                [
+                    (
+                        new(-3, -1, 1),
+                        new(typeof(MyObjectBuilder_MyProgrammableBlock), "LargeProgrammableBlock")
+                    ),
+                    (new(3, -1, 1), new(typeof(MyObjectBuilder_ButtonPanel), "ButtonPanelLarge")),
+                    (new(3, -1, -1), new(typeof(MyObjectBuilder_Beacon), "LargeBlockBeacon")),
+                ];
+        // A wing of 700 blocks beside the floor, and the custom data of each: what a script may write in a base.
+        IEnumerable<Vector3I> wing =
+            from x in Enumerable.Range(4, 25)
+            from y in Enumerable.Range(0, 4)
+            from z in Enumerable.Range(-3, 7)
+            select new Vector3I(x, y, z);
+        if (what == "wing")
+            blocks = wing.Select(at =>
+                    (
+                        at,
+                        new MyDefinitionId(
+                            typeof(MyObjectBuilder_CargoContainer),
+                            "LargeBlockSmallContainer"
+                        )
+                    )
+                )
+                .ToArray();
+        if (what == "fill")
+            foreach (Vector3I at in wing)
+                if (grid.GetCubeBlock(at)?.FatBlock is MyTerminalBlock block)
+                    block.CustomData = string.Concat(
+                        Enumerable.Repeat(Guid.NewGuid().ToString("N"), 64)
+                    );
+        if (what is "write")
+            KeepViewProbe.Texts.Append(grid, "//start");
+        else if (what != "fill")
+            foreach ((Vector3I at, MyDefinitionId type) in blocks)
+                Build(grid, at, type);
+        return KeepViewProbe.Texts.Read(grid);
     }
 
     private static object Programmables(long id, int count)
@@ -906,7 +1037,7 @@ internal static class KeepViewRoutes
             blocks = grid.CubeBlocks.ToDictionary(
                 block => $"{block.Position.X},{block.Position.Y},{block.Position.Z}",
                 block =>
-                    $"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}"
+                    $"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}|{(block.FatBlock as MyTerminalBlock)?.CustomName}|{(block.FatBlock as MyTerminalBlock)?.CustomData}"
             ),
         };
     }

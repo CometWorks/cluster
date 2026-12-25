@@ -25,6 +25,7 @@
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)Source/**/*.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../KeepViewProbe/Source/NearBodies.cs" Link="NearBodies.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../KeepViewProbe/Source/Texts.cs" Link="Texts.cs" />
   </ItemGroup>
 
   <ItemGroup>

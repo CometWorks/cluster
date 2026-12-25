@@ -34,7 +34,15 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              log off or die while the ship is stopped (run it alone or last: B is gone and A dead afterwards)
   takebacks  the ship speeds up and turns while node-1 takes it back, with a pilot and a passenger in a subgrid's seat,
              CLUSTER_TEST_KEEP_ROUNDS times (ask for it)
-  pace       A sits, once there and back, while blocks and inventories change before, during and after the change
+  repairs    A sits and goes to the node that shows the station as an old copy. A block of the station is damaged there
+             and one destroyed, both are repaired on the owner, and A comes back (SE-3106)
+  texts      A leaves the station's node, B edits all texts there, A comes back and edits them too, without a new login.
+             Then the same while A watches the station's copy, and with B's edit within a second of A's change (SE-3107)
+  own_edit   A stands on the station and edits its texts while the station changes its node: how many edits are lost, and
+             what A sees then (ask for it; it only counts)
+  many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
+  streamed   blocks are damaged while a big station is on its way to A, which stays on its node (ask for it)
+  pace       A sits, twice there and back, while blocks, names and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
 and every pause in the state updates. A leg passes when no grid of the scene left it on any client, no grid is another
@@ -49,6 +57,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import shutil
 import threading
 import time
@@ -79,6 +88,8 @@ LEGS = (
     "aboard",
     "slow",
     "pace",
+    "repairs",
+    "texts",
     "repeat",
 )
 ON_REQUEST = (
@@ -110,6 +121,9 @@ ON_REQUEST = (
     "toggle",
     "frames",
     "frames_crew",
+    "own_edit",
+    "many_texts",
+    "streamed",
 )
 # Fills its memory with 2000 objects, 100 per run, and writes 30 kB of storage at each save.
 SCRIPT = """
@@ -422,10 +436,12 @@ class Rig:
             for r in rows
         )
 
-    def change(self, grid: int) -> None:
+    def change(self, grid: int, grow: bool = False) -> None:
         self.step += 1
         self.node(
-            self.owner(grid), f"/keep-view-change?grid={grid}&step={self.step}", "POST"
+            self.owner(grid),
+            f"/keep-view-change?grid={grid}&step={self.step}&grow={str(grow).lower()}",
+            "POST",
         )
 
     # -- the scene ----------------------------------------------------
@@ -546,8 +562,9 @@ class Rig:
 
     def differs(self, client: int) -> dict:
         """Per grid the blocks the client shows neither as the grid's node has them nor as its own node does: a ghost
-        shows new blocks and paint only once it is built again, with the key off as well. The paint of a ghost doesn't
-        count, as the client may have a newer one than its node and still not the owner's.
+        shows new blocks, paint and names only once it is built again, with the key off as well. The paint of a ghost
+        and the names and custom data in it don't count, as the client may have newer ones than its node and still not
+        the owner's.
         """
         probe = self.probes[client]
         result: dict = {}
@@ -574,7 +591,7 @@ class Rig:
 
                 def shown(block: str | None) -> list[str] | None:
                     parts = block.split("|") if block else None
-                    return parts[:2] + parts[3:] if parts and ghost else parts
+                    return parts[:2] + parts[3:5] if parts and ghost else parts
 
                 result[name] = {
                     at: [ours.get(at), theirs.get(at)]
@@ -774,6 +791,330 @@ class Rig:
 
             ship = self.ship["grid"]
             self.leg("pace", ship, N2 if self.owner(ship) == N1 else N1, during)
+
+    def repairs(self) -> None:
+        ship, station = self.ship["grid"], self.station["grid"]
+        # An armor block and a gyroscope each.
+        hurt, gone = ("-3,-1,-3", "-1,-1,-3"), ("-2,-1,-3", "1,-1,-3")
+
+        def wound(what: str) -> None:
+            self.node(
+                self.owner(station),
+                f"/keep-view-wound?grid={station}&what={what}",
+                "POST",
+            )
+
+        def blocks(node: str) -> dict:
+            return (
+                self.node(node, f"/keep-view-state?grid={station}").get("blocks") or {}
+            )
+
+        self.sit()
+        for grid in (station, ship):
+            if self.owner(grid) != N1:
+                self.leg("repairs-fetch", grid, N1)
+        # A copy gets new blocks only when it is built again: node-2 has the station once, then shows it with both.
+        wound("build")
+        self.pin(station, N2)
+        time.sleep(3)
+        self.pin(station, N1)
+        wait_until(
+            lambda: {*hurt, *gone} <= set(blocks(N2)), 60, "node-2 shows the blocks"
+        )
+        # What makes the copy older than what A has.
+        self.change(station)
+        last: list = []
+
+        def older() -> bool:
+            last[:] = [blocks(N1) != blocks(N2), self.differs(A).get("station")]
+            return last[0] and not last[1]
+
+        self.bench.check(
+            "repairs: A has the change and node-2 doesn't",
+            bool(_poll(older, 30)),
+            json.dumps(last),
+        )
+        self.leg("repairs-there", ship, N2)
+        wound("hit")
+
+        def seen() -> bool:
+            state = self.probes[A].state(station)
+            return not any(at in state for at in gone) and not any(
+                "|1.00|" in state.get(at, "|1.00|") for at in hurt
+            )
+
+        self.bench.check(
+            "repairs: A sees the damage on node-2",
+            bool(_poll(seen, 20)),
+            json.dumps(
+                {at: self.probes[A].state(station).get(at) for at in hurt + gone}
+            ),
+        )
+        wound("repair")
+        time.sleep(3)
+        self.leg("repairs-back", ship, N1)
+        ours, theirs = blocks(N1), self.probes[A].state(station)
+        self.bench.check(
+            "repairs: A sees the blocks whole again",
+            all(ours.get(at) and ours.get(at) == theirs.get(at) for at in hurt + gone)
+            and all("|1.00|" in ours[at] for at in hurt + gone),
+            json.dumps({at: [ours.get(at), theirs.get(at)] for at in hurt + gone}),
+        )
+
+    def shown(self, client: int, tag: str = "") -> dict:
+        """The station's texts as the client has them; with a tag it then adds that to each, as its player would."""
+        probe, asked = self.probes[client], time.time() * 1000 - 5
+        ask = Path(f"{probe.path}.texts")
+        draft = Path(f"{ask}.new")
+        draft.write_text(f"{self.station['grid']} {tag}".strip())
+        draft.rename(ask)
+
+        def answer() -> dict | None:
+            rows = [r for r in probe.events() if r["e"] == "texts" and r["t"] >= asked]
+            return rows[-1]["texts"] if rows else None
+
+        return wait_until(answer, 15, f"{client} lists the texts") or answer()
+
+    def stored(self) -> dict:
+        grid = self.station["grid"]
+        return self.node(self.owner(grid), f"/keep-view-texts?grid={grid}")
+
+    def old_texts(self, client: int, seconds: float = 6) -> dict:
+        """The texts the client has otherwise than the station's node, after some time."""
+        result: dict = {}
+
+        def same() -> bool:
+            ours, theirs = self.stored(), self.shown(client)
+            result.clear()
+            result.update(
+                {k: [ours[k], theirs.get(k)] for k in ours if ours[k] != theirs.get(k)}
+            )
+            return not result
+
+        _poll(same, seconds, interval=0.5)
+        return dict(result)
+
+    def edit(self, client: int, tag: str) -> None:
+        """The player adds to every text on its screen. Whatever another one added has to stay."""
+        before = self.stored()
+        if client == A:
+            self.stand(A, self.station["grid"])
+        self.shown(client, tag)
+        time.sleep(3)
+        after = self.stored()
+        untaken = [
+            k
+            for k in after
+            # The group has each block of the station in the end.
+            if (
+                after[k] == before[k] and len(before[k].split()) < 10
+                if k == "group"
+                else not after[k].endswith(tag)
+            )
+        ]
+        self.bench.check(f"texts: the edit {tag} arrives", not untaken, str(untaken))
+        lost = {
+            k: [before[k], after[k]]
+            for k in after
+            if (
+                not set(before[k].split()) <= set(after[k].split())
+                if k == "group"
+                else before[k] not in after[k]
+            )
+        }
+        self.report(f"the edit {tag} overwrites nothing", lost, len(after))
+
+    def report(self, label: str, bad: dict, count: int) -> None:
+        print(f"TEXTS {label}: {len(bad)} of {count} bad", flush=True)
+        self.bench.check(
+            f"texts: {label}",
+            not bad,
+            f"{len(bad)} of {count}: {json.dumps(dict(list(bad.items())[:12]))}",
+        )
+
+    def texts(self) -> None:
+        """Two players on two nodes edit the same texts. Who edits an old one overwrites the other's work (SE-3107)."""
+        ship, station = self.ship["grid"], self.station["grid"]
+        # B's body can only be put on a grid of its own node.
+        self.pin(station, N2)
+        self.stand(B, station, x=-1)
+        for grid in (station, ship):
+            self.pin(grid, N1)
+        self.follow(B, N1)
+        self.sit()
+        for what in ("build", "write"):
+            self.node(N1, f"/keep-view-texts?grid={station}&what={what}", "POST")
+            time.sleep(5)  # the clients have the blocks before they get a text
+        count = len(self.stored())
+        self.report("A starts with the station's", self.old_texts(A, 20), count)
+
+        self.leg("texts-there", ship, N2)
+        self.node(N1, f"/keep-view-texts?grid={station}&what=late", "POST")
+        time.sleep(5)
+        self.edit(B, "|b1")
+        self.leg("texts-back", ship, N1)
+        count = len(self.stored())
+        self.report("back on the station's node", self.old_texts(A), count)
+        self.edit(A, "|a1")
+        self.report("B has the edit |a1", self.old_texts(B), count)
+
+        # The station comes to the node where A has watched its copy.
+        self.sit()
+        self.leg("texts-there", ship, N2)
+        self.edit(B, "|b2")
+        self.leg("texts-station", station, N2)
+        self.report("the station came over", self.old_texts(A), count)
+        self.edit(A, "|a2")
+        self.pin(station, N1)
+        self.follow(A, N1)
+        self.follow(B, N1)
+        self.pin(ship, N1)
+        self.sit()
+
+        # B's edit within the second of A's change, on the way there and back.
+        rounds = int(os.environ.get("CLUSTER_TEST_KEEP_RACES", 6))
+        old: dict = {}
+        unsent: list = []
+        for i in range(rounds):
+            for node in (N2, N1):
+                late = i / max(rounds - 1, 1)
+                timer = threading.Timer(late, self.shown, (B, f"|r{i}{node[-1]}"))
+                timer.start()
+                self.pin(ship, node)
+                self.follow(A, node)
+                timer.join()
+            time.sleep(1)
+            if any(
+                f"|r{i}{node[-1]}" not in text
+                for node in (N1, N2)
+                for key, text in self.stored().items()
+                if key != "group"
+            ):
+                unsent.append(i)
+            if bad := self.old_texts(A):
+                old[f"{late:.1f} s"] = [len(bad), next(iter(bad.items()))]
+        self.bench.check("texts: all of B's edits arrive", not unsent, str(unsent))
+        self.report("B's edit during A's change", old, rounds)
+        self.edit(A, "|a3")
+        self.pin(station, N2)
+        self.follow(B, N2)
+        self.stand(B, self.rest["grid"], z=0.5)
+
+    def many_texts(self) -> None:
+        """More new texts than go out in one update: 700 blocks, 1.4 million characters."""
+        ship, station = self.ship["grid"], self.station["grid"]
+        self.sit()
+        for grid in (station, ship):
+            self.pin(grid, N1)
+        for what in ("wing", "fill"):
+            self.node(N1, f"/keep-view-texts?grid={station}&what={what}", "POST")
+            time.sleep(10)
+        count = len(self.stored())
+        self.bench.check("many_texts: the wing is there", count > 1400, str(count))
+        self.report("A starts with the wing's", self.old_texts(A, 60), count)
+        self.leg("many-there", ship, N2)
+        self.node(N1, f"/keep-view-texts?grid={station}&what=fill", "POST")
+        time.sleep(3)
+        self.pin(ship, N1)
+        self.follow(A, N1)
+        begin = time.time()
+        self.report("700 texts after a change", self.old_texts(A, 60), count)
+        print(f"TEXTS right {time.time() - begin:.1f} s after the change", flush=True)
+        self.leg("many-there", ship, N2)
+        self.node(N1, f"/keep-view-texts?grid={station}&what=fill", "POST")
+        self.leg("many-back", ship, N1)
+
+    def integrity_off(self, grid: int, node: str) -> dict:
+        ours = self.node(node, f"/keep-view-state?grid={grid}")["blocks"]
+        off = {}
+        for client in self.clients:
+            if self.session(client) != node:
+                continue
+            theirs = self.probes[client].state(grid)
+            for at, block in ours.items():
+                if block.split("|")[:2] != (theirs.get(at) or "|").split("|")[:2]:
+                    off[f"{client % 10} {at}"] = [block, theirs.get(at)]
+        return off
+
+    def streamed(self) -> None:
+        """Each block is hit once while a big grid is on its way to the client, then while the client stands still for a
+        second. Nobody changes the node."""
+        self.sit()
+        x, y, z = self.ship["at"]
+        node = self.session(A)
+        loading, stalled = [], []
+
+        def hits(grid: int, first: int, count: int, gap: float) -> None:
+            for step in range(first, first + count):
+                self.node(
+                    node,
+                    f"/keep-view-change?grid={grid}&step={step}&grow=true",
+                    "POST",
+                )
+                time.sleep(gap)
+
+        rounds = 4
+        for i in range(rounds):
+            grid = self.node(
+                node,
+                f"/keep-view-spawn?x={x}&y={y + 150 + 60 * i}&z={z}&name=streamed{i}&static=true&extra=6000",
+                "POST",
+            )["grid"]
+            hits(grid, 6, 6, 0.3)
+            time.sleep(20)
+            loading.append(self.integrity_off(grid, node))
+            # From whole blocks again: the repair's own message carries the integrity.
+            pids = [self.bench.clients[c].process.pid for c in self.clients]
+            for pid in pids:
+                os.killpg(os.getpgid(pid), signal.SIGSTOP)
+            try:
+                hits(grid, 12, 12, 0.08)
+            finally:
+                for pid in pids:
+                    os.killpg(os.getpgid(pid), signal.SIGCONT)
+            time.sleep(5)
+            stalled.append(self.integrity_off(grid, node))
+        for name, found in (("loading", loading), ("stalled", stalled)):
+            self.bench.check(
+                f"streamed: hit while {name}, the blocks' integrity is the node's",
+                not any(found),
+                f"{sum(map(bool, found))} of {rounds} rounds: {json.dumps(found)}",
+            )
+
+    def own_edit(self) -> None:
+        station = self.station["grid"]
+        self.stand(A, station)
+        for what in ("build", "write"):
+            node = self.owner(station)
+            self.node(node, f"/keep-view-texts?grid={station}&what={what}", "POST")
+            time.sleep(5)
+        rounds, rows = int(os.environ.get("CLUSTER_TEST_KEEP_RACES", 12)), []
+        for i in range(rounds):
+            late, tag = i * 0.1, f"|o{i}"
+            before = self.shown(A)
+            timer = threading.Timer(late, self.shown, (A, tag))
+            timer.start()
+            source = self.owner(station)
+            node = N2 if source == N1 else N1
+            # The stop itself takes some 40 ms here: longer, or no edit falls into it.
+            fault(self.bench, source, end=2)
+            self.pin(station, node)
+            self.follow(A, node)
+            timer.join()
+            time.sleep(5)
+            ours, theirs = self.stored(), self.shown(A)
+            row = {
+                "after": round(late, 1),
+                "texts": len(ours),
+                "lost": sum(ours[k] == before.get(k) for k in ours),
+                "A still shows it": sum(
+                    ours[k] == before.get(k) and theirs[k] != before[k] for k in ours
+                ),
+                "A shows another text": sum(ours[k] != theirs.get(k) for k in ours),
+            }
+            rows.append(row)
+            print("OWN " + json.dumps(row), flush=True)
+        self.bench.record("own-edit", rows)
 
     def repeat(self) -> None:
         self.sit()

@@ -572,11 +572,30 @@ copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view
    ahead of the client, goes out at the detach as well (SE-3131). While the client stays, the node refuses only states
    once 4 MiB wait; a client for which 32 MiB wait has to reconnect.
 3. The target takes over what it has, as simulated grid or ghost. A block that was changed, built or removed in between
-   goes to the client as the game's own event, up to 500 a grid. The state groups are sent whole.
+   goes to the client as the game's own event, up to 500 a grid. So do the texts
+   below, whatever their number. The state groups are sent whole.
 4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it. A grid in a list of
    nearby grids that the Registry has sent since then waits for as long again, up to 2 minutes without the time in which
    its node is silent, as the target fetches a few grids at a time (SE-3141, `waitedForFetch`). The time in which the
    target itself stands still doesn't count.
+
+**Texts** (`BlockTexts`, SE-3107). The game sends a whole text when a player edits it, so a player who edits an old one
+overwrites the newer. After a change of node the client therefore gets every such text that differs: the grid's name,
+and of a block the name, custom data, LCD text and title, the text of each screen, the program, the HUD text of a beacon
+or antenna, the spawn name and the button names. A block group counts as a text of its grid. All texts of a block share
+one hash, and if it differs all of them are sent, 100,000 characters an update for all clients together. A script that
+writes to many LCDs so doesn't make the grid stream again. The node logs `kept_view_texts client= corrected= waiting=`
+15 s after each arrival, or when the client leaves before: the blocks and grids whose texts were sent. Most are LCDs
+that scripts write to. Three cases need more:
+
+- An event of a block reaches only a client that has the block's own replicable, which may come later than the grid. Its
+  texts wait for that (`textsLate` in `GET /cluster/keep-view`). A client that leaves earlier takes the hash along, or
+  0, which matches nothing.
+- A ghost's texts can be older than the client's and are not sent. They are compared once the owner's state is there.
+- A client that watches a ghost while it is updated in place gets its new texts too (`DeltaAppliers`).
+
+Not covered: an LCD's images and script drawings, toolbars, sorter filters, waypoints, a projector's offsets, store
+offers, and a group or button name that was removed.
 
 A client frees the entity ids of a removed grid's blocks at the end of the frame, and refuses the same blocks in another
 grid before that, for good (SE-3114). After a split its copy of the whole station would so keep blocks out of the parts.
@@ -606,8 +625,10 @@ The state the source hands over has 10 bytes for each block and about 50 for eac
 is 4 MB before that: when it gets fuller, the largest grids go without their blocks (one changed block then means a new
 stream of that grid), and with more than 60,000 objects or 3 MB of them the rest is streamed again. The blocks are hashed
 on the game thread, about 2 ms per 10,000, once for all clients that leave in the same update; the state is written and
-read off it. The node logs the times and the size (`client-view detach ... ms=`, `takes a state of ... bytes`), and
-`GET /cluster/keep-view` has the time spent hashing.
+read off it. The texts add 10 bytes for each terminal block, in a zstd frame of their own behind the state. A node from
+before SE-3107 passes over it, and one that gets none doesn't compare them. If they don't fit, the frame is empty and a
+grid with any changed text is streamed again. The node logs the times and the size
+(`client-view detach ... ms=`, `takes a state of ... bytes`), and `GET /cluster/keep-view` has the time spent hashing.
 
 Between regions the state's way adds to the player's pause: with a station of 100,000 blocks (19,642 objects, 527 KB
 packed) in view and a round trip of 138 ms the pilot waited 1.5 to 2.1 s instead of 0.3 to 0.4 s.
@@ -675,7 +696,6 @@ removal, and after 2.5 s at the latest.
 **Fallbacks** are for one grid each: more than 500 changed blocks, another number of state groups, a taken id, a copy
 the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
 /cluster/keep-view` counts them, and the node logs `kept_view_drop ... reason=`. Not covered: the deformation of blocks.
-An LCD text changed during the switch isn't patched, only counted (`textsDiffer`).
 
 A unit can move on while a client aboard is still switching. The Gateway remembers the follow its source then asks for
 (only the newest) and starts it as soon as the one under way ends, for the node that has the unit by then. A target the

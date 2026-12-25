@@ -28,7 +28,7 @@ namespace KeepViewProbe;
 /// grid+ / grid- (a grid entered or left the scene; obj is the entity object), block+ / block- (counts per frame),
 /// sound (an emitter started or stopped), sync (more than 60 ms between two state updates from the server), create /
 /// destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250 ms),
-/// body (the player's own character object), bytes (received per second), move (the server's update of a moving grid
+/// texts (what <see cref="Texts"/> lists, on request), body (the player's own character object), bytes (received per second), move (the server's update of a moving grid
 /// arrived) and still (a moving grid stood still on the screen for more than 60 ms; step: how far it then jumped). Safe
 /// zones, floating objects and bags: <see cref="LooseObjects"/>.
 /// </summary>
@@ -87,7 +87,10 @@ public class Plugin : IPlugin
             return;
         long now = Now;
         if (MySession.Static != null && MySession.Static.Ready)
+        {
             Sample(now);
+            EditTexts();
+        }
         if (MySession.Static?.LocalCharacter is { } self)
         {
             // PATH.pose, "x y z" + forward + up: the body stays in that pose for a second, whatever the server says, then
@@ -138,6 +141,28 @@ public class Plugin : IPlugin
 
     private static void Near(string kind, MyCharacter self, Vector3D to) =>
         Write(kind, $",\"rows\":{NearBodies.List(self.PositionComp.GetPosition(), 15, to)}");
+
+    /// <summary>PATH.texts, "GRID[ TAG]": writes the grid's texts as the client has them, then adds the tag to each.</summary>
+    private void EditTexts()
+    {
+        if (!File.Exists(path + ".texts"))
+            return;
+        string[] words = File.ReadAllText(path + ".texts").Split(' ');
+        File.Delete(path + ".texts");
+        if (!grids.TryGetValue(long.Parse(words[0]), out MyCubeGrid grid))
+            return;
+        string texts = string.Join(
+            ',',
+            Texts
+                .Read(grid)
+                .Select(one =>
+                    $"\"{one.Key}\":\"{one.Value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n")}\""
+                )
+        );
+        Write("texts", $",\"id\":{grid.EntityId},\"texts\":{{{texts}}}");
+        if (words.Length > 1)
+            Texts.Append(grid, words[1]);
+    }
 
     private double[] Numbers(string suffix)
     {
@@ -294,7 +319,7 @@ public class Plugin : IPlugin
         string state = string.Join(
             ",",
             grid.CubeBlocks.Select(block =>
-                $"\"{block.Position.X},{block.Position.Y},{block.Position.Z}\":\"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}\""
+                $"\"{block.Position.X},{block.Position.Y},{block.Position.Z}\":\"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}|{(block.FatBlock as MyTerminalBlock)?.CustomName}|{(block.FatBlock as MyTerminalBlock)?.CustomData}\""
             )
         );
         if (states.TryGetValue(grid.EntityId, out string was) && was == state)

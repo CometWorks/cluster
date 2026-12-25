@@ -86,6 +86,15 @@ internal static partial class KeptView
         /// held, or this node shows a shell of it, or a ghost that differs.</summary>
         public readonly Dictionary<long, GridBlocks> Blocks = new();
 
+        /// <summary>SE-3107: by grid and cell the hash of the texts the client has of a block without having the block's own
+        /// replicable, which it gets later (<see cref="TickTexts"/>). No text reaches it until then.</summary>
+        public readonly Dictionary<long, Dictionary<Vector3I, uint>> Texts = new();
+
+        /// <summary>The blocks whose texts were corrected since the client came, and when the log gets the number; 0 once
+        /// it has it.</summary>
+        public int TextsSent;
+        public long TextsLogMs;
+
         /// <summary>SE-3114: until then the client is given no blocks with ids of their own that it lacks
         /// (<see cref="WaitsForIds"/>).</summary>
         public long IdsFreeMs;
@@ -451,14 +460,37 @@ internal static partial class KeptView
                     entry.IsLoose = IsLoose(one);
             }
             if (tree[0] is MyCubeGridReplicable { Instance: { } grid })
-                state.Grids.Add(BlocksOf(view, grid));
+                state.Grids.Add(HadOf(view, grid, tree));
         }
     }
 
-    private static GridBlocks BlocksOf(View view, MyCubeGrid grid) =>
-        view != null && view.Blocks.TryGetValue(grid.EntityId, out GridBlocks unmatched)
-            ? unmatched.Current()
-            : GridBlocks.Of(grid);
+    /// <summary>The blocks of the client's copy of a grid as it leaves this node or this entity.
+    /// <paramref name="whole"/>: what the client has whole. The texts of other blocks may not have reached it.</summary>
+    private static GridBlocks HadOf(View view, MyCubeGrid grid, List<IMyReplicable> whole)
+    {
+        if (view != null && view.Blocks.TryGetValue(grid.EntityId, out GridBlocks unmatched))
+            return unmatched.Current();
+        GridBlocks had = GridBlocks.Of(grid, true);
+        HashSet<IMyReplicable> has = whole.ToHashSet();
+        Dictionary<Vector3I, uint> late = view?.Texts.GetValueOrDefault(grid.EntityId);
+        Dictionary<Vector3I, uint> open = new();
+        foreach (Vector3I at in had.Names.Keys)
+            if (late != null && late.TryGetValue(at, out uint hash))
+                open[at] = hash;
+            else if (
+                MyExternalReplicable.FindByObject(BlockTexts.At(grid, at)) is IMyReplicable one
+                && !has.Contains(one)
+            )
+                open[at] = BlockTexts.Unknown;
+        if (open.Count == 0)
+            return had;
+        had = had.Own();
+        had.Names = new Dictionary<Vector3I, uint>(had.Names);
+        foreach ((Vector3I at, uint hash) in open)
+            had.Names[at] = hash;
+        had.Texts = BlockTexts.SumOf(had.Names);
+        return had;
+    }
 
     /// <summary>The source's last step for a client that moves to another node: <paramref name="state"/> says what the
     /// client keeps, and all of it leaves the client's view here without a destroy. <paramref name="unconfirmed"/> has left
@@ -481,10 +513,11 @@ internal static partial class KeptView
             state.Replicables.Add(entry);
             // The blocks tell the next node whether the grid has shrunk (DropShrunk).
             if (root is MyCubeGridReplicable { Instance: { } grid })
-                state.Grids.Add(BlocksOf(view, grid));
+                state.Grids.Add(HadOf(view, grid, [root]));
         }
         if (view == null)
             return;
+        LogTexts(clientId, view);
         // Held here since a grid was replaced or closed, or missing in this node's shell of a grid: it goes along.
         state.Replicables.AddRange(view.ByKey.Values.Select(held => held.State));
         HashSet<long> listed = state.Grids.Select(grid => grid.Grid).ToHashSet();
@@ -532,7 +565,6 @@ internal static partial class KeptView
                 && zone.SafeZoneBlockId == block.EntityId
             )
                 HoldWhole(zone);
-        GridBlocks blocks = null;
         foreach (MyClient client in server.m_clientStates.Values.ToArray())
         {
             if (!client.IsReady || !client.Replicables.ContainsKey(root))
@@ -553,9 +585,10 @@ internal static partial class KeptView
             View view = ViewOf(id);
             if (!view.Blocks.ContainsKey(grid.EntityId))
             {
-                view.Blocks[grid.EntityId] = (blocks ??= GridBlocks.Of(grid)).Own();
+                view.Blocks[grid.EntityId] = HadOf(view, grid, tree).Own();
                 view.Blocks[grid.EntityId].OfGhost = ghost;
             }
+            view.Texts.Remove(grid.EntityId);
             HoldTree(server, client, tree, Deadline);
         }
     }
@@ -642,6 +675,7 @@ internal static partial class KeptView
             return;
         GhostGrids.RenewLeases();
         View view = ViewOf(clientId);
+        view.TextsLogMs = Environment.TickCount64 + 15_000;
         long deadline = Deadline;
         foreach (ClientReplicableState entry in kept)
             view.Add(
@@ -830,10 +864,10 @@ internal static partial class KeptView
                     {
                         PatchBlocks(clientId, changes);
                         if (view.Blocks.TryGetValue(grid.EntityId, out GridBlocks open))
-                            open.Show(
-                                grid,
-                                changes.Remove.Concat(changes.Build).Concat(changes.Change)
-                            );
+                        {
+                            open.Show(grid, changes.Remove.Concat(changes.Change));
+                            open.Show(grid, changes.Build, built: true);
+                        }
                     }
                 }
                 foreach (
@@ -847,6 +881,8 @@ internal static partial class KeptView
                         || view.ByKey.ContainsKey(StableNetworkIds.KeyOf(child))
                     )
                         server.AddForClient(child, client.State.EndpointId, client, true);
+                if (changes != null)
+                    SendTexts(clientId, client, view, changes);
                 return true;
             }
             DestroyHeld(server, clientId, view, key, refused);
@@ -863,6 +899,7 @@ internal static partial class KeptView
         {
             view.Kept.Remove(created.EntityId);
             view.Blocks.Remove(created.EntityId);
+            view.Texts.Remove(created.EntityId);
         }
         else if (replicable is MyCharacterReplicable { Instance: { } pilot })
             return SeatInKeptGrid(server, replicable, pilot, client, view);
@@ -941,7 +978,7 @@ internal static partial class KeptView
             return false;
         bool brings = view.Blocks.TryGetValue(grid.EntityId, out GridBlocks had)
             ? GridBlocks
-                .Differences(had, grid)
+                .Differences(had, grid, names: false)
                 ?.Build.Any(at => grid.GetCubeBlock(at)?.FatBlock != null) != false
             : grid.GetFatBlocks().Count > 0;
         if (brings)
@@ -1030,16 +1067,14 @@ internal static partial class KeptView
     private static void PatchBlocks(ulong clientId, GridBlocks.Changes changes)
     {
         GridBlocks.Send(clientId, changes);
-        if (changes.Texts)
-            Count("textsDiffer");
         if (changes.Count > 0)
         {
             Count("patchedGrids");
             Count("patchedBlocks", changes.Count);
         }
-        if (changes.Count > 0 || changes.Texts)
+        if (changes.Count > 0)
             Log(
-                $"kept_view_patch client={clientId} grid={changes.Grid.EntityId} removed={changes.Remove.Count} built={changes.Build.Count} changed={changes.Change.Count} texts={changes.Texts}"
+                $"kept_view_patch client={clientId} grid={changes.Grid.EntityId} removed={changes.Remove.Count} built={changes.Build.Count} changed={changes.Change.Count} texts={changes.Renamed.Count}"
             );
     }
 
@@ -1405,6 +1440,7 @@ internal static partial class KeptView
     {
         GridBlocks.Tick();
         long stood = StoodStill(ref m_ticked, Environment.TickCount64);
+        BlockTexts.Tick();
         if (Views.Count == 0)
             return;
         if (MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server)
@@ -1443,7 +1479,94 @@ internal static partial class KeptView
                     DestroyHeld(server, clientId, view, held.State.Key, "expired");
             Match(server, clientId, view);
             TickReport(server, clientId, client, view, now);
+            TickTexts(clientId, client, view);
+            if (now >= view.TextsLogMs)
+                LogTexts(clientId, view);
         }
+    }
+
+    /// <summary>One line for each arrival.</summary>
+    private static void LogTexts(ulong clientId, View view)
+    {
+        if (view.TextsLogMs == 0)
+            return;
+        view.TextsLogMs = 0;
+        Log(
+            $"kept_view_texts client={clientId} corrected={view.TextsSent} waiting={view.Texts.Values.Sum(late => late.Count)}"
+        );
+    }
+
+    /// <summary>SE-3107: after the blocks. A block whose replicable the client lacks waits, whether its texts differ now or
+    /// not: a change before it has the replicable would not reach it either.</summary>
+    private static void SendTexts(
+        ulong clientId,
+        MyClient client,
+        View view,
+        GridBlocks.Changes changes
+    )
+    {
+        if (changes.Names == null)
+            return;
+        Dictionary<Vector3I, uint> texts = new(changes.Names);
+        foreach (Vector3I at in changes.Build)
+            if (BlockTexts.At(changes.Grid, at) is { } built)
+                texts[at] = BlockTexts.HashOf(built);
+        view.Texts[changes.Grid.EntityId] = texts;
+        SendTexts(clientId, client, view, changes.Grid, changes.Renamed.ToHashSet());
+    }
+
+    /// <summary>Sends what the client can take now, and leaves the rest in the view.</summary>
+    private static void SendTexts(
+        ulong clientId,
+        MyClient client,
+        View view,
+        MyCubeGrid grid,
+        HashSet<Vector3I> differ
+    )
+    {
+        Dictionary<Vector3I, uint> rest = new();
+        int sent = 0;
+        foreach ((Vector3I at, uint had) in view.Texts[grid.EntityId])
+        {
+            if (
+                BlockTexts.At(grid, at) is not { } owner
+                || MyExternalReplicable.FindByObject(owner) is not IMyReplicable one
+            )
+                continue;
+            if (!client.Replicables.ContainsKey(one))
+                rest[at] = had;
+            else if (differ?.Contains(at) ?? BlockTexts.HashOf(owner) != had)
+            {
+                if (!BlockTexts.Fits(owner))
+                {
+                    rest[at] = had;
+                    continue;
+                }
+                BlockTexts.Send(clientId, owner);
+                sent++;
+            }
+        }
+        if (sent > 0)
+            Count(differ == null ? "textsLate" : "textsSent", sent);
+        view.TextsSent += sent;
+        if (rest.Count == 0)
+            view.Texts.Remove(grid.EntityId);
+        else
+            view.Texts[grid.EntityId] = rest;
+    }
+
+    private static void TickTexts(ulong clientId, MyClient client, View view)
+    {
+        foreach (long id in view.Texts.Keys.ToArray())
+            if (
+                MyEntities.TryGetEntityById(id, out MyEntity entity)
+                && entity is MyCubeGrid { MarkedForClose: false } grid
+                && MyExternalReplicable.FindByObject(grid) is IMyReplicable root
+                && client.Replicables.ContainsKey(root)
+            )
+                SendTexts(clientId, client, view, grid, null);
+            else
+                view.Texts.Remove(id);
     }
 
     /// <summary>A grid the client kept over an old ghost or a shell, and the same entity now has its owner's state.</summary>
@@ -1464,7 +1587,10 @@ internal static partial class KeptView
             GridBlocks.Changes changes = GridBlocks.Differences(view.Blocks[id], grid);
             view.Blocks.Remove(id);
             if (changes != null)
+            {
                 PatchBlocks(clientId, changes);
+                SendTexts(clientId, client, view, changes);
+            }
             else
             {
                 // Too much to patch: the game streams the grid again.
