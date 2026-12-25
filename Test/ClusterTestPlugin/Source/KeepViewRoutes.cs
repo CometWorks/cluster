@@ -581,14 +581,16 @@ internal static class KeepViewRoutes
                     );
                 }
             );
-        // GET /keep-view-pistons?grid= -> its pistons and how their tops hold, its landing gear and who flies it.
+        // GET /keep-view-pistons?grid= -> its pistons and how their tops hold, its landing gear and who flies it;
+        // &seat=: from that seat instead of its own.
         TestRoutes.Add(
             "GET",
             "/keep-view-pistons",
             context =>
             {
                 long grid = TestRoutes.Long(context, "grid");
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Pistons(grid)));
+                long seat = long.Parse(TestRoutes.Query(context, "seat", "0"));
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Pistons(grid, seat)));
             }
         );
         // POST /keep-view-fly?grid=&on=: the grid speeds up and turns until it is switched off, then it stands still.
@@ -1037,18 +1039,25 @@ internal static class KeepViewRoutes
             docked = ship.Build();
         }
         grid ??= (MyCubeGrid)floor.Build();
+        long plateSeat = 0;
         if (pistons)
         {
             var plate = new RichTestHarness.GridBuilder(name + "-plate", at - 7 * Vector3D.Up, 0);
             for (int x = -2; x <= 2; x++)
             for (int z = -2; z <= 2; z++)
                 plate.Armor(x, 0, z);
-            plate.Build();
+            plate.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", -2, 1, 0);
+            plate
+                .Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", 2, 1, -2)
+                .CurrentStoredPower = 3f;
+            plate.Add<MyObjectBuilder_Gyro>("LargeBlockGyro", 2, 1, 2);
+            plateSeat = ((MyCubeGrid)plate.Build()).GetFatBlocks<MyCockpit>().First().EntityId;
         }
         return new
         {
             grid = grid.EntityId,
             docked = docked?.EntityId ?? 0,
+            plateSeat,
             blocks = grid.GetFatBlocks<MyTerminalBlock>()
                 .GroupBy(block => block.CustomName.ToString())
                 .ToDictionary(x => x.Key, x => x.First().EntityId),
@@ -1430,11 +1439,14 @@ internal static class KeepViewRoutes
         return new { body = body.EntityId, seat = (body.Parent as MyCockpit)?.EntityId ?? 0 };
     }
 
-    private static object Pistons(long id)
+    private static object Pistons(long id, long seatId)
     {
         if (MyEntities.GetEntityById(id) is not MyCubeGrid grid)
             throw new KeyNotFoundException("No grid " + id);
-        MyCockpit seat = grid.GetFatBlocks<MyCockpit>().FirstOrDefault();
+        MyCockpit seat =
+            seatId != 0
+                ? MyEntities.GetEntityById(seatId) as MyCockpit
+                : grid.GetFatBlocks<MyCockpit>().FirstOrDefault();
         var gear = grid.GetFatBlocks<SpaceEngineers.Game.Entities.Blocks.MyLandingGear>()
             .FirstOrDefault();
         return new

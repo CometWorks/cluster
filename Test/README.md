@@ -299,9 +299,10 @@ orientation as three parts of a quaternion, and the fourth that follows from the
 Both rounds of changes also fail when a node refuses an end marker or a start throws: the source repeats the marker, so the
 flip ends well and nothing else shows it.
 
-`python Test/keep_view_scenario.py --legs pistons` (SE-3168) flies a player's ship with a piston of each type and a landing
-gear that holds a plate, a station with pistons and a bare piston, ten times there and back. The nodes run without the
-Bugfixes plugin, whose guard in the game's piston code hides a start that attaches a top too early.
+`python Test/keep_view_scenario.py --legs pistons` (SE-3168) flies a player's ship with a piston of each type and a
+landing gear that holds a plate, a station with pistons and a bare piston, ten times there and back. The nodes run
+without the Bugfixes plugin, whose guard in the game's piston code hides a start that attaches a top too early. `--legs
+pistons_plate` seats the player in the plate, which stays while the ship is built again.
 
 `python Test/changes_view_scenario.py [--rounds 3]` (P2-CHANGES-VIEW, SE-3168) puts three clients with KeepViewProbe near
 such ships: a passenger, one player on the node the ships fly to and one on the node they leave. After every start, and

@@ -28,6 +28,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              change: nothing runs with nobody holding it (ask for it)
   pistons    A flies a ship with a piston of each type, extended and moving, whose landing gear holds a plate, five times
              there and back, on nodes without the Bugfixes plugin (ask for it alone)
+  pistons_plate  the same with A in a seat of the plate (ask for it alone)
   scripts    A sits in the ship with eight running scripts that hold much memory and storage, three times there and
              back (ask for it)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
@@ -114,6 +115,7 @@ LEGS = (
 )
 ON_REQUEST = (
     "pistons",
+    "pistons_plate",
     "tools",
     "coast",
     "giveup",
@@ -1398,9 +1400,13 @@ class Rig:
         self.sit()
         self.changes("moving", int(os.environ.get("CLUSTER_TEST_KEEP_CHANGES", "10")))
 
-    def pistons(self) -> None:
+    def pistons_plate(self) -> None:
+        self.pistons(plate=True)
+
+    def pistons(self, plate: bool = False) -> None:
         """The grid with the pistons is built again at each start, their tops stay. All of it holds together afterwards, A
         flies on and the gear keeps its plate. With it go a station with pistons, and a grid of nothing but one.
+        plate: A sits in the plate, which stays at each start while the ship is built again.
         """
         x, y, z = self.ship["at"]
         ship = self.spawn("pistons", (x + 60, y + 30, z), pistons=True)
@@ -1421,6 +1427,10 @@ class Rig:
         lock = f"/rich-test-act?grid={grid}&action=gear-lock"
         self.node(self.owner(grid), lock, "POST")
         time.sleep(3)
+        if plate:
+            seat = f"/keep-view-seat?client={A}&block={ship['plateSeat']}"
+            self.node(self.owner(grid), seat, "POST")
+            time.sleep(3)
         for name in (N1, N2):
             folder = self.bench.run_root / "changes"
             self.node(name, f"/changes-watch?dir={folder}", "POST")
@@ -1428,7 +1438,11 @@ class Rig:
 
         def states() -> dict:
             return {
-                what: self.node(self.owner(unit), f"/keep-view-pistons?grid={unit}")
+                what: self.node(
+                    self.owner(unit),
+                    f"/keep-view-pistons?grid={unit}"
+                    + (f"&seat={ship['plateSeat']}" if plate and unit == grid else ""),
+                )
                 for what, unit in whose.items()
             }
 
@@ -1441,14 +1455,14 @@ class Rig:
                 if not (p["holds"] and p["sameGroup"] and 0 <= p["off"] < 0.05)
                 or p["top"] != before[what]["pistons"][name]["top"]
             ]
-            ship = now["ship"]
+            hull = now["ship"]
             if (
-                ship["gear"] != "Locked"
-                or ship["flies"] != int(A)
-                or not ship["holds"] == before["ship"]["holds"] != 0
-                or not ship["pilot"] == before["ship"]["pilot"] != 0
+                hull["gear"] != "Locked"
+                or hull["flies"] != int(A)
+                or not hull["holds"] == before["ship"]["holds"] != 0
+                or not hull["pilot"] == before["ship"]["pilot"] != 0
             ):
-                found.append(f"ship: {json.dumps(ship)}")
+                found.append(f"ship: {json.dumps(hull)}")
             return found
 
         before = states()
@@ -1497,7 +1511,16 @@ class Rig:
                 ][-1:]
                 self.bench.check(
                     f"pistons {number}: the {what} is the one the owner stopped with",
-                    bool(result) and result[0]["wire"] == 0,
+                    bool(result)
+                    and result[0]["differs"] == len(result[0]["differsFirst"])
+                    # The pilot of a grid that stays sits down in the seat's next update.
+                    and all(
+                        re.search(
+                            rf"#{ship['plateSeat']}/ComponentContainer/Components(:|/ComponentData#MyHierarchy)",
+                            line,
+                        )
+                        for line in result[0]["differsFirst"]
+                    ),
                     json.dumps(result)[:1500],
                 )
         check_logs(self.bench)
@@ -3226,7 +3249,9 @@ def run(bench, keep: str, legs: list[str]) -> None:
             time.sleep(0.3)
 
     threading.Thread(target=configure, daemon=True).start()
-    if "pistons" in legs and magnetar_config.BUGFIXES_ID in magnetar_config.HUB_PLUGINS:
+    if {"pistons", "pistons_plate"} & set(
+        legs
+    ) and magnetar_config.BUGFIXES_ID in magnetar_config.HUB_PLUGINS:
         # It guards the game's piston code, which hides what the cluster asks of it. A node also runs without the plugin
         # when it can't be fetched.
         magnetar_config.HUB_PLUGINS.remove(magnetar_config.BUGFIXES_ID)
