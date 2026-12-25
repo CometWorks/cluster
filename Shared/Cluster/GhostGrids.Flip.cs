@@ -72,6 +72,13 @@ internal static partial class GhostGrids
         public int HeldForCuts;
         public int Looked;
 
+        /// <summary>SE-3168: the attempt whose request has ended, with an answer or without; written by it. Then how long
+        /// (ms) the last answered one took, the first T without an answer, and how many of them were not counted.</summary>
+        public int Ended;
+        public int AnswerMs;
+        public long SilentSinceMs;
+        public int Silent;
+
         /// <summary>SE-3072: the attempt whose ack says that the target builds the loose entities that come along.</summary>
         public int TakesLoose;
     }
@@ -435,7 +442,10 @@ internal static partial class GhostGrids
             {
                 if (nowMs < flip.NotBeforeMs || !StreamAcked(flip.Unit, flip.Grant))
                     continue;
-                if (flip.Attempt - flip.Holds >= attempts)
+                // SE-3168: a target that has not answered the last one is asked again when it has.
+                if (AwaitsAnswer(flip, nowMs))
+                    continue;
+                if (flip.Attempt - flip.Holds - flip.Silent >= attempts)
                 {
                     // Abandon: the owner keeps the unit and gives the grant back.
                     Flips.Remove(flip.Unit);
@@ -450,6 +460,7 @@ internal static partial class GhostGrids
                             + flip.Attempt
                             + " announcements"
                             + (flip.Holds > 0 ? " (" + flip.Holds + " held for an overlap)" : "")
+                            + (flip.Silent > 0 ? " (" + flip.Silent + " not answered in time)" : "")
                             + ": grant "
                             + flip.Grant
                             + " given back"
@@ -473,7 +484,7 @@ internal static partial class GhostGrids
                 }
                 flip.Attempt++;
                 flip.Announced = true;
-                flip.TWallMs = wallMs + lead;
+                flip.TWallMs = wallMs + LeadFor(flip, lead);
                 Interlocked.Increment(ref m_flipAttempts);
                 SendAnnounce(flip, flip.Attempt, flip.TWallMs, position);
             }
@@ -507,6 +518,7 @@ internal static partial class GhostGrids
                     flip.Announced = false;
                     flip.NotBeforeMs = nowMs + lead;
                     flip.Cuts = null;
+                    bool free = !blind && NotAnswered(flip, nowMs);
                     Log(
                         "flip of unit "
                             + flip.Unit
@@ -519,6 +531,7 @@ internal static partial class GhostGrids
                             )
                             + flip.Attempt
                             + ", it simulates on"
+                            + (free ? " and waits for the target" : "")
                     );
                 }
             }
@@ -745,6 +758,7 @@ internal static partial class GhostGrids
             Log("test: announcement " + attempt + " of unit " + flip.Unit + " dropped");
             return;
         }
+        long sentMs = Environment.TickCount64;
         Task.Run(() =>
         {
             try
@@ -772,6 +786,7 @@ internal static partial class GhostGrids
                     .GetResult();
                 UnitFaults.LinkDelay();
                 string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                Volatile.Write(ref flip.AnswerMs, (int)(Environment.TickCount64 - sentMs));
                 // Only the ack of this T counts (OnAck): a late one for an earlier attempt changes nothing.
                 if (response.IsSuccessStatusCode)
                 {
@@ -800,8 +815,46 @@ internal static partial class GhostGrids
                         + exception.Message
                 );
             }
+            finally
+            {
+                Raise(ref flip.Ended, attempt);
+            }
         });
     }
+
+    /// <summary>The longest lead (ms) for a target whose answers take their time.</summary>
+    private const int LongestLeadMs = 2000;
+
+    /// <summary>Game thread, SE-3168: how far ahead T is announced: <c>flip.leadMs</c>, more when the target's last answer
+    /// took longer than that allows.</summary>
+    private static int LeadFor(FlipState flip, int lead) =>
+        ReadyWaitMs == 0 ? lead : Lead(lead, Volatile.Read(ref flip.AnswerMs));
+
+    internal static int Lead(int lead, int answerMs) =>
+        Math.Max(lead, Math.Min(LongestLeadMs, answerMs * 3 / 2));
+
+    /// <summary>
+    /// Game thread, SE-3168: T is here and the target has not answered. Its game thread stands still, for a build or a save;
+    /// a request that failed is something else and counts. The unit simulates on, and for
+    /// <c>flip.readyWaitSeconds</c> from the first such T these announcements are not counted among
+    /// <c>flip.attempts</c>. The grant used to go back after three of them, and the next one began from the start.
+    /// </summary>
+    private static bool NotAnswered(FlipState flip, long nowMs)
+    {
+        if (ReadyWaitMs == 0 || Volatile.Read(ref flip.Ended) >= flip.Attempt)
+            return false;
+        if (flip.SilentSinceMs == 0)
+            flip.SilentSinceMs = nowMs;
+        if (nowMs - flip.SilentSinceMs >= ReadyWaitMs)
+            return false;
+        flip.Silent++;
+        return true;
+    }
+
+    private static bool AwaitsAnswer(FlipState flip, long nowMs) =>
+        flip.Silent > 0
+        && Volatile.Read(ref flip.Ended) < flip.Attempt
+        && nowMs - flip.SilentSinceMs < ReadyWaitMs;
 
     /// <summary>The target can't start the unit now: it would be inside a grid there (SE-3029), or in rock that is cut
     /// here and not there yet, or a grid simulated there has blocks of it (SE-3116).</summary>

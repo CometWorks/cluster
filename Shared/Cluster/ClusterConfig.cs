@@ -176,6 +176,10 @@ public static class ClusterConfig
         // counted among flip.attempts: the owner announces again at once, and the takeover comes with the first T at
         // which the unit is clear. 0: every such answer counts, and the grant goes back after flip.attempts.
         ["flip.overlapWaitSeconds"] = "30",
+        // SE-3168: how long a flip waits for a target that is not ready, while the owner simulates on. The target builds the
+        // missing grids of the unit's shadow over several frames for this long, then the rest at once; and announcements
+        // it has not answered by T are not counted among flip.attempts. 0, or flip.keepView false: no wait.
+        ["flip.readyWaitSeconds"] = "30",
         // SE-3029: a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated
         // (GhostGrids.ResumeInPlace; one grid, ghost.keepEntity on). false: it is built again from its final state.
         ["flip.resumeInPlace"] = "true",

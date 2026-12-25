@@ -15,6 +15,15 @@ namespace ClusterPlugin;
 /// </summary>
 internal static partial class GhostGrids
 {
+    /// <summary><c>flip.readyWaitSeconds</c> in ms, 0 with <c>flip.keepView</c> off.</summary>
+    private static long ReadyWaitMs =>
+        KeptView.Enabled ? Math.Max(0, ClusterConfig.GetInt("flip.readyWaitSeconds")) * 1000L : 0;
+
+    /// <summary>Game thread: unit -> the grant whose shadow is on its way, since when (ms), and whether its rest was
+    /// built at once.</summary>
+    private static readonly Dictionary<long, (long Grant, long Since, bool Over)> ShadowWaits =
+        new();
+
     private static bool BuildsOverFrames =>
         KeptView.Enabled && KeepEntity && ClusterConfig.GetInt("ghost.buildMs") > 0;
 
@@ -35,6 +44,10 @@ internal static partial class GhostGrids
         if (!BuildsOverFrames || !UnitService.MayShadow(message.Unit, message.Grant))
             return 0;
         long now = Environment.TickCount64;
+        if (!ShadowWaits.TryGetValue(message.Unit, out var wait) || wait.Grant != message.Grant)
+            wait = (message.Grant, now, false);
+        if (wait.Over)
+            return 0;
         int missing = 0;
         foreach (var (grid, header, changed, removed) in message.Grids)
         {
@@ -82,7 +95,30 @@ internal static partial class GhostGrids
                 BuildFailed(unit, grid, exception);
             }
         }
-        return missing;
+        if (missing == 0)
+        {
+            ShadowWaits.Remove(message.Unit);
+            return 0;
+        }
+        if (now - wait.Since >= ReadyWaitMs)
+        {
+            wait.Over = true;
+            Log(
+                "WARNING: shadow of unit "
+                    + message.Unit
+                    + " (grant "
+                    + message.Grant
+                    + ") still lacks "
+                    + missing
+                    + " of "
+                    + message.Grids.Count
+                    + " grids after "
+                    + (now - wait.Since)
+                    + " ms: they are built at once"
+            );
+        }
+        ShadowWaits[message.Unit] = wait;
+        return wait.Over ? 0 : missing;
     }
 
     private static bool HasFullGhost(long grid) =>

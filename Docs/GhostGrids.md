@@ -89,11 +89,16 @@ flip (SE-2852) starts from.
   programmable block storage, program and argument, timer block countdowns, battery charge, tank fill, text panel
   screens, names and switches.
   A full ghost of a unit already has the source's entity ids and names and remembers the builder it shows (SE-2916),
-  so the first state is applied to it as a delta on that builder. Any other ghost is built again once, from the
-  snapshot, with the source's ids and names. A block's first custom data or mod storage adds the storage component to
-  the live block. A change no applier covers (a block added or removed, damage, a changed armor block) builds that grid
-  again; an armor block whose bytes differ but whose fields don't counts as unchanged. The pose stays with the ghost
-  feed.
+  so the first state is applied to it as a delta on that builder. A block's first custom data or mod storage adds the
+  storage component to the live block. An armor block whose bytes differ but whose fields don't counts as unchanged.
+  The pose stays with the ghost feed.
+- **No long frame.** (SE-3168, with `flip.keepView` and `ghost.buildMs` on.) Grids of the unit that have no full ghost
+  here are built first, as plain ghosts and over several frames (`Shared/Cluster/GhostGrids.ShadowBuild.cs`). Until all
+  of them stand the target answers 409 `building` and applies nothing, and the owner sends its state again after
+  `shadow.intervalMs`. After `flip.readyWaitSeconds` the rest is built at once, with a warning in the log. A change no
+  applier covers (a block added or removed, damage, a changed armor block) no longer builds the grid again: its ghost
+  stays as it is, and the end marker builds the grid once from the unit's state. Before that a ship of 70 grids held up
+  its next node for up to 6.8 s, twice, since the announcements went unanswered and the flip was abandoned.
 - **Guard.** A state is taken only as the model's `OnDelta` allows (`UnitNodeState.OnDelta`): for a grant newer than
   any it refused or saw decided, and newer than the state it holds. The target answers 409 to anything else, and the
   owner's next state is a snapshot.
@@ -103,7 +108,8 @@ flip (SE-2852) starts from.
   of its own copy, its shadow and the auto-save.
 - **End.** When the grant ends without a flip (the owner keeps the unit at a new epoch, and the Registry tells the
   target), the target's shadow goes back to a plain ghost: it keeps its entity and the source's ids, and remembers the
-  shadow's last state for its next upgrade.
+  shadow's last state for its next upgrade. It stays for at least 20 s, also with no player near: an abandoned flip is
+  mostly tried again.
 
 Placement can withdraw a pending grant (`POST /registry/units/withdraw`, the model's `RegWithdraw`): the Registry
 probes the target as for a frozen unit, and the answer decides. "Not started" binds the target, the owner keeps the
@@ -240,6 +246,10 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
   unit passes through the other grid as a ghost, which is the lesser fault. The session of a player aboard stays
   with the owner all the time and moves with the unit in the flip that goes through. The owner never stops here, so
   a pilot stays in its seat.
+- A target that has given no answer at all by T has a game thread that stands still, for a build or a save. The owner
+  simulates on, waits for that answer and announces again. For `flip.readyWaitSeconds` from the first such T these
+  announcements are not counted either (SE-3168); a request that fails is. When the answers take longer than two thirds
+  of `flip.leadMs`, T is announced further ahead, up to 2 s.
 - At the end marker it checks the final state's pose, since the prediction can miss a ship that turned or braked.
   A unit that is inside a grid is not started. The target answers 409 `overlap`, the owner asks the Registry at
   once, and the frozen unit goes back to it as under "Frozen units": the probe binds the target, the owner resumes
@@ -513,8 +523,9 @@ the simulated grid, and the simulated grid closed at T for a new ghost. A burst 
 
 The grid is still built again where its entity can't be kept:
 
-- a change no applier covers, at the upgrade to a shadow or in a later state;
-- a ghost that is a shell, or whose blocks a hit changed, when it becomes a shadow;
+- a change no applier covers, at the upgrade to a shadow or in a later state, and a ghost whose blocks a hit changed:
+  once, at the end marker (SE-3168);
+- a ghost that is a shell, before it becomes a shadow;
 - a start from a unit of more than one grid (rotor, piston and wheel subgrids attach in their first update after a
   build), a locked landing gear or connected connector, a pilot, or game logic that isn't the game's own, whose state
   in memory the shadow doesn't follow. `GET /cluster/ghosts` counts these under `kept.rebuiltStarts`, by cause;
@@ -636,7 +647,9 @@ The control check (`ControlReassertService`) leaves a client alone until the Gat
 up, for at most 90 s. A target that isn't ready for the client is asked again for up to 20 s; it was 5 s, and
 then the client was reconnected. The Gateway's `character_follow` line says when each step was done, in ms from the start
 of the follow: `startedMs` (the target runs the unit), `releasedMs` (the source let the client go), `boundMs` (the target
-has the body), `switchedMs`. The target logs `adopt-ready ... readyMs= adoptedMs=` for the last step.
+has the body), `switchedMs`; and `view=kept`, or `view=cleared why=` when the target doesn't take over what the client
+keeps. A target that stands still counts as it answered before in its epoch. One that has never answered is asked for up
+to 20 s, while the source or the start of the unit goes on; silence is no "no" (SE-3168). The target logs `adopt-ready ... readyMs= adoptedMs=` for the last step.
 
 **Safe zones** (SE-3072). The copy of a block's zone on the other nodes has an entity id of its own, but clients always
 get the zone under the owner's id (`BlockZoneReplicas.ZoneId`). A zone has no synced properties, so the source sends a
@@ -2520,6 +2533,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
 | `flip.overlapShapes` | true | a pair at rest is decided by the shapes of the blocks that share cells, in the game's placement query (SE-3029); `false` = at rest only a full armor cube inside a full armor cube counts |
 | `flip.overlapWaitSeconds` | 30 | for this long after the target's first `overlap` answer such answers are not counted among `flip.attempts`, and the owner announces again at once; `0` = each one counts |
+| `flip.readyWaitSeconds` | 30 | how long a flip waits for a target that is not ready, while the owner simulates on: for the missing grids of its shadow, built over several frames, and for answers to its announcements, which don't count among `flip.attempts` that long; 0 or `flip.keepView` off = no wait |
 | `flip.keepView` | true | a client keeps its grids when its node changes (see "Keeping the client's view"); false: the target streams them again. Works at once, without a restart; switched on again, a node still streams what it registered while the key was off |
 | `flip.keepViewSeconds` | 10 | what the target doesn't have after this long is removed from the client, unless the Registry still lists it nearby (SE-3141) |
 | `flip.carryLoose` | true | the floating objects and bags near a unit go with it in a flip (see "Keeping the client's view"); false: they stay on the old node and the players who leave lose them. Works live, and only between two nodes that both have it on |

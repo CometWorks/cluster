@@ -25,6 +25,10 @@ internal static partial class ClusterSelfTest
             small++;
         Assert(small == 28, $"{small} small ghosts go at once");
 
+        Assert(GhostGrids.Lead(500, 220) == 500, "a target that answers in time changes no T");
+        Assert(GhostGrids.Lead(500, 800) == 1200, "T is later for one that answers slowly");
+        Assert(GhostGrids.Lead(500, 9000) == 2000, "but no more than 2 s ahead");
+
         const int Blocks = 24;
         long first = MyEntityIdentifier.AllocateId();
         long second = MyEntityIdentifier.AllocateId();

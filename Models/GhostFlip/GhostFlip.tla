@@ -21,8 +21,8 @@ CONSTANTS
     MaxTicks,       \* simulation steps that change the group's state
     MaxGrants,      \* handovers the Registry may grant
     MaxAttempts,    \* announcements of one flip before the source gives it up
-    MaxHolds,       \* announcements answered "held" that do not count among them (SE-3029): what
-                    \* fits into the time the source waits for the grid in the way to leave
+    MaxHolds,       \* announcements answered "held" (SE-3029) or not at all by T (SE-3168) that do
+                    \* not count among them: what fits into the time the source waits
     MaxLosses,      \* messages lost (a link drop loses whatever was on the wire)
     MaxCrashes,     \* node processes lost
     Arbiter,        \* how the Registry decides a frozen group while a grant is pending:
@@ -278,6 +278,17 @@ AtT(n) ==
                /\ UNCHANGED <<role, msgs>>
     /\ UNCHANGED <<reg, alive, ver, uep, seen, refused, save, hi, ticks, grantsUsed, losses,
                    crashes, unlSeen>>
+
+\* SE-3168: at T the target has not answered at all: its game thread stands still, and the answer may
+\* come later. The source keeps the group as in AtT, but this announcement is not one of the
+\* MaxAttempts. MaxHolds bounds it like the "held" ones.
+Unanswered(n) ==
+    /\ Simulating(n)
+    /\ flip[n].phase = "announced"
+    /\ flip[n].holds < MaxHolds
+    /\ flip' = [flip EXCEPT ![n].holds = @ + 1, ![n].phase = "idle"]
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, msgs, save, hi, ticks, grantsUsed,
+                   losses, crashes, unlSeen>>
 
 \* Out of attempts, the source keeps the group and gives the grant back. A grant is used once.
 Abandon(n) ==
@@ -717,7 +728,7 @@ Deliver(m) ==
 Next ==
     \/ \E m \in msgs : Deliver(m) \/ Lose(m)
     \/ \E n \in Nodes : \/ Tick(n) \/ AutoSave(n) \/ RegGrant(n)
-                        \/ Announce(n) \/ AtT(n) \/ Abandon(n) \/ Query(n)
+                        \/ Announce(n) \/ AtT(n) \/ Unanswered(n) \/ Abandon(n) \/ Query(n)
                         \/ StopSave(n) \/ Report(n) \/ RegGrantOver(n)
                         \/ Crash(n) \/ RegLost(n)
                         \/ ParkSave(n) \/ Offer(n) \/ RegLoad(n) \/ Unpark(n)
