@@ -469,6 +469,12 @@ internal static partial class SelfTest
             all == "one/character-release,two/character-release",
             "one follow after the other: " + all
         );
+
+        // The target died before the follow began, and the source has the unit back: the follow ends all the same.
+        asked.Clear();
+        Check(Start(Next("one", "gone", 9, 0)), "a follow to a node that is gone starts");
+        Check(SpinWait.SpinUntil(() => follows.Count == 0, 5000), "and ends");
+        Check(asked.IsEmpty, "the body stays where it is: " + string.Join(",", asked));
     }
 
     /// <summary>SE-3135: a source that doesn't drop its copy in time fails the follow, which costs the player its

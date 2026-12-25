@@ -303,10 +303,12 @@ internal sealed partial class DirectGateway
 
     /// <summary>SE-3007: whether the node takes over what a client keeps (the node's KeptView). One from before it, one with
     /// the key off and one that doesn't answer in time don't, and the source clears the client's view.</summary>
-    private async Task<bool> KeepsViews(NodeRegistration node)
+    private async Task<bool> KeepsViews(GatewayRegistry registry, string target)
     {
         try
         {
+            // In here: a target that is gone must not throw before FollowBody's try, or the follow never ends.
+            NodeRegistration node = ControlNode(registry, target);
             using HttpResponseMessage answer = await _http
                 .GetAsync(node.ControlEndpoint!.TrimEnd('/') + "/cluster/keep-view")
                 .WaitAsync(TimeSpan.FromSeconds(1));
@@ -344,7 +346,7 @@ internal sealed partial class DirectGateway
         if (hopKept)
             registry.CharacterMoveStarted(follow.Client);
         // Asked while the unit's start is waited for, so it costs the player nothing.
-        Task<bool> keeps = KeepsViews(ControlNode(registry, follow.Target));
+        Task<bool> keeps = KeepsViews(registry, follow.Target);
         try
         {
             // A hop: the source keeps the session of the body as sent from now on, as at a flip's T.
@@ -395,7 +397,7 @@ internal sealed partial class DirectGateway
                 )
                 {
                     follow = follow with { Target = row.Owner.Node, Grant = row.Epoch };
-                    keeps = KeepsViews(ControlNode(registry, follow.Target));
+                    keeps = KeepsViews(registry, follow.Target);
                     break;
                 }
                 // Resume: the target never started, and the source keeps the unit and the body.
@@ -544,7 +546,7 @@ internal sealed partial class DirectGateway
         // A body alone (a hop, grant -1, or a send, unit 0): the source refuses its release when the body sat down,
         // died or rides a flip meanwhile, and keeps it and the session.
         bool alone = follow.Grant < 0 || follow.Unit == 0;
-        bool keep = session != null && await (keepsViews ?? KeepsViews(target));
+        bool keep = session != null && await (keepsViews ?? KeepsViews(registry, follow.Target));
         // SE-3007: the client never arrived at the source: its view is still the one from the node before.
         string? unadopted =
             session == null ? null : Interlocked.Exchange(ref session.UnadoptedView, null);
