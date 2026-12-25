@@ -64,6 +64,11 @@ records them on 16 threads through `EntityEventRegistryPatch.Recording` while th
 and closes listeners of its own, replays them on the game thread, and prints PASS when nothing threw,
 no worker wrote the registry and every listener is registered. About a second, no game process.
 
+The text of a definition id asked for by many threads at once (SE-3155):
+`dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/DefinitionIdText/DefinitionIdTextChecks.csproj`
+applies `MyDefinitionIdPatch` and has 8 threads read 20,000 new ids. With `-- game` it runs on the game's own cache
+and has to fail: threads never come back. No game process.
+
 The empty placement hull fix (SE-2906) has a small one:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/EmptyPlacementHull/EmptyPlacementHullChecks.csproj`
 applies `EmptyPlacementHullPatch` to the game's `MyCubeBlockCollector` and checks that only the static
