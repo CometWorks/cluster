@@ -1515,7 +1515,8 @@ internal static partial class CharacterUnits
         if (!Sent.TryRemove(client, out SentBody sent))
             return false;
         bool back = CameBack(sent, simulated);
-        bool closed = false;
+        bool closed = false,
+            lost = false;
         if (back)
             Stays(sent);
         else
@@ -1525,6 +1526,12 @@ internal static partial class CharacterUnits
                 && !left.MarkedForClose
             )
             {
+                // The copy sits in the ghost of its seat. On its feet, or in a seat simulated here, it was the player
+                // itself: such a line is a lost pilot (SE-3143).
+                lost =
+                    sent.Seated
+                    && !left.IsDead
+                    && (left.Parent is not MyCockpit seat || IsSimulated(seat.CubeGrid));
                 KeptView.HoldBody(left);
                 // Its puppet is built at once: the Registry's next list names it.
                 GhostCharacters.Expect(sent.Target, sent.Character);
@@ -1540,9 +1547,11 @@ internal static partial class CharacterUnits
                         ? UnitService.StateOf(sent.Unit).Role == UnitNodeState.Sim
                             ? "kept, the unit is simulated here again"
                             : "kept, its seat is in another unit simulated here"
-                        : closed
-                            ? "closed"
-                            : "no body here"
+                        : lost
+                            ? "closed, PILOT LOST: it was this node's own again"
+                            : closed
+                                ? "closed"
+                                : "no body here"
                 )
         );
         return !back;

@@ -356,7 +356,10 @@ and the source still has the entry of T. `Forget` is `KeepOrForget`, once a seco
 `character-drop`, which names only the client. With `CheckRole` and `CheckSeat` it lets go of the entry alone once the
 seat is simulated here (`ReturnedPilot.cfg`). Without either it closes the pilot who came back (`LateDrop.cfg`). With
 `CheckRole` alone it knows only the unit of T: when the ship broke apart on the target (`Break`), the seat came back in a
-unit with another number, and the drop closes its pilot (`BrokenUnit.cfg`). `LateHit` is a lethal hit on the source's old
+unit with another number, and the drop closes its pilot (`BrokenUnit.cfg`). With both checks the drop still closes a
+pilot who has left the seat by then, or lost it (`Leave`, `LeftSeat.cfg`, SE-3143). So with `AtReturn` the entry goes in
+the frame in which the seat is simulated here again (`ForgetReturned`, every frame), and the checks of the drop are the
+second guard. `LateHit` is a lethal hit on the source's old
 copy after the release. The pilot who came back must not die of it (`IgnoreLate`, `Stays` in the code; `LateHit.cfg` is
 the run without). The check is `CameBack`.
 

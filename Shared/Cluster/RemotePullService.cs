@@ -40,11 +40,15 @@ public static class RemotePullService
     /// <summary>A player who is alive again keeps the pin that long, as its client may still be on its way to the room.</summary>
     private const long AliveMs = 10000;
 
+    /// <summary>A client that has had its room for so long without a break is left to the game again.</summary>
+    private const long HeldMs = 60000;
+
     private sealed class Selection
     {
         public Preview Room;
         public long At,
             AliveSince,
+            HeldSince,
             MissingSince;
         public bool Reported;
     }
@@ -171,7 +175,8 @@ public static class RemotePullService
     /// SE-3104, game thread, once a second: a dead player's client gets the room it selected last until it has it, and
     /// again when it loses it. The respawn screen asks at most once per selection, and its button works only while the
     /// client has the room. The request can end with a grid that is replaced or leaves, or not come at all
-    /// (<see cref="NoteVicinity"/>).
+    /// (<see cref="NoteVicinity"/>). A room that is gone, or that the player may not use, isn't asked for again, and a grid
+    /// that isn't here is called up for no longer than one request does it.
     /// </summary>
     internal static void KeepRooms()
     {
@@ -181,6 +186,8 @@ public static class RemotePullService
         lock (Sync)
         {
             long now = Environment.TickCount64;
+            long callUpMs =
+                Math.Clamp(ClusterConfig.GetInt("offline.callUpSeconds"), 1, 1200) * 1000L;
             foreach ((ulong user, Selection selection) in Selected.ToArray())
             {
                 if (Left.ContainsKey(user))
@@ -204,6 +211,7 @@ public static class RemotePullService
                     : server.m_callback.GetReplicableByEntityId(room.Entity);
                 if (Alive(user))
                 {
+                    CancelRooms(user, 0);
                     if (selection.AliveSince == 0)
                         selection.AliveSince = now;
                     if (now - selection.AliveSince < AliveMs)
@@ -221,8 +229,13 @@ public static class RemotePullService
                         Report(user, selection, now, "has it");
                     selection.MissingSince = 0;
                     selection.Reported = false;
+                    if (selection.HeldSince == 0)
+                        selection.HeldSince = now;
+                    else if (now - selection.HeldSince >= HeldMs)
+                        Selected.Remove(user);
                     continue;
                 }
+                selection.HeldSince = 0;
                 if (!shown)
                 {
                     if (selection.MissingSince == 0)
@@ -233,7 +246,16 @@ public static class RemotePullService
                         Report(user, selection, now, "still waits");
                     }
                 }
-                if (!Pending.ContainsKey((endpoint, room.Entity)))
+                if (
+                    !Pending.ContainsKey((endpoint, room.Entity))
+                    && (grid != null || now - selection.At < callUpMs)
+                    && RespawnRegistryService.Points.Any(x =>
+                        x.GridEntityId == room.Entity
+                        && x.RespawnEntityId == room.Medical
+                        && x.Working
+                        && MaySpawnAt(x, user)
+                    )
+                )
                     missing.Add((endpoint, room));
             }
         }
