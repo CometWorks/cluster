@@ -1086,7 +1086,9 @@ internal static partial class GhostGrids
                         control.TrimEnd('/')
                             + "/cluster/ghost-shadow?source="
                             + Uri.EscapeDataString(NodeId)
-                            + PositionQuery(stopped.Position),
+                            + PositionQuery(stopped.Position)
+                            + "&sum="
+                            + Sum(grids),
                         new ByteArrayContent(body)
                     )
                     .GetAwaiter()
@@ -2625,6 +2627,9 @@ internal static partial class GhostGrids
             voxelRefusals = Interlocked.Read(ref m_cutRefusals),
             voxelWaitTimeouts = Interlocked.Read(ref m_cutTimeouts),
             voxelWaitMsMax = m_cutWaitMsMax,
+            stateMismatches = Interlocked.Read(ref m_sumMismatches),
+            stateSumUs = Us(Interlocked.Read(ref m_sumTicks)),
+            stateSumMaxUs = Us(Interlocked.Read(ref m_sumMaxTicks)),
             deletesRefused = Interlocked.Read(ref m_deletesRefused),
             seatsRefused = Interlocked.Read(ref m_seatsRefused),
             stopUs = Us(Interlocked.Read(ref m_stopTicks)),
@@ -2695,6 +2700,9 @@ internal static class UnitFaults
     /// <summary>Benches (SE-2854): one way delay of the node link for the flip, shadow and hit messages, slept before
     /// the request and again before its answer is read.</summary>
     internal static int PeerDelayMs;
+
+    /// <summary>SE-3168: end markers whose state loses a block at the target before it is compared.</summary>
+    internal static int LoseBlock;
 
     internal static void LinkDelay()
     {

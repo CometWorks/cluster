@@ -161,7 +161,9 @@ the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings")
    (or when the target answers that it holds another one). Without
    the ack it keeps the unit and announces again; after `flip.attempts` announcements it gives the grant back.
 4. The target starts on the end marker: it applies the final state to its shadow, and the shadow's entities become
-   the simulated grids. It tells the owner in its answer, and the Registry by reporting the role `sim` at the grant's
+   the simulated grids. The end marker has a checksum over the unit's whole state (SE-3168). A target whose state has
+   another one doesn't start; it answers 409 `base`, and the owner sends the whole final state at once
+   (`stateMismatches` in `GET /cluster/unit-flips`). It tells the owner in its answer, and the Registry by reporting the role `sim` at the grant's
    epoch, which commits the grant.
 5. The owner drops its final state once the target started and the state is saved (decision 2). The ghosts it made at
    T follow the new owner's feed from then on.

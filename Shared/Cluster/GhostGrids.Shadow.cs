@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -154,6 +155,64 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid grid = ReadHeader(state.Header);
         grid.CubeBlocks = state.Blocks.Values.Select(ReadBlock).ToList();
         return grid;
+    }
+
+    private static long m_sumTicks;
+    private static long m_sumMaxTicks;
+    private static long m_sumMismatches;
+
+    /// <summary>A checksum over all blocks and headers of a unit's state, the same on every node and in any order.</summary>
+    private static string Sum(Dictionary<long, GridState> grids)
+    {
+        ulong sum = 0;
+        foreach ((long grid, GridState state) in grids)
+        {
+            sum += Of(grid, state.Header);
+            foreach ((long key, byte[] bytes) in state.Blocks)
+                sum += Of(key, bytes);
+        }
+        return sum.ToString("x16", CultureInfo.InvariantCulture);
+
+        static ulong Of(long key, byte[] bytes)
+        {
+            ReadOnlySpan<ulong> words = MemoryMarshal.Cast<byte, ulong>(bytes);
+            uint crc = 0;
+            foreach (ulong word in words)
+                crc = BitOperations.Crc32C(crc, word);
+            foreach (byte rest in bytes.AsSpan(words.Length * sizeof(ulong)))
+                crc = BitOperations.Crc32C(crc, rest);
+            // Mixed, so that the values of two blocks that changed places, or two changes, don't cancel out.
+            ulong mixed =
+                ((ulong)crc << 32 | (uint)bytes.Length) ^ ((ulong)key * 0x9E3779B97F4A7C15);
+            mixed = (mixed ^ mixed >> 30) * 0xBF58476D1CE4E5B9;
+            mixed = (mixed ^ mixed >> 27) * 0x94D049BB133111EB;
+            return mixed ^ mixed >> 31;
+        }
+    }
+
+    internal static void SumSelfTest()
+    {
+        static Dictionary<long, GridState> Unit(params (long Key, byte[] Bytes)[] blocks) =>
+            new() { [7] = Next(null, [1, 2, 3], blocks.ToList(), []) };
+        byte[] one = Enumerable.Range(0, 21).Select(i => (byte)i).ToArray();
+        byte[] two = one.ToArray();
+        two[20]++;
+        string sum = Sum(Unit((1, one), (2, two)));
+        (string What, Dictionary<long, GridState> Unit, bool Same)[] cases =
+        [
+            ("another order", Unit((2, two), (1, one)), true),
+            ("two blocks that changed places", Unit((1, two), (2, one)), false),
+            ("a block less", Unit((1, one)), false),
+            ("a changed last byte", Unit((1, one), (2, one)), false),
+            ("another id", Unit((1, one), (3, two)), false),
+        ];
+        foreach ((string what, Dictionary<long, GridState> unit, bool same) in cases)
+            if (Sum(unit) == sum != same)
+                throw new Exception("state checksum: " + what);
+        if (Sum(Unit((-5, one))) != "7054c2dd6b818f78")
+            throw new Exception(
+                "state checksum: another value than on other hosts: " + Sum(Unit((-5, one)))
+            );
     }
 
     private static bool Same(byte[] a, byte[] b) =>
@@ -1435,7 +1494,8 @@ internal static partial class GhostGrids
     internal static (int Status, object Answer) OnShadow(
         string source,
         byte[] body,
-        string position = null
+        string position = null,
+        string sum = null
     )
     {
         if (Volatile.Read(ref UnitFaults.Cut) == 1)
@@ -1443,7 +1503,7 @@ internal static partial class GhostGrids
         ShadowMessage message = ReadShadow(body);
         Interlocked.Add(ref m_shadowBytesIn, body.Length);
         (int status, object answer) = MySandboxGameInvoke(() =>
-            ApplyShadow(source, message, position)
+            ApplyShadow(source, message, position, sum)
         );
         if (message.End && status == 200 && UnitFaults.Take(ref UnitFaults.DropStarted))
             return (
@@ -1453,7 +1513,12 @@ internal static partial class GhostGrids
         return (status, answer);
     }
 
-    private static (int, object) ApplyShadow(string source, ShadowMessage message, string position)
+    private static (int, object) ApplyShadow(
+        string source,
+        ShadowMessage message,
+        string position,
+        string sum
+    )
     {
         long started = Stopwatch.GetTimestamp();
         // SE-2852: an end marker repeated after this node started at its grant is answered again.
@@ -1654,6 +1719,40 @@ internal static partial class GhostGrids
         Interlocked.Add(ref m_shadowRebuilt, rebuilt);
         Interlocked.Add(ref m_shadowApplyTicks, Stopwatch.GetTimestamp() - started);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        // SE-3168: the unit would start from another state than its owner stopped with. The owner sends the whole of it.
+        if (message.End && !message.Snapshot && sum != null)
+        {
+            if (UnitFaults.Take(ref UnitFaults.LoseBlock))
+                shadow
+                    .Grids[message.Unit]
+                    .Blocks.Remove(shadow.Grids[message.Unit].Blocks.Keys.Last());
+            long summed = Stopwatch.GetTimestamp();
+            string mine = Sum(shadow.Grids);
+            AddCost(ref m_sumTicks, ref m_sumMaxTicks, summed);
+            if (mine != sum)
+            {
+                shadow.Stamp = 0;
+                Interlocked.Increment(ref m_sumMismatches);
+                Log(
+                    "unit "
+                        + message.Unit
+                        + " is not started at the end marker of grant "
+                        + message.Grant
+                        + ": its state here is not the one "
+                        + source
+                        + " stopped with; it sends the whole state"
+                );
+                return (
+                    409,
+                    new
+                    {
+                        applied = false,
+                        reason = "base",
+                        held = 0L,
+                    }
+                );
+            }
+        }
         // RefuseEnd too: rock cut near the unit is not here yet. The owner asked before it sent the end marker, so this
         // is a World Authority or a link that is silent.
         if (

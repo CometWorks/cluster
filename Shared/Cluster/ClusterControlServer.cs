@@ -1533,7 +1533,8 @@ internal sealed partial class ClusterControlServer
                 (int shadowStatus, object shadowAnswer) = GhostGrids.OnShadow(
                     context.Request.QueryString["source"],
                     ClusterProtocol.HttpListenerBodyRead.ReadAll(context),
-                    context.Request.QueryString["voxels"]
+                    context.Request.QueryString["voxels"],
+                    context.Request.QueryString["sum"]
                 );
                 Write(
                     context,
