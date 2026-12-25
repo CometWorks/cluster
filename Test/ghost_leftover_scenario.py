@@ -41,7 +41,9 @@ GONE_SECONDS = 90  # OFFLINE_GONE_SECONDS in ghost_end_scenario.py
 AWAY_METERS = 8000
 #: Longer than the client takes to get a grid it comes near.
 LOOK_SECONDS = 15
-SWITCH_SECONDS = 4
+# node-2 drops its ghost of a dead node's station when the Registry declares the node dead, up to about 1 s before
+# node-3 has the station, and asks for the new one every 3 s. A look comes every 0.3 s.
+SWITCH_SECONDS = 5
 
 
 class Rig(MoneyRig):
@@ -242,14 +244,14 @@ def crash(rig: Rig) -> None:
         "goneOnClient": hidden[:3] + hidden[-1:],
     }
     rig.check("crash: node-3 loads the station", loaded is not None, detail)
-    # node-2 replaces its ghost of the dead node's station by one of node-3's then, about 2 s, before SE-3169 too.
+    # node-2 replaces its ghost of the dead node's station by one of node-3's then, in 1 to 4 s, before SE-3169 too.
     for where, times in (("on node-2", gone), ("for the client", hidden)):
         rig.check(
             f"crash: {where} it is gone for {SWITCH_SECONDS} s at most, once node-3 has it",
             loaded is not None
             and (
                 not times
-                or times[0] >= loaded - 1
+                or times[0] >= loaded - 2
                 and times[-1] - times[0] <= SWITCH_SECONDS
             ),
             detail,
