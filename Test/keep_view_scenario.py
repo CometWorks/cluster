@@ -2107,6 +2107,7 @@ class Rig:
                 start = time.time()
                 _poll(right, 40, interval=1)
                 row[node] = {"seconds": round(time.time() - start, 1), "off": dict(off)}
+            row["deaf"] = self.deaf(owned)
             rows.append(row)
             print("BEHIND " + json.dumps(row), flush=True)
         bench.record("split-behind", rows)
@@ -2117,6 +2118,33 @@ class Rig:
                     not row[node]["off"],
                     json.dumps(row[node]),
                 )
+            bench.check(
+                f"split_behind {number + 1}: back on node-2 A sees a block of each part switched",
+                not row["deaf"],
+                json.dumps(row["deaf"]),
+            )
+
+    def deaf(self, grids: set[int]) -> list[int]:
+        """The grids of node-2 on which A doesn't see a block switched: its copy of the block can hang on nothing."""
+        waiting: dict[int, tuple[str, str]] = {}
+        for grid in grids:
+            for cell, was in self.probes[A].state(grid).items():
+                if "Battery" in was:
+                    on = was.split("|")[3] != "True"
+                    x, y, z = cell.split(",")
+                    path = f"/keep-view-switch?grid={grid}&x={x}&y={y}&z={z}&on={on}"
+                    self.node(N2, path, "POST")
+                    waiting[grid] = cell, str(on)
+                    break
+
+        def seen() -> bool:
+            for grid, (cell, on) in list(waiting.items()):
+                if self.probes[A].state(grid)[cell].split("|")[3] == on:
+                    del waiting[grid]
+            return not waiting
+
+        _poll(seen, 20, interval=1)
+        return sorted(waiting)
 
     def not_once(self, owned: dict[int, int], nodes: list[str]) -> dict:
         """The parts that not exactly one node simulates, or one with another number of blocks: a part can be gone
