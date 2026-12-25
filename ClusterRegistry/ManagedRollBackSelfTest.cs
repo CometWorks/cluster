@@ -132,6 +132,8 @@ internal static partial class SelfTest
                 "nothing to roll back without a roll"
             );
 
+            var wa = fleet.Live("wa-1");
+
             // Forward, then back.
             fleet.Registry.StartRoll(new(candidate), "self-test");
             Admin.RollStatus status = Drive(fleet, candidate);
@@ -236,6 +238,22 @@ internal static partial class SelfTest
                 fleet.Registry.RollStatus().StandbyRevision == current,
                 "the rollback target is parked"
             );
+            fleet.Registry.Heartbeat(
+                wa.Node,
+                wa.Epoch,
+                serving: false,
+                deploymentRevision: candidate,
+                configurationVerified: true
+            );
+            Check(
+                fleet
+                    .Registry.RollStatus()
+                    .Slots.All(slot =>
+                        slot.Role != Admin.NodeRole.WorldAuthority || slot.Running == null
+                    ) && Conflicts(() => fleet.Registry.ConfirmRoll("self-test")),
+                "proof alone cannot confirm a loading authority"
+            );
+            fleet.Beat();
             fleet.Registry.RegionLinkHosts = links;
             fleet.Registry.RegionRelayDownSince = _ => DateTimeOffset.UnixEpoch;
             Check(

@@ -123,3 +123,9 @@ Submission to the link can fail at any point, including after a burst.
 completion decision in `RunWorldAuthoritySwap`. Before the check, even
 a partial drain could report success. The model checks local submission
 and elapsed time. It makes no claim about delivery after submission.
+
+`Serving.tla` expands the interval between a promoted authority proving
+its revision and its first serving heartbeat. The previous slot can park
+during that interval. `accepted` represents acting on the revision in
+`RollBack` or `ConfirmRoll`. Both use `WorldAuthorityRevision`, which
+also supplies the authority's running revision in `RollStatusCore`.
