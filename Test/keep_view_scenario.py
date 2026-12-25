@@ -1026,9 +1026,13 @@ class Rig:
         """
         grid = self.rest["grid"]
         self.pin(self.ship["grid"], N1)
-        self.pin(grid, N1)
-        self.follow(A, N1)
+        # B's body can only be put on a grid of its own node.
+        self.pin(self.station["grid"], self.session(B))
         self.stand(B, self.station["grid"], x=-1)
+        for each in (self.station["grid"], grid):
+            self.pin(each, N1)
+        self.follow(A, N1)
+        self.follow(B, N1)
         block = self.node(N1, f"/keep-view-programmable?grid={grid}&count=1", "POST")[
             "blocks"
         ][0]
