@@ -310,6 +310,7 @@ fn client_messages_are_reported_captured_and_still_relayed() {
     s.on_client_packet(game(14, 5), now, &mut io).unwrap();
     s.on_client_packet(game(8, 6), now, &mut io).unwrap();
     s.on_client_packet(game(9, 7), now, &mut io).unwrap();
+    s.on_client_packet(game(19, 8), now, &mut io).unwrap();
     assert_eq!(
         io.take(),
         vec![
@@ -318,6 +319,8 @@ fn client_messages_are_reported_captured_and_still_relayed() {
             Out::Event(Event::ClientMessage { message_id: 8, packet: game(8, 6) }),
             Out::Node(1, 6),
             Out::Node(1, 7),
+            Out::Event(Event::ClientMessage { message_id: 19, packet: game(19, 8) }),
+            Out::Node(1, 8),
         ]
     );
     s.apply(&SessionUpdate { link: Some(Some(2)), ..Default::default() }, now, &mut io);

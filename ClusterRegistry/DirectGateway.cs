@@ -1764,6 +1764,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private bool OnClientMessage(ClientSession session, GatewayPacket packet, byte messageId)
     {
         {
+            if (
+                messageId == ReplicationRequest.MessageId
+                && ReplicationRequest.TryRead(packet.Payload, out ReplicationRequest asked)
+            )
+                NoteRoom(session, asked);
             if (messageId == VanillaJoinCodec.ClientConnectedMessageId)
             {
                 // T-0248: a login on a session that is still open while the cluster is shutting down. The
@@ -7311,6 +7316,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         /// <summary>SE-3007: the client's view (ClientHandoverState) between a node that never took it over, because the
         /// body had left again, and the next one.</summary>
         public string? UnadoptedView;
+
+        public volatile AskedRoom? Room;
 
         /// <summary>T-0357: why the last Attach was not sent (null = sent or nothing to say); logged on change.</summary>
         public string? AttachSkipped;

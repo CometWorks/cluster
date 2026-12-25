@@ -327,7 +327,7 @@ impl Session {
             if id == message::CLIENT_CONNECTED {
                 self.connect_packet = Some(packet.clone());
             }
-            if id == message::CLIENT_CONNECTED || id == message::CLIENT_READY {
+            if matches!(id, message::CLIENT_CONNECTED | message::CLIENT_READY | message::REPLICATION_REQUEST) {
                 self.event(io, Event::ClientMessage { message_id: id, packet: packet.clone() });
             }
         }

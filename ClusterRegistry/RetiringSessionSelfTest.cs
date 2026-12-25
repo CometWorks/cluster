@@ -182,17 +182,27 @@ internal static partial class SelfTest
         using var release = new ManualResetEventSlim();
         using var bed = new UnitsOnlyGatewayBed();
         NodeRegistration two = bed.Registry.Nodes().Single(x => x.Node == "two");
-        string? Ask(NodeRegistration node) =>
-            ((Task<string?>)bed.Call("LateRoom", node, 501UL)!).GetAwaiter().GetResult();
+        string? Ask(NodeRegistration node)
+        {
+            try
+            {
+                return ((Task<string?>)bed.Call("LateRoom", node, 501UL)!).GetAwaiter().GetResult();
+            }
+            catch (Exception)
+            {
+                return "no answer";
+            }
+        }
         bed.Answer = route =>
             route == "two/character-late-room?client=501" ? (200, "{\"preview\":\"room\"}") : null;
         Check(Ask(two) == "room", "the room selected late");
         bed.Answer = _ => (200, "{\"preview\":null}");
         Check(Ask(two) == null, "none was selected");
         bed.Answer = null;
-        Check(Ask(two) == null, "an older node has no such route");
+        Check(Ask(two) == "no answer", "an older node has no such route");
         Check(
-            Ask(two with { ControlEndpoint = $"http://127.0.0.1:{FreeTcpPort()}/two" }) == null,
+            Ask(two with { ControlEndpoint = $"http://127.0.0.1:{FreeTcpPort()}/two" })
+                == "no answer",
             "the node is gone"
         );
         bed.Answer = _ =>
@@ -201,12 +211,58 @@ internal static partial class SelfTest
             return (200, "{\"preview\":\"room\"}");
         };
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        Check(Ask(two) == null, "the node hangs");
+        Check(Ask(two) == "no answer", "the node hangs");
         Check(
             watch.Elapsed.TotalSeconds < 4,
             $"a hanging node took {watch.Elapsed.TotalSeconds:f1} s"
         );
         release.Set();
+        TestAskedRoom(Check);
+    }
+
+    /// <summary>SE-3104: the Gateway reads the room requests on their way to the node.</summary>
+    private static void TestAskedRoom(Action<bool, string> check)
+    {
+        static byte[] Frame(long entity, bool add, long medical, long used)
+        {
+            var bits = new System.Collections.Generic.List<bool>();
+            void Write(ulong value, int count)
+            {
+                for (int i = 0; i < count; i++)
+                    bits.Add((value >> i & 1) != 0);
+            }
+            Write((ulong)entity, 64);
+            Write(add ? 1UL : 0, 1);
+            Write(medical != 0 ? 1UL : 0, 1);
+            Write(used != 0 ? 1UL : 0, 1);
+            if (add)
+                Write(3, 8);
+            if (medical != 0)
+                Write((ulong)medical, 64);
+            if (used != 0)
+                Write((ulong)used, 64);
+            byte[] frame = new byte[10 + (bits.Count + 7) / 8];
+            for (int i = 0; i < bits.Count; i++)
+                if (bits[i])
+                    frame[10 + i / 8] |= (byte)(1 << i % 8);
+            return frame;
+        }
+        const long grid = 0x7123_4567_89AB_CDEF,
+            room = -0x0123_4567_89AB_CDEF;
+        check(
+            ReplicationRequest.TryRead(Frame(grid, true, room, 0), out var asked)
+                && asked == new ReplicationRequest(grid, true, room, 3),
+            $"a room's request: {asked}"
+        );
+        check(
+            ReplicationRequest.TryRead(Frame(grid, false, 0, grid), out asked)
+                && asked == new ReplicationRequest(grid, false, 0, 0),
+            $"a request taken back: {asked}"
+        );
+        check(
+            !ReplicationRequest.TryRead(Frame(grid, true, room, 0)[..^3], out _),
+            "a request that is cut off"
+        );
     }
 
     /// <summary>A dead player whose switch off the retiring node was refused, because it had respawned there, is switched

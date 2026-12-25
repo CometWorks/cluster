@@ -719,6 +719,7 @@ internal sealed partial class DirectGateway
         bool healthy = true;
         string? respawn = null,
             preview = null;
+        DateTime asked = DateTime.UtcNow;
         try
         {
             if (deadSource != null)
@@ -766,7 +767,19 @@ internal sealed partial class DirectGateway
                 }
             );
             if (deadSource != null)
-                preview = await LateRoom(deadSource, session.ClientId) ?? preview;
+                try
+                {
+                    preview = await LateRoom(deadSource, session.ClientId) ?? preview;
+                }
+                catch (Exception e)
+                {
+                    // The source took the room with it. An older node has no such route.
+                    string? passed = RoomSince(session, asked - RoomSlack);
+                    Console.WriteLine(
+                        $"Client {session.ClientId}: no answer from {deadSource.Node} about a room selected late{(passed == null ? "" : ", it goes on with the one the client asked for")}: {e.Message}"
+                    );
+                    preview = passed ?? preview;
+                }
             AttachBackend(session);
             for (var asking = Stopwatch.StartNew(); ; )
                 try
@@ -831,24 +844,40 @@ internal sealed partial class DirectGateway
 
     /// <summary>SE-3098: the medical room a dead player selected after <paramref name="source"/> let it go and before
     /// the Gateway held its packets. The source has them all: it acknowledged the detach, which came after them. Null
-    /// for none, and when the source doesn't answer: the player can select the room again.</summary>
+    /// for none; throws when the source doesn't answer.</summary>
     private async Task<string?> LateRoom(NodeRegistration source, ulong client)
     {
-        try
-        {
-            JsonElement late = await PostNode(source, $"character-late-room?client={client}", null)
-                .WaitAsync(LateRoomWait);
-            return late.TryGetProperty("preview", out JsonElement room) ? room.GetString() : null;
-        }
-        catch (Exception e)
-        {
-            // An older node has no such route.
-            Console.WriteLine(
-                $"Client {client}: no answer from {source.Node} about a room selected late: {e.Message}"
-            );
-            return null;
-        }
+        JsonElement late = await PostNode(source, $"character-late-room?client={client}", null)
+            .WaitAsync(LateRoomWait);
+        return late.TryGetProperty("preview", out JsonElement room) ? room.GetString() : null;
     }
+
+    /// <summary>A request this much older than the switch may have reached the source after it let the client go.</summary>
+    private static readonly TimeSpan RoomSlack = TimeSpan.FromSeconds(1);
+
+    /// <summary>SE-3104: the medical room a client asked its node for last, in the nodes' form. The game asks once, and the
+    /// node that got the request may be gone (<see cref="MoveSessionToBody"/>).</summary>
+    internal sealed record AskedRoom(ReplicationRequest Request, DateTime At);
+
+    private static void NoteRoom(ClientSession session, ReplicationRequest asked)
+    {
+        if (asked.Add && asked.Medical != 0)
+            session.Room = new AskedRoom(asked, DateTime.UtcNow);
+        else if (!asked.Add && session.Room?.Request.Entity == asked.Entity)
+            session.Room = null;
+    }
+
+    private static string? RoomSince(ClientSession session, DateTime since) =>
+        session.Room is { } room && room.At >= since
+            ? JsonSerializer.Serialize(
+                new
+                {
+                    room.Request.Entity,
+                    room.Request.Medical,
+                    room.Request.Flags,
+                }
+            )
+            : null;
 
     private static NodeRegistration ControlNode(
         GatewayRegistry registry,

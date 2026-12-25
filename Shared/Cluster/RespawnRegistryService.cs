@@ -1271,6 +1271,8 @@ public static class RespawnRegistryService
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
         UnitRespawns.Update();
         CharacterUnits.Update();
+        if (!ClusterRuntime.IsWorldAuthority)
+            RemotePullService.KeepRooms();
         // SE-2946: the node reports no points of its own; a unit's come from UnitRespawns.
         ClusterRespawnPoint[] local = Array.Empty<ClusterRespawnPoint>();
         if (ClusterRuntime.IsWorldAuthority)
