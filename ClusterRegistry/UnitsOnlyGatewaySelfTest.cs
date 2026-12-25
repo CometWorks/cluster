@@ -35,6 +35,9 @@ internal static partial class SelfTest
         /// <summary>What the nodes answer to a node route ("one/character-send?client=1"); null for 404.</summary>
         public Func<string, (int Status, string Body)?>? Answer;
 
+        /// <summary>What the nodes answer to GET /cluster/keep-view; null: nothing at all, as one that stands still.</summary>
+        public Func<(int Status, string Body)?> KeepView = () => (404, "{}");
+
         public UnitsOnlyGatewayBed()
         {
             Console.SetOut(TextWriter.Null);
@@ -155,10 +158,15 @@ internal static partial class SelfTest
                         )
                         : "{}";
                 context.Response.StatusCode = json == "{}" ? 404 : 200;
-                if (
+                // A question that changes nothing, asked beside the calls the tests count.
+                if (path is [_, "cluster", "keep-view"])
+                {
+                    if (KeepView() is not { } keeps)
+                        continue;
+                    (context.Response.StatusCode, json) = keeps;
+                }
+                else if (
                     path is [var asked, "cluster", var route]
-                    // A question that changes nothing, asked beside the calls the tests count: 404, as from an old node.
-                    && route != "keep-view"
                     && Answer?.Invoke($"{asked}/{route}{context.Request.Url.Query}") is { } answer
                 )
                     (context.Response.StatusCode, json) = answer;

@@ -301,28 +301,78 @@ internal sealed partial class DirectGateway
         }
     }
 
-    /// <summary>SE-3007: whether the node takes over what a client keeps (the node's KeptView). One from before it, one with
-    /// the key off and one that doesn't answer in time don't, and the source clears the client's view.</summary>
+    /// <summary>What each node last answered to "do you take over what a client keeps", and in which epoch.</summary>
+    private readonly ConcurrentDictionary<string, (long Epoch, bool Keeps)> _keepsViews = new();
+
+    /// <summary>SE-3007: whether the node takes over what a client keeps (the node's KeptView). One from before it and one
+    /// with the key off don't, and the source clears the client's view. One that stands still, such as a spare that builds
+    /// all that comes at a swap, does what it said before (SE-3139: a player lost 152 grids and bodies that way).</summary>
     private async Task<bool> KeepsViews(GatewayRegistry registry, string target)
     {
+        string silent;
         try
         {
             // In here: a target that is gone must not throw before FollowBody's try, or the follow never ends.
             NodeRegistration node = ControlNode(registry, target);
-            using HttpResponseMessage answer = await _http
-                .GetAsync(node.ControlEndpoint!.TrimEnd('/') + "/cluster/keep-view")
-                .WaitAsync(TimeSpan.FromSeconds(1));
-            return answer.IsSuccessStatusCode
-                && JsonDocument
-                    .Parse(await answer.Content.ReadAsStringAsync())
-                    .RootElement.GetProperty("keeps")
-                    .GetBoolean();
+            try
+            {
+                return await AskKeepsViews(node).WaitAsync(TimeSpan.FromSeconds(1));
+            }
+            catch (Exception failure)
+            {
+                if (_keepsViews.TryGetValue(node.Node, out var known) && known.Epoch == node.Epoch)
+                    return known.Keeps;
+                silent = failure.Message;
+            }
         }
-        catch (Exception)
+        catch (InvalidOperationException gone)
         {
-            return false;
+            silent = gone.Message;
         }
+        Console.WriteLine(
+            $"WARNING: {target} hasn't said yet whether it takes over views ({silent}): a client that goes there now loses its view"
+        );
+        return false;
     }
+
+    private async Task<bool> AskKeepsViews(NodeRegistration node)
+    {
+        using HttpResponseMessage answer = await _http.GetAsync(
+            node.ControlEndpoint!.TrimEnd('/') + "/cluster/keep-view"
+        );
+        bool keeps =
+            answer.StatusCode != HttpStatusCode.NotFound
+            && JsonDocument
+                .Parse(await answer.EnsureSuccessStatusCode().Content.ReadAsStringAsync())
+                .RootElement.GetProperty("keeps")
+                .GetBoolean();
+        _keepsViews[node.Node] = (node.Epoch, keeps);
+        return keeps;
+    }
+
+    /// <summary>Asks each node that hasn't answered in its epoch, spares too: before anyone goes there.</summary>
+    private Task LearnWhoKeepsViews() =>
+        Task.WhenAll(
+            (_registry?.Nodes() ?? [])
+                .Where(node =>
+                    node.Role == NodeRole.Regular
+                    && node.State == NodeState.Active
+                    && !string.IsNullOrEmpty(node.ControlEndpoint)
+                    && !(
+                        _keepsViews.TryGetValue(node.Node, out var known)
+                        && known.Epoch == node.Epoch
+                    )
+                )
+                .Select(async node =>
+                {
+                    try
+                    {
+                        await AskKeepsViews(node).WaitAsync(KeepWarmInterval);
+                    }
+                    // It starts or stands still: asked again the next time.
+                    catch (Exception) { }
+                })
+        );
 
     private async Task FollowBody(CharacterFollow follow)
     {

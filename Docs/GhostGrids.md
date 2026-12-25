@@ -545,6 +545,9 @@ copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view
 **The switch.**
 
 1. The Gateway asks the target whether it keeps views (`GET /cluster/keep-view`) and tells the source in its release.
+   A target that doesn't answer within a second, because it stands still, does what it said before: the Gateway asks each
+   node when it has registered, spares too, until it answers. Without any answer the source clears the client's view, and
+   the Gateway logs a warning.
 2. The source lists every grid, living body, safe zone, floating object and bag the client has whole, with a hash per
    block, and removes them from the client's view without a destroy. The rest, antenna markers for example, gets one.
    The source answers only once these are sent, with `flip.keepView` off too: the Gateway detaches the client right

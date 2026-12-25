@@ -295,6 +295,40 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>SE-3139: a target that stands still is known to take over views, and the client keeps its own. One that has
+    /// never answered, or not since it started again, isn't.</summary>
+    private static void TestKeepsViews()
+    {
+        using var bed = new UnitsOnlyGatewayBed();
+        void Check(bool wanted, string what)
+        {
+            if (((Task<bool>)bed.Call("KeepsViews", bed.Registry, "two")!).Result != wanted)
+                throw new InvalidOperationException("keeps-views: " + what);
+        }
+        void Learn() => ((Task)bed.Call("LearnWhoKeepsViews")!).Wait();
+        (int, string)? yes = (200, "{\"keeps\":true}"),
+            starting = (500, "{}");
+        Check(false, "a node from before the question takes nothing over");
+        bed.KeepView = () => yes;
+        Check(true, "a node says yes now and said no before");
+        bed.KeepView = () => null;
+        Check(true, "a node that stands still does what it said");
+        NodeRegistration two = bed.Registry.Nodes().Single(x => x.Node == "two");
+        bed.Registry.RegisterNode(
+            Join("two", two.Endpoint, Guid.NewGuid()) with
+            {
+                ControlEndpoint = two.ControlEndpoint,
+            }
+        );
+        Check(false, "a node that started again hasn't said anything yet");
+        bed.KeepView = () => starting;
+        Learn();
+        bed.KeepView = () => yes;
+        Learn();
+        bed.KeepView = () => null;
+        Check(true, "it was asked before anyone went there, until it answered");
+    }
+
     /// <summary>A flip's follow failed and the source still marks the body as sent (Models/CharacterUnits SentSettles):
     /// a body no node reported since goes to the unit's owner, with its death. A copy of a body another node has is
     /// dropped, after its death went there. Nothing happens while the flip is open.</summary>

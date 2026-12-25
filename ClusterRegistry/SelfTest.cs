@@ -97,6 +97,7 @@ internal static partial class SelfTest
         ("late-removal", () => TestLateRemoval(external: false)), // SE-3098
         ("late-removal-external", () => TestLateRemoval(external: true)),
         ("character-follow-retry", TestCharacterFollowRetry),
+        ("keeps-views", TestKeepsViews),
         ("late-drop", TestLateDrop),
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967

@@ -569,6 +569,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ServedNode[] served;
             try
             {
+                await LearnWhoKeepsViews();
                 served = ServedNodes();
             }
             catch (Exception)
