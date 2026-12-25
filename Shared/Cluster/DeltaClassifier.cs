@@ -135,6 +135,36 @@ internal static class DeltaClassifier
         "ColorAlpha",
     };
 
+    /// <summary>SE-3168: what is applied in place only with <c>flip.keepParts</c>. Without it the grid is built again, as
+    /// before.</summary>
+    private static readonly HashSet<string> WithParts = new HashSet<string>
+    {
+        "CueName",
+        "IsPlaying",
+        "IsLoopableSound",
+        "Volume",
+        "Range",
+        "LoopPeriod",
+        "IsJukeboxPlaying",
+        "CurrentSound",
+        "SelectedSounds",
+        "ThrustOverride",
+        "GyroPower",
+        "GyroOverride",
+        "TargetAngularVelocity",
+        "TargetVelocity",
+        "ColorRed",
+        "ColorGreen",
+        "ColorBlue",
+        "ColorAlpha",
+        "ChargeMode",
+        "ProducerEnabled",
+        "DampenersEnabled",
+    };
+
+    internal static bool NeedsParts(string path) =>
+        WithParts.Contains(Field(path)) && Classify(path) == Tier.Scalar;
+
     /// <summary>SE-3168: parts of a block's builder that are applied as a whole.</summary>
     private static readonly Regex BlockPart = new Regex(
         Entity

@@ -55,6 +55,17 @@ internal static partial class ClusterSelfTest
             DeltaClassifier.Where(Gun + "/RemainingAmmo: 3 != 2") == "GunBase/RemainingAmmo",
             "the log names the place without ids and values"
         );
+        Assert(
+            DeltaClassifier.NeedsParts(Gun.Replace("GunBase", "GyroPower") + ": 1 != 0.5"),
+            "what a script switches is applied in place only with flip.keepParts"
+        );
+        Assert(
+            !DeltaClassifier.NeedsParts(
+                Grid
+                    + "/CubeBlocks/MyObjectBuilder_CubeBlock#8/ComponentContainer/Components/ComponentData[0]/Component/Volume: 1 != 2"
+            ) && !DeltaClassifier.NeedsParts(Gun + "/RemainingAmmo: 3 != 2"),
+            "a component's value of the same name and a gun's state are, without it too"
+        );
         // A mod that keeps a table of blocks has read what it stored: a change of that is no change in place.
         Assert(
             GhostGrids.StorageChange(Stored(ModKey, "1"), Stored(ModKey, "1")) == null,

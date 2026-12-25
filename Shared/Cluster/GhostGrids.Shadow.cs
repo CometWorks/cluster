@@ -2023,7 +2023,8 @@ internal static partial class GhostGrids
             return new();
         left.CubeBlocks = before;
         right.CubeBlocks = after;
-        if (KeepParts && StorageChange(left, right) is { } changedKey)
+        bool keepParts = KeepParts;
+        if (keepParts && StorageChange(left, right) is { } changedKey)
             return new() { Cause = "mod storage " + changedKey };
         WithoutPilots(left);
         WithoutPilots(right);
@@ -2032,7 +2033,10 @@ internal static partial class GhostGrids
             .Where(path => DeltaClassifier.Classify(path) != DeltaClassifier.Tier.Pose)
             .ToList();
         string[] causes = paths
-            .Where(path => DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Rebuild)
+            .Where(path =>
+                DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Rebuild
+                || !keepParts && DeltaClassifier.NeedsParts(path)
+            )
             .Select(DeltaClassifier.Where)
             .Distinct()
             .Take(6)
