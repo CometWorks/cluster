@@ -2108,7 +2108,7 @@ class Rig:
             bench.check(
                 f"{leg}: A was in the seat again, and left it before the drop",
                 bool(left),
-                left,
+                str(left),
             )
         print("BROKEN " + json.dumps(result), flush=True)
         bench.check(

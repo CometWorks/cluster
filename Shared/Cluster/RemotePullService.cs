@@ -31,6 +31,9 @@ public static class RemotePullService
     private static readonly Dictionary<ulong, long> Left = new();
     private const long LeftMs = 60000;
 
+    // The respawns they asked for after that.
+    private static readonly Dictionary<ulong, string> LateRespawns = new();
+
     /// <summary>SE-3104: the room each dead player here selected last on its respawn screen (<see cref="KeepRooms"/>).</summary>
     private static readonly Dictionary<ulong, Selection> Selected = new();
 
@@ -106,8 +109,12 @@ public static class RemotePullService
             foreach (
                 ulong gone in Left.Where(x => now - x.Value >= LeftMs).Select(x => x.Key).ToArray()
             )
+            {
                 Left.Remove(gone);
+                LateRespawns.Remove(gone);
+            }
             Left[user] = now;
+            LateRespawns.Remove(user);
             CancelRooms(user, 0);
             if (!Selected.TryGetValue(user, out Selection last) || now - last.At >= SelectedMs)
                 return null;
@@ -288,14 +295,39 @@ public static class RemotePullService
         }
     }
 
-    /// <summary><paramref name="user"/> is here again: what it asked for on its last way out is void.</summary>
+    /// <summary>This node has let dead <paramref name="user"/> go to another one.</summary>
+    internal static bool IsLeaving(ulong user)
+    {
+        lock (Sync)
+            return Left.TryGetValue(user, out long at) && Environment.TickCount64 - at < LeftMs;
+    }
+
+    internal static void LeaveLateRespawn(ulong user, string respawn)
+    {
+        lock (Sync)
+            LateRespawns[user] = respawn;
+    }
+
+    /// <summary>The respawn <paramref name="user"/> asked for after <see cref="TakePreview"/>, null for none. To be taken
+    /// before <see cref="TakeLateRoom"/>.</summary>
+    internal static string TakeLateRespawn(ulong user)
+    {
+        lock (Sync)
+            return LateRespawns.Remove(user, out string respawn) ? respawn : null;
+    }
+
+    /// <summary><paramref name="user"/> is here again: what it selected on its last way out is void, and a respawn it asked
+    /// for goes on here.</summary>
     internal static void ForgetLateRoom(ulong user)
     {
+        string respawn = TakeLateRespawn(user);
         lock (Sync)
         {
             Left.Remove(user);
             Selected.Remove(user);
         }
+        if (respawn != null)
+            RespawnRegistryService.AddPending(respawn);
     }
 
     /// <summary>Goes on with a preview another node held for a client that came here.</summary>

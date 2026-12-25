@@ -186,7 +186,12 @@ internal static partial class SelfTest
         {
             try
             {
-                return ((Task<string?>)bed.Call("LateRoom", node, 501UL)!).GetAwaiter().GetResult();
+                (string? room, string? respawn) = (
+                    (Task<(string?, string?)>)bed.Call("LateRoom", node, 501UL)!
+                )
+                    .GetAwaiter()
+                    .GetResult();
+                return respawn == null ? room : room + "+" + respawn;
             }
             catch (Exception)
             {
@@ -196,6 +201,8 @@ internal static partial class SelfTest
         bed.Answer = route =>
             route == "two/character-late-room?client=501" ? (200, "{\"preview\":\"room\"}") : null;
         Check(Ask(two) == "room", "the room selected late");
+        bed.Answer = _ => (200, "{\"preview\":\"room\",\"respawn\":\"press\"}");
+        Check(Ask(two) == "room+press", "a respawn pressed late");
         bed.Answer = _ => (200, "{\"preview\":null}");
         Check(Ask(two) == null, "none was selected");
         bed.Answer = null;

@@ -1251,12 +1251,14 @@ internal static partial class CharacterUnits
             }
             case "character-late-room":
             {
-                string late = ClusterControlServer.Invoke(() =>
-                    RemotePullService.TakeLateRoom(client)
-                );
+                (string late, string lateRespawn) = ClusterControlServer.Invoke(() =>
+                {
+                    string pressed = RemotePullService.TakeLateRespawn(client);
+                    return (RemotePullService.TakeLateRoom(client), pressed);
+                });
                 if (late != null)
                     Log("bodyless client " + client + " selected another room while it left");
-                answer = JsonSerializer.Serialize(new { preview = late });
+                answer = JsonSerializer.Serialize(new { preview = late, respawn = lateRespawn });
                 break;
             }
             case "character-release":

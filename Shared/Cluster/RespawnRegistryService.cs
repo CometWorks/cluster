@@ -211,6 +211,14 @@ public static class RespawnRegistryService
             return false;
         if (SpawnsLocally(msg, id => MyEntities.GetEntityById(id) is MyPlanet))
             return true;
+        // SE-3104: this node has let the client go, and its last packets still arrive. A body made here now would be
+        // without its player. The request goes where the client goes.
+        if (RemotePullService.IsLeaving(userId))
+        {
+            QueuePendingRespawn(Guid.NewGuid(), userId, msg);
+            RemotePullService.LeaveLateRespawn(userId, TakePending(userId));
+            return false;
+        }
         // SE-2911: a medical room of a unit this node simulates. It is in no partition, so vanilla answers it here.
         if (UnitRespawns.SimulatedUnitOf(msg.RespawnEntityId) != 0)
             return true;

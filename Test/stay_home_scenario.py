@@ -296,8 +296,7 @@ ROOMS = {
     "same-node-back": ["a", "ready", {"beforeMs": 1500}, "clinic", 0.8, "a", {"stays": 14}],
     # The client gets the removals so late that it still has the station selected last, and asks for nothing
     "slow-node": ["a", "ready", {"stallMs": 1500}, "clinic", 0.8, "a", {"stays": 14}],
-    # Known to fail, on request: the button is on for a moment more and is pressed while the node lets the player go. The
-    # body is made there, without its client, which is reconnected after 30 s.
+    # The button is on for a moment more, and is pressed while the node lets the player go
     "pressed-early": ["a", "ready", {"stallMs": 1500}, "clinic", 0.8, "a"],
     "slow-late": ["a", "ready", {"afterMs": 1500}, "clinic", 0.8, "b"],
     # The station the player has just left is kept on its client for flip.keepViewSeconds only
@@ -313,7 +312,7 @@ ROOMS = {
 }
 NODE_DIES = ("node-dies", "node-dies-near")
 ROOMS_ONCE = ("station-refused", "station-gone", "node-dies")
-ON_REQUEST = (LAST[0], "pressed-early", "node-dies-near")
+ON_REQUEST = (LAST[0], "node-dies-near")
 
 
 def case_rooms(bed: Bed) -> None:
@@ -370,6 +369,10 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
         x, y, z = bed.node(here, f"/fast-test-velocity?entity={living}")["position"]
         bed.place(living, STATION_X + 60 - x, height - y, -z)
 
+    def arm(fault: dict) -> None:
+        here = node_at(bench, (_session(bench, PILOT) or {}).get("backend"))
+        bed.node(here, "/debug/respawn-fault?" + "&".join(f"{k}={v}" for k, v in fault.items()), "POST")
+
     def requests() -> dict[str, int]:
         """What the serving nodes were asked for, and how often they summoned a unit for a respawn."""
         counts: dict[str, int] = {}
@@ -414,15 +417,17 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
                 0.05,
             )
             bed.check(f"{label}: the player has just come to station B's node", moved, bed.row(PILOT).get("Node"))
+        if isinstance(steps[0], dict):
+            arm(steps[0])
+            steps = steps[1:]
         _, body = bed.die()
         screen = _medical_click(bench, api, names[steps[0]])
         took = []
         for step in steps[1:]:
             at = time.monotonic()
             if isinstance(step, dict):
-                if fault := {k: v for k, v in step.items() if k != "stays"}:
-                    here = node_at(bench, (_session(bench, PILOT) or {}).get("backend"))
-                    bed.node(here, "/debug/respawn-fault?" + "&".join(f"{k}={v}" for k, v in fault.items()), "POST")
+                if "stays" not in step:
+                    arm(step)
                 continue
             if step == "moves":
                 bed.pin(grids[target], home[1], f"station {target} on another node")

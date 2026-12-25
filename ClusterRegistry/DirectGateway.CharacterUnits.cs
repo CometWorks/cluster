@@ -769,7 +769,9 @@ internal sealed partial class DirectGateway
             if (deadSource != null)
                 try
                 {
-                    preview = await LateRoom(deadSource, session.ClientId) ?? preview;
+                    (string? room, string? pressed) = await LateRoom(deadSource, session.ClientId);
+                    preview = room ?? preview;
+                    respawn = pressed ?? respawn;
                 }
                 catch (Exception e)
                 {
@@ -843,13 +845,20 @@ internal sealed partial class DirectGateway
     private static readonly TimeSpan LateRoomWait = TimeSpan.FromSeconds(2);
 
     /// <summary>SE-3098: the medical room a dead player selected after <paramref name="source"/> let it go and before
-    /// the Gateway held its packets. The source has them all: it acknowledged the detach, which came after them. Null
-    /// for none; throws when the source doesn't answer.</summary>
-    private async Task<string?> LateRoom(NodeRegistration source, ulong client)
+    /// the Gateway held its packets. The source has them all: it acknowledged the detach, which came after them. With
+    /// it comes the respawn the player asked for in that time. Null for none; throws when the source doesn't answer.</summary>
+    private async Task<(string? Room, string? Respawn)> LateRoom(
+        NodeRegistration source,
+        ulong client
+    )
     {
         JsonElement late = await PostNode(source, $"character-late-room?client={client}", null)
             .WaitAsync(LateRoomWait);
-        return late.TryGetProperty("preview", out JsonElement room) ? room.GetString() : null;
+        // wire: older nodes send no respawn.
+        return (
+            late.TryGetProperty("preview", out JsonElement room) ? room.GetString() : null,
+            late.TryGetProperty("respawn", out JsonElement respawn) ? respawn.GetString() : null
+        );
     }
 
     /// <summary>A request this much older than the switch may have reached the source after it let the client go.</summary>
