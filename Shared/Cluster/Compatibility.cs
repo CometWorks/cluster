@@ -69,6 +69,10 @@ internal static class Compatibility
         // refuses a peer; the Gateway refuses a swap while a node without it runs.
         new("gateway-swap", 0, 1, 1),
         new("maintenance-pause", 0, 1, 1),
+        // SE-3067: the relays' IPC with the Gateway (RelayIpcServer.Version). An online roll leaves the relays on their old
+        // build until the next start, so the Gateway refuses a swap onto a build that cannot read the version it speaks
+        // with them. Writes 0: nodes never see it, and builds from before it would refuse an unknown surface.
+        new("relay-ipc", 0, 3, 3),
     };
 
     internal static bool CanPause(string? text) =>

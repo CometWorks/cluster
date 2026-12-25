@@ -344,6 +344,17 @@ def main(argv: list[str]) -> int:
     netns = os.environ.get("CLUSTER_MR_BED") == "netns"
     selection = args.scenarios or (CORE if args.set == "core" else [])
 
+    runner = [str(TEST_DIR / "run_suite.py")]
+    if any(name.startswith("MIX-") for name in selection):
+        if not all(name.startswith("MIX-") for name in selection) or os.environ.get("CLUSTER_MR_REGIONS") != "1":
+            parser.error("run the MIX- scenarios without others, with CLUSTER_MR_REGIONS=1")
+        # The builds: CLUSTER_PACKAGE is the old one, CLUSTER_MR_NEW_PACKAGE the new one (default: the same).
+        if hostenv.HOST.package is None:
+            parser.error("the MIX- scenarios need an unpacked CLUSTER_PACKAGE")
+        old = str(hostenv.HOST.package)
+        runner = [str(TEST_DIR / "mixed_bench.py"), "--old", old, "--new",
+                  os.environ.get("CLUSTER_MR_NEW_PACKAGE") or old]
+
     main_gb = available_gb(None)
     # In the netns bed every remote side shares this machine: each one gets what the sides before it left.
     remote_gb = {
@@ -400,7 +411,7 @@ def main(argv: list[str]) -> int:
         env = {**os.environ, "CLUSTER_MR": "1", "CLUSTER_MR_DELAYED": "1" if delay or real else "0", "PYTHONUNBUFFERED": "1"}
         with open(results / "suite.log", "w") as log:
             suite = subprocess.Popen(
-                [sys.executable, str(TEST_DIR / "run_suite.py"), "--results", str(results), *selection],
+                [sys.executable, *runner, "--results", str(results), *selection],
                 cwd=TEST_DIR,
                 env=env,
                 stdout=log,

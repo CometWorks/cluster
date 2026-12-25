@@ -166,7 +166,8 @@ The inventory may hold a second World Authority slot, the warm standby of
 `CLUSTER_WA_STANDBY=1`: both park before they register. Each slot keeps its own voxel journal and global saves, so
 when no World Authority serves, the slot that registered the newest World Authority generation is promoted and the
 other one waits for it (SE-2661). If that slot doesn't ask within 120 s, the other one is promoted and the Registry
-emits `wa.standby.newest-missing`. After a crash this brings the World Authority's own slot back. A swap moves the
+emits `wa.standby.newest-missing`. The promoted slot then takes over the newest slot's journal and mod Storage from disk
+([WorldAuthoritySwap.md](WorldAuthoritySwap.md) "The other slot's data"). After a crash this brings the World Authority's own slot back. A swap moves the
 World Authority to the slot that holds the standby, so neither slot is the World Authority for good. A parked slot
 serves no files: a node on its host copies the parked slot's global saves from disk, and a node on another host
 copies them from other holders only (SE-2660). The cluster serves once every regular slot and one World
@@ -214,6 +215,16 @@ Release capability `managedHotSpares: 1` declares this. An older package ignores
 serve; Quasar checks the capability before it writes a spare into a specification.
 
 ### Roll (SE-2095)
+
+A multi-region deployment needs a hot spare on each host with regular slots.
+Each drain stays on its host, including during rollback. A lost link blocks
+swaps and confirmation. A round stops before its next step if a link drops.
+Check regional connectivity and wait for the recovery quiet period before retrying.
+
+`GET /admin/v1/roll` reports `standbyRevision` only while a parked World
+Authority polls with its revision. An assigned slot alone does not establish
+readiness. During a WA swap the replica scheduler offers global saves before
+partition copies, retaining the existing reservation and byte limits.
 
 A roll moves the regular nodes onto a candidate revision one at a time while the cluster keeps serving. Quasar
 prepares the candidate as a whole new bundle that differs from the deployment in one component (the cluster's node

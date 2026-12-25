@@ -86,11 +86,21 @@ internal sealed partial class DirectGateway
         WriteOperation(context, record);
     }
 
+    /// <summary>SE-3067: the relays keep their build through a roll, so the new Gateway must read their IPC version. A
+    /// build from before the surface is not judged.</summary>
+    internal static string? RelayIpcRefusal(ClusterProtocol.Compatibility.Surface[] candidate) =>
+        candidate.FirstOrDefault(x => x.Name == "relay-ipc") is { Name: not null } reads
+        && (RelayIpcServer.Version < reads.ReadsFrom || RelayIpcServer.Version > reads.ReadsTo)
+            ? $"relay-ipc: the relays speak {RelayIpcServer.Version}, the new Gateway reads {reads.ReadsFrom}-{reads.ReadsTo}"
+            : null;
+
     /// <summary>Why the swap cannot run, checked before anything changes; null when it can.</summary>
     private string? GatewaySwapRefusal(Admin.GatewaySwapRequest request)
     {
         if (_registry == null || SwapMarkerPath == null)
             return "A Gateway swap needs a registry.";
+        if (_registry!.RollLinkProblem() is { } problem)
+            return problem;
         if (Volatile.Read(ref _swapRunning) != 0 || _globalFrozen)
             return "A World Authority or Gateway swap is already running.";
         if (PauseRefusal() is { } refusal)
@@ -142,6 +152,8 @@ internal sealed partial class DirectGateway
             { } own
         )
             return "compatibility: " + own;
+        if (RelayIpcRefusal(candidate) is { } relay)
+            return "compatibility: " + relay;
         foreach (NodeRegistration node in live)
             if (
                 ClusterProtocol.Compatibility.Parse(node.Compatibility) is { } theirs
@@ -284,7 +296,7 @@ internal sealed partial class DirectGateway
             }
             else
             {
-                phases["queued"] = Thaw().ToString();
+                Thaw(phases);
                 ReleaseWorld();
                 Mark("thawed");
             }
@@ -422,7 +434,7 @@ internal sealed partial class DirectGateway
                     Thread.Sleep(100);
                 }
                 phases["linksBack"] = SwapLinksBack().ToString().ToLowerInvariant();
-                phases["queued"] = Thaw().ToString();
+                Thaw(phases);
                 File.Delete(path);
                 ReleaseWorld();
                 phases["thawedMs"] = Since().ToString();

@@ -2,7 +2,7 @@
 
 An online roll-out (SE-2093) replaces the World Authority (WA) by a new process on the new build. A cold
 restart costs a lease lapse plus a full start, and every global command fails meanwhile. A swap onto a
-warm standby costs a short global freeze instead: global commands wait and none fails.
+warm standby holds global commands during the freeze. A swap can still fail after promotion.
 
 ## The standby
 
@@ -25,7 +25,7 @@ first, and that slot takes its place when it asks, except during a swap (SE-2661
 ## The swap
 
 `POST /admin/v1/world-authority/swap` (`{standby?, maxFreezeSeconds?}`, default and maximum 120 s)
-returns 409 unless a standby waits, the WA serves, and every regular node holds its commands through a
+returns 409 unless a standby waits, the WA serves, the standby can take over the WA's data (below), and every regular node holds its commands through a
 freeze (`global-freeze` in its contract, [Compatibility.md](../Compatibility.md)). Then it runs as an
 operation:
 
@@ -44,8 +44,8 @@ operation:
    game thread waits on a frozen command cannot serve its copy of the Final, so the promoted WA may
    fetch it from the old one. It then exits without the 90 s hold for draining peers that a cluster
    stop needs.
-4. **Promote.** The standby registers as the WA under a new generation, loads the world, restores the
-   Final and replays the journal after it, as any replacement WA does.
+4. **Promote.** The standby registers as the WA under a new generation, takes over the old slot's data, loads
+   the world, restores the Final and replays the journal after it, as any replacement WA does.
 5. **Thaw**, once the new WA serves and every node has acknowledged the pause under the new generation. The queued frames go to the new WA, rewritten to its generation. For
    10 s a frame still sent under the old generation is carried over the same way. A node applies a
    new generation on its game thread, which may be the thread waiting for the answer, so it also takes
@@ -53,10 +53,35 @@ operation:
 
 The freeze lasts from step 1 to step 5. The operation's result lists the time of each phase in ms
 since the freeze (`settledMs`, `askedMs`, `finalMs`, `replicatedMs`, `registeredMs`, `servingMs`, `thawedMs`), the
-Final's save id and how many frames were queued; the Gateway logs it as `wa_swap thawed ...`. A timeout before the old WA closes can abort the swap and resume play. After close, the
-operation reports failure and holds simulation until failover restores a serving WA and the
-nodes acknowledge the pause. The [maintenance countdown](Maintenance.md) tells players to
+Final's save id, the number of frames submitted to the link (`queued`) and the number rejected
+(`rejected`, including queue overflow). `coalesced` counts identical snapshot retries and periodic
+full reports represented by an earlier queued frame from the same origin and epoch. Commands,
+chat and delta reports always keep their own queue entries. The Gateway logs it all as `wa_swap thawed ...`.
+It paces batches to avoid overflowing the relay's reliable channel. If draining takes more than four seconds it
+rejects the remaining backlog at the next batch boundary. Even one rejection fails the operation. Submission alone
+cannot prove delivery. A timeout before the old WA closes can abort the swap and resume play. After close, the
+simulation is held until failover restores a serving WA and the nodes acknowledge the pause. Only then does the
+operation report `swap_failed`; its message names the slot that serves now (`authority=`, `authorityGeneration=`),
+which may be the standby (SE-2475). The [maintenance countdown](Maintenance.md) tells players to
 stay connected and gives an estimated pause duration.
+
+## The other slot's data (SE-3067)
+
+The voxel journal and the mods' Storage files live on the disk of the World Authority slot that wrote them; the
+Registry holds neither. The Registry therefore remembers the data slot: the World Authority slot whose disk has the
+current ones. Every promotion of the other slot takes them over, in a swap, after a crash and at a cold start:
+
+1. The registration answer names the data slot's folder (`DataSource`). Before it loads its journal and the world,
+   the new WA replaces its own journal and Storage with a copy from there. Journal and base files are never changed
+   after they are written, so those are hard links where the file system allows it.
+2. It confirms with `POST /registry/world-authority/data`, and only then is its slot the data slot. If it dies before
+   that, the next promotion copies from the same source again.
+3. In a swap, the old WA seals its journal before it reports Empty, so nothing it acknowledges can miss the copy.
+   A node whose voxel change it refuses sends it to the new WA.
+
+Both slots must be on one host, and both builds must support this (admin feature `waDataTransfer=v1` on the Gateway).
+The swap is refused otherwise, so an older build cannot be swapped in or out online. If the
+source folder is gone at the promotion, the WA logs an error and serves with the data it has.
 
 ## The old World Authority
 
@@ -79,6 +104,6 @@ poll with `Stop`, so it ends with exit code 0 instead of a refusal.
 `Test/mixed_bench.py MIX-WA-STANDBY` swaps a WA on the old build to a standby on the new build, then to
 a standby on the old build again, while both nodes send journaled banking transfers and node-1 sends
 plugin global commands and both nodes' game threads send a steady burst of banking commands. It checks that no command failed, some were held across the freeze, the new WA
-holds every transfer exactly once, the old WA exited with 0 and the client never reconnected, and it
+holds every transfer exactly once, every voxel edit made up to the swap and a mod's Storage file (SE-3067), the old WA exited with 0 and the client never reconnected, and it
 records each freeze. On polaris (2026-12-01) both freezes took about 11 s, most of it the promoted WA's
 world load after its registration (`registeredMs` about 2.7 s, `servingMs` about 10.8 s).

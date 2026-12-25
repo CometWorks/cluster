@@ -630,6 +630,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     {
         if (_registry == null || (DateTime.UtcNow - _lastCatalogGc).TotalSeconds < CatalogGcSeconds)
             return;
+        if (
+            Volatile.Read(ref _swapRunning) != 0
+            || (_lastCatalogGc == DateTime.MinValue && !_registry.ReadyForFirstRetention())
+        )
+            return;
         _lastCatalogGc = DateTime.UtcNow;
         try
         {
@@ -1624,7 +1629,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // SE-2096: a World Authority swap holds the regular nodes' frames for it.
                 if (
                     origin == source.Node
-                    && HoldFrozenFrame(ref payload, ref generation, kind, authority.Generation)
+                    && HoldFrozenFrame(
+                        ref payload,
+                        ref generation,
+                        kind,
+                        authority.Generation,
+                        origin,
+                        source.Epoch,
+                        root
+                    )
                 )
                 {
                     Interlocked.Increment(ref _globalMessages);
@@ -1702,7 +1715,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private static void SendGlobal(
         NodeLink link,
         byte[] payload,
-        DeliveryMethod delivery = DeliveryMethod.ReliableOrdered
+        DeliveryMethod delivery = DeliveryMethod.ReliableOrdered,
+        bool requireRelay = false
     )
     {
         lock (link.Sync)
@@ -1713,7 +1727,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 );
             var packet = new NodeLinkPacket(NodeLinkMessage.Global, 0, 0, payload, delivery);
             if (link.External)
-                SendExternalNodeLink(link, packet); // T-0229: gateway-rs holds the link
+                SendExternalNodeLink(link, packet, requireRelay: requireRelay); // T-0229: gateway-rs holds the link
             else
                 link.Peer.Send(DirectTransportCodec.EncodeNodeLink(packet), 0, packet.Delivery);
         }
@@ -3562,9 +3576,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 System.Text.Json.Nodes.JsonObject registration = (System.Text.Json.Nodes.JsonObject)
                     System.Text.Json.JsonSerializer.SerializeToNode(registered)!;
                 registration["HandoverConfig"] = System.Text.Json.JsonSerializer.SerializeToNode(
-                    _registry.HandoverConfig()
+                    _registry.HandoverConfig().ForNode()
                 );
                 registration["MaintenanceId"] = _registry.MaintenanceId ?? string.Empty;
+                if (_registry.WorldAuthorityDataSource(registered) is { } source)
+                    registration["DataSource"] = System.Text.Json.JsonSerializer.SerializeToNode(
+                        source
+                    );
                 WriteJson(context, 200, registration);
                 return;
             }
@@ -3648,6 +3666,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 WriteJson(context, 200, _registry.WorldAuthority());
+                return;
+            }
+            if (
+                _registry != null
+                && context.Request.HttpMethod == "POST"
+                && path.Equals("/registry/world-authority/data", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                _registry.ConfirmWorldAuthorityData(
+                    Required(context, "node"),
+                    long.Parse(Required(context, "epoch")),
+                    Required(context, "root")
+                );
+                WriteJson(context, 200, true);
                 return;
             }
             if (
@@ -3859,7 +3891,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/handover-config", StringComparison.OrdinalIgnoreCase)
             )
             {
-                WriteJson(context, 200, _registry.HandoverConfig());
+                WriteJson(context, 200, _registry.HandoverConfig().ForNode());
                 return;
             }
             if (
@@ -4016,7 +4048,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
                         GlobalFreeze: _globalFrozen,
                         MaintenanceId: pause ?? string.Empty,
-                        WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
+                        WaSwap: node.Role == NodeRole.WA
+                            && node.State is NodeState.Closed or NodeState.Empty
+                            && node.Node == _swapClosing,
                         GatewayInstance: GatewayInstanceId,
                         LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(regionHost),
                         RegionHostHoldSeconds: _registry.RegionHostHoldSecondsFor(regionHost),

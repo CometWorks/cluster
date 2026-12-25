@@ -102,8 +102,7 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>The revision the World Authority's live incarnation proved, or null when none serves.</summary>
     private string? WorldAuthorityRevision() =>
-        _state.WorldAuthority.Node is { } node
-        && _state.Nodes.GetValueOrDefault(node) is { State: NodeState.Active } row
+        WorldAuthorityLive() && _state.Nodes[_state.WorldAuthority.Node!] is { Serving: true } row
             ? RunningRevision(row)
             : null;
 
@@ -170,6 +169,43 @@ internal sealed partial class GatewayRegistry
     private NodeSlotPlan SlotOfManagedNode(string node) =>
         _state.NodePlan[_state.ManagedDeployment!.Slots.Single(s => s.Node == node).SlotKey];
 
+    internal string? RollLinkProblem()
+    {
+        lock (_lock)
+        {
+            foreach (string host in RegionLinkHosts.Keys)
+                if (
+                    RegionRelayDownSince?.Invoke(host) != null
+                    || _state.LinkLoss.GetValueOrDefault(host) is { Resumed: null }
+                )
+                    return $"region link to {host} is down";
+            return LinkLossPause();
+        }
+    }
+
+    private string? RollFleetProblem(ManagedDeployment deployment, string? revision = null)
+    {
+        if (RollLinkProblem() is { } problem)
+            return problem;
+        foreach (var slot in deployment.Slots.Where(x => x.Role == NodeRole.Regular))
+        {
+            if (
+                !SlotServes(slot)
+                || revision != null && RunningRevision(_state.Nodes[slot.Node]) != revision
+            )
+                return $"regular slot {slot.Node} is not serving on the required revision";
+        }
+        if (RegionLinkHosts.Count > 0)
+            foreach (
+                var group in deployment
+                    .Slots.Where(x => x.Role == NodeRole.Regular)
+                    .GroupBy(x => x.Host)
+            )
+                if (!group.Any(x => _state.SpareNodes.Contains(x.Node)))
+                    return $"host {group.Key} has no local hot spare";
+        return null;
+    }
+
     public Admin.RollStatus StartRoll(Admin.RollRequest request, string actor)
     {
         lock (_lock)
@@ -184,12 +220,10 @@ internal sealed partial class GatewayRegistry
             if (candidate == deployment.Revision)
                 throw new ArgumentException("The candidate is the deployment's own revision.");
             // SE-2097: a confirmed or rolled back round is history; the next one replaces it.
-            if (
+            bool resumed =
                 _state.ManagedRoll is
-                { State: Admin.RollState.Confirmed or Admin.RollState.RolledBack }
-            )
-                _state.ManagedRoll = null;
-            if (_state.ManagedRoll is { } roll)
+                { State: not (Admin.RollState.Confirmed or Admin.RollState.RolledBack) };
+            if (resumed && _state.ManagedRoll is { } roll)
             {
                 if (roll.Back)
                     throw new RegistryConflictException(
@@ -209,7 +243,10 @@ internal sealed partial class GatewayRegistry
             if (!deployment.Slots.Any(slot => slot.Spare) && _state.SpareNodes.Count == 0)
                 throw new RegistryConflictException("A roll needs a hot spare.");
             DateTimeOffset now = _clock();
-            bool resumed = _state.ManagedRoll != null;
+            if (!resumed && RollFleetProblem(deployment) is { } problem)
+                throw new RegistryConflictException(problem);
+            if (!resumed)
+                _state.ManagedRoll = null;
             _state.ManagedRoll ??= new ManagedRollState
             {
                 Candidate = candidate,
@@ -275,7 +312,11 @@ internal sealed partial class GatewayRegistry
                 || roll.Back && roll.State == Admin.RollState.Rolling
             )
                 return RollStatusCore();
-            if (WorldAuthorityRevision() == roll.Candidate)
+            if (WorldAuthorityRevision() is not { } running)
+                throw new RegistryConflictException(
+                    "The World Authority has not proved its revision yet."
+                );
+            if (running == roll.Candidate)
                 throw new RegistryConflictException(
                     $"The World Authority runs the candidate {roll.Candidate}: swap it back onto the standby first."
                 );
@@ -362,6 +403,17 @@ internal sealed partial class GatewayRegistry
                 );
             DateTimeOffset now = _clock();
             ManagedDeployment deployment = _state.ManagedDeployment!;
+            if (RollFleetProblem(deployment, roll.Candidate) is { } problem)
+                throw new RegistryConflictException(problem);
+            if (
+                deployment.Slots.Count(slot => slot.Role == NodeRole.WA) > 1
+                && !(
+                    Standby() is { Promote: false } parked && parked.Revision == deployment.Revision
+                )
+            )
+                throw new RegistryConflictException(
+                    "Wait for a parked World Authority before confirming."
+                );
             roll.From = deployment.Revision;
             _state.ManagedDeployment = deployment with { Revision = roll.Candidate };
             foreach (NodeSlotPlan plan in _state.NodePlan.Values)
@@ -398,6 +450,8 @@ internal sealed partial class GatewayRegistry
     {
         DateTimeOffset now = _clock();
         ManagedDeployment deployment = _state.ManagedDeployment!;
+        if (RollFleetProblem(deployment) is { } problem)
+            throw new RegistryConflictException(problem);
         var roll = new ManagedRollState
         {
             Candidate = swapped,
@@ -468,13 +522,22 @@ internal sealed partial class GatewayRegistry
                             : Admin.NodeRole.Regular,
                         _state.SpareNodes.Contains(slot.Node),
                         AssignedRevision(_state.NodePlan[slot.SlotKey]),
-                        node is { State: NodeState.Active } ? RunningRevision(node) : null
+                        slot.Role == NodeRole.WA
+                            ? slot.Node == _state.WorldAuthority.Node
+                                ? WorldAuthorityRevision()
+                                : null
+                            : node is { State: NodeState.Active }
+                                ? RunningRevision(node)
+                                : null
                     );
                 }),
             ],
             roll?.Back ?? false,
             roll?.From
-        );
+        )
+        {
+            StandbyRevision = Standby() is { Promote: false } parked ? parked.Revision : null,
+        };
     }
 
     private void EndRoll(Admin.RollState state, string? reason)
@@ -681,8 +744,18 @@ internal sealed partial class GatewayRegistry
                 _state.Nodes.GetValueOrDefault(slot.Node) is not { State: NodeState.Active } node
                 || RunningRevision(node) == candidate
             );
+        if (RollLinkProblem() is { } problem)
+        {
+            EndRoll(Admin.RollState.Aborted, problem);
+            return true;
+        }
         if (regulars.All(OnCandidate))
         {
+            if (RollFleetProblem(deployment, candidate) is { } missing)
+            {
+                EndRoll(Admin.RollState.Aborted, missing);
+                return true;
+            }
             if (roll.Back)
             {
                 // Every slot spawns from the deployment's bundle again, so Quasar may drop the candidate.
@@ -757,7 +830,8 @@ internal sealed partial class GatewayRegistry
             RollWait("no serving node left to recycle, but some slot is not on the candidate yet");
             return false;
         }
-        string? host = HostOfNode(oldest.Node);
+        string Host(string node) => deployment.Slots.Single(slot => slot.Node == node).Host;
+        string host = Host(oldest.Node);
         NodeRegistration? spare = active
             .Where(x =>
                 _state.SpareNodes.Contains(x.Node)
@@ -765,15 +839,22 @@ internal sealed partial class GatewayRegistry
                 && NodeLeaseLive(x, now)
                 && ManagedNodeReady(x)
                 && RunningRevision(x) == candidate
+                && (RegionLinkHosts.Count == 0 || Host(x.Node) == host)
             )
-            .OrderBy(x =>
-                string.Equals(HostOfNode(x.Node), host, StringComparison.OrdinalIgnoreCase) ? 0 : 1
-            )
+            .OrderBy(x => Host(x.Node) == host ? 0 : 1)
             .ThenBy(x => x.Registered)
             .ThenBy(x => x.Node, StringComparer.Ordinal)
             .FirstOrDefault();
         if (spare == null)
         {
+            if (RegionLinkHosts.Count > 0)
+            {
+                EndRoll(
+                    Admin.RollState.Aborted,
+                    $"no live local hot spare on {candidate} at {host}"
+                );
+                return true;
+            }
             RollWait($"no live hot spare on {candidate}");
             return false;
         }

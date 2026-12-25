@@ -22,7 +22,7 @@ Paths below are relative to `Shared/Cluster` except for the Registry.
 | `regenerated`, `Restart` | `PrefetchBases`, `FetchBase`, `PrepareReplay`, `ReplayAppearedStorages`, `FetchStorage`, `VoxelReplayPolicy.ReplayFrom`, `MaterializeCataloguedAsteroids` | Prefetch only stages verified bytes and leaves the watermark unchanged. A replacement node installs the base. With `InstallBase` a regenerated asteroid does too. Its next fetch uses the installed tail even when other storages still have entries queued. Resetting the report represents a fresh epoch. |
 | `fence`, `imported`, `Request`, `Import` | `VoxelJournalService.BeginRecoveryFence`, `RecoveryFence.Ready`, `GhostGrids.AwaitVoxelFence` | Once the bounded writes have arrived, a serving node samples a sequence. It waits for application or records a timeout before it builds a unit's saved grids. Until SE-2946 a partition import and recovery waited the same way (`WaitForFence`, `PartitionPersistence.LoadRecovery`). |
 
-The crash case permits the Registry to see a volatile suffix to exercise the lost-tail rule. Nodes fetch only durable entries. This abstracts a cluster restart onto a consistent backup. It does not cover promoting a standby with a different journal or preserving a replica that already saw a lost suffix. The fence covers the sampled prefix. An edit still on a crashed source cannot be inferred from that prefix.
+The crash case permits the Registry to see a volatile suffix to exercise the lost-tail rule. Nodes fetch only durable entries. This abstracts a cluster restart onto a consistent backup. It does not cover preserving a replica that already saw a lost suffix. `Promotion.tla` covers promoting a standby with a different journal. The fence covers the sampled prefix. An edit still on a crashed source cannot be inferred from that prefix.
 
 ## Checks
 
@@ -45,3 +45,26 @@ The crash case permits the Registry to see a volatile suffix to exercise the los
 `DirtyCaptureBase` must violate `CutRetained`. With the capture alone, `DirtyCaptureEcho` must also violate it on a second cut. `DirtyCaptureFixed` checks both an unpublished cut and a forced snapshot already in the outbox. The matching game scenario is `P2-VOX-DEDUPE`.
 
 `DirtyMerge.tla` covers the content of that capture. The range holds node-1's unpublished cut in one cell and pristine rock in another, where the incoming write from node-2 makes its own cut. The capture is published after that write, so whatever it holds in both cells is what every replica keeps. `MergeCut` is `VoxelJournalCoverage.KeepBothCuts` in `FlushDirty`: in the overlap the lower content wins. `DirtyMergeBase` captures the local content alone and must violate `ForeignRetained`: node-2's cut is undone wherever node-1's range covers it. `DirtyMergeFixed` keeps both cuts. A foreign fill inside the unpublished range is lost, which the model does not show.
+
+## Promotion of the other World Authority slot
+
+`Promotion.tla` covers a managed deployment with two World Authority slots ([SE-3067](https://tasks.cometworks.se/tasks/SE-3067), [SE-2403](https://tasks.cometworks.se/tasks/SE-2403)). Each slot has its own journal and mod Storage on disk. A swap, a crash or a cold start can give the role to either one. The Registry records the data slot, the one whose disk holds the current data.
+
+| State and action | Code | Rule |
+| --- | --- | --- |
+| `data` | `GatewayRegistry.WorldAuthority.DataNode`, `DataRoot`, `DataHost` | The first slot that registers becomes the data slot. After that only `Serve` moves it. |
+| `Register` | `GatewayRegistry.RegisterNode`, `WorldAuthorityDataSource` | A slot other than the data slot is told where the data is. |
+| `Copy` | `ClusterRuntime.TakeOverData`, `WorldAuthorityData.Copy` | The copy replaces the slot's old journal as a whole, through a staging folder and a rename. |
+| `Serve` | `POST /registry/world-authority/data`, `ConfirmWorldAuthorityData` | The Registry stores the new data slot before the journal and the world load. |
+| `closed`, `Seal` | `VoxelJournalService.Seal`, `WorldAuthorityPersistence.WriteLoop` | In a swap the old World Authority refuses new entries before it reports Empty. Its process still answers after that. |
+
+`AckedServed` checks that a serving World Authority has every entry one acknowledged. `AckedKept` checks that the data slot's disk has them.
+
+| Configuration | Expected result |
+| --- | --- |
+| Promotion | Both checks pass |
+| PromotionBefore | `AckedServed` fails: the promoted slot loads its own old journal |
+| PromotionUnsealed | `AckedServed` fails: the closed World Authority acknowledges an entry after the copy |
+| PromotionEarlyConfirm | `AckedKept` fails: the slot crashes before its copy is complete, and the next one copies from it |
+
+The copy reads the other slot's folder on the same host. The model does not cover a source folder that is gone. In that case the promoted World Authority logs an error and serves with its own data.

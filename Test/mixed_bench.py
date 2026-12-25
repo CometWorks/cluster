@@ -9,14 +9,17 @@ build that runs now (``--old``) and the candidate (``--new``), both unpacked rel
    Docs/Compatibility.md): each build must read what the other writes, on every surface;
 2. runs scenarios with the Gateway on the old build and the nodes split between the two:
 
-   * ``MIX-HND-FWD`` / ``MIX-HND-BACK``  a client's partition is handed old -> new / new -> old;
-   * ``MIX-REC-FWD`` / ``MIX-REC-BACK``  a node dies and a node on the other build recovers its
-     partitions from the saves the dead one wrote;
    * ``MIX-WA-ROLL`` / ``MIX-WA-BACK``   the World Authority on one build serves nodes on the other,
      then restarts on the nodes' build and loads the global save the first one wrote;
    * ``MIX-WA-STANDBY``                  SE-2096: the old World Authority hands over to a warm standby on the
      new build with a short global freeze while the nodes keep sending global commands, then a standby on
-     the old build takes it back (the rollback). No command may fail; the freezes are measured.
+     the old build takes it back (the rollback). No command may fail; the freezes are measured. SE-3067: voxel
+     edits made up to each swap and a mod's Storage file must be on the promoted World Authority, whose slot has a
+     disk of its own.
+   * ``MIX-UNIT-ABOARD``                 a ship moves old -> new with its pilot seated, then new -> old with the player
+     standing on it. The session and the body follow the ship and nobody reconnects; each move is timed.
+   * ``MIX-UNIT-FLIGHT``                 ships under a script, under AI and docking to a station move old -> new -> old
+     in mid-flight and are compared with equal ships that stay (flight_handover_scenario.py).
    * ``MIX-GW-SWAP``                     SE-2104: the Gateway process is replaced by the new build with a short
      global freeze (POST /admin/v1/gateway/swap) while the nodes send global commands and two clients play,
      then swapped back. No node restarts, no command fails, both clients come back to their characters on
@@ -38,7 +41,7 @@ a release by the cluster package's version, or by these labels when another comp
 Usage::
 
     uv run python mixed_bench.py --old ~/pkg/cluster-0.3.41 --new ~/pkg/cluster-0.3.42
-    uv run python mixed_bench.py --old A --new B MIX-HND-FWD          # a selection
+    uv run python mixed_bench.py --old A --new B MIX-WA-STANDBY       # a selection
     uv run python mixed_bench.py --old A --new B --expect-refusal
 """
 
@@ -127,7 +130,7 @@ from bench import HOST, LEGACY_REMOTE_PORT, run_scenario  # noqa: E402
 from clients import REMOTE_PASSWORD, REMOTE_USER  # noqa: E402
 from se_remote import RemoteAPI  # noqa: E402
 from cluster import ClusterError, wait_until  # noqa: E402
-from scenarios_core import CLIENT_ID, _character, _join, _lines, _no_reconnect, p1_manual  # noqa: E402
+from scenarios_core import CLIENT_ID, _character, _join, _lines, _no_reconnect  # noqa: E402
 
 #: build name -> (plugin binaries folder, extra plugins per role); filled per scenario by main().
 BUILDS: dict[str, tuple[Path, dict[str, list[Path]]]] = {}
@@ -337,14 +340,17 @@ def _check_pause(bench, nodes, label):
         return None
 
     def sample():
-        rows = [bench.cluster.node(node, "/node-state", timeout=3) for node in nodes]
+        try:
+            rows = [bench.cluster.node(node, "/node-state", timeout=3) for node in nodes]
+        except (OSError, ClusterError):  # a server busy with its last save answers late: ask again
+            return None
         if all(row.get("maintenanceId") and row["simulationHeld"] for row in rows):
             return [row["frame"] for row in rows]
         return None
 
     first = wait_until(sample, 10, f"{label} simulation pause", interval=0.1)
     time.sleep(0.25)
-    second = sample()
+    second = wait_until(sample, 10, f"{label} simulation still paused", interval=0.1)
     bench.check(
         f"{label}: gameplay frames stopped on {nodes}",
         first == second,
@@ -358,7 +364,10 @@ def _check_resumed(bench, nodes, frames, label):
         return
 
     def resumed():
-        rows = [bench.cluster.node(node, "/node-state", timeout=3) for node in nodes]
+        try:
+            rows = [bench.cluster.node(node, "/node-state", timeout=3) for node in nodes]
+        except (OSError, ClusterError):
+            return False
         return all(
             not row["simulationHeld"] and row["frame"] > frame
             for row, frame in zip(rows, frames)
@@ -367,13 +376,83 @@ def _check_resumed(bench, nodes, frames, label):
     wait_until(resumed, 15, f"{label} simulation resume", interval=0.2)
 
 
-def _swap(bench, old: str, new: str, source: int, sink: int, burst: int, moved: int, label: str) -> int:
+class _WaData:
+    """SE-3067: what only the World Authority's disk holds: the voxel journal and the mods' Storage files."""
+
+    CUBE, CUBES = 16, [(x * 32, y * 32, 0) for x in range(2) for y in range(2)]
+
+    def __init__(self, bench):
+        self.bench, self.passes, self.files = bench, 0, []
+        self.storage = self._node("wa-1", "/voxel-test-spawn-asteroid?x=400000&y=400000&z=400000&radius=60&seed=23",
+                                  "POST")["name"]
+        wait_until(lambda: self._hashes("node-1"), 300, "the asteroid on node-1")
+
+    def _node(self, node: str, path: str, method: str = "GET"):
+        return self.bench.cluster.node(node, path, method=method, timeout=60)
+
+    def _hashes(self, node: str) -> list | None:
+        try:
+            return [self._node(node, f"/voxel-range-hash?storage={self.storage}&x={x}&y={y}&z={z}&size={self.CUBE}")["hash"]
+                    for x, y, z in self.CUBES]
+        except Exception:  # noqa: BLE001 - the node does not hold the asteroid yet
+            return None
+
+    def _entries(self, wa: str) -> dict:
+        """The journal's rows of the asteroid, sequence -> (operation, hash). A row whose cubes a later edit covers
+        keeps its place and operation as an empty stub: no hash."""
+        rows = self._node(wa, f"/voxel-journal-entries?storage={self.storage}")
+        return {row["sequence"]: (row["operationId"], row["hash"] if row["payloadBytes"] else None)
+                for row in rows}
+
+    def edit(self) -> None:
+        self.passes += 1
+        for x, y, z in self.CUBES:
+            self._node("node-1", f"/voxel-test-write?storage={self.storage}&x={x}&y={y}&z={z}&size={self.CUBE}"
+                                 f"&content={40 + self.passes * 37 % 200}&material={1 + self.passes % 5}", "POST")
+
+    def before(self, wa: str) -> None:
+        """Edits that the World Authority has and a Storage file. ``edit`` then writes just before the swap."""
+        start = len(self._entries(wa))
+        self.edit()
+        self.rows = wait_until(lambda: (lambda rows: rows if len(rows) > start else None)(self._entries(wa)), 60,
+                               f"the edits in {wa}'s journal")
+        name = f"SE3067-{wa}-{self.passes}.txt"
+        folder = self.bench.cluster.config.root / f"{wa}-data" / "Storage"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(name)
+        self.files.append(name)
+
+    def after(self, wa: str, label: str) -> None:
+        # The World Authority does not load the asteroid, so its journal is what is compared: it feeds every node.
+        def settled():
+            status = self._node("node-1", "/voxel-journal-status")
+            return status.get("outboundQueued") == 0 and status.get("dirtyRanges") == 0
+
+        try:
+            sent = bool(wait_until(settled, 90, "node-1 to send its last edits"))
+        except ClusterError:
+            sent = False
+        now = self._entries(wa)
+        lost = {sequence: (row, now.get(sequence)) for sequence, row in self.rows.items()
+                if now.get(sequence) not in (row, (row[0], None))}
+        self.bench.check(f"{label}: {wa} goes on with the journal of the slot before it", not lost,
+                         f"{len(self.rows)} rows before, lost or changed {json.dumps(lost)}")
+        self.bench.check(f"{label}: {wa} holds the edits made just before the swap too",
+                         sent and max(now, default=0) > max(self.rows), f"rows {sorted(self.rows)} before, {sorted(now)} after")
+        folder = self.bench.cluster.config.root / f"{wa}-data" / "Storage"
+        missing = [name for name in self.files if not (folder / name).is_file()]
+        self.bench.check(f"{label}: {wa} has the mods' Storage files", not missing, json.dumps(missing))
+
+
+def _swap(bench, old: str, new: str, source: int, sink: int, burst: int, moved: int, label: str, data: _WaData) -> int:
     """One swap from the serving World Authority ``old`` to the standby ``new`` under load; returns how many
     units the transfers have moved in all."""
     wait_until(lambda: _standby(bench) == new, 300, f"{new} waiting as the standby World Authority")
-    started = time.time()
+    data.before(old)
     with _Load(bench, source, sink, burst) as load:
         time.sleep(3)
+        data.edit()
+        asked = time.time()
         operation = _admin(bench, "POST", "/world-authority/swap", {"standby": new})
         regulars = ("node-1", "node-2")
         frames = _check_pause(bench, regulars, label)
@@ -398,13 +477,14 @@ def _swap(bench, old: str, new: str, source: int, sink: int, burst: int, moved: 
     bench.check(f"{label}: the swap succeeded", result["state"] == "Succeeded", json.dumps(result)[:500])
     freeze = int(phases.get("freezeMs", -1))
     failed = [row for row in rows if not row["ok"]]
-    during = [row for row in rows if row["start"] >= started + 3]
+    during = [row for row in rows if row["start"] >= asked]
     held = [row for row in during if row["ms"] >= 1000]
     bench.check(f"{label}: no global command failed ({len(rows)} sent, {len(during)} after the freeze began)",
                 not failed and len(during) > 0, json.dumps(failed[:5]))
     bench.check(f"{label}: commands were held across the freeze, not refused", len(held) > 0,
                 f"{len(held)} held, slowest {max((row['ms'] for row in rows), default=0)} ms")
     bench.check(f"{label}: the freeze took {freeze} ms", 0 < freeze <= 30000, json.dumps(phases))
+    data.after(new, label)
     moved += sum(1 for row in rows if row["kind"] == "banking" and row["ok"])
     try:
         wait_until(lambda: _balance(bench, new, sink) == 1 + moved, 60, f"{new} to hold every transfer")
@@ -434,17 +514,19 @@ def wa_standby(bench) -> None:
     sink = _account(bench, "swap sink", "node-2", ("node-1", "node-2"), 1)
     burst = _account(bench, "burst", "node-1", ("node-1", "node-2"), 1000)
     wait_until(lambda: _register_plugin_command(bench, "wa-1"), 60, "the plugin command on wa-1")
+    data = _WaData(bench)
     spec = cluster.config.node_spec("wa-2", max(node.epoch for node in cluster.config.nodes) + 1, role="WA")
     cluster.config.nodes.append(spec)
     standby = {"CLUSTER_WA_STANDBY": "1"}
     cluster.config.node_env_by_id["wa-2"] = standby
     try:
+        cluster.seed_sources(spec)
         cluster.start_node("wa-2")
-        moved = _swap(bench, "wa-1", "wa-2", source, sink, burst, 0, f"{OLD}->{NEW}")
+        moved = _swap(bench, "wa-1", "wa-2", source, sink, burst, 0, f"{OLD}->{NEW}", data)
         builds["wa-1"] = OLD
         cluster.config.node_env_by_id["wa-1"] = standby
         cluster.start_node("wa-1")
-        _swap(bench, "wa-2", "wa-1", source, sink, burst, moved, f"{NEW}->{OLD}")
+        _swap(bench, "wa-2", "wa-1", source, sink, burst, moved, f"{NEW}->{OLD}", data)
         bench.check("the client's character is alive after both swaps", _character(api) is not None)
         _no_reconnect(bench, "WA standby swaps")
     finally:
@@ -533,12 +615,12 @@ def _gateway_swap(bench, launch: dict, source: int, sink: int, burst: int, moved
         operation = _admin(
             bench, "POST", "/gateway/swap", {"compatibility": _contract_text(package)}
         )
+        # As the pause begins: later the load's held commands block each node's one control listener until the thaw.
+        frames = _check_pause(bench, nodes, label)
         code = cluster.processes["gateway"].wait(timeout=130)
         exited = time.time()
-        try:
-            frames = _check_pause(bench, nodes, label)
-        finally:
-            cluster._spawn("gateway", argv, launch["env"])
+        cluster._spawn("gateway", argv, launch["env"])
+
         def thawed():
             try:
                 row = _admin(bench, "GET", "/gateway/swap")
@@ -624,6 +706,58 @@ def gateway_swap(bench) -> None:
     bench.check("the first client's character is alive after both swaps", _character(api) is not None)
 
 
+def unit_aboard(bench) -> None:
+    """SE-3067: a player aboard a ship that changes nodes between the two builds, both ways: seated, then standing."""
+    import rotation_aboard_scenario as aboard
+
+    assign(bench, {"wa-1": OLD, "node-1": OLD, "node-2": NEW})
+    build = {"node-1": OLD, "node-2": NEW}
+    api, unit = aboard.setup(bench)
+    if not api or not unit:
+        return
+    times = {}
+    for posture in ("seated", "standing"):
+        if posture == "standing" and not aboard.stand_up(bench, api, unit):
+            return
+        time.sleep(5)
+        source = aboard.owner(bench, unit)
+        target = "node-2" if source == "node-1" else "node-1"
+        label = f"{build.get(source)}->{build[target]}, {posture}"
+        before = _character(api)
+        started = time.time()
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node={target}")
+
+        def there():
+            body = aboard.row(bench)
+            return (aboard.owner(bench, unit) == target and body.get("Node") == target and not body.get("Transit")
+                    and aboard.node_at(bench, aboard.session(bench).get("backend")) == target)
+
+        try:
+            moved = bool(wait_until(there, 120, f"the ship, the body and the session on {target}", interval=0.2))
+        except ClusterError:
+            moved = False
+        times[label] = round(time.time() - started, 1)
+        aboard.snapshot(bench, f"after-{posture}", unit)
+        bench.check(f"{label}: the ship, its player and the session moved to {target} in {times[label]} s", moved,
+                    json.dumps({"owner": aboard.owner(bench, unit), "row": aboard.row(bench)})[:400])
+        time.sleep(5)
+        after = _character(api) or {}
+        bench.check(f"{label}: the player is alive and still aboard, as before the move",
+                    aboard.row(bench).get("Carrier") == unit
+                    and (after.get("state") == "sitting") == ((before or {}).get("state") == "sitting"),
+                    json.dumps({"before": before, "after": after})[:400])
+    _no_reconnect(bench, "moves between the builds")
+    bench.exercised(moveSeconds=times)
+
+
+def _unit_flight(bench) -> None:
+    """SE-3067: ships in mid-flight change nodes old -> new -> old."""
+    import flight_handover_scenario as flight
+
+    assign(bench, {"wa-1": OLD, "node-1": OLD, "node-2": NEW})
+    flight.run(bench, ["script", "dock", "patrol"], "flip", proxies=False)
+
+
 def refused(bench) -> None:
     """Contracts that do not match: the Gateway refuses the new build's node, the old one serves."""
     assign(bench, {"wa-1": OLD, "node-1": OLD, "node-2": NEW})
@@ -658,6 +792,8 @@ SCENARIOS = {
     "MIX-WA-ROLL": (_wa_swap(OLD, NEW), "Old WA with new nodes, then the WA restarts on the new build", "mix"),
     "MIX-WA-BACK": (_wa_swap(NEW, OLD), "New WA with old nodes, then the WA restarts on the old build", "mix"),
     "MIX-WA-STANDBY": (wa_standby, "The WA swaps to a warm standby on the new build and back, under load", "mix"),
+    "MIX-UNIT-ABOARD": (unit_aboard, "A ship with a player aboard moves between the builds, both ways", "mix"),
+    "MIX-UNIT-FLIGHT": (_unit_flight, "Ships in mid-flight move between the builds, both ways", "mix"),
     "MIX-GW-SWAP": (gateway_swap, "The Gateway is swapped onto the new build and back, under load, two clients", "mix"),
 }
 REFUSAL = {"MIX-REFUSED": (refused, "The Gateway refuses a build whose contract does not match", "mix")}

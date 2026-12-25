@@ -658,7 +658,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                     request.Endpoint,
                     request.Compatibility,
                     now,
-                    request.DeploymentRevision
+                    request.DeploymentRevision,
+                    JoiningHost(request),
+                    request.DataRoot
                 );
                 Emit("wa.standby", request.Node, new Dictionary<string, string>());
             }
@@ -693,7 +695,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// <summary>
     /// SE-2661: the planned World Authority slot whose row registered the newest World Authority generation, or null
     /// without a managed deployment of two World Authority slots. Each slot keeps its own voxel journal and global
-    /// saves, so the other one would serve without the newest journal tail.
+    /// saves, so the other one would serve without the newest journal tail, or has to copy it first (SE-3067).
     /// </summary>
     private string? NewestWorldAuthoritySlot()
     {
@@ -705,6 +707,9 @@ internal sealed partial class GatewayRegistry : IDisposable
             .ToArray();
         if (slots.Length < 2)
             return null;
+        // SE-3067: a slot that registered but stopped before it had the data holds a newer generation and older data.
+        if (_state.WorldAuthority.DataNode is { } data && slots.Contains(data))
+            return data;
         NodeRegistration? newest = null;
         foreach (string slot in slots)
             if (
@@ -729,6 +734,95 @@ internal sealed partial class GatewayRegistry : IDisposable
             new Dictionary<string, string> { ["newest"] = newest }
         );
         return false;
+    }
+
+    /// <summary>
+    /// SE-3067: a World Authority registered. The data slot moves to it at once when it is the data slot, when none is
+    /// known, or when it cannot copy (another host, or a build that names no data root): it then serves with the data it
+    /// has, which a swap refuses beforehand (<see cref="StandbyDataRefusal"/>). Otherwise the data slot stays until the
+    /// World Authority confirms its copy. Caller holds _lock and persists.
+    /// </summary>
+    private void NoteWorldAuthorityData(NodeRegistration registration, string? dataRoot)
+    {
+        WorldAuthority wa = _state.WorldAuthority;
+        bool own =
+            wa.DataNode is null
+            || wa.DataNode == registration.Node
+            || wa.DataRoot == dataRoot && wa.DataHost == registration.Host;
+        if (!own && DataCopyRefusal(registration.Host, dataRoot) is { } refusal)
+        {
+            Console.Error.WriteLine(
+                $"World Authority '{registration.Node}' serves with its own voxel journal and mod Storage: {refusal}"
+            );
+            Emit(
+                "wa.data-stale",
+                registration.Node,
+                new Dictionary<string, string> { ["newest"] = wa.DataNode!, ["reason"] = refusal }
+            );
+            own = true;
+        }
+        if (own)
+            (wa.DataNode, wa.DataRoot, wa.DataHost) = (
+                registration.Node,
+                dataRoot,
+                registration.Host
+            );
+    }
+
+    private string? DataCopyRefusal(string? host, string? dataRoot)
+    {
+        WorldAuthority wa = _state.WorldAuthority;
+        if (string.IsNullOrWhiteSpace(wa.DataRoot))
+            return $"the data folder of '{wa.DataNode}' is not known (its build predates SE-3067)";
+        if (string.IsNullOrWhiteSpace(dataRoot))
+            return "its build cannot copy them (it predates SE-3067)";
+        return host == wa.DataHost
+            ? null
+            : $"it runs on host '{host}', and the current data is on '{wa.DataHost}'";
+    }
+
+    /// <summary>SE-3067: why a swap onto this standby would lose voxel changes and mod Storage, or null.</summary>
+    public string? StandbyDataRefusal(WorldAuthorityStandby standby)
+    {
+        lock (_lock)
+            return DataCopyRefusal(standby.Host, standby.DataRoot) is { } refusal
+                ? $"The standby cannot take over the voxel journal and the mod Storage: {refusal}."
+                : null;
+    }
+
+    /// <summary>SE-3067: where the registered World Authority has to copy its data from before it loads the world, or
+    /// null when it has the current data.</summary>
+    public WorldAuthorityDataSource? WorldAuthorityDataSource(NodeRegistration registration)
+    {
+        lock (_lock)
+        {
+            WorldAuthority wa = _state.WorldAuthority;
+            return
+                registration.Role == NodeRole.WA
+                && wa.Node == registration.Node
+                && wa.Epoch == registration.Epoch
+                && wa.DataNode is { } data
+                && data != registration.Node
+                ? new WorldAuthorityDataSource(data, wa.DataRoot!)
+                : null;
+        }
+    }
+
+    /// <summary>SE-3067: the World Authority has copied the data; its slot is the data slot from here on. Durable before
+    /// the answer: it accepts voxel edits next, which only its own journal holds.</summary>
+    public void ConfirmWorldAuthorityData(string node, long epoch, string dataRoot)
+    {
+        lock (_lock)
+        {
+            EnsurePersistenceHealthy();
+            WorldAuthority wa = _state.WorldAuthority;
+            if (wa.Node != node || wa.Epoch != epoch || !WorldAuthorityLive())
+                throw new RegistryConflictException($"'{node}' is not the World Authority");
+            (wa.DataNode, wa.DataRoot, wa.DataHost) = (node, dataRoot, _state.Nodes[node].Host);
+            Emit("wa.data", node, new Dictionary<string, string>());
+            Persist();
+            Flush();
+        }
     }
 
     /// <summary>SE-2155: the cluster stops, so a waiting standby World Authority ends instead of asking again.</summary>
@@ -771,6 +865,12 @@ internal sealed partial class GatewayRegistry : IDisposable
             Emit("wa.standby.promote", node, new Dictionary<string, string>());
         }
     }
+
+    /// <summary>The host of a joining process: a managed node may report the OS machine name, but link-loss windows,
+    /// spares and the World Authority's data use the slot's host.</summary>
+    private string? JoiningHost(NodeJoinRequest request) =>
+        _state.ManagedDeployment?.Slots.SingleOrDefault(slot => slot.Node == request.Node)?.Host
+        ?? (string.IsNullOrWhiteSpace(request.Host) ? null : request.Host);
 
     public NodeRegistration RegisterNode(NodeJoinRequest request)
     {
@@ -848,7 +948,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             )
             {
                 Spare = _state.SpareNodes.Contains(node),
-                Host = string.IsNullOrWhiteSpace(request.Host) ? controlled?.Host : request.Host,
+                Host = JoiningHost(request) ?? controlled?.Host,
                 Pid = request.Pid,
                 Compatibility = request.Compatibility,
                 // SE-2445: an epoch that was Dead or is replaced while live keeps being known as such after the
@@ -865,6 +965,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 controlled.Pid = request.Pid ?? controlled.Pid;
             }
             _state.Nodes[node] = registration;
+            if (request.Role == NodeRole.WA)
+                NoteWorldAuthorityData(registration, request.DataRoot);
             registration.HostStore = NodeUsesHostStore(request);
             ForgetRetiredOnRegistration(node);
             if (!string.IsNullOrWhiteSpace(request.ControlEndpoint))
@@ -1218,6 +1320,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 continue;
             // T-0320: a spare on the dead node's host first. With per-host targets a spare from another host would
             // leave that host one serving node over its target (and the planner would drain its oldest to match).
+            // In a regional deployment a remote promotion would return the spare on the
+            // wrong host and leave that region unable to rotate or roll back.
             string? deadHost = HostOfNode(deadNode);
             NodeRegistration? spare =
                 spares.FirstOrDefault(x =>
@@ -1227,7 +1331,13 @@ internal sealed partial class GatewayRegistry : IDisposable
                         deadHost,
                         StringComparison.OrdinalIgnoreCase
                     )
-                ) ?? (NodeControlActive ? null : spares[0]);
+                )
+                ?? (
+                    NodeControlActive
+                    || (_state.ManagedDeployment != null && RegionLinkHosts.Count > 0)
+                        ? null
+                        : spares[0]
+                );
             if (spare == null)
                 continue;
             spares.Remove(spare);
@@ -4395,6 +4505,15 @@ internal sealed partial class GatewayRegistry : IDisposable
         _state.ManagedProofs.Clear();
         foreach (var node in _state.Nodes.Values)
             node.Serving = false;
+        // A Gateway-only restart can retain registrations from before managed hosts were authoritative.
+        if (_state.ManagedDeployment is { } managed)
+            foreach (var slot in managed.Slots)
+                if (
+                    _state.Nodes.TryGetValue(slot.Node, out var registered)
+                    && registered.Endpoint == slot.Endpoint
+                    && registered.Role == slot.Role
+                )
+                    registered.Host = slot.Host;
         MigrateEntityIdRangeLayout();
         // Range 0 is never issued (EntityId unique bits must never be all zero) and a range is
         // never re-issued: the counter is floored by the highest persisted range.
@@ -5073,7 +5192,19 @@ internal readonly record struct GlobalSaveId(long Generation, long Sequence)
 
 internal readonly record struct VoxelRef(string StorageName, long BaseVersion, long TailSeq);
 
-internal sealed record HandoverConfigDocument(long Revision, IDictionary<string, string> Values);
+internal sealed record HandoverConfigDocument(long Revision, IDictionary<string, string> Values)
+{
+    // Older nodes reject the entire PUT if it contains a Registry-only roll setting.
+    public HandoverConfigDocument ForNode()
+    {
+        return new(
+            Revision,
+            Values
+                .Where(x => !x.Key.StartsWith("roll.", StringComparison.Ordinal))
+                .ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal)
+        );
+    }
+}
 
 internal enum SaveKind
 {
@@ -5261,7 +5392,17 @@ internal sealed record WorldAuthority(
     public long Generation { get; set; } = Generation;
     public DateTimeOffset LeaseExpires { get; set; } = LeaseExpires;
     public string? ControlEndpoint { get; set; } = ControlEndpoint;
+
+    /// <summary>SE-3067: the World Authority slot whose disk holds the current voxel journal and mod Storage, with its
+    /// data root and host. Another slot that registers copies them first and then becomes the data slot
+    /// (<see cref="GatewayRegistry.ConfirmWorldAuthorityData"/>). Null in a state from before it.</summary>
+    public string? DataNode { get; set; }
+    public string? DataRoot { get; set; }
+    public string? DataHost { get; set; }
 }
+
+/// <summary>SE-3067: where a registering World Authority copies the voxel journal and the mod Storage from.</summary>
+internal sealed record WorldAuthorityDataSource(string Node, string DataRoot);
 
 /// <summary>SE-2096: the warm standby World Authority (GatewayRegistry.StandbyPoll).</summary>
 internal sealed record WorldAuthorityStandby(
@@ -5270,7 +5411,9 @@ internal sealed record WorldAuthorityStandby(
     string Endpoint,
     string? Compatibility,
     DateTimeOffset Seen,
-    string? Revision = null
+    string? Revision = null,
+    string? Host = null,
+    string? DataRoot = null
 )
 {
     public DateTimeOffset Seen { get; set; } = Seen;
@@ -5678,7 +5821,9 @@ internal sealed record NodeJoinRequest(
     string? Compatibility = null,
     // SE-2502: the managed deployment revision the process runs (CLUSTER_DEPLOYMENT_REVISION). Null from a node that
     // predates it, or outside a managed deployment.
-    string? DeploymentRevision = null
+    string? DeploymentRevision = null,
+    // SE-3067: a World Authority's CLUSTER_DATA_ROOT, on Host. Null from a build that cannot take over another slot's data.
+    string? DataRoot = null
 );
 
 internal sealed class NodeAdmission

@@ -10,3 +10,7 @@ DirtyCaptureFixed.cfg DirtyCapture.tla pass ci
 DirtyCaptureEcho.cfg DirtyCapture.tla violates:CutRetained ci
 DirtyMergeBase.cfg DirtyMerge.tla violates:ForeignRetained ci
 DirtyMergeFixed.cfg DirtyMerge.tla pass ci
+Promotion.cfg Promotion.tla pass ci
+PromotionBefore.cfg Promotion.tla violates:AckedServed ci
+PromotionUnsealed.cfg Promotion.tla violates:AckedServed ci
+PromotionEarlyConfirm.cfg Promotion.tla violates:AckedKept ci

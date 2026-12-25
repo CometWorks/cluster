@@ -427,7 +427,11 @@ internal sealed class WorldAuthorityPersistence
                         // SE-2096: in a swap this process exits right after, so the standby must find the Final
                         // on a regular node first (it fetches a copy from here in 0.2-1.2 s).
                         if (m_swapExit)
+                        {
                             Recoverable(save);
+                            // SE-3067: the successor copies the journal once this is Empty.
+                            VoxelJournalService.Instance?.Seal();
+                        }
                         MarkEmpty();
                     }
                     MyLog.Default?.WriteLineAndConsole(
