@@ -637,11 +637,12 @@ stay disabled (SE-3098).
 
 The screen asks once per selection at most, and says which grid was selected in an event of its own. So the node
 remembers the room each dead player selected last, from either of them (SE-3104). Once a second it answers the request
-again until the client has the room, and again when the client loses it. With every move of the session the selection
-goes along. One made while the old node lets the client go follows (`character-late-room`), and so does a respawn
-pressed in that time. The Gateway notes the last request it relayed as well and uses it when the old node dies before
-that answer. It doesn't note the event: when the client still has the grid it selects, and the old node dies in that
-moment, the button stays off until the player selects another room, or the client connects again (43 s in a test).
+again until the client has the room, and again when the client loses it. A pressed Respawn counts as a selection too:
+the event comes half a second after the click. With every move of the session the selection goes along. One made while
+the old node lets the client go follows (`character-late-room`), and so does a respawn pressed in that time. The Gateway
+notes the last request it relayed as well and uses it when the old node dies before that answer. It doesn't note the
+event: when the client still has the grid it selects, and the old node dies in that moment, the button stays off until
+the player selects another room, or the client connects again (43 s in a test).
 
 The client asks for the respawn screen at the death, and again when its player arrives on a node. After a change of node
 both can come within a second or two, and the second screen's own selection took the room of the first away. The second

@@ -298,6 +298,8 @@ ROOMS = {
     "slow-node": ["a", "ready", {"stallMs": 1500}, "clinic", 0.8, "a", {"stays": 14}],
     # The button is on for a moment more, and is pressed while the node lets the player go
     "pressed-early": ["a", "ready", {"stallMs": 1500}, "clinic", 0.8, "a"],
+    # Another station, and Respawn at once: the screen hasn't named it yet
+    "pressed-other": ["b", "ready", "a", "press"],
     "slow-late": ["a", "ready", {"afterMs": 1500}, "clinic", 0.8, "b"],
     # The station the player has just left is kept on its client for flip.keepViewSeconds only
     "early-death": ["home", "a", {"stays": 14}],

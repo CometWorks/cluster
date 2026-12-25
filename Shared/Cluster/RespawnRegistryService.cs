@@ -204,13 +204,17 @@ public static class RespawnRegistryService
         // Pod respawns legitimately carry NewIdentity (vanilla sets it from FirstSpawnDone), so the
         // ship check comes first; the identity recreation runs on the executing node through the
         // same seams the local pod spawn uses.
-        if (!string.IsNullOrEmpty(msg.RespawnShipId))
-            return RoutePodSpawn(msg);
         ulong userId = MyEventContext.Current.Sender.Value;
+        if (!string.IsNullOrEmpty(msg.RespawnShipId))
+        {
+            RemotePullService.NoteRespawn(userId, 0);
+            return RoutePodSpawn(msg);
+        }
         if (RejectLobbyRespawn(userId, msg.PlayerSerialId, msg.RespawnEntityId))
             return false;
         if (SpawnsLocally(msg, id => MyEntities.GetEntityById(id) is MyPlanet))
             return true;
+        RemotePullService.NoteRespawn(userId, msg.RespawnEntityId);
         // SE-3104: this node has let the client go, and its last packets still arrive. A body made here now would be
         // without its player. The request goes where the client goes.
         if (RemotePullService.IsLeaving(userId))

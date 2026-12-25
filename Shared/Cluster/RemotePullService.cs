@@ -174,6 +174,27 @@ public static class RemotePullService
         NoteRoom(new Endpoint(new EndpointId(user), 0), entity, room.RespawnEntityId, 0);
     }
 
+    /// <summary>SE-3104: the player pressed Respawn for this room, which is the last selection then. The screen names a
+    /// selected grid only after half a second: with the one before still noted here, its session went back there.</summary>
+    /// <param name="medical">0: something else than a medical room.</param>
+    internal static void NoteRespawn(ulong user, long medical)
+    {
+        ClusterRespawnPoint room =
+            medical == 0
+                ? null
+                : RespawnRegistryService.Points.FirstOrDefault(x => x.RespawnEntityId == medical);
+        lock (Sync)
+        {
+            if (room != null)
+            {
+                if (!Selected.TryGetValue(user, out Selection same) || same.Room.Medical != medical)
+                    NoteRoom(new Endpoint(new EndpointId(user), 0), room.GridEntityId, medical, 0);
+            }
+            else if (Selected.Remove(user))
+                CancelRooms(user, 0);
+        }
+    }
+
     private static bool Alive(ulong user) =>
         MySession.Static.Players.TryGetPlayerBySteamId(user, out MyPlayer player)
         && player.Character is { IsDead: false };
