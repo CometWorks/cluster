@@ -13,6 +13,18 @@ internal static partial class ClusterSelfTest
     /// way until it is done, and never takes an id that something in the world has.</summary>
     private static void SlicedBuildRules()
     {
+        int dropped = 0;
+        Assert(
+            GhostGrids.LeaseEndFits(ref dropped, 6000),
+            "the first ghost goes, whatever its size"
+        );
+        Assert(!GhostGrids.LeaseEndFits(ref dropped, 1), "no other one after a large one");
+        dropped = 0;
+        int small = 0;
+        while (GhostGrids.LeaseEndFits(ref dropped, 70))
+            small++;
+        Assert(small == 28, $"{small} small ghosts go at once");
+
         const int Blocks = 24;
         long first = MyEntityIdentifier.AllocateId();
         long second = MyEntityIdentifier.AllocateId();

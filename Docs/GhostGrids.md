@@ -10,7 +10,8 @@ Placement tells each player's node which remote grids are within `unit.wakeMeter
 the grid IDs with the unit's position. The Gateway returns the nearest units first, including units on another
 host or in another region. The viewer starts at most one snapshot every 50 ms and keeps at most four requests
 in flight. A late reply cannot replace a local grid or a shadow. Once a grid leaves the view of every player on
-this node for `ghost.leaseSeconds`, the node drops the plain ghost. A unit that ends with its grids gone (deleted,
+this node for `ghost.leaseSeconds`, the node drops the plain ghost, up to 2,000 blocks of them a second (SE-3161: the 54
+stations around a player who left went in one frame of 2.5 s). A unit that ends with its grids gone (deleted,
 ground down, stored, destroyed) is not waited out: the Registry names those grids in every node's heartbeat answer
 for 15 s (`GridsGone`), and a node drops its plain ghost of one at once (`GhostGrids.DropGone`, SE-2997). That also
 reaches the node that owned the unit before a flip, whose grids became ghosts with no lease running and stayed for

@@ -56,7 +56,9 @@ internal static partial class GhostGrids
                 next.Where(x => MyEntities.GetEntityById(x.Key) == null)
                     .Select(x => (x.Key, x.Value.Silent))
             );
-            int over = 0;
+            int over = 0,
+                blocks = 0,
+                wait = 0;
             foreach (Ghost ghost in Ghosts.Values.ToArray())
             {
                 if (ghost.Unit != 0 || !ghost.Auto || !ghost.KeepIds)
@@ -82,6 +84,11 @@ internal static partial class GhostGrids
                 // SE-3116: a player leaves from it: at the next view.
                 if (Occupied(ghost.Entity))
                     continue;
+                if (!listed && !LeaseEndFits(ref blocks, ghost.Entity?.BlocksCount ?? 0))
+                {
+                    wait++;
+                    continue;
+                }
                 Watched.TryRemove(id, out _);
                 Ghosts.Remove(id);
                 // Another node has it now: its ghost comes with the next fetch.
@@ -91,8 +98,25 @@ internal static partial class GhostGrids
                     over++;
             }
             if (over != 0)
-                Log("ghosts dropped at the end of their lease: " + over);
+                Log(
+                    "ghosts dropped at the end of their lease: "
+                        + over
+                        + (wait == 0 ? "" : " wait=" + wait)
+                );
         });
+    }
+
+    /// <summary>SE-3161: a player leaves for another node, and all the ghosts it had around it run out at once. The game
+    /// closes them in one frame, 0.03 ms a block: 54 stations took 2.5 s, for everyone who stayed. So each list drops one
+    /// ghost, and more only up to this many blocks; the others go with the next lists, a second apart.</summary>
+    private const int LeaseEndBlocks = 2000;
+
+    internal static bool LeaseEndFits(ref int blocks, int more)
+    {
+        if (blocks != 0 && blocks + more > LeaseEndBlocks)
+            return false;
+        blocks += Math.Max(1, more);
+        return true;
     }
 
     /// <summary>A list comes with each heartbeat, every second.</summary>
