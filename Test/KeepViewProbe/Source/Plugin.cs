@@ -92,6 +92,7 @@ public class Plugin : IPlugin
         if (path == null)
             return;
         long now = Now;
+        Control.Sample();
         if (MySession.Static != null && MySession.Static.Ready)
         {
             Sample(now);

@@ -151,7 +151,8 @@ that moves, is refused or is gone. `CLUSTER_TEST_ROUNDS=N` repeats the sequences
 With `CLUSTER_MR_CLIENT_REGION` the player joins through the far region's relay, 220 ms from the home region.
 The legs `broken`, `broken_left` and `broken_lost` of `P2-KEEP-VIEW` (`CLUSTER_TEST_KEEP_LEGS`, SE-3143) have a ship break
 apart on the target while its pilot's seat comes back; in the last two the pilot leaves the seat, or loses it, right
-before the first node drops its copy. In `broken_crew` another player sits in a seat that stays with the ship and
+before the first node drops its copy. After each of them the player has to move and to sit down in another ship.
+In `broken_crew` another player sits in a seat that stays with the ship and
 flies it on. In `remote` the ship stays whole, and its pilot flies another grid by remote control meanwhile. Run at most
 two of them in one run.
 In the `P2-STAYHOME-BASE*` rows (SE-3098) it selects a station and then a base in its own region with others there: the

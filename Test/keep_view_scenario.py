@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import signal
@@ -2775,7 +2776,15 @@ class Rig:
         finally:
             self.node(N2, "/debug/hold-adopt?on=false", "POST")
         # Longer than a node waits before it asks for a missing body, and than the Gateway waits for the switch
-        time.sleep(45 if then else 15)
+        until, since = time.time() + (45 if then else 15), time.time()
+        controls: list = []
+        while time.time() < until:
+            me = _try(lambda: _character(bench.apis[A])) or {}
+            now = [me.get("state"), bool(me.get("controlledEntity"))]
+            if not controls or controls[-1][1:] != now:
+                controls.append([round(time.time() - since, 1), *now])
+            time.sleep(0.5)
+        print("CONTROLS " + json.dumps(controls), flush=True)
         # On its feet it may have moved on to its ship's node since, with its player
         there = next((n for n in (N1, N2) if pilot(n)), N1) if then else N1
         after = pilot(there)
@@ -2830,6 +2839,7 @@ class Rig:
                 {"character": _character(bench.apis[A]), "piece": piece in seen}
             )[:400],
         )
+        self.free(leg, at)
         if crew:
             now = {
                 "body": self.body(B)["Character"],
@@ -2853,6 +2863,35 @@ class Rig:
             )
             api.clear_input_state()
             bench.check(f"{leg}: B steers the ship that lost A's seat", bool(rolls))
+
+    def free(self, leg: str, at: tuple) -> None:
+        """A's client still controls what it has: its body flies, and sits down in another ship."""
+        api = self.bench.apis[A]
+        if (_character(api) or {}).get("state") == "sitting":
+            api.character_use()
+            time.sleep(2)
+        if not (_character(api) or {}).get("jetpack"):
+            api.set_input_state(keys=["X"], mode="enqueue")
+            time.sleep(2)
+        begin = (_character(api) or {}).get("position") or (0, 0, 0)
+        api.set_input_state(keys=["Space"], mode="override")
+        time.sleep(1.5)
+        api.clear_input_state()
+        me = _character(api) or {}
+        moved = math.dist(begin, me.get("position") or begin)
+        self.bench.check(
+            f"{leg}: A can move",
+            me.get("jetpack") and moved > 1,
+            json.dumps([round(moved, 2), me.get("state"), me.get("jetpack")]),
+        )
+        error = ""
+        try:
+            other = self.spawn("other", (at[0] + 60, at[1], at[2]))["grid"]
+            self.stand(A, other, x=0, z=0)
+            _enter_nearest_cockpit(self.bench, api)
+        except Exception as problem:  # noqa: BLE001 - the check tells
+            error = str(problem)[:300]
+        self.bench.check(f"{leg}: A sits down in another ship", not error, error)
 
     def rotate(self) -> None:
         """A drain hands over the ship and the ship at rest, each with a player, and the station and the drifter."""
