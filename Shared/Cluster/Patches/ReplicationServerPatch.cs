@@ -50,8 +50,11 @@ public static class ReplicationServerPatch
             server.RemoveForClient(root, client, false);
     }
 
-    public static int Prune(ulong clientId, ClientHandoverState state) =>
-        ReplicationClientViewPatch.Prune(Server(), Endpoint(clientId), state);
+    public static int Prune(
+        ulong clientId,
+        ClientHandoverState state,
+        ICollection<IMyReplicable> spared = null
+    ) => ReplicationClientViewPatch.Prune(Server(), Endpoint(clientId), state, spared);
 
     public static void Resume(ulong clientId) =>
         ReplicationClientViewPatch.Resume(Server(), Endpoint(clientId));
@@ -110,7 +113,7 @@ public static class ReplicationServerPatch
         List<ClientReplicableState> kept = KeptView.Take(state);
         LeftoverComponentPatch.Arrived(clientState); // SE-3137
         int adopted = ReplicationClientViewPatch.Adopt(replication, endpoint, clientState, state);
-        KeptView.Arrive(clientId, kept, state.Grids);
+        KeptView.Arrive(clientId, kept, state.Grids, state.LeftGrid);
         return adopted + kept.Count;
     }
 

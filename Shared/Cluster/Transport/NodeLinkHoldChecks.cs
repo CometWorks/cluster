@@ -23,7 +23,7 @@ internal static class NodeLinkHoldChecks
             state.Attach(1, main) && state.Attach(2, main) && state.Attach(3, other),
             "three clients attach"
         );
-        state.GrantCredit(1, 1000, main);
+        state.GrantCredit(1, 2000, main);
 
         ulong[] held = state.Hold(main);
         check(
@@ -49,7 +49,7 @@ internal static class NodeLinkHoldChecks
             "the re-attach resumes client 1"
         );
         check(!state.IsHeld(1) && state.Contains(1, back), "client 1 goes on through the new link");
-        PendingRelay[] flushed = state.GrantCredit(1, 1000, back);
+        PendingRelay[] flushed = state.GrantCredit(1, 2000, back);
         check(
             flushed.Length == 1 && flushed[0].Data.Length == 100,
             "its queued frame goes out on the new link's credit"
@@ -58,6 +58,15 @@ internal static class NodeLinkHoldChecks
 
         check(state.Release(2) && !state.Contains(2), "the window run out lets client 2 go");
         check(!state.Release(2) && !state.Release(1), "a release only takes a held client");
+
+        // SE-3133: counted by size alone, the window let 40,000 of these go at once, and the client's channel takes 8,192.
+        state.Attach(8, back);
+        state.GrantCredit(8, 4 * 1024 * 1024, back);
+        int gone = 0;
+        while (state.SendOrQueue(8, frame, out PendingRelay sent) && sent.Data != null)
+            gone++;
+        check(gone is > 2000 and < 4096, $"a full window lets {gone} small packets go");
+        state.Detach(8);
 
         // Overflow: a held client whose queue fills up is let go when it comes back, not resumed blind.
         state.Attach(4, back);

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 
 namespace ClusterRegistry;
@@ -463,11 +464,15 @@ internal sealed partial class DirectGateway
         long switchedMs = -1;
         bool sent = false;
         NodeRegistration? source = null;
+        var steps = new StringBuilder();
         // CharacterUnits HoldSendJoin: a join waits from here until the target reports the body.
         registry.CharacterMoveStarted(follow.Client);
         bool moving = false;
         try
         {
+            // Answered before the source lets the body go.
+            Task<(bool, string?)> keeps = KeepsViews(registry, follow.Target);
+            await keeps;
             await BeginBodyMove();
             moving = true;
             source = ControlNode(registry, follow.Source, closed: true);
@@ -499,7 +504,7 @@ internal sealed partial class DirectGateway
                 return;
             }
             sent = true;
-            (outcome, switchedMs) = await CarryBody(follow, watch, arrived);
+            (outcome, switchedMs) = await CarryBody(follow, watch, arrived, keeps, steps);
             // The body sat down, died or rides a flip on the source meanwhile: it stays there. SE-2943: so does one whose
             // release failed. The send had taken a logged-off body out of the world already, and with nobody to keep it
             // the body was gone: the client respawned.
@@ -555,7 +560,7 @@ internal sealed partial class DirectGateway
             while (_characterFollowLog.Count > 50)
                 _characterFollowLog.TryDequeue(out _);
             Console.WriteLine(
-                $"character_send client={follow.Client} {follow.Source}->{follow.Target} outcome={outcome} switchedMs={switchedMs} totalMs={watch.ElapsedMilliseconds}"
+                $"character_send client={follow.Client} {follow.Source}->{follow.Target} outcome={outcome} switchedMs={switchedMs} totalMs={watch.ElapsedMilliseconds}{steps}"
             );
         }
     }

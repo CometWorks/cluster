@@ -122,6 +122,8 @@ pub struct NodeThread {
     scratch: Vec<u8>,
     invalid_frames: u64,
     unowned_frames: u64,
+    /// Credit to give since the last poll. A client gets some hundred packets a second, and each gives back a little.
+    credits: HashMap<(LinkId, u64), i64>,
     coalesce: Coalesce,
 }
 
@@ -176,6 +178,7 @@ impl NodeThread {
                 scratch: Vec::with_capacity(2048),
                 invalid_frames: 0,
                 unowned_frames: 0,
+                credits: HashMap::new(),
                 coalesce: Coalesce::new(TICK, Instant::now()),
             },
             mailbox,
@@ -202,6 +205,7 @@ impl NodeThread {
             }
             let now = Instant::now();
             if self.coalesce.due(now) {
+                self.send_credits();
                 let mut out = Out { sockets: &mut self.sockets, events: &mut self.events };
                 self.endpoint.poll(now, &mut out);
                 self.drain_events();
@@ -273,7 +277,7 @@ impl NodeThread {
             Event::Receive { peer, method, packet, .. } => {
                 let link = self.by_peer.get(&peer).copied();
                 if let Some(link) = link {
-                    self.node_frame(link, peer, method, packet.data());
+                    self.node_message(link, peer, method, packet.data());
                 }
                 self.endpoint.recycle(packet);
             }
@@ -286,18 +290,23 @@ impl NodeThread {
         }
     }
 
-    fn node_frame(&mut self, link: LinkId, peer: PeerId, method: DeliveryMethod, datagram: &[u8]) {
-        let envelope = match nodelink::decode(datagram) {
-            Ok(envelope) => envelope,
-            Err(invalid) => {
-                self.invalid_frames += 1;
-                let endpoint = self.links.get(&link).map(|l| l.endpoint.clone()).unwrap_or_default();
-                eprintln!("Receive failed from node link {endpoint}: {}; disconnecting it", invalid.0);
-                let mut out = Out { sockets: &mut self.sockets, events: &mut self.events };
-                self.endpoint.disconnect(peer, &[], &mut out);
-                return;
+    fn node_message(&mut self, link: LinkId, peer: PeerId, method: DeliveryMethod, message: &[u8]) {
+        for envelope in nodelink::envelopes(message) {
+            match envelope {
+                Ok(envelope) => self.node_frame(link, method, envelope),
+                Err(invalid) => {
+                    self.invalid_frames += 1;
+                    let endpoint = self.links.get(&link).map(|l| l.endpoint.clone()).unwrap_or_default();
+                    eprintln!("Receive failed from node link {endpoint}: {}; disconnecting it", invalid.0);
+                    let mut out = Out { sockets: &mut self.sockets, events: &mut self.events };
+                    self.endpoint.disconnect(peer, &[], &mut out);
+                    return;
+                }
             }
-        };
+        }
+    }
+
+    fn node_frame(&mut self, link: LinkId, method: DeliveryMethod, envelope: Envelope<'_>) {
         let endpoint = || self.links.get(&link).map(|l| l.endpoint.as_str()).unwrap_or_default();
         match envelope {
             Envelope::Relay { client_id, channel, payload } => match self.shared.route_owner(client_id).and_then(|o| self.shared.worker(o.worker)) {
@@ -346,15 +355,18 @@ impl NodeThread {
                 self.send(link, client_id, &envelope, method_of(packet.delivery as u8));
             }
             NodeCmd::Credit { link, client_id, credit } => {
-                self.send(link, client_id, &Envelope::Credit { client_id, credit }, DeliveryMethod::ReliableOrdered);
+                *self.credits.entry((link, client_id)).or_default() += credit as i64;
             }
             NodeCmd::Attach { endpoint, client_id, body } => {
                 if let Some(link) = self.shared.links.id(&endpoint) {
+                    // It belongs to the attachment before, and a new one gets a full window.
+                    self.credits.remove(&(link, client_id));
                     self.send(link, client_id, &Envelope::Attach { client_id, body: &body }, DeliveryMethod::ReliableOrdered);
                 }
             }
             NodeCmd::Detach { endpoint, client_id } => {
                 if let Some(link) = self.shared.links.id(&endpoint) {
+                    self.credits.remove(&(link, client_id));
                     self.drop_useless(link, client_id);
                     self.send(link, client_id, &Envelope::Detach { client_id }, DeliveryMethod::ReliableOrdered);
                 }
@@ -407,6 +419,13 @@ impl NodeThread {
                     "nodeSendErrors": self.sockets.send_errors,
                 }));
             }
+        }
+    }
+
+    fn send_credits(&mut self) {
+        for ((link, client_id), credit) in std::mem::take(&mut self.credits) {
+            let credit = credit.min(i32::MAX as i64) as i32;
+            self.send(link, client_id, &Envelope::Credit { client_id, credit }, DeliveryMethod::ReliableOrdered);
         }
     }
 

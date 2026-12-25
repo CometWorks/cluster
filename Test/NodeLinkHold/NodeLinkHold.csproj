@@ -11,6 +11,8 @@
     <Compile Include="../../Shared/Cluster/Transport/GlobalWire.cs" />
     <Compile Include="../../Shared/Cluster/Transport/NodeLinkHoldChecks.cs" />
     <Compile Include="../../Shared/Cluster/Transport/NodeLinkQueue.cs" />
+    <Compile Include="../../Shared/Cluster/Transport/NodeLinkPacking.cs" />
     <PackageReference Include="LiteNetLib" Version="1.3.1" />
+    <PackageReference Include="Lib.Harmony" Version="2.4.2" />
   </ItemGroup>
 </Project>

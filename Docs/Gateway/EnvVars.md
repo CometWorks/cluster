@@ -71,6 +71,7 @@ Environment-only:
 | --- | --- |
 | `CLUSTER_ADMIN_TOKEN` | control-plane bearer token (manage scope) |
 | `CLUSTER_ADMIN_TOKENS` | path to the scoped admin token file (named query/manage tokens, SHA-256 at rest, re-read on change) — see `Docs/AdminAPI.md` |
+| `CLUSTER_DETACH_TIMEOUT_SECONDS` | how long a change of nodes waits for the old node to let the client go before the client is disconnected (SE-3133); default as long as the other steps of the change, 10. The world stands still for the player meanwhile |
 | `CLUSTER_JOIN_TOKEN_CURRENT` / `CLUSTER_JOIN_TOKEN_PREVIOUS` | join token rotation pair |
 | `MAGNETAR_WORLD_HEAP_LIMIT_MB` | SE-2277: GC heap limit of the `MagnetarWorld to-vanilla` run behind `/admin/v1/world-exports`, in MiB (default 4096); an explicit `DOTNET_GCHeapHardLimit` or `DOTNET_GCHeapHardLimitPercent` in the Gateway's environment wins |
 | `CLUSTER_STEAM_LOGIN_TOKEN` | SE-2104: a Steam game server login token (app 244850). The Steam GameServer logs on with it instead of anonymously and keeps its SteamID across processes, so favorites and Steam's server history keep pointing at it after a Gateway swap ([GatewaySwap.md](GatewaySwap.md)). Unset = anonymous, a new SteamID per process. See [Steam login token](#steam-login-token) for which process needs it |

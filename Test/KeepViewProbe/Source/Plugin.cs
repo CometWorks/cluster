@@ -12,9 +12,12 @@ using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Replication.StateGroups;
+using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
+using VRage.Game;
+using VRage.Game.ModAPI;
 using VRage.Library.Collections;
 using VRage.Network;
 using VRage.Plugins;
@@ -28,7 +31,7 @@ namespace KeepViewProbe;
 /// grid+ / grid- (a grid entered or left the scene; obj is the entity object), block+ / block- (counts per frame),
 /// sound (an emitter started or stopped), sync (more than 60 ms between two state updates from the server), create /
 /// destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250 ms),
-/// body (the player's own character object), bytes (received per second), move (the server's update of a moving grid
+/// texts (what <see cref="Texts"/> lists, on request), body (the player's own character object), bytes (received per second), move (the server's update of a moving grid
 /// arrived) and still (a moving grid stood still on the screen for more than 60 ms; step: how far it then jumped). Safe
 /// zones, floating objects and bags: <see cref="LooseObjects"/>.
 /// </summary>
@@ -49,6 +52,9 @@ public class Plugin : IPlugin
     private readonly Dictionary<long, (int Added, int Removed, string What)> blocks = new();
     private object body;
     private string path;
+    private bool worked;
+    private long holdAt,
+        nextTools;
     private int stateRound;
     private long nextState,
         nextFlush,
@@ -86,8 +92,62 @@ public class Plugin : IPlugin
         if (path == null)
             return;
         long now = Now;
+        Control.Sample();
         if (MySession.Static != null && MySession.Static.Ready)
+        {
             Sample(now);
+            EditTexts();
+        }
+        // PATH.view, entity ids: PATH.view.json has what the player sees of these grids, PATH.ID.xml each one's builder.
+        if (File.Exists(path + ".view"))
+        {
+            long[] ids = File.ReadAllText(path + ".view")
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(long.Parse)
+                .ToArray();
+            File.Delete(path + ".view");
+            GridView.Write(ids, path);
+        }
+        // PATH.hold, "type subtype": the player at the controls selects these tools and holds the button; empty: lets go.
+        if (
+            File.Exists(path + ".hold") && MySession.Static?.ControlledEntity is MyShipController at
+        )
+        {
+            string[] what = File.ReadAllText(path + ".hold")
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            File.Delete(path + ".hold");
+            if (what.Length == 0)
+                at.EndShoot(MyShootActionEnum.PrimaryAction);
+            else
+            {
+                at.SwitchToWeapon(
+                    MyDefinitionId.Parse("MyObjectBuilder_" + what[0] + "/" + what[1])
+                );
+                holdAt = now + 1500;
+            }
+        }
+        if (holdAt != 0 && now > holdAt)
+        {
+            holdAt = 0;
+            (MySession.Static?.ControlledEntity as MyShipController)?.BeginShoot(
+                MyShootActionEnum.PrimaryAction
+            );
+        }
+        if (now > nextTools && MySession.Static?.ControlledEntity is MyShipController seat)
+        {
+            nextTools = now + 500;
+            string[] works = seat
+                .CubeGrid.GetFatBlocks<MyFunctionalBlock>()
+                .Where(block => block is IMyGunObject<MyDeviceBase> { IsShooting: true })
+                .Select(block => "\"" + block.GetType().Name + "\"")
+                .ToArray();
+            if (works.Length > 0 || worked)
+                Write(
+                    "tools",
+                    $",\"id\":{seat.CubeGrid.EntityId},\"works\":[{string.Join(',', works)}]"
+                );
+            worked = works.Length > 0;
+        }
         if (MySession.Static?.LocalCharacter is { } self)
         {
             // PATH.pose, "x y z" + forward + up: the body stays in that pose for a second, whatever the server says, then
@@ -138,6 +198,28 @@ public class Plugin : IPlugin
 
     private static void Near(string kind, MyCharacter self, Vector3D to) =>
         Write(kind, $",\"rows\":{NearBodies.List(self.PositionComp.GetPosition(), 15, to)}");
+
+    /// <summary>PATH.texts, "GRID[ TAG]": writes the grid's texts as the client has them, then adds the tag to each.</summary>
+    private void EditTexts()
+    {
+        if (!File.Exists(path + ".texts"))
+            return;
+        string[] words = File.ReadAllText(path + ".texts").Split(' ');
+        File.Delete(path + ".texts");
+        if (!grids.TryGetValue(long.Parse(words[0]), out MyCubeGrid grid))
+            return;
+        string texts = string.Join(
+            ',',
+            Texts
+                .Read(grid)
+                .Select(one =>
+                    $"\"{one.Key}\":\"{one.Value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n")}\""
+                )
+        );
+        Write("texts", $",\"id\":{grid.EntityId},\"texts\":{{{texts}}}");
+        if (words.Length > 1)
+            Texts.Append(grid, words[1]);
+    }
 
     private double[] Numbers(string suffix)
     {
@@ -294,7 +376,7 @@ public class Plugin : IPlugin
         string state = string.Join(
             ",",
             grid.CubeBlocks.Select(block =>
-                $"\"{block.Position.X},{block.Position.Y},{block.Position.Z}\":\"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}\""
+                $"\"{block.Position.X},{block.Position.Y},{block.Position.Z}\":\"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}|{(block.FatBlock as MyTerminalBlock)?.CustomName}|{(block.FatBlock as MyTerminalBlock)?.CustomData}\""
             )
         );
         if (states.TryGetValue(grid.EntityId, out string was) && was == state)

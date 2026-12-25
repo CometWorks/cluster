@@ -189,7 +189,8 @@ public static class ReplicationClientViewPatch
             client,
             tree,
             replicable => server.GetNetworkIdByObject(replicable).Value,
-            replicable => GroupsOf(server, replicable)
+            replicable => GroupsOf(server, replicable),
+            replaced: true
         );
 
     /// <summary>SE-3007: what Adopt does for one replicable the client has whole: the inventories go on from the source's
@@ -602,10 +603,13 @@ public static class ReplicationClientViewPatch
         return state;
     }
 
+    /// <param name="spared">Roots that leave the view with all below them, but the client isn't told: the next node does
+    /// that (KeptView.Unconfirmed).</param>
     public static int Prune(
         MyReplicationServer server,
         Endpoint endpoint,
-        ClientHandoverState state
+        ClientHandoverState state,
+        ICollection<IMyReplicable> spared = null
     )
     {
         if (!server.m_clientStates.TryGetValue(endpoint, out MyClient client))
@@ -729,7 +733,7 @@ public static class ReplicationClientViewPatch
                     && extraSet.Contains(parent)
                 )
                     continue;
-                server.RemoveForClient(extra, client, true);
+                server.RemoveForClient(extra, client, spared?.Contains(extra) != true);
                 destroyedRoots++;
             }
             // Skipping a child because its parent's removal will cascade to it assumes GetParent() and the
@@ -1422,7 +1426,8 @@ public static class ReplicationClientViewPatch
         MyClient client,
         IEnumerable<IMyReplicable> replicables,
         Func<IMyReplicable, uint> getId,
-        Func<IMyReplicable, IEnumerable<IMyStateGroup>> inventoryGroups = null
+        Func<IMyReplicable, IEnumerable<IMyStateGroup>> inventoryGroups = null,
+        bool replaced = false
     )
     {
         if (!client.IsReady)
@@ -1494,7 +1499,8 @@ public static class ReplicationClientViewPatch
                         inventoryGroups(replicable),
                         client.State.EndpointId,
                         exported.InventoryHeld,
-                        heldBudget
+                        heldBudget,
+                        replaced
                     );
             }
             state.Replicables.Add(exported);
@@ -1554,12 +1560,16 @@ public static class ReplicationClientViewPatch
     /// back and its list freezes, while mass and volume, plain Syncs, stay right. So the source's ClientItems of
     /// every inventory with a waiting change go with the view, and its unacknowledged deltas too.
     /// </summary>
+    /// <param name="replaced">Another entity with other items takes this one's place. A ghost's items are as old as the
+    /// ghost, and nothing here changed them: without the client's items the next owner would take its own for the client's,
+    /// and an opened inventory would show the old ones for good. The same goes for a ghost whose client leaves.</param>
     /// <returns>The bytes the exported state takes, roughly.</returns>
     internal static int ExportInventoryHeld(
         IEnumerable<IMyStateGroup> groups,
         Endpoint endpoint,
         List<InventoryHeld> into,
-        int budget = int.MaxValue
+        int budget = int.MaxValue,
+        bool replaced = false
     )
     {
         int index = -1,
@@ -1575,14 +1585,12 @@ public static class ReplicationClientViewPatch
                     endpoint,
                     out MyEntityInventoryStateGroup.InventoryClientData data
                 )
-                || (
-                    !data.Dirty
-                    && data.SendPackets.Count == 0
-                    && data.FailedIncompletePackets.Count == 0
-                )
             )
                 continue;
-            InventoryHeld held = new InventoryHeld { Group = index, ItemsSaid = data.Dirty };
+            bool said = data.Dirty || replaced || GhostGrids.IsGhost(inventory.Inventory.Owner);
+            if (!said && data.SendPackets.Count == 0 && data.FailedIncompletePackets.Count == 0)
+                continue;
+            InventoryHeld held = new InventoryHeld { Group = index, ItemsSaid = said };
             foreach (
                 MyEntityInventoryStateGroup.InventoryDeltaInformation delta in data
                     .SendPackets.Values.Concat(data.FailedIncompletePackets)

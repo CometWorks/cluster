@@ -72,6 +72,13 @@ internal static partial class GhostGrids
         public int HeldForCuts;
         public int Looked;
 
+        /// <summary>SE-3168: the attempt whose request has ended, with an answer or without; written by it. Then how long
+        /// (ms) the last answered one took, the first T without an answer, and how many of them were not counted.</summary>
+        public int Ended;
+        public int AnswerMs;
+        public long SilentSinceMs;
+        public int Silent;
+
         /// <summary>SE-3072: the attempt whose ack says that the target builds the loose entities that come along.</summary>
         public int TakesLoose;
     }
@@ -435,7 +442,10 @@ internal static partial class GhostGrids
             {
                 if (nowMs < flip.NotBeforeMs || !StreamAcked(flip.Unit, flip.Grant))
                     continue;
-                if (flip.Attempt - flip.Holds >= attempts)
+                // SE-3168: a target that has not answered the last one is asked again when it has.
+                if (AwaitsAnswer(flip, nowMs))
+                    continue;
+                if (flip.Attempt - flip.Holds - flip.Silent >= attempts)
                 {
                     // Abandon: the owner keeps the unit and gives the grant back.
                     Flips.Remove(flip.Unit);
@@ -450,6 +460,7 @@ internal static partial class GhostGrids
                             + flip.Attempt
                             + " announcements"
                             + (flip.Holds > 0 ? " (" + flip.Holds + " held for an overlap)" : "")
+                            + (flip.Silent > 0 ? " (" + flip.Silent + " not answered in time)" : "")
                             + ": grant "
                             + flip.Grant
                             + " given back"
@@ -473,7 +484,7 @@ internal static partial class GhostGrids
                 }
                 flip.Attempt++;
                 flip.Announced = true;
-                flip.TWallMs = wallMs + lead;
+                flip.TWallMs = wallMs + LeadFor(flip, lead);
                 Interlocked.Increment(ref m_flipAttempts);
                 SendAnnounce(flip, flip.Attempt, flip.TWallMs, position);
             }
@@ -507,6 +518,7 @@ internal static partial class GhostGrids
                     flip.Announced = false;
                     flip.NotBeforeMs = nowMs + lead;
                     flip.Cuts = null;
+                    bool free = !blind && NotAnswered(flip, nowMs);
                     Log(
                         "flip of unit "
                             + flip.Unit
@@ -519,6 +531,7 @@ internal static partial class GhostGrids
                             )
                             + flip.Attempt
                             + ", it simulates on"
+                            + (free ? " and waits for the target" : "")
                     );
                 }
             }
@@ -745,6 +758,7 @@ internal static partial class GhostGrids
             Log("test: announcement " + attempt + " of unit " + flip.Unit + " dropped");
             return;
         }
+        long sentMs = Environment.TickCount64;
         Task.Run(() =>
         {
             try
@@ -772,6 +786,7 @@ internal static partial class GhostGrids
                     .GetResult();
                 UnitFaults.LinkDelay();
                 string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                Volatile.Write(ref flip.AnswerMs, (int)(Environment.TickCount64 - sentMs));
                 // Only the ack of this T counts (OnAck): a late one for an earlier attempt changes nothing.
                 if (response.IsSuccessStatusCode)
                 {
@@ -800,8 +815,46 @@ internal static partial class GhostGrids
                         + exception.Message
                 );
             }
+            finally
+            {
+                Raise(ref flip.Ended, attempt);
+            }
         });
     }
+
+    /// <summary>The longest lead (ms) for a target whose answers take their time.</summary>
+    private const int LongestLeadMs = 2000;
+
+    /// <summary>Game thread, SE-3168: how far ahead T is announced: <c>flip.leadMs</c>, more when the target's last answer
+    /// took longer than that allows.</summary>
+    private static int LeadFor(FlipState flip, int lead) =>
+        ReadyWaitMs == 0 ? lead : Lead(lead, Volatile.Read(ref flip.AnswerMs));
+
+    internal static int Lead(int lead, int answerMs) =>
+        Math.Max(lead, Math.Min(LongestLeadMs, answerMs * 3 / 2));
+
+    /// <summary>
+    /// Game thread, SE-3168: T is here and the target has not answered. Its game thread stands still, for a build or a save;
+    /// a request that failed is something else and counts. The unit simulates on, and for
+    /// <c>flip.readyWaitSeconds</c> from the first such T these announcements are not counted among
+    /// <c>flip.attempts</c>. The grant used to go back after three of them, and the next one began from the start.
+    /// </summary>
+    private static bool NotAnswered(FlipState flip, long nowMs)
+    {
+        if (ReadyWaitMs == 0 || Volatile.Read(ref flip.Ended) >= flip.Attempt)
+            return false;
+        if (flip.SilentSinceMs == 0)
+            flip.SilentSinceMs = nowMs;
+        if (nowMs - flip.SilentSinceMs >= ReadyWaitMs)
+            return false;
+        flip.Silent++;
+        return true;
+    }
+
+    private static bool AwaitsAnswer(FlipState flip, long nowMs) =>
+        flip.Silent > 0
+        && Volatile.Read(ref flip.Ended) < flip.Attempt
+        && nowMs - flip.SilentSinceMs < ReadyWaitMs;
 
     /// <summary>The target can't start the unit now: it would be inside a grid there (SE-3029), or in rock that is cut
     /// here and not there yet, or a grid simulated there has blocks of it (SE-3116).</summary>
@@ -893,6 +946,7 @@ internal static partial class GhostGrids
 
     private static void StopUnitNow(FlipState flip, long nowMs, VoxelCuts.Near cuts)
     {
+        long started = Stopwatch.GetTimestamp();
         MyObjectBuilder_CubeGrid[] builders = CaptureUnit(flip.Unit, save: true);
         if (builders.Length == 0 || !UnitService.Stop(flip.Unit, flip.Grant))
             return;
@@ -979,7 +1033,9 @@ internal static partial class GhostGrids
                 + builders.Length
                 + " grids, "
                 + loose.Length
-                + " loose)"
+                + " loose, "
+                + (Us(Stopwatch.GetTimestamp() - started) / 1000).ToString("0")
+                + " ms)"
         );
         if (Saving.TryAdd(flip.Unit, true))
             WriteUnitSave(
@@ -1033,7 +1089,9 @@ internal static partial class GhostGrids
                         control.TrimEnd('/')
                             + "/cluster/ghost-shadow?source="
                             + Uri.EscapeDataString(NodeId)
-                            + PositionQuery(stopped.Position),
+                            + PositionQuery(stopped.Position)
+                            + "&sum="
+                            + Sum(grids),
                         new ByteArrayContent(body)
                     )
                     .GetAwaiter()
@@ -1488,9 +1546,13 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: OnEnd started this node: the shadow's grids become the simulated unit.</summary>
-    private static void StartFromShadow(ShadowUnit shadow, HashSet<long> steady)
+    private static void StartFromShadow(ShadowUnit shadow, HashSet<long> steady, ShadowAhead ahead)
     {
-        MyObjectBuilder_CubeGrid[] builders = shadow.Grids.Values.Select(Assemble).ToArray();
+        long started = Stopwatch.GetTimestamp();
+        MyObjectBuilder_CubeGrid[] builders = shadow
+            .Grids.Values.Select(state => ahead?.Take(state) ?? Assemble(state))
+            .ToArray();
+        shadow.DecodeMs = Us(Stopwatch.GetTimestamp() - started) / 1000;
         ScriptMemory.Arrived(shadow.PluginStates, builders);
         // SE-2916: the shadow's entities become the simulated grids where they can.
         if (!StartInPlace(shadow, builders, steady))
@@ -2126,72 +2188,12 @@ internal static partial class GhostGrids
         HashSet<long> steady
     )
     {
-        List<MyEntity> old = new List<MyEntity>();
-        foreach (MyObjectBuilder_CubeGrid builder in builders)
-        {
-            Watched.TryRemove(builder.EntityId, out _);
-            if (Ghosts.Remove(builder.EntityId, out Ghost ghost) && ghost.Entity != null)
-            {
-                if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
-                    Interlocked.Decrement(ref m_count);
-                old.Add(ghost.Entity);
-            }
-            // Besides the ghost: an entity under the grid's own id still registered, even one already marked for
-            // close, would keep the new grid from taking the id (the resume after a lost target read a dead copy).
-            if (
-                MyEntities.GetEntityById(builder.EntityId) is MyEntity existing
-                && !existing.Closed
-                && !old.Contains(existing)
-            )
-            {
-                if (existing.MarkedForClose)
-                    Log(
-                        "unit "
-                            + unit
-                            + ": grid "
-                            + builder.EntityId
-                            + " was still closing; closed now"
-                    );
-                old.Add(existing);
-            }
-        }
+        CloseShadows(unit, builders);
         Shadows.Remove(unit);
-        ScriptMemory.Rebuilding = true;
-        try
-        {
-            CloseNow(old, returns: true);
-        }
-        finally
-        {
-            ScriptMemory.Rebuilding = false;
-        }
-        FreeIds(
-            "unit " + unit,
-            builders.SelectMany(Ids),
-            builders.Select(builder => builder.EntityId).ToHashSet(),
-            // Whoever waits for a player's ghost has done so before.
-            holder => holder.MarkedForClose || IsGhost(holder)
-        );
-        List<MyEntity> created = new List<MyEntity>();
-        foreach (MyObjectBuilder_CubeGrid builder in builders)
-            if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
-            {
-                created.Add(entity);
-                LogMissing(unit, builder, entity);
-            }
+        List<MyEntity> created = Create(unit, builders);
         List<MyCubeGrid> neighbors = SleepingNeighbors(created);
         ProtectStart(builders);
-        // SE-2939: the unit's own grids, not new ones for the unit pass.
-        Building(() =>
-        {
-            foreach (MyEntity entity in created)
-            {
-                MyEntities.Add(entity);
-                // SE-3033: the clients build this grid anew, also when they had its ghost.
-                Boost(entity.EntityId);
-            }
-            return true;
-        });
+        AddBuilt(created);
         // SE-2432, SE-2572: every grid of the unit is in the world now: a gear that came locked is locked again before
         // vanilla's own retry, which unlocks it for good when the ground under it has no physics yet.
         RelockGears(unit, created);
@@ -2230,6 +2232,87 @@ internal static partial class GhostGrids
                 + ")"
         );
     }
+
+    /// <summary>Game thread: closes what is here under the ids of these grids and their blocks: ghosts, shadows, an entity
+    /// that is still closing.</summary>
+    private static void CloseShadows(long unit, IEnumerable<MyObjectBuilder_CubeGrid> grids)
+    {
+        MyObjectBuilder_CubeGrid[] builders = grids.ToArray();
+        if (builders.Length == 0)
+            return;
+        List<MyEntity> old = new List<MyEntity>();
+        foreach (MyObjectBuilder_CubeGrid builder in builders)
+        {
+            Watched.TryRemove(builder.EntityId, out _);
+            if (Ghosts.Remove(builder.EntityId, out Ghost ghost) && ghost.Entity != null)
+            {
+                if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
+                    Interlocked.Decrement(ref m_count);
+                old.Add(ghost.Entity);
+            }
+            // Besides the ghost: an entity under the grid's own id still registered, even one already marked for
+            // close, would keep the new grid from taking the id (the resume after a lost target read a dead copy).
+            if (
+                MyEntities.GetEntityById(builder.EntityId) is MyEntity existing
+                && !existing.Closed
+                && !old.Contains(existing)
+            )
+            {
+                if (existing.MarkedForClose)
+                    Log(
+                        "unit "
+                            + unit
+                            + ": grid "
+                            + builder.EntityId
+                            + " was still closing; closed now"
+                    );
+                old.Add(existing);
+            }
+        }
+        ScriptMemory.Rebuilding = true;
+        try
+        {
+            CloseNow(old, returns: true);
+        }
+        finally
+        {
+            ScriptMemory.Rebuilding = false;
+        }
+        FreeIds(
+            "unit " + unit,
+            builders.SelectMany(Ids),
+            builders.Select(builder => builder.EntityId).ToHashSet(),
+            // Whoever waits for a player's ghost has done so before.
+            holder => holder.MarkedForClose || IsGhost(holder)
+        );
+    }
+
+    /// <summary>Game thread: the unit's grids from their builders, not in the world yet.</summary>
+    private static List<MyEntity> Create(long unit, IEnumerable<MyObjectBuilder_CubeGrid> builders)
+    {
+        List<MyEntity> created = new List<MyEntity>();
+        foreach (MyObjectBuilder_CubeGrid builder in builders)
+            if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
+            {
+                created.Add(entity);
+                LogMissing(unit, builder, entity);
+            }
+        return created;
+    }
+
+    /// <summary>Game thread: these grids enter the world. SE-2939: the unit's own grids, not new ones for the unit
+    /// pass.</summary>
+    private static void AddBuilt(List<MyEntity> created) =>
+        Building(() =>
+        {
+            foreach (MyEntity entity in created)
+            {
+                MyEntities.Add(entity);
+                // SE-3033: the clients build this grid anew, also when they had its ghost.
+                Boost(entity.EntityId);
+            }
+            return true;
+        });
 
     private static void RelockGears(long unit, List<MyEntity> created)
     {
@@ -2572,6 +2655,9 @@ internal static partial class GhostGrids
             voxelRefusals = Interlocked.Read(ref m_cutRefusals),
             voxelWaitTimeouts = Interlocked.Read(ref m_cutTimeouts),
             voxelWaitMsMax = m_cutWaitMsMax,
+            stateMismatches = Interlocked.Read(ref m_sumMismatches),
+            stateSumUs = Us(Interlocked.Read(ref m_sumTicks)),
+            stateSumMaxUs = Us(Interlocked.Read(ref m_sumMaxTicks)),
             deletesRefused = Interlocked.Read(ref m_deletesRefused),
             seatsRefused = Interlocked.Read(ref m_seatsRefused),
             stopUs = Us(Interlocked.Read(ref m_stopTicks)),
@@ -2642,6 +2728,9 @@ internal static class UnitFaults
     /// <summary>Benches (SE-2854): one way delay of the node link for the flip, shadow and hit messages, slept before
     /// the request and again before its answer is read.</summary>
     internal static int PeerDelayMs;
+
+    /// <summary>SE-3168: end markers whose state loses a block at the target before it is compared.</summary>
+    internal static int LoseBlock;
 
     internal static void LinkDelay()
     {

@@ -21,6 +21,10 @@ public sealed class ClientHandoverState
     public uint CharacterReplicableId;
     public long ControlledEntityId;
     public long CharacterEntityId;
+
+    /// <summary>SE-3143, on the target only, not sent: the ship the body sat in when this was taken, once it isn't in
+    /// that ship any more. The client's copy of it goes at the adopt.</summary>
+    public long LeftGrid;
     public readonly List<ClientReplicableState> Replicables = new List<ClientReplicableState>();
     public readonly List<string> CachedVoxelNames = new List<string>();
     public readonly Dictionary<long, HashSet<long>> KnownSectors =
@@ -68,6 +72,13 @@ public sealed class ClientReplicableState
     public ulong Key;
     public ulong RootKey;
     public byte Groups;
+
+    /// <summary>SE-3139: <see cref="Groups"/> of a grid that was sent to the client whole and that the client hasn't
+    /// confirmed, or not all of its parts. The client may show it, so the next node removes it, right before it sends its
+    /// own copy. No object has that many groups, so a node of an older version doesn't take the copy over either.</summary>
+    internal const byte NotConfirmed = byte.MaxValue;
+
+    public bool IsUnconfirmed => Key != 0 && Groups == NotConfirmed;
 
     /// <summary>The newest time (ms) of its synced properties. The client ignores a value with an older one.</summary>
     public double Stamp;

@@ -401,7 +401,7 @@ internal sealed partial class GatewayRegistry
     /// ground down, stored, destroyed), for every node's heartbeat answer. A node that shows a ghost of one drops it:
     /// the node that owned the unit before a flip, and any node whose players were near. Nothing else tells them:
     /// the owner's ghost feed just stops answering for the grid. <paramref name="silent"/>: the grids whose ghosts get
-    /// no feed on the asking node; those in no unit are named too (<see cref="MissingGrids"/>).
+    /// no feed on the asking node; those in no loaded unit are named too (<see cref="MissingGrids"/>).
     /// </summary>
     internal long[] GridsGone(IReadOnlyList<long>? silent = null)
     {
@@ -423,12 +423,28 @@ internal sealed partial class GatewayRegistry
     /// (its game thread stalls) and still reports the unit that ended.</summary>
     private readonly Dictionary<UnitNode, long[]> _gridsWithoutRow = [];
 
+    /// <summary>SE-3169: a unit is also offline for a moment after its node crashed, at a catch-up and before a slow load.
+    /// Its ghosts stay that long, so a player near doesn't see the ship vanish and come back.</summary>
+    internal static readonly TimeSpan OfflineGhostsFor = TimeSpan.FromSeconds(60);
+
+    /// <summary>The epoch each unit went offline at, and when <see cref="MissingGrids"/> first saw it so.</summary>
+    private readonly Dictionary<long, (long Epoch, DateTimeOffset Since)> _unitOffline = [];
+
+    private DateTimeOffset OfflineSince(UnitRow row, DateTimeOffset now)
+    {
+        // Each time a unit goes offline it gets a new epoch.
+        if (!_unitOffline.TryGetValue(row.Unit, out var offline) || offline.Epoch != row.Epoch)
+            _unitOffline[row.Unit] = offline = (row.Epoch, now);
+        return offline.Since;
+    }
+
     /// <summary>
-    /// SE-2849: the grids of <paramref name="asked"/> that no unit has, under the lock: deleted from a unit that lives on,
-    /// or ended with it unseen. None until every loaded unit has told its grids, so not right after a Gateway restart or
-    /// a split. A grid is named once every node's heartbeat in 2 s found it missing: a node's report may be taken in the
-    /// middle of a regroup. A grid of an offline unit whose list a Gateway restart lost counts as missing, and so does
-    /// one of a unit its owner has no copy of: no node simulates it, and its ghost comes back when the unit loads.
+    /// SE-2849: the grids of <paramref name="asked"/> that no loaded unit has, under the lock: deleted from a unit that
+    /// lives on, or ended with it unseen. None until every loaded unit has told its grids, so not right after a Gateway
+    /// restart or a split. A grid is named once every node's heartbeat in 2 s found it missing: a node's report may be
+    /// taken in the middle of a regroup. A grid of a unit that is offline for <see cref="OfflineGhostsFor"/> counts as
+    /// missing (SE-3169), and so does one of a unit its owner has no copy of: no node simulates it, and its ghost comes
+    /// back when the unit loads. The grid of an offline unit whose list a Gateway restart lost doesn't wait for that.
     /// </summary>
     private IEnumerable<long> MissingGrids(IReadOnlyList<long> asked)
     {
@@ -444,7 +460,9 @@ internal sealed partial class GatewayRegistry
             .. _gridsWithoutRow.Where(x => !UnitNodeLost(x.Key)).SelectMany(x => x.Value),
         ];
         foreach (UnitRow row in _state.Units.Values)
-            if (
+            if (row.Offline && OfflineSince(row, now) <= now - OfflineGhostsFor)
+                continue;
+            else if (
                 _unitPlaces.TryGetValue(row.Unit, out var last)
                 && last.Place.ViewGrids is { Length: > 0 } grids
             )
@@ -519,6 +537,7 @@ internal sealed partial class GatewayRegistry
         _unitPlaces.TryRemove(row.Unit, out _);
         _unitSimSince.Remove(row.Unit);
         _unitNoCopy.Remove(row.Unit);
+        _unitOffline.Remove(row.Unit);
         _unitGrantedAt.TryRemove(row.Unit, out _);
         Console.WriteLine($"Unit {row.Unit}: {why} at epoch {row.Epoch}");
     }

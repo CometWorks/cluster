@@ -535,6 +535,7 @@ public static class DirectTransportNodeLinkPatch
         }
         else
         {
+            NodeLinkPacking.Enable(peer);
             m_physicalPeerExists = physicalPeerExists;
             m_server = __instance;
             // Global and Plugin frames travel on the main relay's link only (SE-2194).
@@ -621,10 +622,13 @@ public static class DirectTransportNodeLinkPatch
         NodeLinkState<NetPeer> nodeLink = State(__instance);
         if (!nodeLink.IsLink(peer))
             return true;
-        NodeLinkPacket packet;
+        NodeLinkPacket[] packets;
         try
         {
-            packet = NodeLinkCodec.Read(reader.GetRemainingBytes());
+            packets = NodeLinkCodec
+                .Split(reader.GetRemainingBytes())
+                .Select(NodeLinkCodec.Read)
+                .ToArray();
         }
         catch (Exception exception)
         {
@@ -632,6 +636,31 @@ public static class DirectTransportNodeLinkPatch
             peer.Disconnect();
             return false;
         }
+        foreach (NodeLinkPacket packet in packets)
+            Receive(
+                nodeLink,
+                peer,
+                packet,
+                log,
+                physicalPeerExists,
+                sessionRequest,
+                connectionFailed,
+                enqueue
+            );
+        return false;
+    }
+
+    private static void Receive(
+        NodeLinkState<NetPeer> nodeLink,
+        NetPeer peer,
+        NodeLinkPacket packet,
+        Action<string> log,
+        Func<ulong, bool> physicalPeerExists,
+        Action<ulong> sessionRequest,
+        Action<ulong, string> connectionFailed,
+        Action<int, ulong, byte[]> enqueue
+    )
+    {
         if (packet.Kind == NodeLinkMessage.Attach)
         {
             if (physicalPeerExists(packet.ClientId))
@@ -645,7 +674,7 @@ public static class DirectTransportNodeLinkPatch
                     LinkChannel(packet.ClientId),
                     DeliveryMethod.ReliableOrdered
                 );
-                return false;
+                return;
             }
             if (AttachBindingAccepted?.Invoke(packet.ClientId, packet.Payload) == false)
             {
@@ -658,7 +687,7 @@ public static class DirectTransportNodeLinkPatch
                     LinkChannel(packet.ClientId),
                     DeliveryMethod.ReliableOrdered
                 );
-                return false;
+                return;
             }
             // SE-2197: a client held through a link loss goes on through the link it came back on, with what queued.
             if (nodeLink.Resume(packet.ClientId, peer, out bool overflowed))
@@ -679,7 +708,7 @@ public static class DirectTransportNodeLinkPatch
                         LinkChannel(packet.ClientId),
                         DeliveryMethod.ReliableOrdered
                     );
-                    return false;
+                    return;
                 }
                 log(
                     "Resumed client "
@@ -692,7 +721,7 @@ public static class DirectTransportNodeLinkPatch
                     LinkChannel(packet.ClientId),
                     DeliveryMethod.ReliableOrdered
                 );
-                return false;
+                return;
             }
             bool attached = nodeLink.Attach(packet.ClientId, peer);
             if (attached)
@@ -816,7 +845,6 @@ public static class DirectTransportNodeLinkPatch
                 );
             }
         }
-        return false;
     }
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<

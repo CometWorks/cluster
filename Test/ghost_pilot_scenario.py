@@ -144,17 +144,37 @@ class Rig:
 
     def one_pilot(self, label: str, block: int) -> None:
         """One picture of A and one body: on node-2 only the puppet, in this seat; on B's client nobody else."""
-        here = self.seats(N2)
-        taken = [s for s in here.get("seats") or [] if s["pilot"]]
+        here, standing, first, started = {}, [], None, time.monotonic()
+
+        def single() -> bool:
+            nonlocal here, standing, first
+            here, standing = self.seats(N2), self.on_foot()
+            taken = [s for s in here.get("seats") or [] if s["pilot"]]
+            alone = (
+                len(taken) == 1
+                and taken[0]["block"] == block
+                and taken[0]["puppet"]
+                and taken[0]["controller"] == 0
+                and not [
+                    s for s in here["standing"] if s["identity"] == self.identity()
+                ]
+                and not standing
+            )
+            first = first or {"alone": alone, "onFoot": standing, "seats": taken}
+            return alone
+
+        # The figure on foot goes a moment after the one in the seat has come.
+        passed = bool(_poll(single, 2, interval=0.1))
         self.check(
             f"{label}: node-2 has one puppet, in the seat, and no second figure",
-            len(taken) == 1
-            and taken[0]["block"] == block
-            and taken[0]["puppet"]
-            and taken[0]["controller"] == 0
-            and not [s for s in here["standing"] if s["identity"] == self.identity()]
-            and not self.on_foot(),
-            {"node-2": here, "client": self.on_foot()},
+            passed,
+            {
+                "seconds": round(time.monotonic() - started, 2),
+                "first": first,
+                "client": standing,
+                "standing": here["standing"],
+                "node-2": here,
+            },
         )
 
     def look(self, block: int) -> None:
@@ -513,8 +533,13 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
     bursts = []
     for target in ("chest", *["seat"] * 8):
         fire = f"/ghost-hit-test-fire?grid={guns[target]}"
+        whole = rig.row(N1, block).get("integrity") or 0
         node(bench, viewer, f"{fire}&on=true", "POST")
         time.sleep(0.4)
+        # A busy host's node may not have fired in that time.
+        end = time.monotonic() + (3 if target == "seat" else 0)
+        while time.monotonic() < end and whole == rig.row(N1, block).get("integrity"):
+            time.sleep(0.1)
         node(bench, viewer, f"{fire}&on=false", "POST")
         time.sleep(1.5)
         if target == "chest":
@@ -864,6 +889,13 @@ def npc(rig: Rig) -> None:
         return node(bench, name, f"/pilot-test-seats?grid={made['grid']}")
 
     view = rig.seen_seated(block, time.monotonic(), 30)
+    # The figure is there up to a moment before its posture: the first look can find it standing in the seat.
+    first, started = view.get("state"), time.monotonic()
+    view |= (
+        _poll(lambda: (v := rig.viewed(block)).get("state") == "Sitting" and v, 5, 0.1)
+        or {}
+    )
+    view |= {"firstState": first, "sitsAfter": round(time.monotonic() - started, 2)}
     here = seats(N2)
     rig.check(
         "an NPC in a seat of node-1: B's client has a puppet of it there",

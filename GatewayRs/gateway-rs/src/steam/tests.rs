@@ -319,6 +319,149 @@ fn close_keeps_the_rejoin_grace_then_ends_the_session() {
     assert_eq!(fake.with(|s| s.closed.clone()), vec![USER]);
 }
 
+/// Every JOIN_REQUEST, CLIENT_EVENT and CLIENT_MESSAGE within `wait`, as (type, body), in order.
+fn session_messages(registry: &Registry, wait: Duration) -> Vec<(u16, u32, Value)> {
+    let deadline = Instant::now() + wait;
+    let mut found = Vec::new();
+    while Instant::now() < deadline {
+        found.extend(registry.recv().filter(|(ty, ..)| [types::JOIN_REQUEST, types::CLIENT_EVENT, types::CLIENT_MESSAGE].contains(ty)));
+    }
+    found
+}
+
+/// SE-3167: a player whose leave got lost joins again on the open Steam session. The old relay session ends and the login
+/// opens a new one, once per login. A copy of the login that is being answered changes nothing.
+#[test]
+fn a_second_login_on_an_open_session_starts_a_new_one() {
+    let (registry, mut worker, mailbox, fake, shared) = setup("second-login");
+    let mut now = Instant::now();
+    let mut session = join(&registry, &mut worker, &mailbox, &fake, now);
+    let mut last = b"ticket".to_vec();
+    for gap in [100, 1000, 5000] {
+        now += Duration::from_millis(gap);
+        fake.with(|s| s.incoming.push_back((USER, 2, game(14, &last))));
+        worker.step(now);
+        assert_eq!(session_messages(&registry, Duration::from_millis(150)), vec![], "a copy after {gap} ms");
+        assert_eq!(shared.owner(USER).unwrap().session, session);
+
+        // What the old session's node sent waits for the worker while the client logs in again.
+        let late = shared.downlink.enqueue(&shared, USER, 1, Packet { channel: 2, delivery: Delivery::ReliableOrdered, payload: game(7, b"old") }, relay::Which::Server);
+        now += Duration::from_millis(gap);
+        last = format!("ticket after {gap}").into_bytes();
+        fake.with(|s| s.incoming.push_back((USER, 2, game(14, &last))));
+        worker.step(now);
+        let messages = session_messages(&registry, Duration::from_millis(150));
+        let [(types::CLIENT_EVENT, _, ended), (types::JOIN_REQUEST, correlation, request)] = &messages[..] else { panic!("{messages:?}") };
+        assert_eq!((ended["event"].as_str(), ended["session"].as_u64()), (Some("disconnected"), Some(session)));
+        assert_ne!(request["session"].as_u64(), Some(session));
+        session = request["session"].as_u64().unwrap();
+        mailbox.send(WorkerCmd::JoinAnswer { correlation: *correlation, answer: JoinAnswer { decision: "accept".into(), reason: None } });
+        worker.step(now);
+        fake.with(|s| s.sent.clear());
+        mailbox.send(WorkerCmd::FromNode(late.unwrap()));
+        worker.step(now);
+        assert_eq!(fake.with(|s| s.sent.clone()), vec![], "nothing of the old session reaches the new one");
+        let messages = session_messages(&registry, Duration::from_millis(150));
+        let [(types::CLIENT_MESSAGE, _, login)] = &messages[..] else { panic!("{messages:?}") };
+        assert_eq!((login["session"].as_u64(), login["packet"].as_str()), (Some(session), Some(BASE64.encode(game(14, &last)).as_str())));
+        assert!(fake.with(|s| s.closed.is_empty()), "the P2P session stays open");
+    }
+    // It was never detached: no rejoin grace runs out.
+    worker.step(now + Duration::from_secs(31));
+    assert!(fake.with(|s| s.closed.is_empty()));
+}
+
+/// SE-3167: logins that arrive before C# has answered: the last one counts, without another ask.
+#[test]
+fn only_the_last_login_before_the_answer_reaches_the_node() {
+    let (registry, mut worker, mailbox, fake, _shared) = setup_with_hold("logins-while-asked", Duration::from_secs(30));
+    let t0 = Instant::now();
+    let session = join(&registry, &mut worker, &mailbox, &fake, t0);
+    mailbox.send(WorkerCmd::Disconnect { client_id: USER, session, reason: "gateway".into() });
+    worker.step(t0);
+    registry.expect(types::CLIENT_EVENT).unwrap();
+    for at in [0, 100, 1100, 6100] {
+        fake.with(|s| s.incoming.push_back((USER, 2, game(14, format!("at {at}").as_bytes()))));
+        fake.with(|s| s.incoming.push_back((USER, 2, game(8, format!("at {at}").as_bytes()))));
+        worker.step(t0 + Duration::from_millis(at));
+    }
+    let (correlation, _) = registry.expect(types::JOIN_REQUEST).unwrap();
+    mailbox.send(WorkerCmd::JoinAnswer { correlation, answer: JoinAnswer { decision: "accept".into(), reason: None } });
+    worker.step(t0 + Duration::from_millis(6200));
+    let messages = session_messages(&registry, Duration::from_millis(150));
+    let packets: Vec<_> = messages.iter().map(|(ty, _, body)| (*ty, body["packet"].as_str().unwrap_or("").to_owned())).collect();
+    let expected = [14, 8].map(|id| (types::CLIENT_MESSAGE, BASE64.encode(game(id, b"at 6100"))));
+    assert_eq!(packets, expected);
+}
+
+/// SE-3167: a client whose reliable traffic is stuck gets a closed session at its second login, which its game answers with
+/// a new join.
+#[test]
+fn a_second_login_on_a_stuck_session_closes_it() {
+    let (registry, mut worker, mailbox, fake, _shared) = setup("second-login-stuck");
+    let now = Instant::now();
+    join(&registry, &mut worker, &mailbox, &fake, now);
+    worker.clients.get_mut(&USER).unwrap().queued.failed = true;
+    worker.client_packet(USER, 2, game(14, b"again"), now);
+    assert_eq!(fake.with(|s| s.closed.clone()), vec![USER]);
+    let messages = session_messages(&registry, Duration::from_millis(150));
+    assert_eq!(messages.iter().map(|(ty, ..)| *ty).collect::<Vec<_>>(), vec![types::CLIENT_EVENT], "{messages:?}");
+}
+
+/// SE-3167: the client offers its new stabilizer link as soon as it hears the server, so before its login, or before C#
+/// answers that. From the HelloAck on it wraps what it sends, so the link has to outlive the old session.
+#[test]
+fn a_second_login_keeps_the_link_the_client_just_offered() {
+    use stabilizer::wire::MAGIC;
+    for offered in ["before the login", "before the login, which comes wrapped", "before the answer"] {
+        let (registry, mut worker, mailbox, fake, shared) = setup("second-login-link");
+        shared.stabilizer.store(true, std::sync::atomic::Ordering::Relaxed);
+        let now = Instant::now();
+        join(&registry, &mut worker, &mailbox, &fake, now);
+        let mut unused = Vec::new();
+        let mut offer = |worker: &mut SteamWorker<Fake>, earlier: usize| {
+            let mut plugin = stabilizer::Engine::new(false);
+            plugin.server_peer = 1;
+            // Each link has a nonce of its own.
+            for _ in 0..earlier {
+                plugin.on_game_packet(1, 0.0);
+                plugin.close(1);
+            }
+            plugin.on_game_packet(1, 0.0);
+            plugin.tick(0.0, &mut PluginTx { fake: &fake, game: &mut unused });
+            worker.step(now);
+            let (_, channel, _, ack) = fake.with(|s| s.sent.pop()).expect("HelloAck");
+            plugin.on_packet(1, &ack, channel, 1.0, &mut PluginTx { fake: &fake, game: &mut unused });
+            plugin
+        };
+        // The link the client left behind, used.
+        let mut old = offer(&mut worker, 0);
+        assert!(old.try_send(1, &game(9, b"steer"), true, 2, 2.0, &mut PluginTx { fake: &fake, game: &mut Vec::new() }));
+        worker.step(now);
+        assert!(worker.stabilizer.engine.session(USER).unwrap().stats().data_received > 0);
+
+        let mut plugin = (offered != "before the answer").then(|| offer(&mut worker, 1));
+        if offered.ends_with("wrapped") {
+            assert!(plugin.as_mut().unwrap().try_send(1, &game(14, b"again"), false, 2, 2.0, &mut PluginTx { fake: &fake, game: &mut Vec::new() }));
+        } else {
+            fake.with(|s| s.incoming.push_back((USER, 2, game(14, b"again"))));
+        }
+        worker.step(now);
+        let (correlation, _) = registry.expect(types::JOIN_REQUEST).expect("the second login asks C#");
+        if offered == "before the answer" {
+            assert!(worker.stabilizer.engine.session(USER).is_none(), "the link of the old session went with it");
+        }
+        let mut plugin = plugin.unwrap_or_else(|| offer(&mut worker, 1));
+        mailbox.send(WorkerCmd::JoinAnswer { correlation, answer: JoinAnswer { decision: "accept".into(), reason: None } });
+        worker.step(now);
+        assert_eq!(registry.expect(types::CLIENT_MESSAGE).unwrap().1["messageId"], 14);
+        assert!(plugin.try_send(1, &game(8, b"ready"), false, 2, 3.0, &mut PluginTx { fake: &fake, game: &mut Vec::new() }));
+        assert_eq!(fake.with(|s| s.incoming.back().map(|(_, _, data)| data[0])), Some(MAGIC));
+        worker.step(now);
+        assert_eq!(registry.expect(types::CLIENT_MESSAGE).expect(offered).1["messageId"], 8, "{offered}");
+    }
+}
+
 #[test]
 fn boot_closes_the_session_and_refuses_the_client_for_the_block() {
     let (registry, mut worker, mailbox, fake, shared) = setup("boot");
@@ -867,7 +1010,7 @@ fn mailbox_rejects_stale_or_superseded_work_and_caps_reliable_traffic() {
     assert_eq!(registry.expect(types::CLIENT_EVENT).unwrap().1["event"], "ackBacklog");
 
     owner(3);
-    let queued: Vec<_> = (0..relay::backlog::MAX_PACKETS).map(|_| enqueue(Delivery::ReliableOrdered).unwrap()).collect();
+    let queued: Vec<_> = (0..relay::backlog::CLIENT_PACKETS).map(|_| enqueue(Delivery::ReliableOrdered).unwrap()).collect();
     assert!(enqueue(Delivery::ReliableOrdered).is_none());
     assert_eq!(registry.expect(types::CLIENT_EVENT).unwrap().1["event"], "backlogOverflow");
     for pending in queued {
@@ -887,7 +1030,7 @@ fn downlink_credit_belongs_to_the_attachment_that_sent_the_packet() {
     let enqueue = || shared.downlink.enqueue(&shared, USER, 1, Packet { delivery: Delivery::Unreliable, channel: 2, payload: vec![1; 32] }, Server).unwrap();
     let expire = |queued| shared.downlink.take(&shared, queued, Server, Instant::now() + Duration::from_millis(501));
     assert!(expire(enqueue()).is_none());
-    assert!(matches!(inbox.rx.try_recv(), Ok(NodeCmd::Credit { link: 1, client_id: USER, credit: 42 })));
+    assert!(matches!(inbox.rx.try_recv(), Ok(NodeCmd::Credit { link: 1, client_id: USER, credit }) if credit as i64 == 32 + relay::CREDIT_OVERHEAD));
     let old = enqueue();
     owner(2);
     assert!(expire(old).is_none());

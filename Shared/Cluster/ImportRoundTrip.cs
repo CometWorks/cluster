@@ -1913,6 +1913,13 @@ internal static class ImportRoundTrip
     {
         if (left == right)
             return true;
+        // Whole numbers, such as ids: a relative tolerance would take two long ones that differ for the same.
+        if (
+            relative <= 1e-9
+            && Int128.TryParse(left, CultureInfo.InvariantCulture, out Int128 m)
+            && Int128.TryParse(right, CultureInfo.InvariantCulture, out Int128 n)
+        )
+            return Int128.Abs(m - n) <= (Int128)absolute;
         return double.TryParse(left, NumberStyles.Float, CultureInfo.InvariantCulture, out double a)
             && double.TryParse(
                 right,

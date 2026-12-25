@@ -10,6 +10,7 @@ pub mod message {
     pub const REPLICATION_READY: u8 = 10;
     pub const CLIENT_CONNECTED: u8 = 14;
     pub const CLIENT_ACKS: u8 = 17;
+    pub const REPLICATION_REQUEST: u8 = 19;
     /// Join-sequence messages a node re-sends after a switch; dropped under join suppression.
     pub const JOIN_SEQUENCE: [u8; 4] = [2, 12, 13, 20];
 }

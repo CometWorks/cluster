@@ -529,7 +529,7 @@ internal sealed partial class DirectGateway
             try
             {
                 if (!waitingForAccess)
-                    route = _registry?.ResolveClientRoute(userId);
+                    route = RouteOfJoin(userId);
             }
             // T-0237: "come back shortly" is resolved again at admission (AdmitValidatedClient).
             catch (RegistryBusyException busy)
@@ -1149,10 +1149,11 @@ internal sealed partial class DirectGateway
     }
 
     // DetachAck is ordered behind the source's remaining credit (up to 4 MiB).
-    // Only traffic on that session and link buys more time. Never attach without the ack.
+    // After the limit only traffic on that session and link buys more time. Never attach without the ack.
     private bool WaitForDetach(
         ClientSession session,
         NodeLink source,
+        TimeSpan limit,
         TimeSpan timeout,
         CancellationToken abandon
     )
@@ -1160,7 +1161,14 @@ internal sealed partial class DirectGateway
         const int maxWaits = 4;
         for (int attempt = 1; ; attempt++)
         {
-            if (WaitForSwitchSignal(session, session.DetachCompleted, timeout, abandon))
+            if (
+                WaitForSwitchSignal(
+                    session,
+                    session.DetachCompleted,
+                    attempt == 1 ? limit : timeout,
+                    abandon
+                )
+            )
                 return true;
             if (
                 attempt >= maxWaits
@@ -1383,6 +1391,11 @@ internal sealed partial class DirectGateway
             case "switchPackets":
                 // SE-3098: late are the old node's packets that came after the switch began, such as removals.
                 Console.WriteLine($"Client {session.ClientId} switch packets: {detail}");
+                return;
+            case "waited":
+                Console.WriteLine(
+                    $"Client {session.ClientId} was behind, packets waited here: {detail}"
+                );
                 return;
         }
     }

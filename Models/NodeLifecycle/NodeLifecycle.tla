@@ -232,10 +232,14 @@ Exit(n) ==
     /\ UNCHANGED <<rnode, urow, gwUp, stall, backoff, link>>
     /\ UNCHANGED Budgets
 
-\* The executor kills the process of an incarnation the Registry has as Dead or Empty.
+\* The executor kills the process of an incarnation the Registry has as Dead or Empty. An Empty one
+\* only when its slot had the drain planned (a rotation, a stop): MarkEmpty plans no kill for a node
+\* the Registry closed by itself (a save failure, a stall), which has to exit alone (ClosedUnplanned).
+ClosedUnplanned == FALSE
 Kill(n) ==
     /\ Alive(n) /\ Reach(n)
-    /\ Current(n, epoch[n]) /\ rnode[n].state \in {"Dead", "Empty"}
+    /\ Current(n, epoch[n])
+    /\ rnode[n].state = "Dead" \/ (rnode[n].state = "Empty" /\ ~ClosedUnplanned)
     /\ Stopped(n)
     /\ UNCHANGED <<rnode, urow, gwUp, stall, backoff, link>>
     /\ UNCHANGED Budgets
@@ -245,6 +249,10 @@ Kill(n) ==
 
 \* What a heartbeat answered with 409 does: the incarnation is fenced, it discards and exits.
 Refused(n) == ~Accepted(n, epoch[n]) \/ rnode[n].state = "Dead"
+
+\* SE-3181: a closing node whose heartbeat is answered Empty exits as after the answer to its report
+\* (EmptyReport). Only MarkEmpty and MarkEmptyLost make a row Empty, so the node has sent one.
+EmptyHeard == TRUE
 
 \* The ownership heartbeat (RegistryLoop): renews the node lease. Its answer releases the hold,
 \* tells the node that it is Closed, and names the owner of the unit at the unit epoch. The owner
@@ -266,8 +274,10 @@ PBeat(n) ==
                    /\ hold' = [hold EXCEPT ![n] = FALSE]
                    /\ quiet' = [quiet EXCEPT ![n] = 0]
                    /\ recheck' = [recheck EXCEPT ![n] = FALSE]
-                   /\ proc' = [proc EXCEPT ![n] = IF rnode[n].state = "Closed"
-                                                     THEN "Closed" ELSE @]
+                   /\ proc' = [proc EXCEPT ![n] =
+                                    IF rnode[n].state = "Closed" THEN "Closed"
+                                    ELSE IF rnode[n].state = "Empty" /\ EmptyHeard THEN "Leaving"
+                                    ELSE @]
     /\ UNCHANGED <<urow, gwUp, stall, backoff, epoch, mode, link>>
     /\ UNCHANGED Budgets
 
@@ -370,9 +380,11 @@ FinalSaveUnit(n) ==
 \* waits for the resume, and the Registry answers "not yet" (503: no change, no fence) while the
 \* node owns the unit at the row's epoch without having held its grids there: the final save of
 \* that epoch is not in. A refusal (409: not Closed, another epoch, lapsed) fences the node. An
-\* accepted report ends the ownership heartbeat loop and requests the exit, without a fence.
+\* accepted report ends the ownership heartbeat loop and requests the exit, without a fence. Each
+\* report follows a heartbeat answered Closed, so a node whose row is Empty already sends none.
 MarkEmpty(n) ==
     /\ proc[n] = "Closed" /\ mode[n] = "ok" /\ Reach(n)
+    /\ ~(Current(n, epoch[n]) /\ rnode[n].state = "Empty")
     /\ live[n] = 0 /\ (~EmptyWaitsResume \/ resuming[n] = 0)
     /\ ~(EmptyWaitsResume /\ Accepted(n, epoch[n]) /\ OwnedBy(n, epoch[n])
          /\ held[n] # urow.uepoch)
@@ -380,6 +392,21 @@ MarkEmpty(n) ==
        IN  /\ rnode' = IF ok THEN [rnode EXCEPT ![n].state = "Empty"] ELSE rnode
            /\ proc' = [proc EXCEPT ![n] = IF ok THEN "Leaving" ELSE "Exiting"]
     /\ UNCHANGED <<urow, gwUp, stall, backoff, epoch, live, resuming, hold, quiet, mode, recheck,
+                   link>>
+    /\ UNCHANGED Budgets
+
+\* The Registry takes the report and the answer is lost (the request timed out): the row is Empty and
+\* the node goes on as Closed, holding (SE-3181). A configuration sets LoseAnswers.
+LoseAnswers == FALSE
+MarkEmptyLost(n) ==
+    /\ LoseAnswers
+    /\ proc[n] = "Closed" /\ mode[n] = "ok" /\ Reach(n)
+    /\ live[n] = 0 /\ (~EmptyWaitsResume \/ resuming[n] = 0)
+    /\ ~(EmptyWaitsResume /\ OwnedBy(n, epoch[n]) /\ held[n] # urow.uepoch)
+    /\ Accepted(n, epoch[n]) /\ rnode[n].state = "Closed"
+    /\ rnode' = [rnode EXCEPT ![n].state = "Empty"]
+    /\ hold' = [hold EXCEPT ![n] = TRUE]
+    /\ UNCHANGED <<urow, gwUp, stall, backoff, proc, epoch, live, resuming, quiet, mode, recheck,
                    link>>
     /\ UNCHANGED Budgets
 
@@ -535,7 +562,7 @@ NodeNext(n) ==
     \/ Spawn(n) \/ SpawnFail(n) \/ BackoffElapsed(n) \/ Register(n)
     \/ PBeat(n) \/ LBeat(n) \/ BeatTimeout(n)
     \/ StallKill(n) \/ CloseNode(n)
-    \/ MarkEmpty(n) \/ FinalSaveUnit(n)
+    \/ MarkEmpty(n) \/ MarkEmptyLost(n) \/ FinalSaveUnit(n)
     \/ Freeze(n) \/ BeatStick(n) \/ GameStall(n) \/ RunOn(n) \/ LinkCut(n) \/ LinkRestore(n)
 
 Next == /\ \/ /\ \/ Tick \/ Sweep \/ GatewayCrash \/ GatewayStart \/ RegistryStall

@@ -15,6 +15,9 @@ internal enum NodeLinkMessage : byte
     Credit = 6,
     Global = 7,
     Plugin = 8,
+
+    /// <summary>Several of the others in one message, see <see cref="NodeLinkCodec.Split"/>.</summary>
+    Packed = 9,
 }
 
 internal readonly struct NodeLinkPacket
@@ -44,7 +47,45 @@ internal readonly struct NodeLinkPacket
 internal static class NodeLinkCodec
 {
     public const ulong NodeLinkId = ulong.MaxValue;
-    public const string ProtocolKey = "SE-ClusterNodeLink-v2";
+
+    /// <summary>v3: either side may send <see cref="NodeLinkMessage.Packed"/>.</summary>
+    public const string ProtocolKey = "SE-ClusterNodeLink-v3";
+
+    /// <summary>What a packet costs of a client's credit on top of its size, so that many small ones don't overflow the
+    /// client's channel at the Gateway (8,192 packets, SE-3133). CREDIT_OVERHEAD in gateway-rs.</summary>
+    public const int MessageCredit = 1500;
+
+    /// <summary>The packets of a message: one, or [9]([length u16][packet])+ when several waited for the link
+    /// (SE-3133).</summary>
+    public static List<byte[]> Split(byte[] message)
+    {
+        if (message.Length == 0 || message[0] != (byte)NodeLinkMessage.Packed)
+            return [message];
+        var packets = new List<byte[]>();
+        ReadOnlySpan<byte> rest = message.AsSpan(1);
+        do
+        {
+            int length = rest.Length < 2 ? 0 : BinaryPrimitives.ReadUInt16LittleEndian(rest);
+            if (length == 0 || length > rest.Length - 2)
+                throw new InvalidOperationException("Packed node-link message is truncated");
+            packets.Add(rest.Slice(2, length).ToArray());
+            rest = rest[(2 + length)..];
+        } while (rest.Length != 0);
+        return packets;
+    }
+
+    /// <summary>Writes what <see cref="Split"/> reads; <paramref name="target"/> has the exact size.</summary>
+    public static void Pack(List<ArraySegment<byte>> packets, Span<byte> target)
+    {
+        target[0] = (byte)NodeLinkMessage.Packed;
+        target = target[1..];
+        foreach (ArraySegment<byte> packet in packets)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(target, checked((ushort)packet.Count));
+            packet.AsSpan().CopyTo(target[2..]);
+            target = target[(2 + packet.Count)..];
+        }
+    }
 
     public static byte[] Write(
         NodeLinkMessage kind,
@@ -448,9 +489,9 @@ internal sealed class NodeLinkState<TPeer>
             int credit = m_credits.GetValueOrDefault(clientId);
             if (!m_pending.TryGetValue(clientId, out Queue<PendingRelay> queue))
             {
-                if (credit >= relay.Data.Length)
+                if (credit >= Cost(relay))
                 {
-                    m_credits[clientId] = credit - relay.Data.Length;
+                    m_credits[clientId] = credit - Cost(relay);
                     immediate = relay;
                     return true;
                 }
@@ -508,11 +549,11 @@ internal sealed class NodeLinkState<TPeer>
                 return Array.Empty<PendingRelay>();
             }
             List<PendingRelay> ready = new List<PendingRelay>();
-            while (queue.Count != 0 && queue.Peek().Data.Length <= credit)
+            while (queue.Count != 0 && Cost(queue.Peek()) <= credit)
             {
                 PendingRelay relay = queue.Dequeue();
                 m_pendingBytes[clientId] -= relay.Data.Length;
-                credit -= relay.Data.Length;
+                credit -= Cost(relay);
                 ready.Add(relay);
             }
             if (queue.Count == 0)
@@ -524,6 +565,8 @@ internal sealed class NodeLinkState<TPeer>
             return ready.ToArray();
         }
     }
+
+    private static int Cost(PendingRelay relay) => relay.Data.Length + NodeLinkCodec.MessageCredit;
 
     public bool Contains(ulong clientId)
     {

@@ -414,7 +414,8 @@ internal sealed class WorldAuthorityPersistence
                     if (!save.Prepared)
                         Prepare(save);
                     ClusterSeams.BeforeGlobalSaveRegister?.Invoke(save.Generation, save.Sequence);
-                    Register(save, save.Parsed, save.Path);
+                    // SE-3181: a retry after a lost Empty answer (below) repeats only that report.
+                    save.Registration.Run(() => Register(save, save.Parsed, save.Path));
                     // Persist before answer (#1270): the commands this save holds may now be answered.
                     if (
                         GlobalStateChannel.HoldsResponsesThrough(save.LedgerOrder)
@@ -704,6 +705,7 @@ internal sealed class WorldAuthorityPersistence
         public string Path { get; set; }
         public PartitionSaveFile.Parsed Parsed { get; set; }
         public bool Prepared { get; set; }
+        public RegisterOnce Registration { get; } = new RegisterOnce();
         public long LedgerOrder { get; init; }
         public ManualResetEventSlim Completed { get; } = new ManualResetEventSlim();
     }
