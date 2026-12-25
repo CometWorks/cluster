@@ -663,6 +663,37 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Wound(grid, what)));
             }
         );
+        // POST /keep-view-panel?grid=&tag=&by=player|script: adds the tag to the text panel's text, as a player does who sees
+        // the screen, or as a script with GetText and WriteText.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-panel",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                string tag = TestRoutes.Query(context, "tag", "");
+                bool script = TestRoutes.Query(context, "by", "player") == "script";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        MyTextPanel panel = grid.GetFatBlocks<MyTextPanel>().First();
+                        if (script)
+                            grid.GetFatBlocks<MyProgrammableBlock>()
+                                .First()
+                                .Run(tag, Sandbox.ModAPI.Ingame.UpdateType.Terminal);
+                        else
+                            panel.SendChangeDescriptionMessage(
+                                new System.Text.StringBuilder(panel.PanelComponent.Text + tag),
+                                true
+                            );
+                        return new { tag };
+                    })
+                );
+            }
+        );
         // POST /keep-view-hits?grid=&ms=: for that long, and while this node simulates the grid, every armor block of the row
         // is repaired and hit again as often as the game thread takes it.
         TestRoutes.Add(

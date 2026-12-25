@@ -121,7 +121,20 @@ internal static class Texts
     ) => Call(target, method, new object[] { text, on });
 
     internal static Dictionary<string, string> Read(MyCubeGrid grid) =>
-        Of(grid).ToDictionary(one => one.Key, one => one.Text);
+        Of(grid)
+            .Select(one => (one.Key, one.Text))
+            // A text panel has its text twice: "lcd" is the block's, for scripts and the editor.
+            .Concat(
+                grid.GetFatBlocks()
+                    .OfType<MyTextPanel>()
+                    .Select(panel =>
+                        (
+                            $"drawn@{panel.Position.X},{panel.Position.Y},{panel.Position.Z}",
+                            panel.PanelComponent?.Text ?? ""
+                        )
+                    )
+            )
+            .ToDictionary(one => one.Item1, one => one.Item2);
 
     /// <summary>Edits every text as a player does who adds to what is on the screen.</summary>
     internal static void Append(MyCubeGrid grid, string tag)

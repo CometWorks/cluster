@@ -45,6 +45,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
   streamed   blocks are damaged while a big station is on its way to the clients, and while the clients stand still for a
              second, which is only counted. Nobody changes the node (SE-3106, ask for it)
+  panels     a player and a script add to a text panel's text between the changes of its grid's node (SE-3107)
   beside     the station changes its node while its blocks are repaired and hit all the time. The players stay on their
              nodes, and 15 s later the blocks have the integrity their node knows (SE-3106)
   pace       A sits, twice there and back, while blocks, names and inventories change before, during and after the change
@@ -68,6 +69,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import bench as bench_module
 from cluster import wait_until
@@ -96,6 +98,7 @@ LEGS = (
     "repairs",
     "beside",
     "texts",
+    "panels",
     "repeat",
 )
 ON_REQUEST = (
@@ -132,6 +135,13 @@ ON_REQUEST = (
     "many_texts",
     "streamed",
 )
+PANEL_SCRIPT = """
+public void Main(string argument) {
+  var panels = new List<IMyTextPanel>();
+  GridTerminalSystem.GetBlocksOfType(panels, p => p.CubeGrid == Me.CubeGrid);
+  panels[0].WriteText(panels[0].GetText() + argument);
+}
+"""
 # Fills its memory with 2000 objects, 100 per run, and writes 30 kB of storage at each save.
 SCRIPT = """
 class Thing { public string Name; public Vector3D At; public double[] Past = new double[8]; }
@@ -871,12 +881,12 @@ class Rig:
             json.dumps({at: [ours.get(at), theirs.get(at)] for at in hurt + gone}),
         )
 
-    def shown(self, client: int, tag: str = "") -> dict:
+    def shown(self, client: int, tag: str = "", grid: int = 0) -> dict:
         """The station's texts as the client has them; with a tag it then adds that to each, as its player would."""
         probe, asked = self.probes[client], time.time() * 1000 - 5
         ask = Path(f"{probe.path}.texts")
         draft = Path(f"{ask}.new")
-        draft.write_text(f"{self.station['grid']} {tag}".strip())
+        draft.write_text(f"{grid or self.station['grid']} {tag}".strip())
         draft.rename(ask)
 
         def answer() -> dict | None:
@@ -1009,6 +1019,75 @@ class Rig:
         self.pin(station, N2)
         self.follow(B, N2)
         self.stand(B, self.rest["grid"], z=0.5)
+
+    def panels(self) -> None:
+        """A text panel on a grid that starts in place: between two node changes a player and a script add to its text, from
+        what each of them reads. Its node has the text twice, on the screen and in the block.
+        """
+        grid = self.rest["grid"]
+        self.pin(self.ship["grid"], N1)
+        self.pin(grid, N1)
+        self.follow(A, N1)
+        self.stand(B, self.station["grid"], x=-1)
+        block = self.node(N1, f"/keep-view-programmable?grid={grid}&count=1", "POST")[
+            "blocks"
+        ][0]
+        status, answer = _post_json(
+            self.bench, N1, f"/pb-test-program?block={block}", PANEL_SCRIPT
+        )
+        self.bench.check(
+            "panels: the script compiles", status == 200, str(answer)[:300]
+        )
+        self.stand(A, grid, x=0, z=0)
+        _enter_nearest_cockpit(self.bench, self.bench.apis[A])
+        want, wrong = "", []
+
+        def read() -> dict:
+            result = {}
+            for name, texts in (
+                (
+                    "node",
+                    self.node(self.owner(grid), f"/keep-view-texts?grid={grid}"),
+                ),
+                ("pilot", self.shown(A, grid=grid)),
+                ("bystander", self.shown(B, grid=grid)),
+            ):
+                for key in ("lcd", "drawn"):
+                    result[f"{name} {key}"] = next(
+                        (v for k, v in texts.items() if k.startswith(key + "@")), None
+                    )
+            return result
+
+        def check(when: str) -> None:
+            _poll(lambda: set(read().values()) == {want}, 6, interval=0.5)
+            # Settled: nothing corrects or spoils it any more.
+            time.sleep(2)
+            off = {k: v for k, v in read().items() if v != want}
+            print(f"PANEL {when}: want {want} off {json.dumps(off)}", flush=True)
+            if off:
+                wrong.append([when, want, off])
+
+        want = read()["node lcd"] or ""
+        for i in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS", 10))):
+            for by in ("player", "script"):
+                tag = f"|{by[0]}{i}"
+                self.node(
+                    self.owner(grid),
+                    f"/keep-view-panel?grid={grid}&by={by}&tag={quote(tag)}",
+                    "POST",
+                )
+                want += tag
+                time.sleep(1)
+            check(f"{i} written")
+            node = N2 if self.owner(grid) == N1 else N1
+            self.pin(grid, node)
+            self.follow(A, node)
+            check(f"{i} on {node}")
+        self.bench.check(
+            "panels: every edit is in the text, on the node and on both clients",
+            not wrong,
+            f"{len(wrong)} times wrong: {json.dumps(wrong[:4])}",
+        )
 
     def many_texts(self) -> None:
         """More new texts than go out in one update: 700 blocks, 1.4 million characters."""
