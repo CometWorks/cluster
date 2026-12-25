@@ -3537,6 +3537,7 @@ internal sealed partial class ClusterControlServer
         snapshot.MirrorHeld = RemotePlayerMirrorService.HeldBy(client); // SE-1192
         AdminPlayerMarkers.Withdraw(client); // SE-1596
         long listed = watch.ElapsedMilliseconds;
+        KeptView.ReportLeaving(client, trees, unconfirmed, voxels);
         int destroyed = ReplicationServerPatch.Prune(client, snapshot, unconfirmed.Keys);
         long pruned = watch.ElapsedMilliseconds;
         KeptView.Release(client, snapshot, trees, unconfirmed);

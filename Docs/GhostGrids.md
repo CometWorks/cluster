@@ -578,6 +578,13 @@ all the same (SE-3139, `releasedUnconfirmed`). The target can't take over its co
 sends the grid again. It does that for one grid at a time, the nearest first: the next one goes when the data of the
 last is out, or after 10 s. The grid the client sits in doesn't wait.
 
+Each change writes one line on each node. `kept_view_leave` on the one being left: `grids` the client had there, `kept`,
+`unconfirmed` (see above), `waiting` (kept from the change before, this node doesn't have them yet) and `lost`, with
+`reasons`: `notSentYet` wasn't on the screen, `sent` was and goes. `others` are the other objects that get a destroy, by type.
+`kept_view_done` on the next node, once each grid that came along has its copy there or is gone: `atOnce`, `late`, `lost`
+with `reasons` (`unconfirmed`, `expired`, `grid_gone` and so on), `longestWaitMs` until a grid was taken over, during which
+the client's copy gets no updates, and `longestOffMs` from a destroy until the grid was sent again.
+
 The state the source hands over has 10 bytes for each block and about 50 for each object, and is compressed. Its limit
 is 4 MB before that: when it gets fuller, the largest grids go without their blocks (one changed block then means a new
 stream of that grid), and with more than 60,000 objects or 3 MB of them the rest is streamed again. The blocks are hashed

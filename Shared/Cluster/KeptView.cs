@@ -42,7 +42,7 @@ namespace ClusterPlugin;
 /// </para>
 /// Game thread only.
 /// </summary>
-internal static class KeptView
+internal static partial class KeptView
 {
     /// <summary>More than this in one view: the rest is streamed again. The handover state has a limit of 100,000.</summary>
     internal const int MaxReplicables = 60000;
@@ -95,6 +95,9 @@ internal static class KeptView
 
         /// <summary>The grids whose copy the client kept: this node never sent it their pilots.</summary>
         public readonly HashSet<long> Kept = new();
+
+        /// <summary>What becomes of the grids the client came with, until that is logged.</summary>
+        public Report Report;
 
         /// <summary>The last grid that replaced an unconfirmed one, and when the next may go at the latest.</summary>
         private IMyReplicable m_replaced;
@@ -468,6 +471,7 @@ internal static class KeptView
         foreach (List<IMyReplicable> tree in trees)
             ReplicationServerPatch.LetGo(clientId, tree[0]);
         Views.Remove(clientId, out View view);
+        EndReport(clientId, view, Environment.TickCount64);
         foreach ((IMyReplicable root, ClientReplicableState entry) in unconfirmed)
         {
             state.Replicables.Add(entry);
@@ -643,6 +647,10 @@ internal static class KeptView
             );
         foreach (GridBlocks grid in grids)
             view.Blocks[grid.Grid] = grid;
+        view.Report = new Report(
+            kept.Where(IsGrid).Select(entry => entry.Key),
+            Environment.TickCount64
+        );
         DropShrunk(server, clientId, view);
         int roots = 0,
             claimed = 0;
@@ -787,6 +795,7 @@ internal static class KeptView
             if (refused == null)
             {
                 TakeOver(server, replicable, client, view.Forget(key));
+                view.Report?.Claimed(key, Environment.TickCount64);
                 if (settings != null)
                     GridBlocks.Only(
                         clientId,
@@ -1177,6 +1186,7 @@ internal static class KeptView
                 view.Forget(below);
         }
         Destroy(server, clientId, state.NetworkId);
+        view.Report?.Lost(key, reason, Environment.TickCount64);
         Count((root ? "droppedRoot:" : "droppedPart:") + reason);
         if (root)
             Log(
@@ -1410,6 +1420,7 @@ internal static class KeptView
                 else
                     DestroyHeld(server, clientId, view, held.State.Key, "expired");
             Match(server, clientId, view);
+            TickReport(server, clientId, client, view, now);
         }
     }
 
