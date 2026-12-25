@@ -556,7 +556,10 @@ copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view
    once 4 MiB wait; a client for which 32 MiB wait has to reconnect.
 3. The target takes over what it has, as simulated grid or ghost. A block that was changed, built or removed in between
    goes to the client as the game's own event, up to 500 a grid. The state groups are sent whole.
-4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it.
+4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it. A grid in a list of
+   nearby grids that the Registry has sent since then waits for as long again, up to 2 minutes without the time in which
+   its node is silent, as the target fetches a few grids at a time (SE-3141, `waitedForFetch`). The time in which the
+   target itself stands still doesn't count.
 
 A client frees the entity ids of a removed grid's blocks at the end of the frame, and refuses the same blocks in another
 grid before that, for good (SE-3114). After a split its copy of the whole station would so keep blocks out of the parts.
@@ -569,6 +572,11 @@ A grid that stays loses the parts the client hasn't confirmed yet, one message e
 appeared these can be thousands. The Gateway holds 4,096 messages for a client during a change and reconnects it above
 that. So the grids with the fewest such parts stay first, until 1,000 removals are used up over all grids. The others go
 with one message each and are streamed again (`releaseUnconfirmed` in `GET /cluster/keep-view`, SE-3111).
+
+A grid that was sent whole, but isn't confirmed or has too many unconfirmed parts for that, stays on the client's screen
+all the same (SE-3139, `releasedUnconfirmed`). The target can't take over its copy, so it has the client destroy it and
+sends the grid again. It does that for one grid at a time, the nearest first: the next one goes when the data of the
+last is out, or after 10 s. The grid the client sits in doesn't wait.
 
 The state the source hands over has 10 bytes for each block and about 50 for each object, and is compressed. Its limit
 is 4 MB before that: when it gets fuller, the largest grids go without their blocks (one changed block then means a new
@@ -2502,7 +2510,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.overlapShapes` | true | a pair at rest is decided by the shapes of the blocks that share cells, in the game's placement query (SE-3029); `false` = at rest only a full armor cube inside a full armor cube counts |
 | `flip.overlapWaitSeconds` | 30 | for this long after the target's first `overlap` answer such answers are not counted among `flip.attempts`, and the owner announces again at once; `0` = each one counts |
 | `flip.keepView` | true | a client keeps its grids when its node changes (see "Keeping the client's view"); false: the target streams them again. Works at once, without a restart; switched on again, a node still streams what it registered while the key was off |
-| `flip.keepViewSeconds` | 10 | what the target doesn't have after this long is removed from the client |
+| `flip.keepViewSeconds` | 10 | what the target doesn't have after this long is removed from the client, unless the Registry still lists it nearby (SE-3141) |
 | `flip.carryLoose` | true | the floating objects and bags near a unit go with it in a flip (see "Keeping the client's view"); false: they stay on the old node and the players who leave lose them. Works live, and only between two nodes that both have it on |
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
 | `ghost.softWallMps` | 0 | above 0 (15 is the speed it was written for), a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts and the overlap guard alone holds a takeover |
