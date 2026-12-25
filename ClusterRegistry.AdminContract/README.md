@@ -6,7 +6,7 @@ referencing Registry implementation types.
 
 The URL prefix and current wire version are exposed by `AdminProtocol`.
 
-Package `0.20.0` adds the optional `RollStatus.StandbyRevision` on HTTP wire v1.
+Package `0.23.0` adds the optional `RollStatus.StandbyRevision` on HTTP wire v1.
 
 Package `0.11.0` adds `PlayerModerationContract.cs`: cluster promotion state with
 per-player revisions, compare-and-set role updates, and Gateway admission kick
