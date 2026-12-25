@@ -463,6 +463,8 @@ internal static partial class GhostGrids
                 || grid.EntityId != builder.EntityId
             )
                 return "no shadow entity";
+            if (ghost.Stale != null)
+                return "outdated, " + ghost.Stale;
             if (grid.BlocksCount != builder.CubeBlocks.Count)
                 return "block count";
             foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)

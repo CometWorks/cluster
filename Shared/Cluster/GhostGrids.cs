@@ -120,6 +120,10 @@ internal static partial class GhostGrids
         /// null when unknown. The first state of a shadow is applied to the ghost as a delta on it.</summary>
         public GridState State;
 
+        /// <summary>SE-3168: why this shadow shows less than the unit's state, null when it shows all of it. It shows
+        /// <see cref="State"/> then, or something nobody knows.</summary>
+        public string Stale;
+
         /// <summary>SE-3007: the cells the source's damage changed here lately, and when (ms).</summary>
         public readonly List<(long At, Vector3I Cell)> Damaged = new();
 
@@ -846,6 +850,7 @@ internal static partial class GhostGrids
             sliced != null ? sliced.Value.State
             : keep && unit == 0 && detail == Detail.Full && KeepEntity ? Encode(builder)
             : null;
+        ghost.Stale = null;
         ghost.Revision++;
         if (sliced == null)
             Prepare(builder, keepIds: keep);

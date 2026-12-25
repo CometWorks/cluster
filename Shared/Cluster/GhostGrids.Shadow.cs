@@ -1484,6 +1484,17 @@ internal static partial class GhostGrids
             );
         if (!message.End && WaitsForPlayers(message))
             return (409, new { applied = false, reason = "players" });
+        // SE-3168: nothing of it is applied until all of its grids stand here, each built over several frames.
+        if (!message.End && BuildsMissing(source, message, shadow) is > 0 and var missing)
+            return (
+                409,
+                new
+                {
+                    applied = false,
+                    reason = "building",
+                    missing,
+                }
+            );
         if (
             !UnitService.OnShadowState(
                 message.Unit,
@@ -1498,6 +1509,9 @@ internal static partial class GhostGrids
             message.Snapshot && shadow != null && shadow.Grant == message.Grant
                 ? shadow.Grids
                 : null;
+        // Its grids are plain ghosts again, which take this grant's first state in place.
+        if (shadow != null && shadow.Grant != message.Grant)
+            DowngradeUnit(message.Unit);
         if (shadow == null || message.Snapshot || shadow.Grant != message.Grant)
             shadow = Shadows[message.Unit] = new ShadowUnit
             {
@@ -1523,23 +1537,32 @@ internal static partial class GhostGrids
                 previous?.TryGetValue(grid, out old);
             // SE-2916: a full ghost of the unit that knows what it shows takes the first state in place.
             bool fromGhost = false;
+            string stale = null;
             if (
                 old == null
-                && message.Snapshot
+                && message.Snapshot | BuildsOverFrames
                 && Ghosts.TryGetValue(grid, out Ghost plain)
                 && plain.Unit == 0
-                && plain.State != null
+                && (plain.State != null || BuildsOverFrames)
                 && plain.Built == Detail.Full
                 && plain.Entity is { MarkedForClose: false }
             )
             {
                 old = plain.State;
+                if (old == null)
+                    stale = "its builder is unknown";
                 plain.Unit = message.Unit;
                 plain.Source = source;
                 fromGhost = true;
             }
+            // SE-3168: it doesn't show the last state, but an older one or one nobody knows.
+            else if (old != null && Ghosts.TryGetValue(grid, out Ghost kept) && kept.Stale != null)
+            {
+                stale = kept.Stale;
+                old = kept.State;
+            }
             bool headerChanged = header != null;
-            if (message.Snapshot && old != null)
+            if ((message.Snapshot || fromGhost || stale != null) && old != null)
             {
                 // A snapshot on a state this node holds: only what differs is a change, and what it lacks is removed.
                 headerChanged = header != null && !Same(old.Header, header);
@@ -1577,11 +1600,24 @@ internal static partial class GhostGrids
             foreach (long key in sentRemoved)
                 next.Blocks.Remove(key);
             shadow.Grids[grid] = next;
+            bool partly = false;
             string cause =
-                old == null ? null : PatchCause(grid, old, next, headerChanged, changed, removed);
+                old == null
+                    ? stale
+                    : PatchCause(grid, old, next, headerChanged, changed, removed, out partly);
+            // SE-3168: the ghost keeps what it shows. The end marker builds the grid from the unit's state, once.
+            if (cause != null && BuildsOverFrames && Outdated(grid, message.Unit, cause))
+            {
+                Ghosts[grid].State = partly ? null : old;
+                Watched[grid] = source;
+                CountRebuild(cause);
+                continue;
+            }
             if (old != null && cause == null)
             {
                 patched++;
+                Ghosts[grid].Stale = null;
+                Ghosts[grid].State = null;
                 if (fromGhost)
                 {
                     Watched[grid] = source;
@@ -1599,8 +1635,7 @@ internal static partial class GhostGrids
                         + (held.State == null ? "its builder is unknown" : held.Built + " detail")
                 );
             if (cause != null)
-                lock (RebuildCauses)
-                    RebuildCauses[cause] = RebuildCauses.TryGetValue(cause, out int n) ? n + 1 : 1;
+                CountRebuild(cause);
             Install(source, grid, auto: true, Detail.Full, Assemble(next), 0, message.Unit);
             Watched[grid] = source;
             if (old != null)
@@ -1743,15 +1778,18 @@ internal static partial class GhostGrids
     /// Game thread: applies the change of one grid to its shadow in place. Null when it was applied, else why the grid
     /// has to be rebuilt. The pose is left to the ghost feed: a shadow is placed where the source's movement predicts.
     /// </summary>
+    /// <param name="partly">Some of the change may have been applied.</param>
     private static string PatchCause(
         long grid,
         GridState old,
         GridState next,
         bool headerChanged,
         List<(long Key, byte[] Bytes)> changed,
-        List<long> removed
+        List<long> removed,
+        out bool partly
     )
     {
+        partly = false;
         if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Entity == null || ghost.Unit == 0)
             return "no shadow";
         if (removed.Count > 0)
@@ -1800,6 +1838,7 @@ internal static partial class GhostGrids
         }
         catch (Exception exception)
         {
+            partly = true;
             return "applier: " + Shorten(exception.Message);
         }
     }
@@ -1814,6 +1853,8 @@ internal static partial class GhostGrids
         if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Unit != unit)
             return null;
         ghost.Unit = 0;
+        if (BuildsOverFrames)
+            ghost.LastNear = Environment.TickCount64 + NextGrantMs;
         return ghost;
     }
 
@@ -1827,7 +1868,9 @@ internal static partial class GhostGrids
             // SE-2916: the ghost shows the shadow's last state, the base of its next upgrade in place.
             if (Downgrade(grid, unit) is { Built: Detail.Full } ghost && KeepEntity)
             {
-                ghost.State = shadow.Grids[grid];
+                if (ghost.Stale == null)
+                    ghost.State = shadow.Grids[grid];
+                ghost.Stale = null;
                 ghost.Revision++;
             }
         }
