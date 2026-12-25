@@ -712,6 +712,7 @@ internal static partial class CharacterUnits
     {
         if (Sent.IsEmpty)
             return;
+        ForgetReturned(IsSimulated);
         foreach (SentBody sent in Sent.Values)
         {
             if (
@@ -734,6 +735,39 @@ internal static partial class CharacterUnits
                 body.Physics.LinearVelocity = velocity;
         }
     }
+
+    /// <summary>
+    /// Game thread, every frame, SE-3143: a pilot whose seat is simulated here again, in whatever unit, is this node's own,
+    /// and its entry goes in that frame. The Gateway's drop of the first departure can come many seconds later, and then
+    /// the pilot may have left the seat, or lost it. Nothing would tell the body from the old copy any more: both have the
+    /// same entity id.
+    /// </summary>
+    private static void ForgetReturned(Func<MyCubeGrid, bool> simulated)
+    {
+        if (ClusterSeams.HoldSentCheck?.Invoke() == true)
+            return;
+        foreach (SentBody sent in Sent.Values)
+        {
+            if (
+                !sent.Seated
+                || MyEntities.GetEntityById(sent.Character)
+                    is not MyCharacter { MarkedForClose: false, Parent: MyCockpit seat } pilot
+                || seat.Pilot != pilot
+                || !simulated(seat.CubeGrid)
+                || !Sent.TryRemove(sent.Client, out _)
+            )
+                continue;
+            Stays(sent);
+            Log(
+                $"character of client {sent.Client} stays: its seat is simulated here again, unit {UnitService.UnitOf(seat.CubeGrid.EntityId)}, was {sent.Unit}"
+            );
+        }
+    }
+
+    private static bool IsSimulated(MyCubeGrid grid) =>
+        !GhostGrids.IsGhostGrid(grid.EntityId)
+        && !GhostGrids.IsShadowGrid(grid.EntityId)
+        && UnitService.StateOf(UnitService.UnitOf(grid.EntityId)).Role == UnitNodeState.Sim;
 
     /// <summary>
     /// Game thread, SE-2966: true when the body must not die here because it went with a unit at T or was released: the
