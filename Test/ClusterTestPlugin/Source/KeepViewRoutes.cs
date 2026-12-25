@@ -359,6 +359,52 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, new { });
             }
         );
+        // POST /keep-view-cut-seat?grid=: the floor under the cockpit goes, and the cockpit is a grid of its own.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-cut-seat",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        grid.RazeBlock(new Vector3I(0, 0, -2));
+                        return new { blocks = grid.BlocksCount };
+                    })
+                );
+            }
+        );
+        // POST /keep-view-give?body=&plates=N: steel plates into the body's suit.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-give",
+            context =>
+            {
+                (long id, long plates) = (
+                    TestRoutes.Long(context, "body"),
+                    TestRoutes.Long(context, "plates")
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        new
+                        {
+                            given = MyEntityExtensions
+                                .GetInventory(MyEntities.GetEntityById(id))
+                                .AddItems(
+                                    (int)plates,
+                                    new MyObjectBuilder_Component { SubtypeName = "SteelPlate" }
+                                ),
+                        }
+                    )
+                );
+            }
+        );
         // POST /keep-view-armor?grid=&on=: takes one armor block off the floor's edge, or builds it again.
         TestRoutes.Add(
             "POST",
