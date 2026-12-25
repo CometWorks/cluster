@@ -46,6 +46,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 import time
 
 import remote as multiregion
@@ -428,7 +429,9 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
             arm(steps[0])
             steps = steps[1:]
         _, body = bed.die()
-        bench.cluster.post(f"/registry/units/pin?unit={grids['a']}&node=")
+        # Placement still sees the player beside the station for a moment
+        release = threading.Timer(4, bench.cluster.post, [f"/registry/units/pin?unit={grids['a']}&node="])
+        release.start()
         screen = _medical_click(bench, api, names[steps[0]])
         took = []
         for step in steps[1:]:
@@ -438,6 +441,7 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
                     arm(step)
                 continue
             if step == "moves":
+                release.join()
                 bed.pin(grids[target], home[1], f"station {target} on another node")
             elif step == "refused":
                 owner = bed.node(home[0], f"/debug/respawn-owner?grid={grids['a2']}", "POST")["owner"]
