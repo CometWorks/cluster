@@ -760,7 +760,7 @@ internal static class DeltaAppliers
                     or "ColorBlue"
                     or "ColorAlpha"
             ):
-                light.Color = new Color(
+                light.LightColorSync.Value = new Color(
                     saved.ColorRed,
                     saved.ColorGreen,
                     saved.ColorBlue,
