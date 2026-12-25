@@ -615,12 +615,12 @@ def _gateway_swap(bench, launch: dict, source: int, sink: int, burst: int, moved
         operation = _admin(
             bench, "POST", "/gateway/swap", {"compatibility": _contract_text(package)}
         )
+        # As the pause begins: later the load's held commands block each node's one control listener until the thaw.
+        frames = _check_pause(bench, nodes, label)
         code = cluster.processes["gateway"].wait(timeout=130)
         exited = time.time()
-        try:
-            frames = _check_pause(bench, nodes, label)
-        finally:
-            cluster._spawn("gateway", argv, launch["env"])
+        cluster._spawn("gateway", argv, launch["env"])
+
         def thawed():
             try:
                 row = _admin(bench, "GET", "/gateway/swap")
