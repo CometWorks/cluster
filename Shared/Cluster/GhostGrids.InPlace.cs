@@ -1,0 +1,513 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using ObjectBuilders.SafeZone;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.EntityComponents;
+using Sandbox.Game.World;
+using VRage.Game;
+using VRage.Game.Components;
+using VRage.Game.Entity;
+using VRage.Game.Entity.EntityComponents.Interfaces;
+using VRage.Game.ObjectBuilders.ComponentSystem;
+using VRage.ModAPI;
+using VRage.ObjectBuilders;
+using VRage.Sync;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-3168 (<c>flip.keepParts</c>): a unit starts from its shadow grid by grid. SE-2916 took over a unit in place only when it
+/// was one grid without a pilot and without a mod's logic, so nearly every player's ship was built again at the end marker,
+/// 24,000 blocks in one frame. Now
+/// - rotors, hinges and wheels attach once all grids of the unit are in the world (<see cref="AttachTops"/>);
+/// - the pilot sits down in the seat that is there (<see cref="Seat"/>);
+/// - a mod's logic starts anew on the entity it is on, from the unit's state, as after a build (<see cref="NewLogic"/>);
+/// - a grid that can't be kept (<see cref="PartCause"/>) is built again alone.
+/// </summary>
+internal static partial class GhostGrids
+{
+    private static bool KeepParts => KeptView.Enabled && ClusterConfig.GetBool("flip.keepParts");
+
+    /// <summary>Why this grid of the unit is built again at the start, null when its shadow's entity stays.</summary>
+    private static string PartCause(long unit, MyObjectBuilder_CubeGrid builder)
+    {
+        if (
+            !Ghosts.TryGetValue(builder.EntityId, out Ghost ghost)
+            || ghost.Unit != unit
+            || ghost.Built != Detail.Full
+            || ghost.Entity is not { MarkedForClose: false } grid
+            || grid.EntityId != builder.EntityId
+        )
+            return "no shadow entity";
+        if (ghost.Stale != null)
+            return "outdated, " + ghost.Stale;
+        if (grid.BlocksCount != builder.CubeBlocks.Count)
+            return "block count";
+        foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
+            switch (block)
+            {
+                case MyObjectBuilder_SafeZoneBlock:
+                    return "safe zone block";
+                // Its parts have a constraint of their own, which goes with the ghost's body.
+                case MyObjectBuilder_PistonBase:
+                    return "piston";
+                case MyObjectBuilder_LandingGear { IsLocked: true }:
+                    return "landing gear locked";
+                case MyObjectBuilder_ShipConnector { Connected: true }:
+                    return "connector connected";
+            }
+        foreach (MyEntity entity in Tree(grid))
+            if (
+                ModLogic(entity.GameLogic) is { } type
+                && !Renewable(entity, entity == grid || entity is MyCubeBlock)
+            )
+                return "mod logic " + type;
+        return null;
+    }
+
+    // ------------------------------------------------------------------ a mod's logic
+
+    private static readonly Dictionary<Type, bool> SyncedLogic = new();
+
+    private static IEnumerable<MyGameLogicComponent> Parts(MyGameLogicComponent logic) =>
+        logic is MyCompositeGameLogicComponent
+        && CompositeLogic?.GetValue(logic) is System.Collections.IEnumerable parts
+            ? parts.OfType<MyGameLogicComponent>()
+            : [logic];
+
+    /// <summary>A mod's logic can start anew on the entity when all of it is the mods' and none has values that the game
+    /// syncs: those are numbered by entity, and the clients have the numbers of the first ones.</summary>
+    private static bool Renewable(MyEntity entity, bool hasBuilder) =>
+        hasBuilder
+        && Parts(entity.GameLogic).All(part => ModLogic(part) != null && !Synced(part.GetType()));
+
+    private static bool Synced(Type type)
+    {
+        if (SyncedLogic.TryGetValue(type, out bool synced))
+            return synced;
+        for (Type at = type; at != null && !synced; at = at.BaseType)
+            synced = at.GetFields(
+                    BindingFlags.Instance
+                        | BindingFlags.Public
+                        | BindingFlags.NonPublic
+                        | BindingFlags.DeclaredOnly
+                )
+                .Any(field => typeof(SyncBase).IsAssignableFrom(field.FieldType));
+        return SyncedLogic[type] = synced;
+    }
+
+    /// <summary>
+    /// Game thread: each mod's logic on the shadow ends as when its entity closes, and <see cref="NewLogic"/> starts another
+    /// from the unit's state. Mods read their state when they start and keep it in memory, and that memory is as old as the
+    /// shadow. What a mod keeps per grid elsewhere goes with the old logic, so all of a unit's end before the first new one.
+    /// Returns the entities that had one.
+    /// </summary>
+    private static List<MyEntity> EndLogic(MyCubeGrid grid)
+    {
+        List<MyEntity> ended = Tree(grid)
+            .Where(entity => ModLogic(entity.GameLogic) != null)
+            .ToList();
+        HashSet<object> old = ended
+            .SelectMany(entity => Parts(entity.GameLogic))
+            .ToHashSet<object>();
+        foreach (MyEntity entity in ended)
+        {
+            MyGameLogicComponent logic = entity.GameLogic;
+            logic.OnRemovedFromScene();
+            ((IMyGameLogicComponent)logic).UnregisterForUpdate();
+            logic.MarkForClose();
+            ((IMyGameLogicComponent)logic).Close();
+        }
+        if (ended.Count > 0)
+            foreach (MyEntity entity in ended.Append(grid).Distinct())
+                DropHandlers(entity, old);
+        return ended;
+    }
+
+    /// <summary>Game thread, the grid has its final pose: the mods' logic of <paramref name="ended"/> starts from
+    /// <paramref name="builder"/>, made as the game makes it with the entity.</summary>
+    private static void NewLogic(
+        MyCubeGrid grid,
+        MyObjectBuilder_CubeGrid builder,
+        List<MyEntity> ended
+    )
+    {
+        if (ended.Count == 0)
+            return;
+        Dictionary<long, MyObjectBuilder_CubeBlock> blocks = builder
+            .CubeBlocks.Where(block => block.EntityId != 0)
+            .ToDictionary(block => block.EntityId);
+        foreach (MyEntity entity in ended)
+        {
+            MyObjectBuilder_Base saved = entity == grid ? builder : blocks[entity.EntityId];
+            MyEntityFactory.AddScriptGameLogic(entity, saved.TypeId, saved.SubtypeName);
+            // As in MyEntity: a logic starts before its entity is in the scene. The updates it asks for are registered
+            // once, after that; in the scene it would register them itself, and then run twice in every frame.
+            entity.InScene = false;
+            try
+            {
+                // The game gives a block's logic no builder (MyCubeBlock.Init).
+                entity.GameLogic.Init(saved as MyObjectBuilder_EntityBase);
+            }
+            finally
+            {
+                entity.InScene = true;
+            }
+            ((IMyGameLogicComponent)entity.GameLogic).RegisterForUpdate();
+            entity.GameLogic.OnAddedToScene();
+        }
+    }
+
+    /// <summary>Where a terminal block keeps its custom data (MyTerminalBlock), which is no mod's state.</summary>
+    private static readonly Guid CustomDataKey = new("74DE02B3-27F9-4960-B1C4-27351F2B06D1");
+
+    /// <summary>The key of a value that a mod stored in the grid or in one of its blocks and that differs between two states
+    /// (<paramref name="old"/> and <paramref name="next"/> have the same blocks), else null. A mod that keeps a table of
+    /// grids or blocks (ToolCore, MES) read the old value when it saw the shadow, and would go on with it and write it
+    /// back: the grid is built again, and the mod reads the new one.</summary>
+    internal static string StorageChange(
+        MyObjectBuilder_CubeGrid old,
+        MyObjectBuilder_CubeGrid next
+    )
+    {
+        if (Changed(old.ComponentContainer, next.ComponentContainer) is { } key)
+            return key;
+        for (int i = 0; i < old.CubeBlocks.Count; i++)
+            if (
+                Changed(
+                    old.CubeBlocks[i].ComponentContainer,
+                    next.CubeBlocks[i].ComponentContainer
+                ) is
+                { } blockKey
+            )
+                return blockKey;
+        return null;
+
+        static string Changed(
+            MyObjectBuilder_ComponentContainer a,
+            MyObjectBuilder_ComponentContainer b
+        )
+        {
+            Dictionary<Guid, string> was = StorageOf(a),
+                now = StorageOf(b);
+            if (was.Count == 0 && now.Count == 0)
+                return null;
+            foreach (Guid key in was.Keys.Union(now.Keys))
+                if (
+                    key != CustomDataKey
+                    && was.GetValueOrDefault(key) != now.GetValueOrDefault(key)
+                )
+                    return key.ToString();
+            return null;
+        }
+    }
+
+    private static readonly Dictionary<Guid, string> NoStorage = new();
+
+    private static Dictionary<Guid, string> StorageOf(
+        MyObjectBuilder_ComponentContainer container
+    ) =>
+        container
+            ?.Components?.Select(data => data.Component)
+            .OfType<MyObjectBuilder_ModStorageComponent>()
+            .FirstOrDefault()
+            ?.Storage?.Dictionary
+        ?? NoStorage;
+
+    /// <summary>What the mods stored in the grid and its blocks, custom data too, is the unit's. A mod's logic that ran on the
+    /// shadow may have written its own.</summary>
+    private static void SetStorage(MyCubeGrid grid, MyObjectBuilder_CubeGrid builder)
+    {
+        SetStorage(grid, builder.ComponentContainer);
+        foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
+            if (block.EntityId != 0 && MyEntities.GetEntityById(block.EntityId) is { } entity)
+                SetStorage(entity, block.ComponentContainer);
+    }
+
+    private static void SetStorage(MyEntity entity, MyObjectBuilder_ComponentContainer container)
+    {
+        Dictionary<Guid, string> saved = StorageOf(container);
+        var storage = entity.Storage as MyModStorageComponent;
+        if (
+            (storage?.Storage.Count ?? 0) == saved.Count
+            && saved.All(pair =>
+                storage.TryGetValue(pair.Key, out string value) && value == pair.Value
+            )
+        )
+            return;
+        if (storage == null)
+            entity.Storage = storage = new MyModStorageComponent();
+        storage.m_storageData = new Dictionary<Guid, string>(saved);
+    }
+
+    private static readonly Dictionary<Type, FieldInfo[]> HandlerFields = new();
+
+    /// <summary>The handlers that the ended logic left on the entity. With the entity closed they would never have been called
+    /// again.</summary>
+    private static void DropHandlers(MyEntity entity, HashSet<object> old)
+    {
+        Type type = entity.GetType();
+        if (!HandlerFields.TryGetValue(type, out FieldInfo[] fields))
+        {
+            List<FieldInfo> found = new();
+            for (Type at = type; at != null && at != typeof(object); at = at.BaseType)
+                found.AddRange(
+                    at.GetFields(
+                            BindingFlags.Instance
+                                | BindingFlags.Public
+                                | BindingFlags.NonPublic
+                                | BindingFlags.DeclaredOnly
+                        )
+                        .Where(field => typeof(Delegate).IsAssignableFrom(field.FieldType))
+                );
+            HandlerFields[type] = fields = found.ToArray();
+        }
+        foreach (FieldInfo field in fields)
+        {
+            if (field.GetValue(entity) is not Delegate handlers)
+                continue;
+            Delegate left = Without(handlers, old);
+            if (!ReferenceEquals(left, handlers))
+                field.SetValue(entity, left);
+        }
+    }
+
+    /// <summary>The handlers whose object is none of <paramref name="old"/>, null when none is left.</summary>
+    internal static Delegate Without(Delegate handlers, HashSet<object> old)
+    {
+        Delegate[] all = handlers.GetInvocationList();
+        Delegate[] left = all.Where(handler => !IsOf(handler.Target, old)).ToArray();
+        return left.Length == all.Length ? handlers : Delegate.Combine(left);
+    }
+
+    /// <summary>The object is one of <paramref name="old"/>, or what the compiler made for a lambda of one.</summary>
+    private static bool IsOf(object target, HashSet<object> old)
+    {
+        if (target == null)
+            return false;
+        if (old.Contains(target))
+            return true;
+        Type type = target.GetType();
+        return type.DeclaringType != null
+            && type.Name[0] == '<'
+            && type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                .Any(field =>
+                    !field.FieldType.IsValueType
+                    && field.GetValue(target) is { } value
+                    && old.Contains(value)
+                );
+    }
+
+    // ------------------------------------------------------------------ the start
+
+    /// <summary>
+    /// Game thread, the end marker, with <c>flip.keepParts</c>: the unit's simulated grids, each the shadow's entity or, where
+    /// that can't be kept, built from <paramref name="builders"/> alone. False, with nothing changed, when none can be kept.
+    /// </summary>
+    private static bool StartInParts(
+        ShadowUnit shadow,
+        MyObjectBuilder_CubeGrid[] builders,
+        HashSet<long> steady
+    )
+    {
+        long started = Stopwatch.GetTimestamp();
+        long unit = shadow.Unit;
+        List<(Ghost Ghost, MyObjectBuilder_CubeGrid Builder, List<MyEntity> Ended)> kept = new();
+        List<(MyObjectBuilder_CubeGrid Builder, string Cause)> anew = new();
+        foreach (MyObjectBuilder_CubeGrid builder in builders)
+            if (PartCause(unit, builder) is { } cause)
+                anew.Add((builder, cause));
+            else
+                kept.Add((Ghosts[builder.EntityId], builder, null));
+        foreach ((MyObjectBuilder_CubeGrid builder, string cause) in anew)
+            NoteRebuilt(unit, builder, cause);
+        if (kept.Count == 0)
+            return false;
+
+        // SE-1976 on units: the seated bodies keep the helmet their builder carries.
+        CharacterRegistryService.NoteHandedOver(Pilots(builders));
+        // SE-3032: a puppet in a seat is no pilot of the simulated grid.
+        GhostCharacters.ClearSeats(
+            builders
+                .Select(builder => MyEntities.GetEntityById(builder.EntityId))
+                .Where(entity => entity != null)
+                .ToList()
+        );
+        for (int i = kept.Count - 1; i >= 0; i--)
+        {
+            (Ghost ghost, MyObjectBuilder_CubeGrid builder, _) = kept[i];
+            try
+            {
+                kept[i] = (ghost, builder, EndLogic(ghost.Entity));
+            }
+            catch (Exception exception)
+            {
+                Refuse(i, exception);
+            }
+        }
+        CloseShadows(unit, anew.Select(part => part.Builder));
+        for (int i = kept.Count - 1; i >= 0; i--)
+        {
+            (Ghost ghost, MyObjectBuilder_CubeGrid builder, List<MyEntity> ended) = kept[i];
+            MoveTo(ghost.Entity, builder);
+            SetStorage(ghost.Entity, builder);
+            try
+            {
+                NewLogic(ghost.Entity, builder, ended);
+            }
+            catch (Exception exception)
+            {
+                Refuse(i, exception);
+                CloseShadows(unit, [builder]);
+            }
+        }
+
+        List<MyEntity> created = Create(unit, anew.Select(part => part.Builder));
+        SimulateKept(
+            unit,
+            kept.Select(part => part.Ghost).ToList(),
+            kept.Select(part => part.Builder).ToArray(),
+            shadow.Stamp,
+            steady,
+            (created, builders)
+        );
+        Interlocked.Add(ref m_keptStarts, kept.Count);
+        AddCost(ref m_startTicks, ref m_startMaxTicks, started);
+        Log(
+            "unit "
+                + unit
+                + " simulated here from its shadow at the end marker, in place (stamp "
+                + shadow.Stamp
+                + ", "
+                + kept.Count
+                + " of "
+                + builders.Length
+                + " grids with "
+                + kept.Sum(part => part.Ghost.Entity.BlocksCount)
+                + " blocks, "
+                + created.Count
+                + " built again with "
+                + created.OfType<MyCubeGrid>().Sum(grid => grid.BlocksCount)
+                + " blocks, "
+                + kept.Sum(part => part.Ended.Count)
+                + " mod logics started anew, "
+                + shadow.DecodeMs.ToString("0")
+                + " + "
+                + (Us(Stopwatch.GetTimestamp() - started) / 1000).ToString("0")
+                + " ms)"
+        );
+        return true;
+
+        // A mod's logic that throws where it ends or starts: that grid is built again.
+        void Refuse(int i, Exception exception)
+        {
+            MyObjectBuilder_CubeGrid builder = kept[i].Builder;
+            kept.RemoveAt(i);
+            anew.Add((builder, "mod logic failed"));
+            NoteRebuilt(unit, builder, "mod logic failed");
+            Log(
+                "unit " + unit + ": mod logic of grid " + builder.EntityId + " failed: " + exception
+            );
+        }
+    }
+
+    private static void NoteRebuilt(long unit, MyObjectBuilder_CubeGrid builder, string cause)
+    {
+        lock (RebuiltStarts)
+            RebuiltStarts[cause] = RebuiltStarts.TryGetValue(cause, out int n) ? n + 1 : 1;
+        Log(
+            "unit "
+                + unit
+                + ": grid "
+                + builder.EntityId
+                + " with "
+                + builder.CubeBlocks.Count
+                + " blocks is built again from its shadow: "
+                + cause
+        );
+    }
+
+    // ------------------------------------------------------------------ subgrids and pilots
+
+    /// <summary>Game thread, all grids of the unit are in the world: every rotor, hinge and wheel holds its top again. A ghost
+    /// can't attach one, and forgets it when the other grid was not there yet.</summary>
+    private static void AttachTops(
+        IEnumerable<MyEntity> entities,
+        MyObjectBuilder_CubeGrid[] builders
+    )
+    {
+        Dictionary<long, long?> tops = builders
+            .SelectMany(grid => grid.CubeBlocks)
+            .OfType<MyObjectBuilder_MechanicalConnectionBlock>()
+            .ToDictionary(block => block.EntityId, block => block.TopBlockId);
+        if (tops.Count == 0)
+            return;
+        foreach (MyCubeGrid grid in entities.OfType<MyCubeGrid>())
+        foreach (
+            MyMechanicalConnectionBlockBase block in grid.GetFatBlocks<MyMechanicalConnectionBlockBase>()
+        )
+        {
+            if (!tops.TryGetValue(block.EntityId, out long? top) || top is null or 0)
+                continue;
+            if (block.m_connectionState.Value.TopBlockId != top)
+                block.m_connectionState.Value = new MyMechanicalConnectionBlockBase.State
+                {
+                    TopBlockId = top,
+                };
+            block.UpdateAttachState();
+        }
+    }
+
+    /// <summary>Game thread: the pilots of the unit's state take their seats in the kept grid, as <c>MyCockpit.Init</c> does it:
+    /// made now, seated in the seat's next update.</summary>
+    private static void Seat(MyCubeGrid grid, MyObjectBuilder_CubeGrid builder)
+    {
+        foreach (
+            MyObjectBuilder_Cockpit saved in builder.CubeBlocks.OfType<MyObjectBuilder_Cockpit>()
+        )
+        {
+            if (
+                MyEntities.GetEntityById(saved.EntityId) is not MyCockpit cockpit
+                || cockpit.CubeGrid != grid
+            )
+                continue;
+            cockpit.m_pilotRelativeWorld = saved.PilotRelativeWorld?.GetMatrix();
+            cockpit.m_pilotGunDefinition = saved.PilotGunDefinition;
+            if (saved.Pilot == null || cockpit.Pilot != null)
+                continue;
+            var pilot = MyEntities.GetEntityById(saved.Pilot.EntityId) as MyCharacter;
+            if (pilot == null)
+                pilot =
+                    MyEntities.CreateFromObjectBuilder(saved.Pilot, fadeIn: false) as MyCharacter;
+            else if (pilot.UsingEntity is MyShipController other && other != cockpit)
+                pilot = null;
+            if (pilot == null)
+            {
+                Log(
+                    "pilot "
+                        + saved.Pilot.EntityId
+                        + " of seat "
+                        + saved.EntityId
+                        + " could not be made"
+                );
+                continue;
+            }
+            cockpit.m_sitAnimation = saved.SitAnimation;
+            cockpit.m_pilotJetpackEnabledBackup = saved.PilotJetpackEnabled;
+            cockpit.m_savedPilot = pilot;
+            cockpit.m_defferAttach = true;
+            cockpit.m_singleWeaponMode = saved.UseSingleWeaponMode;
+            cockpit.IsInFirstPersonView = saved.IsInFirstPersonView;
+            cockpit.RegisterForUpdates();
+            cockpit.NeedsUpdate |= MyEntityUpdateEnum.BEFORE_NEXT_FRAME;
+        }
+    }
+}

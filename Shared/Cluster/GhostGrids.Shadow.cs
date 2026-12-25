@@ -1485,6 +1485,9 @@ internal static partial class GhostGrids
         public long Patched;
         public long Rebuilt;
 
+        /// <summary>SE-3168: how long the final state took to read at the start.</summary>
+        public double DecodeMs;
+
         /// <summary>SE-2852: when the last state arrived, and the announced T this node acked (local ms).</summary>
         public long LastStateMs;
         public long AckedTMs;
@@ -2020,6 +2023,8 @@ internal static partial class GhostGrids
             return new();
         left.CubeBlocks = before;
         right.CubeBlocks = after;
+        if (KeepParts && StorageChange(left, right) is { } changedKey)
+            return new() { Cause = "mod storage " + changedKey };
         WithoutPilots(left);
         WithoutPilots(right);
         List<string> paths = DeltaClassifier

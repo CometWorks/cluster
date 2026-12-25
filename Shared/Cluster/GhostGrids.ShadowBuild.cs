@@ -211,7 +211,7 @@ internal static partial class GhostGrids
 
     /// <summary>The start of this unit builds all of its grids again.</summary>
     private static bool RebuildsAtEnd(ShadowMessage message) =>
-        BuildsOverFrames && message.Grids.Count > 1;
+        BuildsOverFrames && !KeepParts && message.Grids.Count > 1;
 
     /// <summary>Handler thread.</summary>
     private static ShadowAhead WorkAhead(ShadowMessage message, List<AheadGrid> grids)

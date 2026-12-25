@@ -55,6 +55,25 @@ internal static partial class ClusterSelfTest
             DeltaClassifier.Where(Gun + "/RemainingAmmo: 3 != 2") == "GunBase/RemainingAmmo",
             "the log names the place without ids and values"
         );
+        // A mod that keeps a table of blocks has read what it stored: a change of that is no change in place.
+        Assert(
+            GhostGrids.StorageChange(Stored(ModKey, "1"), Stored(ModKey, "1")) == null,
+            "the same storage is no change"
+        );
+        Assert(
+            GhostGrids.StorageChange(Stored(ModKey, "1"), Stored(ModKey, "2")) == ModKey,
+            "a mod's changed value is named"
+        );
+        Assert(
+            GhostGrids.StorageChange(Stored(null, null), Stored(ModKey, "2")) == ModKey,
+            "and so is its first one"
+        );
+        const string CustomData = "74de02b3-27f9-4960-b1c4-27351f2b06d1";
+        Assert(
+            GhostGrids.StorageChange(Stored(CustomData, "1"), Stored(CustomData, "2")) == null,
+            "custom data follows in place"
+        );
+        HandlerRules();
         GhostGrids.OutdatedShadowSelfTest();
         GhostGrids.SumSelfTest();
         Assert(GhostGrids.Lead(500, 220) == 500, "a target that answers in time changes no T");
@@ -123,5 +142,61 @@ internal static partial class ClusterSelfTest
         {
             grid.Close();
         }
+    }
+
+    private const string ModKey = "9de1a7eb-af07-4a4c-8423-a41c6ab04d2d";
+
+    private static MyObjectBuilder_CubeGrid Stored(string key, string value)
+    {
+        var block = new MyObjectBuilder_CubeBlock();
+        if (key != null)
+        {
+            var storage =
+                new VRage.Game.ObjectBuilders.ComponentSystem.MyObjectBuilder_ModStorageComponent
+                {
+                    Storage = new VRage.Serialization.SerializableDictionary<Guid, string>(),
+                };
+            storage.Storage[new Guid(key)] = value;
+            block.ComponentContainer =
+                new VRage.Game.ObjectBuilders.ComponentSystem.MyObjectBuilder_ComponentContainer();
+            block.ComponentContainer.Components.Add(
+                new VRage.Game.ObjectBuilders.ComponentSystem.MyObjectBuilder_ComponentContainer.ComponentData
+                {
+                    TypeId = "MyModStorageComponentBase",
+                    Component = storage,
+                }
+            );
+        }
+        var grid = new MyObjectBuilder_CubeGrid();
+        grid.CubeBlocks.Add(block);
+        return grid;
+    }
+
+    private sealed class Mod
+    {
+        public int Calls;
+
+        public void Named() => Calls++;
+
+        public Action Lambda(int by) => () => Calls += by;
+    }
+
+    /// <summary>SE-3168: the handlers of a mod's logic that ended go from the entity, those of others stay.</summary>
+    private static void HandlerRules()
+    {
+        Mod ended = new Mod(),
+            other = new Mod();
+        Action all = ended.Named;
+        all += other.Named;
+        all += ended.Lambda(1);
+        all += other.Lambda(10);
+        var left = (Action)GhostGrids.Without(all, new HashSet<object> { ended });
+        left();
+        Assert(ended.Calls == 0, "no handler of the ended logic is left, no lambda either");
+        Assert(other.Calls == 11, "the others are called, each once");
+        Assert(
+            GhostGrids.Without((Action)ended.Named, new HashSet<object> { ended }) == null,
+            "an event that only the ended logic had is empty"
+        );
     }
 }

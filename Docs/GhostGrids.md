@@ -528,11 +528,29 @@ The grid is still built again where its entity can't be kept:
 - a change no applier covers, at the upgrade to a shadow or in a later state, and a ghost whose blocks a hit changed:
   once, at the end marker (SE-3168);
 - a ghost that is a shell, before it becomes a shadow;
-- a start from a unit of more than one grid (rotor, piston and wheel subgrids attach in their first update after a
-  build), a locked landing gear or connected connector, a pilot, or game logic that isn't the game's own, whose state
-  in memory the shadow doesn't follow. `GET /cluster/ghosts` counts these under `kept.rebuiltStarts`, by cause;
+- at a start: a grid with a piston, a locked landing gear, a connected connector or a safe zone block, and one with a
+  mod's logic that can't start anew (see "Grid by grid" below). `GET /cluster/ghosts` counts these under
+  `kept.rebuiltStarts`, by cause;
 - the switch between a shell and the full grid, which happens where no client of the node has the grid;
 - a resume from the auto-save or from a stopped copy (frozen units, a reassigned unit).
+
+**Grid by grid** (SE-3168, `flip.keepParts`, `Shared/Cluster/GhostGrids.InPlace.cs`). A start used to keep the entities
+only of a unit that was one grid without a pilot and without a mod's logic. Trade Lanes puts its logic on every grid, so on
+the live world nearly every ship was built again at the end marker, one of 23,700 blocks in a frame of 2 to 4 s. Now the
+target decides for each grid, and one that can't be kept is built again alone:
+
+- **Subgrids.** Rotors, hinges and wheels attach once all grids of the unit are in the world.
+- **Pilots.** The bodies come from the unit's state and sit down in the seats that are there.
+- **Mods' logic.** The logic of a block or grid ends and starts anew from the unit's state, as a build does it, since its
+  memory is that of a copy that did nothing. All of the unit's logic ends before any starts: a mod can keep a table of
+  its grids that the end clears. The handlers it left on the entity are taken off. A grid is built again when its logic
+  has synchronized fields (`MySync`, which exist only from a block's creation) or is mixed with logic of the game, and
+  when the logic throws where it ends or starts.
+- **Mods' tables.** A session component that keeps grids or blocks by entity goes on with the entity it knows. What it
+  read from the mod storage of the shadow has to be the unit's: when a stored value other than custom data changes, the
+  shadow is outdated, and the grid is built again.
+
+The log line of the start counts the grids kept and built again, the logic started anew and the time it took.
 
 `GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place.
 The flip rig's `keep-entity` case counts the grid adds and removes on both nodes over four flips (`/entity-churn` of the
@@ -2613,6 +2631,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.keepView` | true | a client keeps its grids when its node changes (see "Keeping the client's view"); false: the target streams them again. Works at once, without a restart; switched on again, a node still streams what it registered while the key was off |
 | `flip.keepViewSeconds` | 10 | what the target doesn't have after this long is removed from the client, unless the Registry still lists it nearby (SE-3141) |
 | `flip.carryLoose` | true | the floating objects and bags near a unit go with it in a flip (see "Keeping the client's view"); false: they stay on the old node and the players who leave lose them. Works live, and only between two nodes that both have it on |
+| `flip.keepParts` | true | a unit starts from its shadow grid by grid (SE-3168, see "Keeping the entity"); `false`, or `flip.keepView` off: a unit of several grids, with a pilot or with a mod's logic is built again as a whole. Works at once |
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
 | `ghost.softWallMps` | 0 | above 0 (15 is the speed it was written for), a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts and the overlap guard alone holds a takeover |
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
@@ -2779,10 +2798,8 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
 - Nothing decides which grids to ghost; the bench and operators ask for each one.
 - Between moves the ghost entity on its node lags the predicted pose by up to `ghost.poseFrames` frames of motion
   (5 m at 100 m/s with the defaults), which matters for whatever touches it on the node, not for the clients.
-- A unit that starts on a node with a pilot aboard is built again there (see "Keeping the entity"), so the clients of
-  that node see the ship removed and a new one. `ghost.replaceBoostFrames` shortens the pause to the download of the
-  grid; keeping the entity needs the pilot's body put into the kept seat
-  ([SE-3033](https://tasks.cometworks.se/tasks/SE-3033)).
+- A grid that can't be kept at a start (see "Keeping the entity") is built again, so the clients of that node see it
+  removed and a new one. `ghost.replaceBoostFrames` shortens the pause to the download of the grid.
 - A ghost whose feed stops is held where its last record ends after `ghost.maxExtrapolationMs`, and its clients see
   it stand still until the next record. The node counts it (`stale`) and logs it at most every ten seconds.
 - The prediction and the hit rewind compare the wall clocks of the two nodes. A clock offset between two hosts shows

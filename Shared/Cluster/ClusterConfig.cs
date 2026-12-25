@@ -180,6 +180,10 @@ public static class ClusterConfig
         // missing grids of the unit's shadow over several frames for this long, then the rest at once; and announcements
         // it has not answered by T are not counted among flip.attempts. 0, or flip.keepView false: no wait.
         ["flip.readyWaitSeconds"] = "30",
+        // SE-3168: a unit starts from its shadow grid by grid: its rotors attach, its pilots sit down and the mods' logic
+        // starts anew on the grids that are there, and only a grid that can't be kept is built again (GhostGrids.InPlace).
+        // false: a unit with several grids, a pilot or a mod's logic is built again as a whole.
+        ["flip.keepParts"] = "true",
         // SE-3029: a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated
         // (GhostGrids.ResumeInPlace; one grid, ghost.keepEntity on). false: it is built again from its final state.
         ["flip.resumeInPlace"] = "true",

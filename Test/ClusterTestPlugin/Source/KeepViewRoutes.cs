@@ -12,6 +12,7 @@ using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.ModAPI;
 using VRage.Network;
 using VRage.Utils;
 using VRageMath;
@@ -24,11 +25,173 @@ internal static class KeepViewRoutes
 {
     private static Action s_pause;
 
+    /// <summary>Stands for a mod's logic on a block, attached as the game does it for a mod's script. It counts in memory
+    /// and writes the count into the block's custom data, which it reads only when it starts: a node that goes on with the
+    /// logic a ghost had would count from an old value.</summary>
+    [VRage.Game.Components.MyEntityComponentDescriptor(
+        typeof(MyObjectBuilder_InteriorLight),
+        false
+    )]
+    private sealed class ModLogic : VRage.Game.Components.MyGameLogicComponent
+    {
+        public int Count;
+        public int Updates;
+
+        private Sandbox.ModAPI.IMyTerminalBlock Block => (Sandbox.ModAPI.IMyTerminalBlock)Entity;
+
+        public override void Init(VRage.ObjectBuilders.MyObjectBuilder_EntityBase objectBuilder)
+        {
+            if (FailInits > 0)
+            {
+                FailInits--;
+                throw new InvalidOperationException("keep-view: the mod's logic fails to start");
+            }
+            s_live++;
+            NeedsUpdate |= MyEntityUpdateEnum.BEFORE_NEXT_FRAME;
+        }
+
+        public override void UpdateOnceBeforeFrame()
+        {
+            if (Block.CustomName != ModBlock)
+                return;
+            int.TryParse(Block.CustomData, out Count);
+            NeedsUpdate |= MyEntityUpdateEnum.EACH_100TH_FRAME;
+        }
+
+        public override void UpdateBeforeSimulation100()
+        {
+            Updates++;
+            Block.CustomData = (++Count).ToString();
+        }
+
+        public override void Close()
+        {
+            s_live--;
+        }
+
+        public override VRage.ObjectBuilders.MyObjectBuilder_EntityBase GetObjectBuilder(
+            bool copy = false
+        ) => null;
+    }
+
+    private const string ModBlock = "mod";
+
+    /// <summary>So many of the mod's next inits throw (mods_flip_scenario.py).</summary>
+    public static int FailInits;
+
+    private static int s_live;
+
+    /// <summary>The game's own table of the mods' logic by block type.</summary>
+    private static void AddModLogic(MyEntity entity)
+    {
+        MyScriptManager scripts = MyScriptManager.Static;
+        if (scripts == null || scripts.TypeToModMap.ContainsKey(typeof(ModLogic)))
+            return;
+        scripts.TypeToModMap[typeof(ModLogic)] = MyModContext.BaseGame;
+        VRage.ObjectBuilders.MyObjectBuilderType light = typeof(MyObjectBuilder_InteriorLight);
+        if (!scripts.EntityScripts.TryGetValue(light, out HashSet<Type> types))
+            scripts.EntityScripts[light] = types = new HashSet<Type>();
+        types.Add(typeof(ModLogic));
+    }
+
+    private static object Mod(long id)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        MyInteriorLight light = grid.GetFatBlocks<MyInteriorLight>()
+            .First(x => x.CustomName.ToString() == ModBlock);
+        var logic = light.GameLogic?.GetAs<ModLogic>();
+        return new
+        {
+            live = s_live,
+            count = logic?.Count ?? -1,
+            updates = logic?.Updates ?? -1,
+        };
+    }
+
+    private static object Ship(long id)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        List<MyCubeGrid> grids =
+            MyCubeGridGroups
+                .Static.Mechanical.GetGroup(grid)
+                ?.Nodes.Select(node => node.NodeData)
+                .ToList()
+            ?? [grid];
+        var tops = grids
+            .SelectMany(x =>
+                x.GetFatBlocks<Sandbox.Game.Entities.Blocks.MyMechanicalConnectionBlockBase>()
+            )
+            .ToList();
+        var ports = grids.SelectMany(x => x.GetFatBlocks()).Where(x => x.HasInventory).ToList();
+        return new
+        {
+            grids = grids.Count,
+            blocks = grids.Sum(x => x.BlocksCount),
+            bases = tops.Count,
+            attached = tops.Count(x => x.TopBlock != null),
+            constraints = tops.Count(x => x.SafeConstraint is { InWorld: true }),
+            pilots = grids
+                .SelectMany(x => x.GetFatBlocks<MyCockpit>())
+                .Where(x => x.Pilot != null)
+                .Select(x => x.EntityId + ":" + x.Pilot.EntityId)
+                .OrderBy(x => x)
+                .ToArray(),
+            items = ports.Sum(x => x.GetInventory(0).GetItems().Sum(item => (double)item.Amount)),
+            working = grids.Sum(x => x.GetFatBlocks().Count(block => block.IsWorking)),
+            mod = Mod(id),
+        };
+    }
+
     public static void Register()
     {
-        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&lower=true][&extra=N]
+        MyEntities.OnEntityAdd += AddModLogic;
+        // GET /keep-view-mod?grid=: the mod's logic on the ship.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-mod",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Mod(grid)));
+            }
+        );
+        // GET /keep-view-ship?grid=: what a handover must not change on the ship and the grids that hang on it.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-ship",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Ship(grid)));
+            }
+        );
+        // POST /keep-view-text?grid=&text=: on each text panel of the grid.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-text",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                string text = TestRoutes.Query(context, "text", "");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        MyTextPanel[] panels = grid.GetFatBlocks<MyTextPanel>().ToArray();
+                        foreach (MyTextPanel panel in panels)
+                            ((Sandbox.ModAPI.Ingame.IMyTextSurface)panel).WriteText(text);
+                        return new { panels = panels.Length };
+                    })
+                );
+            }
+        );
+        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&cabin=true][&lower=true][&extra=N][&rotors=N]
         //   -> {grid, docked, blocks:{NAME: ENTITY}}: a 7x7 floor with a seat, a container, a light, a text panel, a
         //   rotor, a jukebox and a sound block; docked: a small ship over its connector;
+        //   cabin: a seat, a battery and a gyroscope on a floor of their own, joined by one armor block;
+        //   rotors: N more rotors on a plate beside the floor, each with a grid of its own on it (keep-view-link);
         //   extra: N more blocks in slabs under it, four in ten with a terminal, past 10,000 one in ten.
         TestRoutes.Add(
             "POST",
@@ -52,7 +215,17 @@ internal static class KeepViewRoutes
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
-                        Spawn(at, name, isStatic, gravity, docked, extra, Has("lower"))
+                        Spawn(
+                            at,
+                            name,
+                            isStatic,
+                            gravity,
+                            docked,
+                            extra,
+                            Has("lower"),
+                            Has("cabin"),
+                            int.Parse(TestRoutes.Query(context, "rotors", "0"))
+                        )
                     )
                 );
             }
@@ -64,7 +237,8 @@ internal static class KeepViewRoutes
             context =>
             {
                 long grid = TestRoutes.Long(context, "grid");
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Link(grid)));
+                int load = int.Parse(TestRoutes.Query(context, "load", "0"));
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Link(grid, load)));
             }
         );
         // POST /keep-view-dock?grid=&docked=: once this node simulates the grid, the small ship comes to its connector
@@ -142,50 +316,47 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Cut(grid)));
             }
         );
-        // POST /keep-view-cut-seat?grid=: the floor under the cockpit goes, and the cockpit is a grid of its own.
+        // POST /keep-view-cut-cabin?grid=&ms=N: the cabin comes off that long from now.
         TestRoutes.Add(
             "POST",
-            "/keep-view-cut-seat",
+            "/keep-view-cut-cabin",
             context =>
             {
                 long id = TestRoutes.Long(context, "grid");
-                TestRoutes.Json(
-                    context,
-                    200,
+                int wait = int.Parse(TestRoutes.Query(context, "ms", "0"));
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    System.Threading.Thread.Sleep(wait);
                     TestRoutes.OnGameThread(() =>
                     {
-                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
-                        grid.RazeBlock(new Vector3I(0, 0, -2));
-                        return new { blocks = grid.BlocksCount };
-                    })
-                );
+                        MyLog.Default.WriteLineAndConsole($"keep-view-cut-cabin grid={id}");
+                        ((MyCubeGrid)MyEntities.GetEntityById(id)).RazeBlock(CabinNeck);
+                        return true;
+                    });
+                });
+                TestRoutes.Json(context, 200, new { });
             }
         );
-        // POST /keep-view-give?body=&plates=N: steel plates into the body's suit.
+        // POST /keep-view-switch?grid=&x=&y=&z=&on=: the node switches the block there.
         TestRoutes.Add(
             "POST",
-            "/keep-view-give",
+            "/keep-view-switch",
             context =>
             {
-                (long id, long plates) = (
-                    TestRoutes.Long(context, "body"),
-                    TestRoutes.Long(context, "plates")
+                long id = TestRoutes.Long(context, "grid");
+                var at = new Vector3I(
+                    (int)TestRoutes.Long(context, "x"),
+                    (int)TestRoutes.Long(context, "y"),
+                    (int)TestRoutes.Long(context, "z")
                 );
-                TestRoutes.Json(
-                    context,
-                    200,
-                    TestRoutes.OnGameThread(() =>
-                        new
-                        {
-                            given = MyEntityExtensions
-                                .GetInventory(MyEntities.GetEntityById(id))
-                                .AddItems(
-                                    (int)plates,
-                                    new MyObjectBuilder_Component { SubtypeName = "SteelPlate" }
-                                ),
-                        }
-                    )
-                );
+                bool on = bool.Parse(TestRoutes.Query(context, "on", "true"));
+                TestRoutes.OnGameThread(() =>
+                {
+                    var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                    ((MyFunctionalBlock)grid.GetCubeBlock(at).FatBlock).Enabled = on;
+                    return true;
+                });
+                TestRoutes.Json(context, 200, new { });
             }
         );
         // POST /keep-view-armor?grid=&on=: takes one armor block off the floor's edge, or builds it again.
@@ -386,6 +557,17 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Ids(client)));
             }
         );
+        // GET /keep-view-pending?client= -> the objects this node has given that client, and those the client has not
+        // confirmed yet.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-pending",
+            context =>
+            {
+                ulong client = (ulong)TestRoutes.Long(context, "client");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Pending(client)));
+            }
+        );
         // POST /keep-view-programmable?grid=&count=N: programmable blocks under the floor, built as a player builds them.
         TestRoutes.Add(
             "POST",
@@ -562,7 +744,9 @@ internal static class KeepViewRoutes
         bool gravity,
         bool withDocked,
         int extra,
-        bool lower
+        bool lower,
+        bool cabin,
+        int rotors
     )
     {
         var floor = new RichTestHarness.GridBuilder(name, at, 0) { IsStatic = isStatic };
@@ -648,6 +832,30 @@ internal static class KeepViewRoutes
                         )
                         .Enabled = true;
         }
+        if (cabin)
+        {
+            floor.Armor(CabinNeck.X, CabinNeck.Y, CabinNeck.Z);
+            for (int x = -1; x <= 1; x++)
+            for (int z = -7; z <= -5; z++)
+                floor.Armor(x, 0, z);
+            floor.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", 0, 1, -6);
+            floor
+                .Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", 1, 1, -7)
+                .CurrentStoredPower = 3f;
+            floor.Add<MyObjectBuilder_Gyro>("LargeBlockGyro", -1, 1, -7);
+        }
+        for (int i = 0; i < rotors; i++)
+        {
+            floor.Armor(4 + i / 7, 0, i % 7 - 3);
+            floor.Add<MyObjectBuilder_MotorAdvancedStator>(
+                "LargeAdvancedStator",
+                4 + i / 7,
+                1,
+                i % 7 - 3
+            );
+        }
+        if (rotors > 0)
+            Named(floor.Add<MyObjectBuilder_InteriorLight>("SmallLight", 2, 1, 3), ModBlock);
         if (extra > 0)
             for (int y = -3; y < 0; y++)
                 floor.Armor(-3, y, -3);
@@ -716,17 +924,86 @@ internal static class KeepViewRoutes
         return block;
     }
 
-    private static object Link(long id)
+    private static object Link(long id, int load)
     {
         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
-        MyMotorAdvancedStator rotor = grid.GetFatBlocks<MyMotorAdvancedStator>().First();
-        if (rotor.TopBlock == null)
-            rotor.RecreateTop(0, instantBuild: true);
+        MyMotorAdvancedStator[] rotors = grid.GetFatBlocks<MyMotorAdvancedStator>().ToArray();
+        foreach (MyMotorAdvancedStator each in rotors)
+            if (each.TopBlock == null)
+                each.RecreateTop(0, instantBuild: true);
+        // load: this many blocks more on each of the first two tops, past the one of the plain ship.
+        if (load > 0)
+            for (int i = 0; i < 2; i++)
+                Load(
+                    rotors[rotors.Length - 7 + 6 * i],
+                    load,
+                    10 + 5 * i,
+                    rotors[rotors.Length - 1 - 6 * i]
+                );
+        MyMotorAdvancedStator rotor = rotors.First();
         var connector = (Sandbox.ModAPI.IMyShipConnector)
             grid.GetFatBlocks<MyShipConnector>().FirstOrDefault();
         connector?.Connect();
-        return new { top = rotor.TopGrid?.EntityId ?? 0, connector = connector?.Status.ToString() };
+        return new
+        {
+            top = rotor.TopGrid?.EntityId ?? 0,
+            blocks = new[] { grid }
+                .Concat(rotors.Select(each => each.TopGrid).Where(x => x != null))
+                .Select(x => x.BlocksCount)
+                .OrderByDescending(x => x)
+                .Take(4),
+            tops = rotors.Select(each => each.TopGrid?.EntityId ?? 0).ToArray(),
+            connector = connector?.Status.ToString(),
+        };
     }
+
+    /// <summary>A slab of blocks on the rotor's top, on a mast that leaves the other rotor's one a hole.</summary>
+    private static void Load(
+        MyMotorAdvancedStator rotor,
+        int blocks,
+        int height,
+        MyMotorAdvancedStator other
+    )
+    {
+        MyCubeGrid top = rotor.TopGrid;
+        if (top == null || top.BlocksCount > 1)
+            return;
+        var add = HarmonyLib.AccessTools.Method(
+            typeof(MyCubeGrid),
+            "AddBlock",
+            new[] { typeof(MyObjectBuilder_CubeBlock), typeof(bool) }
+        );
+        Vector3I mast = top.WorldToGridInteger(other.PositionComp.GetPosition());
+        void Put(int x, int y, int z, int kind)
+        {
+            MyObjectBuilder_CubeBlock block = kind switch
+            {
+                0 => new MyObjectBuilder_CargoContainer
+                {
+                    SubtypeName = "LargeBlockSmallContainer",
+                },
+                1 => new MyObjectBuilder_InteriorLight { SubtypeName = "SmallLight" },
+                2 => new MyObjectBuilder_TextPanel { SubtypeName = "LargeTextPanel" },
+                _ => new MyObjectBuilder_CubeBlock { SubtypeName = "LargeBlockArmorBlock" },
+            };
+            block.Min = new Vector3I(x, y, z);
+            block.IntegrityPercent = block.BuildPercent = 1;
+            block.EntityId = kind < 3 ? MyEntityIdentifier.AllocateId() : 0;
+            add.Invoke(top, new object[] { block, false });
+        }
+        for (int y = 1; y < height; y++)
+            Put(0, y, 0, 9);
+        for (int i = 0, put = 0; put < blocks; i++)
+        {
+            (int x, int y, int z) = (i % 40 - 20, height + i / 1600, i / 40 % 40 - 20);
+            if (Math.Abs(x - mast.X) <= 2 && Math.Abs(z - mast.Z) <= 2)
+                continue;
+            Put(x, y, z, put++ % 10);
+        }
+    }
+
+    /// <summary>All that holds the cabin.</summary>
+    private static readonly Vector3I CabinNeck = new(0, 0, -4);
 
     /// <summary>Beside the row that <see cref="Change"/> works on: nothing hangs on it.</summary>
     private static readonly Vector3I ArmorCell = new(3, -1, 3);
@@ -900,6 +1177,27 @@ internal static class KeepViewRoutes
             foreach ((Vector3I at, MyDefinitionId type) in blocks)
                 Build(grid, at, type);
         return KeepViewProbe.Texts.Read(grid);
+    }
+
+    private static object Pending(ulong client)
+    {
+        var server = (MyReplicationServer)
+            Sandbox.Engine.Multiplayer.MyMultiplayer.Static.ReplicationLayer;
+        MyClient view = server.m_clientStates.Values.Single(each =>
+            each.State.EndpointId.Id.Value == client
+        );
+        string[] waits = view
+            .Replicables.Where(each => each.Value.IsPending || each.Value.IsStreaming)
+            .Select(each => each.Key.GetType().Name)
+            .ToArray();
+        return new
+        {
+            given = view.Replicables.Count,
+            pending = waits.Length,
+            types = waits
+                .GroupBy(each => each)
+                .ToDictionary(each => each.Key, each => each.Count()),
+        };
     }
 
     private static object Programmables(long id, int count)
@@ -1081,6 +1379,12 @@ internal static class KeepViewRoutes
         return new
         {
             found = true,
+            at = new[]
+            {
+                grid.PositionComp.GetPosition().X,
+                grid.PositionComp.GetPosition().Y,
+                grid.PositionComp.GetPosition().Z,
+            },
             spin = grid.Physics?.AngularVelocity.Length() ?? 0,
             speed = grid.Physics?.LinearVelocity.Length() ?? 0,
             blocks = grid.CubeBlocks.ToDictionary(

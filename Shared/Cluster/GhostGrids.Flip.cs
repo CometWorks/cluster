@@ -946,6 +946,7 @@ internal static partial class GhostGrids
 
     private static void StopUnitNow(FlipState flip, long nowMs, VoxelCuts.Near cuts)
     {
+        long started = Stopwatch.GetTimestamp();
         MyObjectBuilder_CubeGrid[] builders = CaptureUnit(flip.Unit, save: true);
         if (builders.Length == 0 || !UnitService.Stop(flip.Unit, flip.Grant))
             return;
@@ -1032,7 +1033,9 @@ internal static partial class GhostGrids
                 + builders.Length
                 + " grids, "
                 + loose.Length
-                + " loose)"
+                + " loose, "
+                + (Us(Stopwatch.GetTimestamp() - started) / 1000).ToString("0")
+                + " ms)"
         );
         if (Saving.TryAdd(flip.Unit, true))
             WriteUnitSave(
@@ -1545,9 +1548,11 @@ internal static partial class GhostGrids
     /// <summary>Game thread: OnEnd started this node: the shadow's grids become the simulated unit.</summary>
     private static void StartFromShadow(ShadowUnit shadow, HashSet<long> steady, ShadowAhead ahead)
     {
+        long started = Stopwatch.GetTimestamp();
         MyObjectBuilder_CubeGrid[] builders = shadow
             .Grids.Values.Select(state => ahead?.Take(state) ?? Assemble(state))
             .ToArray();
+        shadow.DecodeMs = Us(Stopwatch.GetTimestamp() - started) / 1000;
         ScriptMemory.Arrived(shadow.PluginStates, builders);
         // SE-2916: the shadow's entities become the simulated grids where they can.
         if (!StartInPlace(shadow, builders, steady))
@@ -2183,72 +2188,12 @@ internal static partial class GhostGrids
         HashSet<long> steady
     )
     {
-        List<MyEntity> old = new List<MyEntity>();
-        foreach (MyObjectBuilder_CubeGrid builder in builders)
-        {
-            Watched.TryRemove(builder.EntityId, out _);
-            if (Ghosts.Remove(builder.EntityId, out Ghost ghost) && ghost.Entity != null)
-            {
-                if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
-                    Interlocked.Decrement(ref m_count);
-                old.Add(ghost.Entity);
-            }
-            // Besides the ghost: an entity under the grid's own id still registered, even one already marked for
-            // close, would keep the new grid from taking the id (the resume after a lost target read a dead copy).
-            if (
-                MyEntities.GetEntityById(builder.EntityId) is MyEntity existing
-                && !existing.Closed
-                && !old.Contains(existing)
-            )
-            {
-                if (existing.MarkedForClose)
-                    Log(
-                        "unit "
-                            + unit
-                            + ": grid "
-                            + builder.EntityId
-                            + " was still closing; closed now"
-                    );
-                old.Add(existing);
-            }
-        }
+        CloseShadows(unit, builders);
         Shadows.Remove(unit);
-        ScriptMemory.Rebuilding = true;
-        try
-        {
-            CloseNow(old, returns: true);
-        }
-        finally
-        {
-            ScriptMemory.Rebuilding = false;
-        }
-        FreeIds(
-            "unit " + unit,
-            builders.SelectMany(Ids),
-            builders.Select(builder => builder.EntityId).ToHashSet(),
-            // Whoever waits for a player's ghost has done so before.
-            holder => holder.MarkedForClose || IsGhost(holder)
-        );
-        List<MyEntity> created = new List<MyEntity>();
-        foreach (MyObjectBuilder_CubeGrid builder in builders)
-            if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
-            {
-                created.Add(entity);
-                LogMissing(unit, builder, entity);
-            }
+        List<MyEntity> created = Create(unit, builders);
         List<MyCubeGrid> neighbors = SleepingNeighbors(created);
         ProtectStart(builders);
-        // SE-2939: the unit's own grids, not new ones for the unit pass.
-        Building(() =>
-        {
-            foreach (MyEntity entity in created)
-            {
-                MyEntities.Add(entity);
-                // SE-3033: the clients build this grid anew, also when they had its ghost.
-                Boost(entity.EntityId);
-            }
-            return true;
-        });
+        AddBuilt(created);
         // SE-2432, SE-2572: every grid of the unit is in the world now: a gear that came locked is locked again before
         // vanilla's own retry, which unlocks it for good when the ground under it has no physics yet.
         RelockGears(unit, created);
@@ -2287,6 +2232,87 @@ internal static partial class GhostGrids
                 + ")"
         );
     }
+
+    /// <summary>Game thread: closes what is here under the ids of these grids and their blocks: ghosts, shadows, an entity
+    /// that is still closing.</summary>
+    private static void CloseShadows(long unit, IEnumerable<MyObjectBuilder_CubeGrid> grids)
+    {
+        MyObjectBuilder_CubeGrid[] builders = grids.ToArray();
+        if (builders.Length == 0)
+            return;
+        List<MyEntity> old = new List<MyEntity>();
+        foreach (MyObjectBuilder_CubeGrid builder in builders)
+        {
+            Watched.TryRemove(builder.EntityId, out _);
+            if (Ghosts.Remove(builder.EntityId, out Ghost ghost) && ghost.Entity != null)
+            {
+                if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
+                    Interlocked.Decrement(ref m_count);
+                old.Add(ghost.Entity);
+            }
+            // Besides the ghost: an entity under the grid's own id still registered, even one already marked for
+            // close, would keep the new grid from taking the id (the resume after a lost target read a dead copy).
+            if (
+                MyEntities.GetEntityById(builder.EntityId) is MyEntity existing
+                && !existing.Closed
+                && !old.Contains(existing)
+            )
+            {
+                if (existing.MarkedForClose)
+                    Log(
+                        "unit "
+                            + unit
+                            + ": grid "
+                            + builder.EntityId
+                            + " was still closing; closed now"
+                    );
+                old.Add(existing);
+            }
+        }
+        ScriptMemory.Rebuilding = true;
+        try
+        {
+            CloseNow(old, returns: true);
+        }
+        finally
+        {
+            ScriptMemory.Rebuilding = false;
+        }
+        FreeIds(
+            "unit " + unit,
+            builders.SelectMany(Ids),
+            builders.Select(builder => builder.EntityId).ToHashSet(),
+            // Whoever waits for a player's ghost has done so before.
+            holder => holder.MarkedForClose || IsGhost(holder)
+        );
+    }
+
+    /// <summary>Game thread: the unit's grids from their builders, not in the world yet.</summary>
+    private static List<MyEntity> Create(long unit, IEnumerable<MyObjectBuilder_CubeGrid> builders)
+    {
+        List<MyEntity> created = new List<MyEntity>();
+        foreach (MyObjectBuilder_CubeGrid builder in builders)
+            if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
+            {
+                created.Add(entity);
+                LogMissing(unit, builder, entity);
+            }
+        return created;
+    }
+
+    /// <summary>Game thread: these grids enter the world. SE-2939: the unit's own grids, not new ones for the unit
+    /// pass.</summary>
+    private static void AddBuilt(List<MyEntity> created) =>
+        Building(() =>
+        {
+            foreach (MyEntity entity in created)
+            {
+                MyEntities.Add(entity);
+                // SE-3033: the clients build this grid anew, also when they had its ghost.
+                Boost(entity.EntityId);
+            }
+            return true;
+        });
 
     private static void RelockGears(long unit, List<MyEntity> created)
     {
