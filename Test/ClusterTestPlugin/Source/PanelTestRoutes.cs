@@ -3,9 +3,13 @@ using System.Collections.Generic;
 using System.Linq;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Cube;
 using SpaceEngineers.Game.EntityComponents.Blocks;
+using VRage;
+using VRage.Game;
 using VRage.Game.Components;
 using VRage.Game.Entity;
+using VRageMath;
 
 namespace ClusterTestPlugin;
 
@@ -27,6 +31,59 @@ internal static class PanelTestRoutes
                 long block = TestRoutes.Long(context, "block");
                 string open = context.Request.QueryString["open"];
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Panels(block, open)));
+            }
+        );
+        // POST /return-test-text?block=&text= writes a panel's text and the block's custom data.
+        TestRoutes.Add(
+            "POST",
+            "/return-test-text",
+            context =>
+            {
+                long block = TestRoutes.Long(context, "block");
+                string text = TestRoutes.Query(context, "text");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var terminal = (MyTerminalBlock)MyEntities.GetEntityById(block);
+                        terminal.CustomData = text;
+                        (terminal as Sandbox.ModAPI.Ingame.IMyTextSurface)?.WriteText(text);
+                        return new { text };
+                    })
+                );
+            }
+        );
+        // POST /return-test-blocks?grid= removes the block at the grid's far corner and adds armor beside the near one.
+        TestRoutes.Add(
+            "POST",
+            "/return-test-blocks",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        int before = grid.BlocksCount;
+                        MySlimBlock near = grid.GetCubeBlock(grid.Min);
+                        grid.RazeBlock(grid.Max);
+                        grid.AddBlock(
+                            new MyObjectBuilder_CubeBlock
+                            {
+                                SubtypeName = "LargeBlockArmorBlock",
+                                Min = near.Position - new Vector3I(1, 0, 0),
+                                EntityId = MyEntityIdentifier.AllocateId(),
+                                Owner = near.OwnerId,
+                                BuiltBy = near.BuiltBy,
+                            },
+                            false
+                        );
+                        return new { before, after = grid.BlocksCount };
+                    })
+                );
             }
         );
     }
