@@ -625,6 +625,11 @@ impl Pending {
         if self.gone || (packet.unreliable() && packet.is_client_update()) {
             return;
         }
+        // Another login (SE-3167): the last one and what came after it belong to an attempt the client gave up.
+        if packet.is_login() && let Some(last) = self.packets.iter().position(|(_, packet)| packet.is_login()) {
+            self.packets.truncate(last);
+            self.bytes = self.packets.iter().map(|(_, packet)| packet.payload.len()).sum();
+        }
         if self.packets.len() >= relay::backlog::CLIENT_PACKETS || self.bytes + packet.payload.len() > PENDING_BYTES {
             self.gone = !packet.unreliable();
             return;
@@ -1078,9 +1083,8 @@ impl<A: SteamApi> SteamWorker<A> {
                 self.p2p.insert(user, None);
                 self.shared.owners.write().unwrap().insert(user, Owner { worker: self.index, session: pending.session });
                 let session = Session::new(user, pending.session, self.limits, now);
-                // A new join starts without a stabilizer link: the client offers a new one.
-                self.stabilizer.engine.close(user);
-                self.stabilizer.log_events();
+                // A stabilizer link is the client's new one: the old session's went with that. The client has wrapped its
+                // packets since our HelloAck, so closing it here would lose them all (SE-3167).
                 self.clients.insert(user, Client { session, connected_at: now, queued: SendQueue::default(), route: None });
                 self.publish_dirty = true;
                 eprintln!("Accepted Steam P2P session with {user}");
@@ -1211,13 +1215,35 @@ impl<A: SteamApi> SteamWorker<A> {
     }
 
     fn route_client_packet(&mut self, user: u64, packet: Packet, now: Instant) {
-        if self.clients.contains_key(&user) {
-            self.relay_client_packet(user, packet, now);
+        if let Some(client) = self.clients.get(&user) {
+            match client.session.connect_packet() {
+                // The same ticket: a copy of the login that is being answered.
+                Some(last) if packet.is_login() && *last == packet => {}
+                Some(_) if packet.is_login() => self.log_in_again(user, packet, now),
+                _ => self.relay_client_packet(user, packet, now),
+            }
         } else if let Some(pending) = self.pending_by_user.get(&user).and_then(|c| self.pending.get_mut(c)) {
             pending.buffer(packet, now);
         } else {
             self.open(user, Some(packet), now);
         }
+    }
+
+    /// SE-3167: the game logs in once per join, so the player left and is back, and the leave got lost (a crash, a cut line).
+    /// Its node still lists the player and would refuse the login with "Already joined" until the old session ends. End that
+    /// now, and open a new one with this login, as for a player who comes back within the rejoin grace. The Gateway's own
+    /// replay of a login to another node (`ReplayConnect`) doesn't come through here.
+    fn log_in_again(&mut self, user: u64, login: Packet, now: Instant) {
+        eprintln!("Steam client {user} logs in again on its open session: ending the old one");
+        let link = self.stabilizer.engine.take_new(user);
+        self.detach(user, "logged in again", now);
+        // Closed instead, as its reliable traffic was stuck: the client sees the connection fail and joins again.
+        let Some(detached) = self.p2p.get_mut(&user) else { return };
+        *detached = None;
+        if let Some(link) = link {
+            self.stabilizer.engine.put_back(link);
+        }
+        self.open(user, Some(login), now);
     }
 
     fn relay_client_packet(&mut self, user: u64, packet: Packet, now: Instant) {

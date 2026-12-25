@@ -152,6 +152,8 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
   after the answer.
 - Admission is serialised in C#: gateway-rs's `JoinRequest`s and `SteamEvent`s are decided one at
   a time, as the in-process relay's poll thread does, so the member limit holds under a burst.
+- What a node sends for a client before the first attach of its session is dropped: a detach makes the node send all that
+  still waited for the client's previous session (SE-3131), and AttachAck comes behind that on the same channel.
 - It captures the client's CLIENT_CONNECTED packet for `replayConnect`.
 - It sends node credit exactly as `SendToClient` and `ReplenishClientCredit` do: payload + 10 + 1500 per
   forwarded packet, withheld while the client's reliable queue is at 4096 or more, released below
@@ -222,6 +224,13 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
 - `Disconnect` ends the auth session and the relay session (`disconnected` follows) but leaves the
   P2P session open for 30 s, so a player who comes straight back reaches us; the grace then closes it.
   A P2P connect failure ends it at once (`disconnected`, `steam-session-failed: <error>`).
+- SE-3167: the game sends one CLIENT_CONNECTED per join. When the client sends another one with a new ticket on a session
+  that already had its login, the player left without the cluster hearing of it. gateway-rs then ends the session as a
+  `Disconnect` does (`disconnected`, `logged in again`) and asks for a new one with that login, over the same P2P session.
+  Relayed to the node, the login got "Already joined", because the node still listed the player, until `silent` ended the
+  old session. A copy with the same ticket is dropped. While C# decides on a join, only the last login counts. A client
+  whose send queue has failed gets its P2P session closed instead. On Direct Transport, where a client connects anew for
+  each join, a second login ends the connection. `ReplayConnect` sends a login to a node and is not affected.
 - `silent` after 180 s without traffic, as before.
 - The Steam frontend is one more worker, so every per-client message routes to it by the owner map;
   `Status` carries its `steam` section (`/transport/status` shows it). SE-2104: `steam.logon` is

@@ -111,6 +111,27 @@ fn session(now: Instant) -> Session {
     Session::new(7, 70, Limits::default(), now)
 }
 
+/// SE-3167: a node sends what still waits when a client's session ends (SE-3131). A new session of the client on the same
+/// node must not pass that on: its own packets come after its first attach.
+#[test]
+fn what_a_node_sends_before_the_first_attach_belongs_to_an_older_session() {
+    let now = Instant::now();
+    let mut io = Mock::new();
+    let mut session = session(now);
+    session.apply(&SessionUpdate { attached: Some(false), ..routed(1) }, now, &mut io);
+    session.on_node_packet(1, game(6, 1), now, &mut io).unwrap();
+    session.on_node_packet(1, game(7, 2), now, &mut io).unwrap();
+    assert_eq!(io.out, vec![], "dropped, and no credit: the attach grants a new window");
+    session.apply(&routed(1), now, &mut io);
+    session.on_node_packet(1, game(6, 3), now, &mut io).unwrap();
+    assert!(matches!(io.out[..], [Out::Client(3), ..]), "{:?}", io.out);
+    // A session that was attached once passes on what comes while its next attach is still open (a handover).
+    io.out.clear();
+    session.apply(&SessionUpdate { attached: Some(false), ..routed(2) }, now, &mut io);
+    session.on_node_packet(2, game(7, 4), now, &mut io).unwrap();
+    assert!(matches!(io.out[..], [Out::Client(4), ..]), "{:?}", io.out);
+}
+
 #[test]
 fn only_single_part_game_updates_are_disposable() {
     let update = game(9, 1);
@@ -221,6 +242,7 @@ fn planned_holds_preserve_reliable_traffic_and_expire_only_state() {
     for hold in ["pause", "switch", "attach"] {
         let mut io = Mock::new();
         let mut s = session(now);
+        s.apply(&routed(1), now, &mut io);
         io.paused = hold == "pause";
         s.apply(&SessionUpdate {
             switching: Some(hold == "switch"),

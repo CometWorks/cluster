@@ -56,8 +56,12 @@ impl Packet {
 
     // A login can wait through a deliberate boot pause before admission.
     pub fn timed_reliable(&self) -> bool {
-        !self.unreliable() && !(self.channel == frame::GAME_CHANNEL
-            && matches!(self.payload.as_slice(), [0xCE, _, _, _, _, _, 0, 1, message::CLIENT_CONNECTED, _, ..]))
+        !self.unreliable() && !self.is_login()
+    }
+
+    pub fn is_login(&self) -> bool {
+        self.channel == frame::GAME_CHANNEL
+            && matches!(self.payload.as_slice(), [0xCE, _, _, _, _, _, 0, 1, message::CLIENT_CONNECTED, _, ..])
     }
 
     /// Only a complete, single-part input can be dropped independently. Session validates the CRC.
@@ -199,6 +203,7 @@ pub struct Session {
     pub session: u64,
     link: Option<LinkId>,
     attached: bool,
+    was_attached: bool,
     routable: bool,
     switching: bool,
     /// The link at the start of the current switch.
@@ -247,6 +252,7 @@ impl Session {
             session,
             link: None,
             attached: false,
+            was_attached: false,
             routable: false,
             switching: false,
             left_link: None,
@@ -398,7 +404,8 @@ impl Session {
     /// A Relay frame for this client from node link `from`. `Err` is an invalid game frame: the C#
     /// relay disconnects the node link for it, so the caller closes `from`.
     pub fn on_node_packet(&mut self, from: LinkId, packet: Packet, now: Instant, io: &mut impl Io) -> Result<(), FrameError> {
-        if self.failed.is_some() || self.link != Some(from) {
+        // SE-3167: before the first attach the node still sends what waited for an older session of the client (SE-3131).
+        if self.failed.is_some() || self.link != Some(from) || !self.was_attached {
             return Ok(());
         }
         self.last_node_activity = now;
@@ -521,6 +528,7 @@ impl Session {
         }
         if let Some(value) = update.attached {
             self.attached = value;
+            self.was_attached |= value;
         }
         if let Some(value) = update.routable {
             self.routable = value;
