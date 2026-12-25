@@ -18,7 +18,7 @@ region is far, and nobody plays from home. The region tier's confirm and dwell a
                        and respawns. Each time it is alive at the last one selected, with one body and no reconnect.
                        CLUSTER_TEST_QUICK=name,... runs some of the sequences (QUICK below).
   P2-STAYHOME-ROOMS    SE-3104: the same while the node its session leaves is slow or dies, or the selected station moves
-                       (ROOMS below). CLUSTER_TEST_ROUNDS=N runs the sequences N times, without node-dies.
+                       (ROOMS below). CLUSTER_TEST_ROUNDS=N runs the sequences N times, those that end something once.
   P2-STAYHOME-BASE     SE-3098: the dead player selects the station and 1.5 s later a base in its own region, where one
                        player stands and one sits in a docked ship. Its session comes back from node-1: the base stays
                        on node-2 with everyone. -NEIGHBOR has a grid 40 m from the base, -DWELL a base that the region
@@ -298,9 +298,16 @@ ROOMS = {
     # The station the player has just left is kept on its client for flip.keepViewSeconds only
     "early-death": ["home", "a", {"stays": 14}],
     "station-moves": ["a", "ready", "moves", {"stays": 14}],
-    # The old node takes the last selection with it. It is gone then: this one has to be the last
+    # A selected station the player may not use any more, or that is gone: nobody asks for it on and on
+    "station-refused": ["a2", "ready", "refused", "quiet", "b"],
+    "station-gone": ["a2", "ready", "gone", "quiet", "b"],
+    # The old node takes the last selection with it. It is gone then: one of these, as the last
     "node-dies": ["a", "ready", {"afterMs": 1500, "dies": "true"}, "clinic", 0.8, "b"],
+    # The same with a station that the client still has, so that its screen doesn't ask for the room
+    "node-dies-near": ["home", {"afterMs": 1500, "dies": "true"}, "clinic", 0.8, "a"],
 }
+NODE_DIES = ("node-dies", "node-dies-near")
+ROOMS_ONCE = ("station-refused", "station-gone", *NODE_DIES)
 # From then on the game respawns the player at its own pod without a respawn screen, so a run has one of them, the last
 LAST = ("pod-late", "pod-early")
 
@@ -322,16 +329,22 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
         grids[key], rooms[key] = spawned["grid"], spawned["medbay"]
         bench.cluster.post(f"/registry/units/create?unit={grids[key]}&node={node}")
     at_home = [HOME if key != "clinic" else FAR for key in grids]
-    placed = bed.until(lambda: [bed.owner(grids[k]) for k in grids] == [home[0], home[1], far[0], home[0]][: len(grids)], 30)
+    placed = bed.until(
+        lambda: [bed.owner(grids[k]) for k in grids] == [home[0], home[1], far[0], home[0]][: len(grids)], 30
+    )
     bed.check("station A, station B and the clinic are on a node each", placed, {k: bed.owner(grids[k]) for k in grids})
     bed.join_far()
     api = bench.apis[PILOT]
     names = dict(zip(rooms, bed.points(*rooms.values())), pod="Space Pod")
     chosen = [n for n in os.environ.get("CLUSTER_TEST_QUICK", "").split(",") if n]
-    chosen = chosen or [n for n in sequences if n != LAST[0]] * int(os.environ.get("CLUSTER_TEST_ROUNDS", "1"))
+    if not chosen:
+        chosen = [n for n in sequences if n not in (LAST[0], *ROOMS_ONCE)] * int(
+            os.environ.get("CLUSTER_TEST_ROUNDS", "1")
+        )
+        chosen += [n for n in ROOMS_ONCE if n in sequences and n != NODE_DIES[1]]
 
-    if any(label in (*LAST, "node-dies") for label in chosen[:-1]):
-        raise ValueError(f"only the last sequence can be one of {LAST} or node-dies")
+    if any(label in (*LAST, *NODE_DIES) for label in chosen[:-1]):
+        raise ValueError(f"only the last sequence can be one of {LAST} or {NODE_DIES}")
 
     def state() -> dict:
         found = _try(api.get_respawn_state)
@@ -352,6 +365,17 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
         here, living = wait_until(lambda: bed.bound_body(PILOT), 60, "the player's body bound on a node")
         x, y, z = bed.node(here, f"/fast-test-velocity?entity={living}")["position"]
         bed.place(living, STATION_X + 60 - x, height - y, -z)
+
+    def requests() -> dict[str, int]:
+        """What the serving nodes were asked for, and how often they summoned a unit for a respawn."""
+        counts: dict[str, int] = {}
+        for node in [*bed.active(HOME), *bed.active(FAR)]:
+            answer = _try(bed.node, node, "/debug/room-requests") or {}
+            for key, n in (answer.get("outcomes") or {}).items():
+                counts[key] = counts.get(key, 0) + n
+            text = (bench.run_root / f"{node}.log").read_text(errors="replace")
+            counts["summons"] = counts.get("summons", 0) + text.count("respawn summons unit")
+        return counts
 
     for label in chosen:
         steps = sequences[label]
@@ -391,6 +415,19 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
                 continue
             if step == "moves":
                 bed.pin(grids[target], home[1], f"station {target} on another node")
+            elif step == "refused":
+                owner = bed.node(home[0], f"/debug/respawn-owner?grid={grids['a2']}", "POST")["owner"]
+            elif step == "gone":
+                bed.node(home[0], f"/lifecycle-test-close?grid={grids.pop('a2')}", "POST")
+                at_home.pop()
+            elif step == "quiet":
+                time.sleep(5)
+                first = requests()
+                time.sleep(30)
+                more = {key: n - first.get(key, 0) for key, n in requests().items() if n != first.get(key, 0)}
+                bed.check(f"{label}: nobody asks for the station again and again", sum(more.values()) <= 2, more)
+                if label == "station-refused":
+                    bed.node(home[0], f"/debug/respawn-owner?grid={grids['a2']}&owner={owner}", "POST")
             elif step in names:
                 api.control_click(text=names[step], screen=screen)
             elif step == "ready":
@@ -471,7 +508,7 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
             {"bodies": found, "screens": screens, "connected": [before, connected()]},
         )
         homes = [bed.owner(grids["a"]), bed.owner(grids["b"])]
-        if label not in ("station-moves", "node-dies"):
+        if label not in ("station-moves", *NODE_DIES):
             bed.check(f"{label}: both stations are where they were", homes == home[:2], homes)
 
 
@@ -813,7 +850,11 @@ def scenario(case, spares: int = 0, nodes: int = 2):
 
 
 SCENARIOS_STAY_HOME = {
-    f"P2-STAYHOME-{name}": (scenario(case, spares, 3 if case in (case_quick, case_rooms) else 2), f"SE-3063: {title}", "2")
+    f"P2-STAYHOME-{name}": (
+        scenario(case, spares, 3 if case in (case_quick, case_rooms) else 2),
+        f"SE-3063: {title}",
+        "2",
+    )
     for name, case, spares, title in (
         ("RESPAWN", case_respawn, 0, "a far player respawns at a home station: it stays, the player comes to it"),
         ("QUICK", case_quick, 0, "a dead far player changes its mind on the respawn screen: alive at its last choice"),

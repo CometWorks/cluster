@@ -1,8 +1,12 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Net;
 using System.Threading;
 using HarmonyLib;
+using Sandbox.Game.Entities;
+using Sandbox.Game.World;
+using VRage.Game;
 
 namespace ClusterTestPlugin;
 
@@ -14,7 +18,8 @@ internal static class RespawnFaultRoutes
 {
     private static long m_beforeMs,
         m_stallMs,
-        m_afterMs;
+        m_afterMs,
+        m_dropMs;
     private static int m_dies;
     private static bool m_patched;
 
@@ -23,9 +28,11 @@ internal static class RespawnFaultRoutes
     /// ?beforeMs= the node lets the client go so much later and goes on with the game meanwhile,
     /// ?stallMs= the game thread stands still before it lets the client go,
     /// ?afterMs= the client is let go, and the Gateway hears of it so much later,
+    /// ?dropMs= SE-3143, not about the dead: the next copy of a body that left is dropped so much later,
     /// ?dies=true the node is killed when the Gateway asks for a room selected late.
     /// </summary>
-    public static void Register() =>
+    public static void Register()
+    {
         TestRoutes.Add(
             "POST",
             "/debug/respawn-fault",
@@ -46,11 +53,53 @@ internal static class RespawnFaultRoutes
                 m_beforeMs = Ms(context, "beforeMs");
                 m_stallMs = Ms(context, "stallMs");
                 m_afterMs = Ms(context, "afterMs");
+                m_dropMs = Ms(context, "dropMs");
                 m_dies = TestRoutes.Query(context, "dies", "") == "true" ? 1 : 0;
                 Plugin.Log("respawn-fault armed " + context.Request.Url.Query);
                 TestRoutes.Json(context, 200, new { armed = true });
             }
         );
+        // GET /debug/room-requests -> {pending, outcomes}: the rooms and radio grids clients asked this node for.
+        TestRoutes.Add(
+            "GET",
+            "/debug/room-requests",
+            context =>
+                TestRoutes.Json(
+                    context,
+                    200,
+                    AccessTools
+                        .Method(AccessTools.TypeByName("ClusterPlugin.RemotePullService"), "Status")
+                        .Invoke(null, null)
+                )
+        );
+        // POST /debug/respawn-owner?grid=[&owner=] -> {owner}: its blocks go to that identity, unshared, or without one to
+        // a stranger; answers whose they were.
+        TestRoutes.Add(
+            "POST",
+            "/debug/respawn-owner",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                long to = long.Parse(TestRoutes.Query(context, "owner", "-1"));
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        long owner = grid.BigOwners.FirstOrDefault();
+                        if (to < 0)
+                            to = MySession
+                                .Static.Players.CreateNewIdentity("Stranger", initialPlayer: true)
+                                .IdentityId;
+                        foreach (MyCubeBlock block in grid.GetFatBlocks())
+                            block.ChangeOwner(to, MyOwnershipShareModeEnum.None);
+                        return new { owner };
+                    })
+                );
+            }
+        );
+    }
 
     private static long Ms(HttpListenerContext context, string name) =>
         long.Parse(TestRoutes.Query(context, name, "0"));
@@ -67,6 +116,8 @@ internal static class RespawnFaultRoutes
         string path = __0.Request.Url.AbsolutePath;
         if (path.EndsWith("/character-bodyless", StringComparison.Ordinal))
             Wait(ref m_beforeMs, "before the client goes");
+        else if (path.EndsWith("/character-drop", StringComparison.Ordinal))
+            Wait(ref m_dropMs, "before the copy goes");
         else if (
             path.EndsWith("/character-late-room", StringComparison.Ordinal)
             && Interlocked.Exchange(ref m_dies, 0) != 0

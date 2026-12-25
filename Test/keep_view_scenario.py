@@ -2035,7 +2035,9 @@ class Rig:
         bench = self.bench
         x, y, z = self.ship["at"]
         self.follow(A, N1)
-        ship = self.spawn("broken", (x, y + 150, z))["grid"]
+        # Each at a height of its own: the rest of the last one is still there.
+        self.broken_ships = getattr(self, "broken_ships", 0) + 1
+        ship = self.spawn("broken", (x, y + 150 * self.broken_ships, z))["grid"]
         self.stand(A, ship, x=0, z=0)
         _enter_nearest_cockpit(bench, bench.apis[A])
         body = self.body(A)["Character"]
@@ -2060,6 +2062,8 @@ class Rig:
             ]
 
         self.node(N2, "/debug/hold-adopt?on=true", "POST")
+        if then:  # or the drop comes a moment after the seat
+            self.node(N1, "/debug/respawn-fault?dropMs=6000", "POST")
         start = time.time()
         try:
             self.pin(ship, N2)
