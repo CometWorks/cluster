@@ -301,6 +301,9 @@ ROOMS = {
     "slow-late": ["a", "ready", {"afterMs": 1500}, "clinic", 0.8, "b"],
     # The station the player has just left is kept on its client for flip.keepViewSeconds only
     "early-death": ["home", "a", {"stays": 14}],
+    # The same with another station right after it, and with a second death right after the respawn
+    "early-other": ["home", "a", 0.8, "b"],
+    "early-twice": ["home", "a", "ready", "dies"],
     "station-moves": ["a", "ready", "moves", {"stays": 14}],
     # A selected station the player may not use any more, or that is gone: nobody asks for it on and on
     "station-refused": ["a2", "ready", "refused", "quiet", "b"],
@@ -422,9 +425,6 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
             steps = steps[1:]
         _, body = bed.die()
         screen = _medical_click(bench, api, names[steps[0]])
-        opened = [s.get("type") for s in _try(api.list_screens) or [] if isinstance(s, dict)].count(
-            "MyGuiScreenMedicals"
-        )
         took = []
         for step in steps[1:]:
             at = time.monotonic()
@@ -454,6 +454,12 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
                 bed.until(ready, 60, 0.05)
             elif step == "press":
                 api.control_click(text="Respawn", screen=screen)
+            elif step == "dies":
+                # Right after the respawn: this death needs a screen of its own
+                api.control_click(text="Respawn", screen=screen)
+                wait_until(lambda: (bed.bound_body(PILOT) or [0, body])[1] != body, 60, "the player is alive", 0.05)
+                _, body = bed.die()
+                screen = _medical_click(bench, api, names[target])
             else:
                 time.sleep(step)
             took.append([step, round(time.monotonic() - at, 2)])
@@ -483,6 +489,10 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
                 ready() and off <= 3,
                 {"off": off},
             )
+        screens = [s.get("type") for s in _try(api.list_screens) or [] if isinstance(s, dict)]
+        if sequences is ROOMS:
+            opened = screens.count("MyGuiScreenMedicals")
+            bed.check(f"{label}: one respawn screen", opened == 1 or opened == 0 and done(), opened)
         if not done():
             _try(api.control_click, text="Respawn", screen=screen)
         alive = bed.until(done, 60, 0.25)
@@ -519,8 +529,6 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
             bench.record(f"stuck-{label}-selected-again", {"helped": bool(helped), "row": bed.row(PILOT)})
             if not bed.bound_body(PILOT):
                 raise RuntimeError(f"{label}: the player can't respawn any more")
-        if sequences is ROOMS:
-            bed.check(f"{label}: one respawn screen", opened == 1, opened)
         time.sleep(2)
         screens = [s.get("type") for s in _try(api.list_screens) or [] if isinstance(s, dict)]
         bed.check(
