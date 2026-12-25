@@ -13,6 +13,7 @@ using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Game.ModAPI;
 using VRage.ModAPI;
 using VRage.Network;
 using VRage.Utils;
@@ -494,6 +495,7 @@ internal static class KeepViewRoutes
                             .Select(grid => new
                             {
                                 id = grid.EntityId,
+                                name = grid.DisplayName,
                                 blocks = grid.BlocksCount,
                                 ghost = GhostGrids.IsGhost(grid),
                             })
@@ -697,6 +699,62 @@ internal static class KeepViewRoutes
                         return new { tag };
                     })
                 );
+            }
+        );
+        // POST /keep-view-grow?grid=&what=frames|weld|paint|swap|raze: a row of blocks beside the floor is built as frames,
+        // welded for an owner, painted, one replaced by another kind, one taken off.
+        // [&served=MS]: MS after this node has sent another node its next snapshot of a grid, so the copy lacks it.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-grow",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                string what = TestRoutes.Query(context, "what", "frames");
+                string served = TestRoutes.Query(context, "served", "");
+                if (served == "")
+                {
+                    TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Grow(grid, what)));
+                    return;
+                }
+                long sent = GhostGrids.m_snapshotBytesOut;
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    for (int i = 0; i < 30000; i++)
+                    {
+                        if (
+                            System.Threading.Volatile.Read(ref GhostGrids.m_snapshotBytesOut)
+                            != sent
+                        )
+                            break;
+                        System.Threading.Thread.Sleep(2);
+                    }
+                    System.Threading.Thread.Sleep(int.Parse(served));
+                    TestRoutes.OnGameThread(() => Grow(grid, what));
+                });
+                TestRoutes.Json(context, 200, new { waits = true });
+            }
+        );
+        // POST /keep-view-weld-run?grid=&seconds=&welds=N&builds=N: that many blocks of the grid are ground down or welded
+        // and that many new ones built every 100 ms, as several big welders do.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-weld-run",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                int welds = (int)TestRoutes.Long(context, "welds"),
+                    builds = int.Parse(TestRoutes.Query(context, "builds", "0"));
+                long until = Environment.TickCount64 + 1000 * TestRoutes.Long(context, "seconds");
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    for (int i = 0; Environment.TickCount64 < until; i++)
+                    {
+                        TestRoutes.OnGameThread(() => WeldRun(grid, i, welds, builds));
+                        System.Threading.Thread.Sleep(100);
+                    }
+                });
+                TestRoutes.Json(context, 200, new { });
             }
         );
         // POST /keep-view-hits?grid=&ms=: for that long, and while this node simulates the grid, every armor block of the row
@@ -1304,6 +1362,92 @@ internal static class KeepViewRoutes
         return null;
     }
 
+    /// <summary>A strip of armor beside the floor, and other blocks under it.</summary>
+    private static readonly (Vector3I At, MyDefinitionId? Type)[] Row =
+    [
+        .. Enumerable.Range(-3, 7).Select(z => (new Vector3I(4, 0, z), (MyDefinitionId?)null)),
+        (new(4, -1, -3), new(typeof(MyObjectBuilder_CubeBlock), "LargeBlockArmorBlock")),
+        (new(4, -1, -2), new(typeof(MyObjectBuilder_InteriorLight), "SmallLight")),
+        (new(4, -1, -1), new(typeof(MyObjectBuilder_CargoContainer), "LargeBlockSmallContainer")),
+        (new(4, -1, 0), new(typeof(MyObjectBuilder_MyProgrammableBlock), "LargeProgrammableBlock")),
+        (new(4, -1, 1), new(typeof(MyObjectBuilder_Cockpit), "LargeBlockCockpit")),
+        (new(4, -1, 2), new(typeof(MyObjectBuilder_Gyro), "LargeBlockGyro")),
+        (new(4, -1, 3), new(typeof(MyObjectBuilder_CubeBlock), "LargeBlockArmorBlock")),
+    ];
+
+    private static object Grow(long id, string what)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        const long Welder = 144115188075855900;
+        foreach ((Vector3I at, MyDefinitionId? type) in Row)
+            switch (what)
+            {
+                case "frames":
+                    Build(grid, at, type);
+                    MySlimBlock made = grid.GetCubeBlock(at);
+                    made?.SetIntegrity_Server(
+                        made.MaxIntegrity * 0.1f,
+                        made.MaxIntegrity * 0.1f,
+                        MyIntegrityChangeEnum.DeconstructionProcess,
+                        0
+                    );
+                    break;
+                case "weld":
+                    if (grid.GetCubeBlock(at) is { } block)
+                    {
+                        block.IncreaseMountLevel(
+                            block.MaxIntegrity,
+                            Welder,
+                            null,
+                            0,
+                            false,
+                            MyOwnershipShareModeEnum.Faction
+                        );
+                        block.FatBlock?.ChangeOwner(Welder, MyOwnershipShareModeEnum.Faction);
+                    }
+                    break;
+                case "paint":
+                    grid.ColorBlocks(at, at, new Vector3(0.3f, 0.2f, 0.1f), false);
+                    break;
+            }
+        if (what is "swap" or "raze")
+            grid.RazeBlock(Row[^1].At);
+        if (what == "swap")
+            Build(grid, Row[^1].At, Row[^2].Type);
+        return new { what, there = Row.Count(row => grid.GetCubeBlock(row.At) != null) };
+    }
+
+    /// <summary>The blocks that <see cref="WeldRun"/> built.</summary>
+    private static int m_run;
+
+    private static object WeldRun(long id, int step, int welds, int builds)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        MySlimBlock[] blocks = grid
+            .CubeBlocks.Skip(step * welds % Math.Max(1, grid.BlocksCount - welds))
+            .Take(welds)
+            .ToArray();
+        foreach (MySlimBlock block in blocks)
+        {
+            float to = block.MaxIntegrity * (step / 20 % 2 == 0 ? 0.6f : 1f);
+            block.SetIntegrity_Server(
+                to,
+                to,
+                block.Integrity > to
+                    ? MyIntegrityChangeEnum.DeconstructionProcess
+                    : MyIntegrityChangeEnum.ConstructionProcess,
+                block.OwnerId
+            );
+        }
+        for (int end = m_run + builds; m_run < end; m_run++)
+            Build(
+                grid,
+                new Vector3I(4 + m_run / 35, m_run / 7 % 5, m_run % 7 - 3),
+                new(typeof(MyObjectBuilder_CargoContainer), "LargeBlockSmallContainer")
+            );
+        return null;
+    }
+
     private static object AddTexts(long id, string what)
     {
         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
@@ -1640,6 +1784,12 @@ internal static class KeepViewRoutes
             },
             spin = grid.Physics?.AngularVelocity.Length() ?? 0,
             speed = grid.Physics?.LinearVelocity.Length() ?? 0,
+            owners = grid
+                .CubeBlocks.Where(block => block.FatBlock?.IDModule != null)
+                .ToDictionary(
+                    block => $"{block.Position.X},{block.Position.Y},{block.Position.Z}",
+                    block => $"{block.FatBlock.IDModule.Owner}|{block.FatBlock.IDModule.ShareMode}"
+                ),
             blocks = grid.CubeBlocks.ToDictionary(
                 block => $"{block.Position.X},{block.Position.Y},{block.Position.Z}",
                 block =>

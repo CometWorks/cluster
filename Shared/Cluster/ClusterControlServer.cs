@@ -1513,7 +1513,8 @@ internal sealed partial class ClusterControlServer
                 );
                 object subscribed = GhostGrids.OnSubscribe(
                     context.Request.QueryString["node"],
-                    subscribeBody
+                    subscribeBody,
+                    context.Request.QueryString["anew"]
                 );
                 Write(
                     context,

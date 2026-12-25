@@ -2002,11 +2002,16 @@ internal static partial class GhostGrids
     /// </summary>
     private static void ProtectStart(
         IEnumerable<VRage.ObjectBuilders.MyObjectBuilder_EntityBase> builders
-    ) =>
+    )
+    {
         MySessionComponentTrashPatch.ProtectArrivals(
             builders.Select(builder => builder.EntityId),
             ClusterConfig.GetInt("unit.arrivalGraceSeconds")
         );
+        // SE-3185: the node before it keeps its grids as ghosts, and they are as they were at the stop.
+        foreach (MyObjectBuilder_CubeGrid grid in builders.OfType<MyObjectBuilder_CubeGrid>())
+            Await(grid.EntityId);
+    }
 
     // A node that takes over a dead node's units resumes hundreds at once. Each read blocks its thread until the Registry
     // answers. On pool threads they left none to handle an answer, the heartbeat's included, and the Registry declared

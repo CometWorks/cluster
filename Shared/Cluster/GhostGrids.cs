@@ -296,6 +296,7 @@ internal static partial class GhostGrids
             && SlicedBuilds.Count == 0
             && !UnitService.HasUnits
             && !GhostCharacters.HitsPending
+            && Awaited.IsEmpty
         )
             return;
         long started = Stopwatch.GetTimestamp();
@@ -316,7 +317,9 @@ internal static partial class GhostGrids
         }
         TickShadows();
         TickSlicedBuilds();
+        long feed = Stopwatch.GetTimestamp();
         TickDamage();
+        AddCost(ref m_feedTicks, ref m_feedMaxTicks, feed);
         TickMissiles();
         FetchNearby(Environment.TickCount64);
     }
@@ -909,6 +912,7 @@ internal static partial class GhostGrids
         MyEntities.Add(entity);
         ghost.Entity = entity;
         ghost.CompareMs = Environment.TickCount64 + 5000;
+        BuiltAnew[grid] = 0;
         ghost.Lacking = entity.BlocksCount < builder.CubeBlocks.Count;
         ghost.Left = 0;
         ghost.Built = detail;
@@ -1060,18 +1064,26 @@ internal static partial class GhostGrids
                 foreach (KeyValuePair<string, long[]> pair in bySource)
                 {
                     string control = SpawnDirectorService.ResolveNodeControl(pair.Key).Control;
+                    long[] anew = pair.Value.Where(BuiltAnew.ContainsKey).ToArray();
                     using HttpResponseMessage response = Http.PostAsync(
                             control.TrimEnd('/')
                                 + "/cluster/ghost-subscribe?node="
-                                + Uri.EscapeDataString(NodeId),
+                                + Uri.EscapeDataString(NodeId)
+                                + (anew.Length == 0 ? "" : "&anew=" + string.Join(",", anew)),
                             new StringContent(string.Join(",", pair.Value))
                         )
                         .GetAwaiter()
                         .GetResult();
                     if (!response.IsSuccessStatusCode)
                         Log("subscribe to " + pair.Key + " answered " + (int)response.StatusCode);
-                    else if (ReadCounts(response) is { } counts)
-                        Post(() => CompareCounts(pair.Key, counts));
+                    else
+                    {
+                        foreach (long grid in anew)
+                            BuiltAnew.TryRemove(grid, out _);
+                        if (ReadCounts(response) is { } counts)
+                            // What a new ghost missed is on its way: asked again before it is compared.
+                            Post(() => CompareCounts(pair.Key, anew.Length > 0 ? new() : counts));
+                    }
                 }
                 m_lastSources = bySource
                     .Where(pair => pair.Value.Length > 0)
@@ -1103,6 +1115,7 @@ internal static partial class GhostGrids
                 ?? throw new InvalidOperationException("No grid " + grid + " on this node");
             if (IsGhost(entity))
                 throw new InvalidOperationException("Grid " + grid + " is a ghost here");
+            Await(grid);
             entity.BeforeSave();
             MyObjectBuilder_CubeGrid builder = (MyObjectBuilder_CubeGrid)entity.GetObjectBuilder();
             if (!full)
@@ -1130,11 +1143,14 @@ internal static partial class GhostGrids
 
     /// <summary>Handler thread: POST /cluster/ghost-subscribe?node= with the grid ids, comma separated: the set this node
     /// feeds to that node from now on, for <c>ghost.leaseSeconds</c>. An empty set ends the subscription.</summary>
-    internal static object OnSubscribe(string node, string body)
+    /// <param name="anew">Those whose ghost that node built since it last asked (<see cref="NewGhosts"/>).</param>
+    internal static object OnSubscribe(string node, string body, string anew = null)
     {
-        long[] grids = body.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(id => long.Parse(id.Trim(), CultureInfo.InvariantCulture))
-            .ToArray();
+        static long[] Ids(string list) =>
+            list.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(id => long.Parse(id.Trim(), CultureInfo.InvariantCulture))
+                .ToArray();
+        long[] grids = Ids(body);
         if (grids.Length == 0)
         {
             Subscribers.TryRemove(node, out _);
@@ -1144,6 +1160,8 @@ internal static partial class GhostGrids
         subscriber.Grids = grids;
         subscriber.ExpiresMs =
             Environment.TickCount64 + ClusterConfig.GetInt("ghost.leaseSeconds") * 1000L;
+        foreach (long grid in Ids(anew ?? ""))
+            NewGhosts.Enqueue(grid);
         return new
         {
             node,

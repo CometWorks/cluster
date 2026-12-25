@@ -48,6 +48,10 @@ internal static class LateIntegrity
         ConcurrentDictionary<Vector3I, long>
     > Recent = new();
 
+    /// <summary>SE-3185, game thread: the blocks built into ghosts lately, and when. A client that still loads the grid
+    /// loses these as well.</summary>
+    private static readonly Dictionary<(long Grid, Vector3I Cell), long> New = new();
+
     /// <summary>What one client is sent again of one grid. Game thread.</summary>
     internal sealed class Watch
     {
@@ -113,6 +117,17 @@ internal static class LateIntegrity
         // Not while a grid is built from its builder.
         if (KeptView.Enabled && block.CubeGrid is { InScene: true } grid)
             Recent.GetOrAdd(grid.EntityId, _ => new())[block.Position] = Environment.TickCount64;
+    }
+
+    /// <summary>Game thread: a ghost got these blocks.</summary>
+    internal static void Built(MyCubeGrid grid, List<Vector3I> cells)
+    {
+        if (!KeptView.Enabled)
+            return;
+        long now = Environment.TickCount64;
+        ConcurrentDictionary<Vector3I, long> recent = Recent.GetOrAdd(grid.EntityId, _ => new());
+        foreach (Vector3I cell in cells)
+            recent[cell] = New[(grid.EntityId, cell)] = now;
     }
 
     /// <summary>Game thread: the client gets this grid, as a new one or by keeping its copy.</summary>
@@ -191,6 +206,9 @@ internal static class LateIntegrity
                 if (grids.Count == 0)
                     Watches.Remove(id);
             }
+        if (New.Count > 0)
+            foreach (var old in New.Where(x => now - x.Value > 3 * LongestMs).ToArray())
+                New.Remove(old.Key);
         foreach ((long grid, ConcurrentDictionary<Vector3I, long> cells) in Recent)
         {
             foreach ((Vector3I cell, long at) in cells)
@@ -233,6 +251,10 @@ internal static class LateIntegrity
             .ToList();
         if (blocks.Count == 0)
             return 0;
+        // A client that has the block ignores it.
+        GridBlocks.Changes built = new() { Grid = grid };
+        built.Build.AddRange(cells.Where(cell => New.ContainsKey((gridId, cell))));
+        GridBlocks.Send(id, built);
         GridBlocks.Only(
             id,
             () =>

@@ -54,6 +54,10 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   panels     a player and a script add to a text panel's text between the changes of its grid's node (SE-3107)
   beside     the station changes its node while its blocks are repaired and hit all the time. The players stay on their
              nodes, and 15 s later the blocks have the integrity their node knows (SE-3106)
+  growing    B stays on node-2 while blocks are built, welded, painted and replaced on node-1's station: B sees them, also
+             those that came while node-2 built its copy (SE-3185)
+  welding    the same with a station that is welded and built on for CLUSTER_TEST_KEEP_WELD_SECONDS: what it costs both
+             nodes. CLUSTER_TEST_KEEP_EXTRA sets the size (ask for it)
   pace       A sits, twice there and back, while blocks, names and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
@@ -114,11 +118,13 @@ LEGS = (
     "beside",
     "texts",
     "panels",
+    "growing",
     "repeat",
 )
 ON_REQUEST = (
     "pistons",
     "pistons_plate",
+    "welding",
     "tools",
     "coast",
     "giveup",
@@ -647,9 +653,8 @@ class Rig:
 
     def differs(self, client: int) -> dict:
         """Per grid the blocks the client shows neither as the grid's node has them nor as its own node does: a ghost
-        shows new blocks, paint and names only once it is built again, with the key off as well. The paint of a ghost
-        and the names and custom data in it don't count, as the client may have newer ones than its node and still not
-        the owner's.
+        shows new names only once it is built again, with the key off as well. The paint of a ghost and the names and
+        custom data in it don't count, as the client may have newer ones than its node and still not the owner's.
         """
         probe = self.probes[client]
         result: dict = {}
@@ -901,7 +906,7 @@ class Rig:
         for grid in (station, ship):
             if self.owner(grid) != N1:
                 self.leg("repairs-fetch", grid, N1)
-        # A copy gets new blocks only when it is built again: node-2 has the station once, then shows it with both.
+        # Node-2 has the station once, so its copy has both.
         wound("build")
         self.pin(station, N2)
         time.sleep(3)
@@ -1222,6 +1227,116 @@ class Rig:
             "beside: the blocks' integrity is what the client's node knows",
             not any(wrong),
             f"{sum(map(bool, wrong))} of {rounds} rounds: {json.dumps(wrong)[:600]}",
+        )
+
+    def unlike(self, grid: int, client: int, seconds: float) -> dict:
+        """The blocks the client shows otherwise than the grid's node, and those whose owner its own node has otherwise.
+        Without the switches, inventories and texts: a copy gets those only when it is built again (SE-3185).
+        """
+        off: dict = {}
+
+        def compare() -> bool:
+            here = self.node(self.owner(grid), f"/keep-view-state?grid={grid}")
+            copy = self.node(self.session(client), f"/keep-view-state?grid={grid}")
+            theirs = self.probes[client].state(grid)
+            off.clear()
+            for at in set(here["blocks"]) | set(theirs):
+                pair = [here["blocks"].get(at), theirs.get(at)]
+                if len({"|".join((b or "").split("|")[:3]) for b in pair}) > 1:
+                    off[at] = pair + [copy["blocks"].get(at)]
+            for at, owner in here["owners"].items():
+                if (has := copy["owners"].get(at)) != owner:
+                    off.setdefault(at, []).append([owner, has])
+            return not off
+
+        _poll(compare, seconds, interval=0.5)
+        return off
+
+    def growing(self) -> None:
+        station = self.station["grid"]
+        if self.owner(station) != N1:
+            self.pin(station, N1)
+        check = self.bench.check
+        check(
+            "growing: B is on node-2 and sees node-1's station as it is",
+            self.session(B) == N2 and not (off := self.unlike(station, B, 20)),
+            json.dumps(off)[:400],
+        )
+
+        def grow(what: str, extra: str = "") -> int:
+            return self.node(
+                N1, f"/keep-view-grow?grid={station}&what={what}{extra}", "POST"
+            ).get("there", 0)
+
+        for what in ("frames", "weld", "paint", "swap", "raze"):
+            there = grow(what)
+            time.sleep(1)
+            off = self.unlike(station, B, 5)
+            check(
+                f"growing: B sees the blocks after '{what}'",
+                there == (12 if what == "raze" else 13) and not off,
+                f"{there} blocks there, {len(off)} differ: {json.dumps(off)[:500]}",
+            )
+        # Taken off again while node-2 builds its copy anew, and put back: the snapshot has neither.
+        # A client loads the copy at that time and can miss the event. CLUSTER_TEST_KEEP_GROW lists more waits in ms.
+        more = os.environ.get("CLUSTER_TEST_KEEP_GROW", "")
+        for what, wait in (
+            ("frames", 0),
+            ("weld", 150),
+            ("swap", 400),
+            *(("swap", int(wait)) for wait in more.split(",") if wait),
+        ):
+            self.node(N2, f"/ghost-watch?grid={station}", "DELETE")
+            grow(what, f"&served={wait}")
+            time.sleep(15)
+            off = self.unlike(station, B, 10)
+            check(
+                f"growing: B sees '{what}' {wait} ms after the copy's snapshot",
+                not off,
+                f"{len(off)} differ: {json.dumps(off)[:500]}",
+            )
+
+    def welding(self) -> None:
+        station = self.station["grid"]
+        seconds = int(os.environ.get("CLUSTER_TEST_KEEP_WELD_SECONDS", 60))
+        rows = {}
+        # The last is a paste: 2,000 blocks at once.
+        for name, welds, builds, run in (
+            ("idle", 0, 0, seconds),
+            ("welds", 50, 0, seconds),
+            ("both", 50, 5, seconds),
+            ("paste", 1, 200, 1),
+        ):
+            for node in (N1, N2):
+                self.node(node, "/ghost-missiles?reset=true")
+            if welds:
+                self.node(
+                    N1,
+                    f"/keep-view-weld-run?grid={station}&seconds={run}&welds={welds}&builds={builds}",
+                    "POST",
+                )
+            time.sleep(run + 15)
+            rows[name] = {
+                node: {
+                    k: v
+                    for k, v in self.node(node, "/ghost-missiles")["counters"].items()
+                    if k.startswith(("damage", "blocks", "feed"))
+                }
+                for node in (N1, N2)
+            }
+            print("WELD " + json.dumps({name: rows[name]}), flush=True)
+        self.bench.check(
+            "welding: blocks were built, and node-2 got them all",
+            all(
+                rows[name][N1]["blocksSent"] == rows[name][N2]["blocksBuilt"] >= 1000
+                for name in ("both", "paste")
+            ),
+        )
+        off = self.unlike(station, B, 60)
+        self.bench.check(
+            "welding: B sees the station as it is in the end",
+            not off,
+            f"{len(off)} differ: {json.dumps(off)[:500]}",
         )
 
     def streamed(self) -> None:
@@ -1846,7 +1961,7 @@ class Rig:
         return cockpit, seats, who
 
     def grids(self, name: str) -> dict[int, dict]:
-        """{grid: {blocks, ghost}} of everything a node has."""
+        """{grid: {name, blocks, ghost}} of everything a node has."""
         return {row["id"]: row for row in self.node(name, "/keep-view-blocks")}
 
     def split(self) -> None:
@@ -1908,7 +2023,14 @@ class Rig:
 
             def parts() -> bool:
                 for grid, row in self.grids(N2).items():
-                    if grid not in known and not row["ghost"]:
+                    # The game spawns NPC ships in between.
+                    if (
+                        grid not in known
+                        and not row["ghost"]
+                        and row["name"].startswith(
+                            ("split", "Static Grid", "Large Grid")
+                        )
+                    ):
                         owned[grid] = row["blocks"]
                 return len(owned) >= (6 if again else 5)
 
@@ -1926,8 +2048,7 @@ class Rig:
                     {
                         g: [n, shows.get(g, {}).get("blocks", 0)]
                         for g, n in owned.items()
-                        # At most one new block, which a ghost doesn't show.
-                        if n - shows.get(g, {}).get("blocks", 0) not in (0, 1)
+                        if n != shows.get(g, {}).get("blocks", 0)
                     }
                 )
                 return not stale
@@ -2004,7 +2125,6 @@ class Rig:
                     lacks[client % 10] = {
                         g: there[g]["blocks"]
                         - (len(probe.state(g)) if g in shown_now else 0)
-                        # A ghost shows a new block only once it is built again.
                         for g in here
                     }
                 return not any(any(each.values()) for each in lacks.values())
@@ -2382,8 +2502,7 @@ class Rig:
             one, two = (
                 self.grids(name).get(grid, {}).get("blocks") for name in (N1, N2)
             )
-            # The armor block is new, and a ghost doesn't show it.
-            return two is not None and two <= one
+            return two is not None and two == one
 
         wait_until(same, 60, "node-2 shows the ship without them")
 
@@ -2540,7 +2659,7 @@ class Rig:
             _poll(none, 15, interval=1)
             return row
 
-        self.change(grid)  # a block that node-2's ghost doesn't show
+        self.change(grid)
         time.sleep(3)
         self.pin(self.ship["grid"], N2)
         self.follow(A, N2)

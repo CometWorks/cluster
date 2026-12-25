@@ -981,7 +981,8 @@ internal static partial class KeptView
     /// <summary>Game thread: the ghost <paramref name="grid"/> now shows what happened to these cells, and so do the
     /// clients that have it. One whose copy is still to be compared with the owner's state has them noted: a block that
     /// went and was built again is missing on the client (SE-3116).</summary>
-    internal static void Shown(MyCubeGrid grid, List<Vector3I> cells)
+    /// <param name="built">As blocks the clients didn't have.</param>
+    internal static void Shown(MyCubeGrid grid, List<Vector3I> cells, bool built = false)
     {
         if (cells.Count == 0 || Views.Count == 0)
             return;
@@ -994,7 +995,7 @@ internal static partial class KeptView
                 && TryClient(Server(), clientId, out MyClient client)
                 && client.Replicables.ContainsKey(root)
             )
-                blocks.Show(grid, cells);
+                blocks.Show(grid, cells, built);
     }
 
     /// <summary>

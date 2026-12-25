@@ -245,6 +245,7 @@ internal static partial class GhostGrids
             Watched[ghost.SourceGrid] = owner;
             // SE-3116: what the owner's grid lost before this node subscribes.
             ghost.CompareMs = Environment.TickCount64 + 5000;
+            BuiltAnew[ghost.SourceGrid] = 0;
         }
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
         return true;
