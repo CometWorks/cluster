@@ -1025,25 +1025,38 @@ internal static partial class KeptView
                 view.Moving.Add(replicable);
                 continue;
             }
-            long now = Environment.TickCount64;
-            bool aboard = SitsIn(clientId, piece);
-            if (!aboard && view.Awaited.TryAdd(id, now + 3 * (Deadline - now)))
-                Count("waitedForOldGrid");
-            if (!aboard && now < view.Awaited[id])
+            if (WaitsForHeld(server, clientId, view, id, piece))
             {
                 view.Pieces.Add(replicable);
                 waits = true;
             }
-            else
-                DestroyHeld(
-                    server,
-                    clientId,
-                    view,
-                    key,
-                    aboard ? "player in its piece" : "its piece waited too long"
-                );
         }
         return waits;
+    }
+
+    /// <summary>No for too long, or the player sits in the piece: then the client loses the old copy instead.</summary>
+    private static bool WaitsForHeld(
+        MyReplicationServer server,
+        ulong clientId,
+        View view,
+        long grid,
+        MyCubeGrid piece
+    )
+    {
+        long now = Environment.TickCount64;
+        bool aboard = SitsIn(clientId, piece);
+        if (!aboard && view.Awaited.TryAdd(grid, now + 3 * (Deadline - now)))
+            Count("waitedForOldGrid");
+        if (!aboard && now < view.Awaited[grid])
+            return true;
+        DestroyHeld(
+            server,
+            clientId,
+            view,
+            StableNetworkIds.KeyOfGrid(grid),
+            aboard ? "player in its piece" : "its piece waited too long"
+        );
+        return false;
     }
 
     /// <summary>The old copies on the client that have blocks of this piece, and the cells of these.</summary>
@@ -1082,7 +1095,8 @@ internal static partial class KeptView
     /// the piece aside with a list of ids of its own, and compares it with the rest only after it has freed the ids of all
     /// it removed (MyEntityCreationThread.ConsumeResult).
     /// </summary>
-    internal static void TakeMoved(MyClient client, IMyStateGroup group)
+    /// <returns>False: not yet, this node has just replaced its ghost of the old grid. The game tries again.</returns>
+    internal static bool TakeMoved(MyReplicationServer server, MyClient client, IMyStateGroup group)
     {
         ulong clientId = client.State.EndpointId.Id.Value;
         if (
@@ -1090,13 +1104,22 @@ internal static partial class KeptView
             || !view.Moving.Contains(group.Owner)
             || !ReplicationClientViewPatch.StreamEnds(group, client.State.EndpointId)
         )
-            return;
-        view.Moving.Remove(group.Owner);
+            return true;
         if (group.Owner is not MyCubeGridReplicable { Instance: { } piece })
-            return;
-        foreach ((long id, List<Vector3I> moved) in MovedTo(view, piece))
+            return true;
+        List<(long Grid, List<Vector3I> Cells)> all = MovedTo(view, piece);
+        if (
+            all.Any(old =>
+                view.ByKey.ContainsKey(StableNetworkIds.KeyOfGrid(old.Grid))
+                && WaitsForHeld(server, clientId, view, old.Grid, piece)
+            )
+        )
+            return false;
+        view.Moving.Remove(group.Owner);
+        foreach ((long id, List<Vector3I> moved) in all)
         {
-            GridBlocks had = view.Blocks[id];
+            if (!view.Blocks.TryGetValue(id, out GridBlocks had))
+                continue;
             if (
                 !MyEntities.TryGetEntityById(id, out MyCubeGrid grid)
                 || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root
@@ -1110,6 +1133,7 @@ internal static partial class KeptView
             had.SplitMs = Environment.TickCount64;
             Count("movedBlocks", moved.Count);
         }
+        return true;
     }
 
     private static void Take(ulong clientId, GridBlocks had, MyCubeGrid grid, List<Vector3I> cells)
@@ -1908,8 +1932,11 @@ internal static class StandingPilotSavePatch
 internal static class KeptViewMovedPatch
 {
     [HarmonyPrefix]
-    private static void Prefix(MyClient client, MyStateDataEntry entry) =>
-        KeptView.TakeMoved(client, entry.Group);
+    private static bool Prefix(
+        MyReplicationServer __instance,
+        MyClient client,
+        MyStateDataEntry entry
+    ) => KeptView.TakeMoved(__instance, client, entry.Group);
 }
 
 [HarmonyPatch(typeof(MyReplicationServer), "SendReplicationDestroy")]
