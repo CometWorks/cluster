@@ -3245,6 +3245,9 @@ class Rig:
                 not failed,
                 f"{len(failed)} of {len(rows)}: {json.dumps(failed[:1])}"[:700],
             )
+        for name in (N1, N2):
+            counters = (_try(self.node, name, "/keep-view") or {}).get("counters")
+            print(f"COUNTERS {name} {json.dumps(counters)}", flush=True)
         for client in self.clients:
             if client in self.logged_off:
                 continue
