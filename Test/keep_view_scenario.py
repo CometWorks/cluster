@@ -32,6 +32,12 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              log off or die while the ship is stopped (run it alone or last: B is gone and A dead afterwards)
   takebacks  the ship speeds up and turns while node-1 takes it back, with a pilot and a passenger in a subgrid's seat,
              CLUSTER_TEST_KEEP_ROUNDS times (ask for it)
+  hops       A sits in the ship, which changes its node four times within seconds, CLUSTER_TEST_KEEP_ROUNDS times, while
+             blocks change on every grid and a big new station appears in view. At the end every grid is compared block
+             by block with its node's, and the client has every object its node counts as given. Ask for it, on the
+             multi-region bed: only a node link with a round trip still has new objects queued when the client leaves.
+  split      as hops, but blocks are removed all the time, so parts split off the grids while the ship changes its node.
+             30 s after the last change every grid is compared with its node's (ask for it)
   pace       A sits, once there and back, while blocks and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
@@ -62,11 +68,14 @@ from scenarios_region_window_crash import _kill_gateway
 from scenarios_wa_ops import _poll, _try
 from character_units_scenario import CONFIG, unit_owner
 from flip_scenario import fault, flips
+from lost_grids import lost_grids
 from rotation_aboard_scenario import node_at
 
 N1, N2 = "node-1", "node-2"
 # In a leg whose name starts so, grids may leave the client's scene as long as they come back.
 RELOADS = "reloads: "
+# How long a client may take to work through the removals of the node it leaves: 1.1 s seen for 607, over 1.5 s for 959.
+REMOVALS_MS = 1500
 A, B, C, D = (CLIENT_ID + n for n in range(4))
 PROBE = Path(__file__).parent / "KeepViewProbe/KeepViewProbe.xml"
 LEGS = (
@@ -104,6 +113,8 @@ ON_REQUEST = (
     "toggle",
     "frames",
     "frames_crew",
+    "hops",
+    "hops_split",
 )
 # Fills its memory with 2000 objects, 100 per run, and writes 30 kB of storage at each save.
 SCRIPT = """
@@ -136,19 +147,26 @@ LEFT = re.compile(
 ADOPTED = re.compile(r"(?P<at>\S+ \S+) .*client-view adopt client=(?P<client>\d+)")
 
 
+def _text(path: Path) -> str:
+    return path.read_text(errors="replace") if path.exists() else ""
+
+
 class Probe:
     """The events a client's KeepViewProbe wrote."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, since: float):
         self.path = path
+        self.since = since * 1000  # the folder keeps the file of the row before
 
     def events(self) -> list[dict]:
         rows = []
         for line in self.path.read_text().splitlines() if self.path.exists() else []:
             try:
-                rows.append(json.loads(line))
+                row = json.loads(line)
             except ValueError:  # the line being written
-                pass
+                continue
+            if row["t"] >= self.since:
+                rows.append(row)
         return rows
 
     def grids(self) -> dict[int, dict]:
@@ -169,6 +187,44 @@ class Probe:
                 if r["e"] == "state" and r["id"] == grid
             ),
             {},
+        )
+
+    def arrivals(
+        self, blocks: dict[int, int], split_at: float, changed_at: float
+    ) -> list[list]:
+        """When each of these grids came into the scene for good, or its last state got all its blocks: seconds after the
+        client's change of node (negative: before it) and after the split, blocks, entity id. The states are written every
+        4 s only."""
+        came: dict[int, float] = {}
+        full: dict[int, float] = {}
+        for row in self.events():
+            grid = row.get("id")
+            if grid not in blocks or row["t"] < split_at * 1000 - 5000:
+                continue
+            if row["e"] == "grid+":
+                came[grid] = row["t"] / 1000
+            elif row["e"] == "grid-":
+                came.pop(grid, None)
+                full.pop(grid, None)
+            elif row["e"] == "state":
+                if len(row["blocks"]) < blocks[grid]:
+                    full.pop(grid, None)
+                else:
+                    full.setdefault(grid, row["t"] / 1000)
+
+        def after(at: float | None) -> list:
+            return (
+                [None, None]
+                if at is None
+                else [round(at - changed_at, 1), round(at - split_at, 1)]
+            )
+
+        return sorted(
+            (
+                [*after(came.get(grid)), n, *after(full.get(grid))[:1], grid]
+                for grid, n in blocks.items()
+            ),
+            key=lambda row: (row[0] is None, row[0] or 0),
         )
 
     def leg(self, begin: float, end: float, watched: dict[int, str]) -> dict:
@@ -197,16 +253,20 @@ class Probe:
         away = None
         playing: dict[int, float | None] = {}
         quiet = []
+        heard = (
+            set()
+        )  # a block's first line says how it came, silent when it was just built: no sound stopped
         for row in self.events():
             at, kind, grid = row["t"], row["e"], row.get("id")
             inside = begin <= at <= end
             if kind == "sound":
-                if inside and not row["playing"]:
+                if inside and not row["playing"] and grid in heard:
                     playing[grid] = at
                 elif row["playing"] and playing.get(grid):
                     name = "jukebox" if row["jukebox"] else "sound"
                     ms = result["sounds"].get(name, 0)
                     result["sounds"][name] = max(ms, round(at - playing.pop(grid)))
+                heard.add(grid)
             elif kind == "grid-" and grid in watched:
                 if inside:
                     gone[grid] = at
@@ -304,6 +364,9 @@ class Rig:
         self.step = 0
         self.clients = [A, B]
         self.logged_off: set[int] = set()
+        self.added: list[tuple[dict, str]] = (
+            []
+        )  # stations that a leg built, compared like the others
         self.dead: set[int] = set()  # the probe answers only with a body
         self.begun = time.time()
 
@@ -411,10 +474,12 @@ class Rig:
             for r in rows
         )
 
-    def change(self, grid: int) -> None:
+    def change(self, grid: int, grow: bool = False) -> None:
         self.step += 1
         self.node(
-            self.owner(grid), f"/keep-view-change?grid={grid}&step={self.step}", "POST"
+            self.owner(grid),
+            f"/keep-view-change?grid={grid}&step={self.step}&grow={str(grow).lower()}",
+            "POST",
         )
 
     # -- the scene ----------------------------------------------------
@@ -423,7 +488,13 @@ class Rig:
         bench = self.bench
         x, y, z = _character(bench.apis[A])["position"]
         y += 400
-        self.ship = self.spawn("ship", (x, y, z), gravity=True, docked=True)
+        # CLUSTER_TEST_KEEP_SPARE=1: a second gyroscope with a battery at the rear, so a crash leaves the ship steerable.
+        spare = os.environ.get("CLUSTER_TEST_KEEP_SPARE") == "1"
+        if spare:
+            print("SHIP: with a second gyroscope and a battery at the rear", flush=True)
+        self.ship = self.spawn(
+            "ship", (x, y, z), gravity=True, docked=True, spare=spare
+        )
         self.ship["at"] = (x, y, z)
         self.station = self.spawn(
             "station",
@@ -463,7 +534,9 @@ class Rig:
         for made in (self.ship, self.station):
             self.node(N1, f"/keep-view-sound?grid={made['grid']}&play=true", "POST")
         self.probes = {
-            client: Probe(bench.clients[client].data / "keep-view-probe.jsonl")
+            client: Probe(
+                bench.clients[client].data / "keep-view-probe.jsonl", self.begun
+            )
             for client in self.clients
         }
         for client, probe in self.probes.items():
@@ -545,6 +618,7 @@ class Rig:
             (self.station, "station"),
             (self.rest, "rest"),
             (self.drift, "drift"),
+            *self.added,
         ):
             grid = made["grid"]
 
@@ -655,10 +729,15 @@ class Rig:
                 json.dumps(status)[:300],
             )
 
-    def held(self, name: str, seconds: float, midway=None) -> dict:
+    def held(
+        self, name: str, seconds: float, midway=None, check=None, mps: float = 0
+    ) -> dict:
         """The ship flies forward under the player's key and changes its node, and the target isn't ready for the player
         for so long. Samples the ship on its node and on the player's screen until the player steers again.
+        mps: the player lets go of the key at that speed, and the ship coasts on.
+        check: what tells that, True or False, or a text when nobody could steer this ship any more.
         """
+        check = check or (lambda: self.steers(A))
         bench, api, ship = self.bench, self.bench.apis[A], self.ship["grid"]
         self.sit()
         source = self.owner(ship)
@@ -666,10 +745,19 @@ class Rig:
         begun = (_session_of(bench, A) or {}).get("connectedAt")
         self.node(target, "/debug/hold-adopt?on=true", "POST")
         api.set_input_state(keys=["W"], mode="override")
-        time.sleep(4)
+        if mps:
+            _poll(
+                lambda: self.node(source, f"/keep-view-state?grid={ship}")["speed"]
+                >= mps,
+                4,
+                interval=0.05,
+            )
+            api.clear_input_state()
+        else:
+            time.sleep(4)
         start, rows, arrived, steers = time.time(), [], None, False
         bench.cluster.post(f"/registry/units/pin?unit={ship}&node={target}")
-        held = True
+        held, wrecked = True, None
         try:
             while time.time() - start < seconds + 150:
                 now = round(time.time() - start, 1)
@@ -697,7 +785,10 @@ class Rig:
                     if arrived is None:
                         arrived = now
                         api.clear_input_state()
-                    if steers := _try(self.steers, A) is True:
+                    answer = _try(check)
+                    steers = answer is True
+                    wrecked = answer if isinstance(answer, str) else None
+                    if steers or wrecked:
                         break
                 time.sleep(0.4)
         finally:
@@ -718,12 +809,84 @@ class Rig:
         }
         bench.record(name, result)
         print("HELD " + json.dumps(result), flush=True)
-        bench.check(
-            f"{name}: the player steers again and the source holds no mark",
-            steers and not sent,
-            json.dumps(result)[:300],
-        )
+        if wrecked:
+            # Its own outcome: the row must not pass, and it says nothing about the software.
+            bench.check(f"{name}: the source holds no mark", not sent, json.dumps(sent))
+            bench.check(
+                f"{name}: UNDECIDED, {wrecked}", False, json.dumps(result)[:300]
+            )
+        else:
+            bench.check(
+                f"{name}: the player steers again and the source holds no mark",
+                steers and not sent,
+                json.dumps(result)[:300],
+            )
         return result
+
+    def obeys(self, ship: int) -> dict:
+        """Whether the ship rolls the way the player's roll keys say: around its long axis with Q to the left, with E to
+        the right, each clearly apart from its spin right before, without a key. A tumbling wreck spins on its own.
+        """
+        api, result = self.bench.apis[A], {}
+
+        def spins(key: str | None, seconds: float) -> list[float]:
+            rows, begin = [], time.time()
+            if key:
+                api.set_input_state(keys=[key], mode="override")
+            try:
+                # Without a key until the gyroscopes have stopped what the last key did, or the time is up.
+                while time.time() - begin < seconds and (
+                    key or len(rows) < 6 or max(rows[-4:]) - min(rows[-4:]) > 0.02
+                ):
+                    there = self.node(
+                        self.owner(ship), f"/keep-view-control?grid={ship}"
+                    )
+                    rows.append(round(there["spin"][2], 4))
+                    time.sleep(0.2)
+            finally:
+                if key:
+                    api.clear_input_state()
+            return rows
+
+        # Backward is +Z: a roll to the left turns counterclockwise as seen from behind.
+        for key, sign in (("Q", 1), ("E", -1)):
+            free, held = spins(None, 8), spins(key, 2)
+            apart = max(0.2, 3 * (max(free[-4:]) - min(free[-4:])))
+            result[key] = {
+                "free": free,
+                "held": held,
+                "apart": round(apart, 4),
+                "ok": sign * (held[-1] - free[-1]) > apart,
+            }
+        result["ok"] = result["Q"]["ok"] and result["E"]["ok"]
+        print(f"OBEYS {ship} {json.dumps(result)}", flush=True)
+        return result
+
+    def wreck_steers(self) -> bool | str:
+        """steers for a ship that hit something: a text if its cockpit, its gyroscopes or their power are gone."""
+        ship = self.ship["grid"]
+
+        def lacks() -> list[str]:
+            parts = self.node(self.owner(ship), f"/keep-view-control?grid={ship}")[
+                "parts"
+            ]
+            has = {
+                "cockpit": any(
+                    p["type"] == "LargeBlockCockpit" and p["functional"] for p in parts
+                ),
+                "gyro or power": any(
+                    p["type"] == "LargeBlockGyro" and p["working"] for p in parts
+                ),
+            }
+            return [name for name, there in has.items() if not there]
+
+        # Power may take a moment to find its new way.
+        for _ in range(5):
+            if not (gone := lacks()):
+                return self.obeys(ship)["ok"]
+            time.sleep(1)
+        print(f"WRECK lacks {gone}, the body obeys: {_try(self.steers, A)}", flush=True)
+        return f"not steerable, {' and '.join(gone)} gone"
 
     def coast(self) -> None:
         result = self.held("coast", 12)
@@ -898,6 +1061,10 @@ class Rig:
     frames_crew = frames
 
     def moving(self) -> None:
+        # The case before may have left the ship in flight, and the way to the seat is looked up only once.
+        ship = self.ship["grid"]
+        grids = f"{ship},{self.ship['docked']},{self.ship['top']}"
+        self.node(self.owner(ship), f"/shadow-test-push?grids={grids}&mps=0", "POST")
         self.sit()
         self.changes("moving", int(os.environ.get("CLUSTER_TEST_KEEP_CHANGES", "10")))
 
@@ -988,6 +1155,11 @@ class Rig:
             fault(self.bench, N1, end=0)
         wait_until(lambda: self.owner(ship) == N2, 90, "the ship goes later")
         return rows
+
+    def lost_view(self, client: int, begin: float) -> dict:
+        """The grids that left the client's scene since `begin` (Unix ms), by name: ms, -1 when they stayed away."""
+        end = time.time() * 1000
+        return self.probes[client].leg(begin, end, self.watched)["gone"]
 
     def refused(self) -> None:
         """The end marker never arrives: node-1 takes the ship back and its pilot stays; later the ship goes after all.
@@ -1101,6 +1273,15 @@ class Rig:
         with what node-1 has shown it (SE-3114).
         """
         bench, rows = self.bench, []
+        # The first one is the scene.
+        begun: list[dict] = [{"at": 0, "grids": {*self.grids(N1), *self.grids(N2)}}]
+        kills: list[dict] = []
+
+        def kill_node(slot: str) -> None:
+            has = {g for g, r in self.grids(slot).items() if not r["ghost"]}
+            kills.append({"at": time.time(), "grids": has})
+            bench.cluster.kill(slot=slot)
+
         x, y, z = self.ship["at"]
         rounds = os.environ.get(
             "CLUSTER_TEST_KEEP_SPLITS",
@@ -1113,7 +1294,30 @@ class Rig:
             if travels:
                 self.sit()
             kill = text.endswith("k")
+
+            def one_body(to: str) -> None:
+                """After client A's change of node every player has one body, on one node."""
+                there: dict[int, list[str]] = {}
+
+                def once() -> bool:
+                    there.clear()
+                    for name in (N1, N2):
+                        for who, rows in self.bodies(name).items():
+                            alive = [name for row in rows if not row["dead"]]
+                            if who and alive:
+                                there.setdefault(who, []).extend(alive)
+                    return len(there) >= len(self.clients) and all(
+                        len(on) == 1 for on in there.values()
+                    )
+
+                bench.check(
+                    f"split {text}: one body per player after the change to {to}",
+                    bool(_poll(once, 30, interval=0.5)),
+                    json.dumps(there),
+                )
+
             known = set(self.grids(N2)) | set(self.grids(N1))
+            begun.append({"at": time.time(), "grids": set()})
             whole = self.node(
                 N2,
                 f"/keep-view-spawn?x={x}&y={y + 150 + 60 * number}&z={z}&name=split{number}&static=true"
@@ -1154,7 +1358,7 @@ class Rig:
                 return len(owned) >= (6 if again else 5)
 
             wait_until(parts, 60, "it fell apart", 0.1)
-            split_at = time.time()
+            split_at = changed_at = time.time()
             time.sleep(float(wait))
             parts()
             stale: dict[int, list[int]] = {}
@@ -1187,7 +1391,7 @@ class Rig:
 
             if kill:
                 _poll(lambda: len(units()) >= 2, 20, interval=0.1)
-                bench.cluster.kill(slot=N2)
+                kill_node(N2)
             pinned: set[int] = set()
 
             def moved() -> bool:
@@ -1209,6 +1413,8 @@ class Rig:
                 }
                 self.pin(self.ship["grid"], N2)
                 self.follow(A, N2)
+                changed_at = time.time()
+                one_body(N2)
                 arrived = True
             else:
                 arrived = bool(_poll(moved, 240 if kill else 60, interval=0.1))
@@ -1220,8 +1426,10 @@ class Rig:
                 for g in owned
                 if g in there and not there[g]["ghost"]
             }
+            begun[-1]["grids"] = {whole, *owned}
             row = {
                 "round": text,
+                "at": begun[-1]["at"],
                 "arrived": arrived,
                 "seconds": took,
                 "whole": whole,
@@ -1238,9 +1446,18 @@ class Rig:
             }
             lacks: dict = {}
 
+            held: list[list[float]] = []
+
             def complete() -> bool:
-                for client in [A] if travels else self.probes:
-                    probe = self.probes[client]
+                if travels:
+                    status = _try(self.node, N2, "/keep-view") or {}
+                    held.append(
+                        [
+                            round(time.time() - changed_at, 1),
+                            (status.get("waiting") or {}).get(str(A), 0),
+                        ]
+                    )
+                for client, probe in self.probes.items():
                     shown_now = probe.grids()
                     lacks[client % 10] = {
                         g: there[g]["blocks"]
@@ -1254,17 +1471,35 @@ class Rig:
             start = time.time()
             _poll(complete, 120, interval=2)
             row["clients complete after"] = round(time.time() - start, 1)
-            row["not once"] = self.not_once(owned, [N1] if kill else [N1, N2])
-            row["clients lack"] = {
+            at_limit = {
                 c: {g: n for g, n in each.items() if n} for c, each in lacks.items()
             }
+            if any(n >= 14 for each in at_limit.values() for n in each.values()):
+                # Whether it comes late or never: the check below fails either way.
+                print(
+                    f"SPLIT MISSING {text} at the limit: {json.dumps(at_limit)}",
+                    flush=True,
+                )
+                late = bool(_poll(complete, 120, interval=2))
+                row["complete late"] = round(time.time() - start, 1) if late else None
+                print(f"SPLIT LATE {text}: {row['complete late']}", flush=True)
+            row["changed after"] = round(changed_at - split_at, 1)
+            row["parts"] = {
+                client % 10: probe.arrivals(here, split_at, changed_at)
+                for client, probe in self.probes.items()
+            }
+            row["held for A"] = held
+            row["doubled"] = {c % 10: self.doubled(c) for c in self.clients}
+            row["not once"] = self.not_once(owned, [N1] if kill else [N1, N2])
+            row["clients lack"] = at_limit
             if travels:
                 row["A showed"] = shown_before
                 self.pin(self.ship["grid"], N1)
                 self.follow(A, N1)
+                one_body(N1)
             if text.endswith("w"):
                 time.sleep(140)  # unit.saveSeconds is 120
-                bench.cluster.kill(slot=N1)
+                kill_node(N1)
 
                 def back() -> dict[int, int]:
                     return {
@@ -1283,6 +1518,14 @@ class Rig:
                 }
             rows.append(row)
             print("SPLIT " + json.dumps(row), flush=True)
+            for client, probe in self.probes.items():
+                found = lost_grids(probe.events(), begun, kills)
+                found["list"] = found["list"][:12]
+                if found["gaps"]:
+                    print(
+                        f"SPLIT GONE {text} {client % 10} {json.dumps(found)}",
+                        flush=True,
+                    )
         bench.record("split", rows)
         for row in rows:
             bench.check(
@@ -1305,6 +1548,49 @@ class Rig:
                 not any(row["clients lack"].values()),
                 json.dumps(row["clients lack"]),
             )
+        ends = {c % 10: self.doubled(c) for c in self.clients}
+        print(f"SPLIT doubled {json.dumps(ends)}", flush=True)
+        self.check_shown("split", begun, kills)
+        bench.check(
+            "split: no client got a component of an entity twice",
+            not any(each["component"] for each in ends.values()),
+            json.dumps(ends),
+        )
+        bench.check(
+            "split: no client got a grid, block, character or inventory twice",
+            not any(each["whole"] for each in ends.values()),
+            json.dumps(ends),
+        )
+
+    def check_shown(self, leg: str, rounds: list[dict], kills: list[dict]) -> None:
+        """No client stops showing a grid of an older round. A node that stands still for some seconds lets its neighbor
+        drop the ghosts, and the clients there lose the grids."""
+        gone = {
+            c % 10: lost_grids(probe.events(), rounds, kills)
+            for c, probe in self.probes.items()
+        }
+        self.bench.record(f"{leg}-gone", {"kills": [k["at"] for k in kills], **gone})
+        for client, found in gone.items():
+            self.bench.check(
+                f"{leg}: client {client} shows the grids of older rounds all the time",
+                not found["gaps"],
+                json.dumps(found),
+            )
+
+    def doubled(self, client: int) -> dict[str, int]:
+        """What the client's game log says it has got while it had it: whole objects, and components of entities. A state
+        group has a line of its own and counts with the object before it."""
+        found, kind = {"whole": 0, "component": 0}, "whole"
+        for path in self.bench.clients[client].game_logs():
+            if path.stat().st_mtime <= self.begun:
+                continue
+            for what in re.findall(
+                r"Replicated object already exists adding : (\S+)", _text(path)
+            ):
+                if "StateGroup" not in what:
+                    kind = "component" if "EntityComponent" in what else "whole"
+                found[kind] += 1
+        return found
 
     def not_once(self, owned: dict[int, int], nodes: list[str]) -> dict:
         """The parts that not exactly one node simulates, or one with another number of blocks: a part can be gone
@@ -1696,6 +1982,7 @@ class Rig:
                     [self.state(c) for c in self.clients],
                 )
 
+            begin = time.time() * 1000
             seen = self.taken_back(watch=watch)
             for client in self.clients:
                 self.follow(client, N2)
@@ -1714,6 +2001,7 @@ class Rig:
                 ],
                 "later": states,
                 "flew": flew,
+                "gone": [self.lost_view(c, begin) for c in self.clients],
             }
             rows.append(row)
             print("TAKEBACK " + json.dumps(row), flush=True)
@@ -1735,6 +2023,12 @@ class Rig:
             not apart,
             f"{len(apart)}: {json.dumps(apart[:1])}"[:700],
         )
+        blinks = [[r["number"], r["gone"]] for r in rows if any(r["gone"])]
+        self.bench.check(
+            f"{rounds} take-backs: no grid leaves a client's scene",
+            not blinks,
+            f"{len(blinks)}: {json.dumps(blinks[:1])}"[:700],
+        )
         self.bench.check(
             f"{rounds} take-backs: the ship sped up and turned",
             all(r["flew"]["speed"] > 5 and r["flew"]["spin"] > 0.02 for r in rows),
@@ -1754,6 +2048,7 @@ class Rig:
             def watch() -> tuple:
                 return (self.bodies(N1),)
 
+            begin = time.time() * 1000
             rows = self.taken_back(during, watch)
             time.sleep(8)
             after = {"node-1": rows[-1][1], "node-2": self.bodies(N2)}
@@ -1777,6 +2072,13 @@ class Rig:
                     ok = seats == {N1: [there], N2: [there]}
                     says = "sits there on both nodes, one body"
                 self.bench.check(f"{case}: {name} {says}", ok, json.dumps(seats))
+                if there not in (None, "dead") and client not in self.logged_off:
+                    gone = self.lost_view(client, begin)
+                    self.bench.check(
+                        f"{case}: no grid leaves {name}'s scene",
+                        not gone,
+                        json.dumps(gone),
+                    )
 
         def back() -> None:
             self.pin(ship, N1)
@@ -1841,14 +2143,23 @@ class Rig:
                 continue
             back = back or at
             rows = [each for each in gone[client] if at - 50 < each[0] < back + 5000]
-            # The removals come together; the old copy of the body goes a little later.
-            got = sum(count for t, count in rows if t < rows[0][0] + 100)
+            # A client that stands still or loads takes them in several frames. Removals of the next node can count here too:
+            # one that got lost for good shows in strays().
+            got = sum(count for t, count in rows if t < rows[0][0] + REMOVALS_MS)
             if got < int(row["sent"]):
                 lost.append([row["node"], row["at"], row["sent"], got])
         return len(left), lost
 
     def strays(self, client: int) -> dict[str, str] | None:
         """What the client has although its node doesn't count it as given to that client: {network id: type}."""
+        has = self.objects(client)
+        given = _try(self.node, self.session(client), f"/keep-view-ids?client={client}")
+        if has is None or given is None:
+            return None
+        return {k: v for k, v in has.items() if int(k) not in given}
+
+    def objects(self, client: int) -> dict[str, str] | None:
+        """What the client has of its node's objects: {network id: type}."""
         probe, asked = self.probes[client], time.time() * 1000
         Path(f"{probe.path}.ids").write_text("0")
         rows = _poll(
@@ -1859,10 +2170,7 @@ class Rig:
             ],
             10,
         )
-        given = _try(self.node, self.session(client), f"/keep-view-ids?client={client}")
-        if not rows or given is None:
-            return None
-        return {k: v for k, v in rows[-1].items() if int(k) not in given}
+        return rows[-1] if rows else None
 
     def scripts(self) -> None:
         """What stopping and starting the ship's scripts adds to the player's pause: once without them, then with them."""
@@ -1917,10 +2225,24 @@ class Rig:
                 "position"
             ]
 
-        def blocks(grid: int) -> int:
+        def state(grid: int) -> dict:
             there = _try(self.node, self.owner(grid), f"/keep-view-state?grid={grid}")
-            return len((there or {}).get("blocks") or {})
+            return (there or {}).get("blocks") or {}
 
+        def blocks(grid: int) -> int:
+            return len(state(grid))
+
+        # The check itself first, on a whole ship at rest, out of the way and with gravity to stand in.
+        x, y, z = self.ship["at"]
+        control = self.spawn("whole", (x - 170, y, z), gravity=True)["grid"]
+        self.stand(A, control, x=0, z=0)
+        _enter_nearest_cockpit(self.bench, self.bench.apis[A])
+        whole_ship = self.obeys(control)
+        self.bench.check(
+            "wall: a whole ship obeys the roll keys",
+            whole_ship["ok"],
+            json.dumps(whole_ship)[:300],
+        )
         self.sit()
         if self.owner(ship) != N1:
             self.leg("wall-fetch", ship, N1)
@@ -1933,15 +2255,54 @@ class Rig:
         way = [b - a for a, b in zip(begin, here)]
         length = sum(d * d for d in way) ** 0.5
         # 80 m go by while the ship speeds up. The station's slabs lie 10 to 17 m under its floor.
-        x, y, z = (p + d / length * 380 for p, d in zip(here, way))
+        # CLUSTER_TEST_KEEP_WALL_MPS: a softer hit that leaves the ship its cockpit, some 10 s after the change (the slabs reach 50 m towards it).
+        mps = float(os.environ.get("CLUSTER_TEST_KEEP_WALL_MPS", 0))
+        far = 10 * mps + 70 if mps else 380
+        x, y, z = (p + d / length * far for p, d in zip(here, way))
         station = self.spawn("wall", (x, y + 12.5, z), static=True, extra=6000)["grid"]
         self.bench.cluster.post(f"/registry/units/pin?unit={station}&node=")
         before = {"ship": blocks(ship), "station": blocks(station)}
+        whole = state(ship)
         self.node(N1, f"/fast-test-dampeners?grid={ship}&enabled=false", "POST")
-        self.held("wall", 45)
+        self.held("wall", 45, check=self.wreck_steers, mps=mps)
         after = {"ship": blocks(ship), "station": blocks(station)}
         self.bench.record("wall-blocks", {"before": before, "after": after})
         print(f"WALL before={before} after={after}", flush=True)
+        self.control(ship, whole, state(ship))
+
+    def control(self, ship: int, whole: dict, left: dict) -> None:
+        """Prints what a player needs to turn the wreck, and who controls it on the node and on the client."""
+        api, node = self.bench.apis[A], self.owner(ship)
+        gone = {
+            at: row.split("|")[0]
+            for at, row in whole.items()
+            if at not in left
+            and row.startswith(
+                ("LargeBlockGyro", "LargeBlockBat", "LargeBlockSmallGen", "LargeBlockC")
+            )
+        }
+        clients = (_try(self.bench.cluster.node, node, "/clients") or {}).get("clients")
+        view = _try(api.get_view) or {}
+        result = {
+            "gone": gone,
+            "ship": _try(self.node, node, f"/keep-view-control?grid={ship}"),
+            "node": [r for r in clients or [] if r.get("clientId") == A],
+            "body": self.body(A),
+            "client": {
+                "character": _try(_character, api),
+                **{
+                    key: view.get(key)
+                    for key in (
+                        "controlledEntityId",
+                        "controlledEntityName",
+                        "localCharacterId",
+                        "cameraController",
+                    )
+                },
+            },
+        }
+        self.bench.record("wall-control", result)
+        print(f"CONTROL {json.dumps(result)}", flush=True)
 
     def docks(self) -> None:
         """A sits in a ship that comes to node-2 and docks there in its first frame: its unit is over before the Gateway
@@ -2066,8 +2427,33 @@ class Rig:
             )
         finally:
             self.node(N2, "/debug/hold-adopt?on=false", "POST")
-        time.sleep(15)  # longer than a node waits before it asks for a missing body
+        # The second switch takes A's view back to node-1. When that fails, A is reconnected 20 s later.
+        ended = _poll(
+            lambda: fresh(gateway, f"character_follow client={A} unit={piece}"), 40
+        )
+        time.sleep(3)
+        seated = _poll(
+            lambda: (
+                self.session(A) == N1
+                and (_character(bench.apis[A]) or {}).get("state") == "sitting"
+            ),
+            90,
+        )
+        time.sleep(5)
         after = pilot(N1)
+        api = bench.apis[A]
+        api.set_input_state(keys=["Q"], mode="override")
+        try:
+            steers = _poll(
+                lambda: (
+                    _try(self.node, N1, f"/keep-view-state?grid={piece}").get("spin", 0)
+                    > 0.01
+                ),
+                15,
+                interval=0.2,
+            )
+        finally:
+            api.clear_input_state()
         for line in fresh(gateway, "character_follow client=") + (dropped or []):
             print("BROKEN " + line[:300], flush=True)
         result = {
@@ -2079,7 +2465,13 @@ class Rig:
             "reconnected": (_session_of(bench, A) or {}).get("connectedAt") != begun,
             "forced": len(fresh(gateway, "orce reconnect")),
             "dropped": [line[-60:] for line in dropped or []],
+            "ended": [line[-200:] for line in ended or []],
+            "seated": bool(seated),
+            "steers": bool(steers),
         }
+        for word in ("orce reconnect", "world-ready", "disconnected"):
+            for line in fresh(gateway, word, str(A)):
+                print("BROKEN " + line[:200], flush=True)
         bench.record("broken", result)
         print("BROKEN " + json.dumps(result), flush=True)
         bench.check(
@@ -2096,8 +2488,11 @@ class Rig:
             json.dumps({"before": before, "after": after}),
         )
         bench.check(
-            "broken: the player stays connected, on node-1",
-            result["session"] == N1
+            "broken: the player stays connected, on node-1, and steers the part with the cockpit",
+            bool(ended)
+            and bool(seated)
+            and bool(steers)
+            and result["session"] == N1
             and not result["reconnected"]
             and not result["forced"],
             json.dumps(result)[:400],
@@ -2157,6 +2552,229 @@ class Rig:
                 len(last) == 4 and all(v is play for v in last.values()),
                 json.dumps(last),
             )
+
+    def hops_split(self) -> None:
+        self.hops(split=True)
+
+    def hops(self, split: bool = False) -> None:
+        """New objects are still queued for A when it leaves, and it is back before all of them can have arrived."""
+        self.sit()
+        ship = self.ship["grid"]
+        if self.owner(ship) != N2:
+            self.leg("hops-fetch", ship, N2)
+        x, y, z = self.ship["at"]
+
+        def left_lines() -> list[str]:
+            """What node-2 logged each time A left it, in its game log."""
+            if self.bench.log_mirror:
+                self.bench.log_mirror.sync()
+            return [
+                line
+                for path in sorted(
+                    self.bench.run_root.glob(
+                        f"{N2}-data*/SpaceEngineersDedicated_*.log"
+                    )
+                )
+                for line in _text(path).splitlines()
+                if f"Gateway detached client {A} " in line
+            ]
+
+        # A client never has the bodies' MyCharacterClosestDetectorComponent, which its node counts as given: what every
+        # client lacks before the first hop is no loss.
+        never = {c: set((self.lacks(c) or {}).get("objects", ())) for c in self.clients}
+        never = set.intersection(*never.values())
+        print(f"HOPS never on a client: {sorted(never)}", flush=True)
+        # The first one is the scene.
+        begun: list[dict] = [{"at": 0, "grids": {*self.grids(N1), *self.grids(N2)}}]
+        for number in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS", "4"))):
+            name, known = f"new{number}", len(left_lines())
+            made: dict = {}
+            older = set().union(*(each["grids"] for each in begun))
+            begun[-1]["grids"] |= {*self.grids(N1), *self.grids(N2)} - older
+            begun.append({"at": time.time(), "grids": set()})
+            grids = [
+                m["grid"] for m in (self.ship, self.station, self.rest, self.drift)
+            ]
+            stop, failed, built = threading.Event(), [], []
+
+            def work() -> None:
+                turn = 0
+                while not stop.wait(0.15):
+                    for grid in list(grids):
+                        # A grid between two nodes takes no change: the next round of the loop meets it again.
+                        if _try(self.change, grid, grow=not split):
+                            failed.append(grid)
+                    # A new network object on one of the first four grids: ten each per round at most, a floor has 48 places.
+                    turn += 1
+                    if not split and turn % 3 == 0 and len(built) < 40:
+                        grid = grids[turn // 3 % 4]
+                        path = f"/keep-view-programmable?grid={grid}&count=1"
+                        answer = _try(lambda: self.node(self.owner(grid), path, "POST"))
+                        if "blocks" in answer:
+                            built.append(answer["blocks"][0])
+
+            def there_and_back() -> None:
+                worker = threading.Thread(target=work, daemon=True)
+                worker.start()
+                # On the node that A is about to leave.
+                made.update(
+                    self.node(
+                        N2,
+                        f"/keep-view-spawn?x={x}&y={y + 150 + 60 * number}&z={z}&name={name}&static=true&extra=6000",
+                        "POST",
+                    )
+                )
+                grids.append(made["grid"])
+                for seconds in (0.5 + number % 4, 0, 1, 3):
+                    time.sleep(seconds)
+                    self.pin(ship, N1 if self.owner(ship) == N2 else N2)
+                self.follow(A, N2)
+                self.pin(made["grid"], N2)
+                stop.set()
+                worker.join(30)
+                if split:
+                    return  # the grids fall apart: they are compared below, all of them
+                self.added.append((made, name))
+                # One change to every grid with the views at rest: an object the client lacks shows an old state.
+                for grid in grids:
+                    self.change(grid, grow=True)
+
+            self.leg("hops", ship, "four times", move=there_and_back)
+            left = left_lines()[known:]
+            for line in left:
+                print(f"HOPS {line[:260]}", flush=True)
+            print(
+                f"HOPS changes={self.step} refused={len(failed)} newBlocks={len(built)}",
+                flush=True,
+            )
+            waiting = [
+                int(n)
+                for line in left
+                for n in re.findall(r"(?:droppedNewObjects|queuedPackets)=(\d+)", line)
+            ]
+            self.bench.check(
+                f"hops: messages for A were still queued when it left node-2 (round {number + 1})",
+                bool(waiting) and max(waiting) > 0,
+                f"{len(left)} times left, queued {waiting}",
+            )
+            if split:
+                time.sleep(18)  # the leg has waited 12 s already
+                self.compare_all(number + 1)
+                continue
+            for client in self.clients:
+                self.settle(client)
+                lacks: dict = {}
+
+                def complete() -> bool:
+                    lacks.clear()
+                    lacks.update(self.lacks(client) or {"no answer": 1})
+                    if "objects" in lacks:
+                        lacks["objects"] = sorted(set(lacks["objects"]) - never)
+                    return lacks == {"objects": []}
+
+                _poll(complete, 30)
+                self.bench.check(
+                    f"hops: client {client % 10} has every object its node has given it (round {number + 1})",
+                    lacks == {"objects": []},
+                    json.dumps(lacks)[:500],
+                )
+
+        self.check_shown("hops", begun, [])
+
+    def compare_all(self, number: int) -> None:
+        """Every grid that one of the clients shows, against the client's own node and the grid's owner."""
+        there = {client: probe.grids() for client, probe in self.probes.items()}
+        for client, probe in self.probes.items():
+            home, wrong = self.session(client), []
+            for grid in sorted(set().union(*there.values())):
+
+                def differs() -> dict | None:
+                    ours = (
+                        _try(self.node, home, f"/keep-view-state?grid={grid}") or {}
+                    ).get("blocks") or {}
+                    grids = probe.grids()
+                    shown = probe.state(grid) if grid in grids else {}
+                    if not ours and grid not in grids or set(ours) == set(shown):
+                        return None
+                    owner = _try(self.owner, grid)
+                    return {
+                        "grid": grid,
+                        "client": len(shown) if grid in grids else "no grid",
+                        "node": len(ours),
+                        "ownNode": home,
+                        "owner": owner if isinstance(owner, str) else None,
+                        "lacks": sorted(set(ours) - set(shown))[:3],
+                        # Blocks with an entity id of their own: another grid on the client may still hold it.
+                        "lacksEntities": sum(
+                            "Armor" not in ours[at] for at in set(ours) - set(shown)
+                        ),
+                        "tooMany": sorted(set(shown) - set(ours))[:3],
+                    }
+
+                # A big grid's state is written every 4 s only.
+                if not _poll(lambda: differs() is None, 6):
+                    wrong.append(differs())
+            print(
+                f"SPLIT round={number} client={client % 10} grids={len(there[client])} wrong={json.dumps(wrong)}",
+                flush=True,
+            )
+            errors = sum(
+                len(re.findall("^.*DuplicateIdException", _text(path), re.M))
+                for path in self.bench.clients[client].game_logs()
+                if path.stat().st_mtime > self.begun
+            )
+            print(
+                f"SPLIT round={number} client={client % 10} duplicateIds={errors}",
+                flush=True,
+            )
+            self.bench.check(
+                f"split: client {client % 10} got no entity id twice (round {number})",
+                errors == 0,
+                f"{errors} DuplicateIdException since the start",
+            )
+            hollow = [
+                each
+                for each in wrong
+                if each and each["client"] != "no grid" and each["lacksEntities"]
+            ]
+            self.bench.check(
+                f"split: no grid of client {client % 10} lacks blocks with an entity id (round {number})",
+                not hollow,
+                json.dumps(hollow)[:600],
+            )
+            self.bench.check(
+                f"split: client {client % 10} shows every grid as its node has it (round {number})",
+                not [each for each in wrong if each],
+                json.dumps(wrong)[:600],
+            )
+
+    def settle(self, client: int) -> None:
+        """Gives the client's node 20 s to match what it still holds for the client. What is left then is printed with its
+        type, and once more 30 s later."""
+
+        def held() -> int | None:
+            status = _try(self.node, self.session(client), "/keep-view") or {}
+            return (status.get("waiting") or {}).get(str(client), 0)
+
+        begin = time.time()
+        if _poll(lambda: held() == 0, 20):
+            print(f"SETTLE {client % 10} after {time.time() - begin:.0f} s", flush=True)
+            return
+        for wait in (0, 30):
+            time.sleep(wait)
+            print(
+                f"SETTLE {client % 10} not: {held()} held after {time.time() - begin:.0f} s, on the client "
+                f"without being given: {json.dumps(self.strays(client))[:1500]}",
+                flush=True,
+            )
+
+    def lacks(self, client: int) -> dict | None:
+        """What the client's node counts as given to it although the client doesn't have it: {objects: [network ids]}."""
+        given = _try(self.node, self.session(client), f"/keep-view-ids?client={client}")
+        has = self.objects(client)
+        if given is None or has is None:
+            return None
+        return {"objects": sorted(set(given) - {int(k) for k in has})}
 
     def verdict(self) -> None:
         bench = self.bench
@@ -2242,6 +2860,11 @@ class Rig:
                     str(text.count(bad)),
                 )
         views, lost = self.lost_removals()
+        if (
+            lost
+        ):  # a client may have left a node just now: read again once the 5 s that it has are over
+            time.sleep(6)
+            views, lost = self.lost_removals()
         bench.check(
             "the client gets every removal of a node it leaves",
             not lost,
@@ -2284,7 +2907,7 @@ class Rig:
                     bool(left),
                     json.dumps(status)[:300],
                 )
-                for section in ("keep-view", "returned-pilot"):
+                for section in ("keep-view", "keep-view-ready", "returned-pilot"):
                     result = _try(self.node, name, f"/self-test?section={section}")
                     bench.check(
                         f"{name}: self-test {section}",
@@ -2293,8 +2916,39 @@ class Rig:
                     )
 
 
+def _without_spawns(bench) -> Path:
+    """The world of the run without cargo ships and global encounters. The split leg takes every new grid of a node as a
+    part of its station, and what the game had spawned kilometers away became one."""
+    source = Path(
+        bench.cluster.config.world_template
+        or bench_module.HOST.package / "examples/Cluster-Simple"
+    )
+    target = (
+        bench.run_root.parent
+        / f"{bench.run_root.name}-templates"
+        / f"{source.name}-no-spawns"
+    )
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(source, target)
+    for name in ("Sandbox.sbc", "Sandbox_config.sbc"):
+        path = target / name
+        text = path.read_text()
+        for setting, value in (
+            ("CargoShipsEnabled", "false"),
+            ("GlobalEncounterCap", "0"),
+        ):
+            text, count = re.subn(
+                f"<{setting}>[^<]*</{setting}>", f"<{setting}>{value}</{setting}>", text
+            )
+            assert count == 1, f"{name}: {setting}"
+        path.write_text(text)
+    return target
+
+
 def p2_keep_view(bench) -> None:
     """The suite's entry; CLUSTER_TEST_KEEP_VIEW=true|false and CLUSTER_TEST_KEEP_LEGS=a,b choose as the options do."""
+    bench.cluster.config.world_template = _without_spawns(bench)
     run(
         bench,
         os.environ.get("CLUSTER_TEST_KEEP_VIEW", "default"),

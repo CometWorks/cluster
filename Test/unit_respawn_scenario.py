@@ -457,6 +457,9 @@ def case_neighbor(bench, case: Case) -> None:
         30,
         "neighbor: node-1 owns the second station",
     )
+    # The summons takes the units whose place the Gateway has. No route shows that; the node samples places once a second
+    # and sends them with its next heartbeat.
+    time.sleep(3)
     case.check(
         "the two stations are two units of node-1",
         row(bench, case.grid)["Owner"]["Node"] == N1

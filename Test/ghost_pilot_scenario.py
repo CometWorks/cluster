@@ -1,6 +1,6 @@
 """SE-3032: the pilot of another node's ship is seen in the seat of the ship's ghost.
 
-    python Test/ghost_pilot_scenario.py [--off | --crowd | --guns]   (Test/'s virtualenv, host.env done)
+    python Test/ghost_pilot_scenario.py [--off | --crowd | --guns | --guns-home]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2 in space, two stock clients. Client A sits in a ship node-1 simulates (a row of an open cockpit, a
 fighter cockpit, a passenger seat and a cryo chamber). Client B (rendering) looks at it from a station of its own 8 m
@@ -21,6 +21,7 @@ over with A aboard, and node-1 takes it back; A gets up and moves to node-2 and 
 from __future__ import annotations
 
 import json
+import os
 import re
 import statistics
 import sys
@@ -45,6 +46,7 @@ CONFIG = {
     "ghostCharacter.pilots": "true",
 }
 GONE_SECONDS = 1.0
+SITTING_SECONDS = 2.0
 
 
 def node(bench, name: str, path: str, method: str = "GET"):
@@ -70,6 +72,9 @@ def on_client(api, block: int) -> dict:
         "state": field("MovementState"),
         "model": field("CharacterModel"),
     }
+
+
+SECOND_FIGURE_SECONDS = 1.0
 
 
 class Rig:
@@ -143,18 +148,35 @@ class Rig:
         return {"empty": bool(empty), "seconds": round(time.monotonic() - since, 2)}
 
     def one_pilot(self, label: str, block: int) -> None:
-        """One picture of A and one body: on node-2 only the puppet, in this seat; on B's client nobody else."""
+        """One picture of A and one body: on node-2 only the puppet, in this seat; on B's client nobody else.
+
+        On B's client the old figure may stay for up to SECOND_FIGURE_SECONDS beside the new one: since 0.4.43 the kept
+        view ends the old body only once the client has confirmed the new one. How long it stays is printed each time.
+        """
         here = self.seats(N2)
         taken = [s for s in here.get("seats") or [] if s["pilot"]]
+        begin, client = time.monotonic(), self.on_foot()
+        gone, seconds = not client, 0.0
+        if client:
+            gone = _poll(lambda: not self.on_foot(), 10, interval=0.05)
+            seconds = round(time.monotonic() - begin, 2)
         self.check(
-            f"{label}: node-2 has one puppet, in the seat, and no second figure",
+            f"{label}: node-2 has one puppet, in the seat, and no second figure after {SECOND_FIGURE_SECONDS} s",
             len(taken) == 1
             and taken[0]["block"] == block
             and taken[0]["puppet"]
             and taken[0]["controller"] == 0
             and not [s for s in here["standing"] if s["identity"] == self.identity()]
-            and not self.on_foot(),
-            {"node-2": here, "client": self.on_foot()},
+            and gone
+            and seconds <= SECOND_FIGURE_SECONDS,
+            # The text is cut at the end.
+            {
+                "secondFigure": [row.get("entityId") for row in client],
+                "seconds": seconds,
+                "gone": bool(gone),
+                "standing": here["standing"],
+                "node-2": here,
+            },
         )
 
     def look(self, block: int) -> None:
@@ -485,6 +507,119 @@ def gun_lines(bench) -> None:
     bench.exercised(ship=rig.ship["grid"], arms=["gun lines"])
 
 
+def guns_home(bench) -> None:
+    """The "one node" half of the row with ten new pairs of guns before and ten after what the row does ahead of its
+    own shots there (seats, a taken seat, leaving, a death in the seat). Station, ship, pilot and guns are on node-1,
+    so nothing is relayed. Per burst: rounds fired, what the gun has ahead, ghost or not, the damage of the seat.
+    """
+    rig = setup(bench)
+    rig.name = rig.api_a.get_character().get("displayName") or f"Bench-{A % 10000}"
+    rig.arm = "guns at home"
+    rig.move_station(N1)
+    block = rig.seat("OpenCockpitLarge")["block"]
+    fighter = rig.seat("LargeBlockCockpitSeat")["block"]
+    x, y, z = rig.seat("OpenCockpitLarge")["position"]
+    rows = []
+
+    def ghost(name: str, grid) -> bool | None:
+        state = node(bench, name, f"/ghost-hit-test-state?grid={grid}")
+        return state["ghost"] if state["present"] else None
+
+    def pairs(phase: str) -> None:
+        rig.sit(block)
+        rig.seen_seated(block, time.monotonic())
+        owner = _character_rows(bench)[B].get("Identity") or 0
+        for number in range(10):
+            guns = {
+                target: node(
+                    bench,
+                    N1,
+                    f"/ghost-hit-test-gun?x={x}&y={y + dy}&z={z + dz}&kind=fixed&owner={owner}"
+                    + os.environ.get("CLUSTER_TEST_GUN_START", ""),
+                    "POST",
+                )["grid"]
+                for target, dy, dz in (("chest", 0.4, 20), ("seat", -0.8, 26))
+            }
+            time.sleep(1.5)
+            for target in ("chest", "seat", "seat", "seat"):
+                node(bench, N1, f"/pilot-test-repair?block={block}", "POST")
+                time.sleep(0.3)
+                before = rig.row(N1, block)
+                fire = f"/ghost-hit-test-fire?grid={guns[target]}"
+                on = node(bench, N1, f"{fire}&on=true", "POST")["state"][0]
+                time.sleep(0.4)
+                answer = node(bench, N1, f"{fire}&on=false", "POST")
+                off = answer["state"][0]
+                time.sleep(1.2)
+                after = rig.row(N1, block)
+                row = {
+                    "phase": phase,
+                    "pair": number,
+                    "at": target,
+                    "fired": any(on[k] != off[k] for k in ("rounds", "magazines")),
+                    "rounds": [on["rounds"], off["rounds"]],
+                    "lateStart": on["lateStart"],
+                    "damage": round(before["integrity"] - after["integrity"]),
+                    "seated": after.get("pilot") == before.get("pilot"),
+                    "gun": {
+                        k: [on[k], off[k]]
+                        for k in ("working", "shooting", "status", "owner")
+                    },
+                    "ahead": on["ahead"],
+                    "inFlight": answer["projectiles"],
+                    "ghost": {
+                        what: [ghost(N1, grid), ghost(N2, grid)]
+                        for what, grid in (
+                            ("gun", guns[target]),
+                            ("ship", rig.ship["grid"]),
+                            ("station", rig.station),
+                        )
+                    },
+                }
+                rows.append(row)
+                print(f"  gun: {json.dumps(row)}", flush=True)
+                if target == "chest":
+                    node(
+                        bench,
+                        N1,
+                        f"/test-position?entity={guns[target]}&relativeTo={guns[target]}&y=60",
+                        "POST",
+                    )
+            for gun in guns.values():
+                node(
+                    bench,
+                    N1,
+                    f"/ghost-hit-test-move?grid={gun}&dx=0&dy={60 + 5 * number}&dz=0",
+                    "POST",
+                )
+
+    pairs("before")
+    each_seat(rig, False)
+    rig.sit(block)
+    rig.seen_seated(block, time.monotonic())
+    taken_seat(rig, block, fighter, False)
+    leaves(rig, block, False)
+    dies(rig, block, False)
+    pairs("after")
+    bench.record("guns-home", rows)
+    for phase in ("before", "after"):
+        seat = [r for r in rows if r["phase"] == phase and r["at"] == "seat"]
+        silent = [r for r in seat if not r["fired"]]
+        rig.check(
+            f"{phase} the death: every gun at the seat fired, and every burst cost the seat",
+            all(r["fired"] and r["damage"] > 0 for r in seat),
+            {
+                "bursts": len(seat),
+                "silent": len(silent),
+                "firedWithoutDamage": len(
+                    [r for r in seat if r["fired"] and r["damage"] <= 0]
+                ),
+                "first": [r for r in seat if not r["fired"] or r["damage"] <= 0][:2],
+            },
+        )
+    bench.exercised(ship=rig.ship["grid"], arms=["guns at home"])
+
+
 def shot(rig: Rig, block: int, viewer: str) -> None:
     """Guns of B's node fire at the pilot's chest in the open cockpit, then at the seat's block below it until the
     block no longer works. Then the game puts the pilot out of the seat, alive, wherever the gun stands.
@@ -513,9 +648,10 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
     bursts = []
     for target in ("chest", *["seat"] * 8):
         fire = f"/ghost-hit-test-fire?grid={guns[target]}"
-        node(bench, viewer, f"{fire}&on=true", "POST")
-        time.sleep(0.4)
-        node(bench, viewer, f"{fire}&on=false", "POST")
+        on = node(bench, viewer, f"{fire}&on=true", "POST")["state"][0]
+        # Each gun waits its own 0 to 29 ticks after a start, so 0.4 s of fire need that much more of the trigger.
+        time.sleep(0.4 + on["lateStart"] / 60)
+        off = node(bench, viewer, f"{fire}&on=false", "POST")["state"][0]
         time.sleep(1.5)
         if target == "chest":
             # Out of the line of the gun behind it.
@@ -529,6 +665,8 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
         bursts.append(
             {
                 "at": target,
+                "lateStart": on["lateStart"],
+                "rounds": on["rounds"] - off["rounds"],
                 "integrity": round(after.get("integrity") or 0),
                 "functional": bool(after.get("functional")),
                 "seated": after.get("pilot") == before["pilot"],
@@ -864,6 +1002,17 @@ def npc(rig: Rig) -> None:
         return node(bench, name, f"/pilot-test-seats?grid={made['grid']}")
 
     view = rig.seen_seated(block, time.monotonic(), 30)
+    first, seen = view.get("state"), time.monotonic()
+    # The client can get the figure a moment before its movement state; "Standing" is left out of the builder.
+    sitting = _poll(
+        lambda: (v := rig.viewed(block)).get("state") == "Sitting" and v,
+        SITTING_SECONDS,
+        0.05,
+    )
+    took = round(time.monotonic() - seen, 2)
+    view = {**view, **(sitting or {}), "firstState": first, "sittingAfter": took}
+    bench.record(f"{rig.arm}-npc-sitting", view)
+    print(f"NPC figure: first state {first}, Sitting after {took} s", flush=True)
     here = seats(N2)
     rig.check(
         "an NPC in a seat of node-1: B's client has a puppet of it there",
@@ -1147,6 +1296,8 @@ def main() -> int:
         scenario = crowd
     elif "--guns" in sys.argv[1:]:
         scenario = gun_lines
+    elif "--guns-home" in sys.argv[1:]:
+        scenario = guns_home
     scenario.regular_nodes = 2
     outcome = bench_module.run_scenario(
         scenario,

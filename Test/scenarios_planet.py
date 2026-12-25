@@ -1277,6 +1277,20 @@ def _prepare_drill_region(bench, api, label: str, center, coord: int, storage: s
 
 
 def _fly_leg(api, point, reach: float, timeout: float) -> dict:
+    gaps = []
+    while True:
+        leg = _fly_leg_once(api, point, reach, timeout)
+        if leg.get("reason") != "character_unavailable" or len(gaps) == 3:
+            break
+        since = time.time()
+        back = _poll(lambda: (_try(api.get_character) or {}).get("position"), 30, 0.1)
+        gaps.append(round(time.time() - since, 2) if back else "not back in 30 s")
+        if not back:
+            break
+    return {**leg, "characterGaps": gaps} if gaps else leg
+
+
+def _fly_leg_once(api, point, reach: float, timeout: float) -> dict:
     """A move-to whose HTTP timeout outlasts the flight (the client's default is shorter)."""
     body = {"x": point[0], "y": point[1], "z": point[2], "speed": "fly", "reach": reach, "timeout": timeout}
     try:
@@ -1318,7 +1332,7 @@ def _fly_route(bench, api, client_id: int, start, end, center, storage: str) -> 
     # A driller ends at the bottom of its own cut, and on a steep site that is under an overhang: the lift then
     # pushed into the roof for its whole budget (SE-2947, run 20261222-095543Z: 0.45 m of voxel overhead, 0 m in
     # 280 s). The flight is the property here, not the climb out, so the body starts 15 m above its stance.
-    x, y, z = _add(start, _scale(u, 15))
+    x, y, z = _add(center, _scale(u, max(_norm(_sub(start, center)), _surface_radius(bench, storage, center, u)) + 30))
     out = _try(lambda: _node(bench, _client_node(bench, client_id), f"/teleport?client={client_id}&x={x}&y={y}&z={z}",
                              "POST"))
     time.sleep(3)
@@ -1662,8 +1676,12 @@ def p2_vox_01(bench) -> None:
         return any(_try(lambda: _place(bench, node_id, client_id, storage, direction, True)) is not None
                    for node_id in ("node-1", "node-2"))
 
-    # Each rendered client observes the OTHER site's tunnel: aiming at the planet from (at most 6 m off) the
-    # other driller's stance, the raycast must NOT find intact surface inside the original hand-drill range.
+    # Each rendered client observes the OTHER site's tunnel with its own body: a client places its character itself, by the
+    # rock of its own world. Where the body gets lower under the untouched terrain than the driller stood, that rock is gone.
+    def below_terrain(point) -> float:
+        # The planet's height map, which no cut changes, straight over the point: a slope is no cut.
+        return _surface_radius(bench, storage, center, _unit(_sub(point, center))) - _norm(_sub(point, center))
+
     for index, api, client_id, hop, stance, direction in (
             (1, api1, CLIENT_ID, s2, drill_state2["position"], site2),
             (2, api2, CLIENT2_ID, s1, drill_state1["position"], site1)):
@@ -1673,9 +1691,19 @@ def p2_vox_01(bench) -> None:
         if not place_observer(client_id, direction):
             print(f"  (observer pre-placement did not land for {client_id})")
         time.sleep(3)
-        # The rendered proof is PHYSICAL: a point 3.5 m straight down from the stance, into the cut.
+        # A point 3.5 m straight down from the stance, into the cut.
         mouth = _add(stance, _scale(_unit(_sub(center, stance)), 3.5))
-        enter, target, seen = {"noAttempt": True}, None, False
+        base, looks = below_terrain(stance), []
+
+        def in_cut(step: str) -> bool:
+            observed = (_try(api.get_character) or {}).get("position")
+            if not observed:
+                return False
+            aside, deeper = _norm(_sub(observed, stance)), below_terrain(observed) - base
+            looks.append({"step": step, "position": observed, "fromStance": round(aside, 2), "deeper": round(deeper, 2)})
+            return aside <= 5 and deeper >= 0.4
+
+        seen = False
         for attempt in range(6):
             place_observer(client_id, direction)
             # The server-side snap does not bind a client-authoritative character: the client's own position
@@ -1684,26 +1712,25 @@ def p2_vox_01(bench) -> None:
             _try(lambda: _fly_leg(api, stance, 3, 40))
             place_observer(client_id, direction)
             time.sleep(5)
-            # PRIMARY proof - altitude: the align hook plants the observer on the CURRENT surface along the
-            # site direction. Settled at least 0.4 m radially below the driller's pre-drill stance means the
-            # observer's rendered world contains the cut.
-            observed = (_try(api.get_character) or {}).get("position")
-            if observed and _norm(_sub(observed, center)) <= _norm(_sub(stance, center)) - 0.4:
-                target, seen = {"altitudeProof": True, "observerPosition": observed}, True
+            seen = in_cut("placed")
+            if not seen:
+                # Descend. The move-to may stop at an edge of the tunnel just short of the point, inside the cut all the
+                # same, or steer around the edge and away: where the body is counts, and the leg is short.
+                # Flying, the move-to takes the edge for an obstacle and may steer the body tens of meters away: every
+                # second try switches the jetpack off and walks to the cut, so the body falls in.
+                if attempt % 2:
+                    _try(lambda: api.set_input_state(keys=["X"], mode="enqueue"))
+                    time.sleep(1)
+                    walk = _try(lambda: api.character_move_to(*mouth, speed="walk", timeout=8, reach=0.5))
+                    looks.append({"step": "walk", **(walk or {})})
+                    time.sleep(2)
+                else:
+                    looks.append({"step": "leg", **_fly_leg(api, mouth, 2, 20)})
+                seen = in_cut("descended")
+            if seen:
                 break
-            # Alternate proof - the pre-drill pose ray finds no near surface.
-            target = _try(lambda: api.get_character_target(6))
-            if target is not None and (target.get("hit") is False or target.get("distance", 0) >= 2.9):
-                seen = True
-                break
-            # Fallback proof: descend into the cut itself.
-            enter = _fly_leg(api, mouth, 2, 80)
-            if enter.get("reached") is True:
-                seen = True
-                break
-        bench.record(f"p2-vox-travel-observe-client{index}", {"mouth": mouth, "enter": enter, "target": target})
-        _require(bench, f"client {index} observed the tunnel at the other drill site", seen,
-                 f"target={target} enter={enter}")
+        bench.record(f"p2-vox-travel-observe-client{index}", {"stance": stance, "mouth": mouth, "looks": looks})
+        _require(bench, f"client {index} observed the tunnel at the other drill site", seen, json.dumps(looks[-3:]))
     bench.exercised(routes={"client1": [route1_before, routes.get("client1")], "client2": [route2_before, routes.get("client2")]})
 
     bench.cluster.restart_node("node-1")

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using ClusterPlugin;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Physics;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
@@ -168,7 +169,8 @@ internal static class GhostHitTestHarness
         // POST /ghost-hit-test-gun?x=&y=&z=&owner=&kind=fixed|turret|interior|rocket|reload|artillery|assault|railgun|
         // smallrailgun|torpedo|warhead -> {grid}: the missile kinds are one fixed weapon firing along world -Z; the
         // warhead is one armed large warhead on an armor block, which /ghost-hit-test-shoot detonates. neutrals=false:
-        // the turret leaves neutrals alone, as it does when placed.
+        // the turret leaves neutrals alone, as it does when placed. lateStart=: ticks a fixed gun waits before its first
+        // round, instead of the game's random draw.
         TestRoutes.Add(
             "POST",
             "/ghost-hit-test-gun",
@@ -186,7 +188,8 @@ internal static class GhostHitTestHarness
                             At(context),
                             Owner(context),
                             kind,
-                            TestRoutes.Query(context, "neutrals", "true") == "true"
+                            TestRoutes.Query(context, "neutrals", "true") == "true",
+                            int.Parse(TestRoutes.Query(context, "lateStart", "-1"))
                         )
                     )
                 );
@@ -331,7 +334,7 @@ internal static class GhostHitTestHarness
         return new { grid = grid.EntityId, blocks = grid.BlocksCount };
     }
 
-    private static object Gun(Vector3D at, long owner, string kind, bool neutrals)
+    private static object Gun(Vector3D at, long owner, string kind, bool neutrals, int lateStart)
     {
         MyObjectBuilder_CubeGrid builder;
         if (kind is "turret" or "interior")
@@ -398,6 +401,8 @@ internal static class GhostHitTestHarness
                         SubtypeName = kind == "interior" ? "AntiPersonnelTurret_Mag" : Ammo,
                     }
                 );
+            if (lateStart >= 0 && weapon is MySmallGatlingGun gatling)
+                gatling.m_lateStartRandom.Value = lateStart;
             if (weapon is MyLargeTurretBase large)
             {
                 Sandbox.ModAPI.IMyTerminalBlock terminal = large;
@@ -552,10 +557,49 @@ internal static class GhostHitTestHarness
                     ammo = (double)weapon.GetInventory(0).CurrentMass,
                     owner = weapon.OwnerId,
                     target = (weapon as MyLargeTurretBase)?.Target?.EntityId ?? 0,
+                    // Rounds left in the magazine and the inventory, and why the gun would not fire now.
+                    rounds = weapon.GunBase.CurrentAmmo,
+                    magazines = weapon.GetInventory(0).GetItems().Sum(item => (double)item.Amount),
+                    status = StatusOf(weapon),
+                    // Ticks a gatling gun waits after each start before its first round: drawn at random, 0 to 29, once
+                    // per gun. A burst shorter than that is silent.
+                    lateStart = (weapon as MySmallGatlingGun)?.LateStartRandom ?? 0,
+                    ahead = Ahead(weapon),
                 })
                 .ToArray(),
             projectiles = MyProjectiles.Static?.m_projectileCount ?? -1,
         };
+    }
+
+    private static string StatusOf(MyUserControllableGun weapon)
+    {
+        weapon.CanShoot(
+            MyShootActionEnum.PrimaryAction,
+            weapon.OwnerId,
+            out MyGunStatusEnum status
+        );
+        return status.ToString();
+    }
+
+    // What a projectile of the gun would meet in the next 40 m, nearest first.
+    private static object Ahead(MyUserControllableGun weapon)
+    {
+        Vector3D from = weapon.GunBase.GetMuzzleWorldPosition();
+        List<MyPhysics.HitInfo> hits = [];
+        MyPhysics.CastRay(from, from + weapon.WorldMatrix.Forward * 40, hits, 15);
+        return hits.Select(hit =>
+            {
+                VRage.ModAPI.IMyEntity entity = hit.HkHitInfo.GetHitEntity();
+                return new
+                {
+                    type = entity?.GetType().Name,
+                    id = entity?.EntityId ?? 0,
+                    name = entity?.DisplayName,
+                    meters = Math.Round((hit.Position - from).Length(), 2),
+                };
+            })
+            .Take(4)
+            .ToArray();
     }
 
     private static object Move(long gridId, Vector3D by)

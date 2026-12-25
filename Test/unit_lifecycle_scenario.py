@@ -1335,7 +1335,13 @@ def case_loose(bench, case: Case) -> None:
     case.check(
         "unloaded: the grid and the adopted entities left node-1",
         parked,
-        json.dumps({"row": rows(bench)[unit], "near": near(bench, case.at, 40)})[:400],
+        json.dumps(
+            {
+                "grid": state(bench, [grid])[grid]["exists"],
+                "stayed": [e for e in near(bench, case.at, 40) if e["id"] in ids],
+                "row": rows(bench)[unit],
+            }
+        )[:1500],
     )
     case.check(
         "unloaded: the lone body stays on node-1",

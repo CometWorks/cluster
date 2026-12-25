@@ -24,7 +24,7 @@ import threading
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _put_client_on, _lines
+from scenarios_core import _put_client_on, _lines, _unpin
 from scenarios_region_link_loss import in_game
 
 import netem
@@ -156,6 +156,12 @@ def p2_three_region(bench) -> None:
     # 3. Affinity: the remote clients' partitions swapped, then the balancer runs.
     move(2, "node-3")
     move(3, "node-2")
+    # move() pins the unit; give both back to placement, or the pin
+    # takes them back right after the region move.
+    for client_id in (2, 3):
+        unit = (character(client_id) or ("", 0))[1]
+        if unit:
+            _unpin(bench, unit)
     def regions_data():
         return (bench.cluster.get("/admin/v1/regions") or {}).get("data") or {}
     moves_before = regions_data().get("regionMoves")

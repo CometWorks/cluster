@@ -130,7 +130,11 @@ class ObjectRig(Rig):
         self.sit()
         self.seen = {
             client: Objects(
-                Probe(bench.clients[client].data / "keep-view-probe.jsonl"), self.begun
+                Probe(
+                    bench.clients[client].data / "keep-view-probe.jsonl",
+                    self.begun / 1000,
+                ),
+                self.begun,
             )
             for client in self.clients
         }
@@ -894,7 +898,9 @@ def run(bench, legs: list[str]) -> None:
     rig = ObjectRig(bench, "default")
     rig.begun = time.time() * 1000
     bench.start_cluster(nodes=[N1, N2, "wa-1"])
-    bench.record("config", bench.cluster.handover_config(dict(CONFIG)))
+    # The sweep would take the grids nobody owns away after a few minutes.
+    config = {**CONFIG, "npc.sweepSeconds": "0"}
+    bench.record("config", bench.cluster.handover_config(config))
     for number, client in enumerate(rig.clients):
         bench.launch_client(client, 24158 + number, dev_plugins=(PROBE,))
     for client in rig.clients:
