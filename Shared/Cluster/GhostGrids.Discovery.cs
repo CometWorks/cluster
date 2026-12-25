@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Sandbox.Game.Entities;
+using VRage.Game;
 
 namespace ClusterPlugin;
 
@@ -223,7 +224,8 @@ internal static partial class GhostGrids
                 try
                 {
                     byte[] snapshot = FetchSnapshot(source, grid, detail);
-                    Post(() => InstallNearby(source, grid, detail, snapshot));
+                    MyObjectBuilder_CubeGrid builder = ReadSnapshot(grid, snapshot);
+                    Post(() => InstallNearby(source, grid, detail, builder, snapshot.Length));
                 }
                 catch (Exception error)
                 {
@@ -239,14 +241,20 @@ internal static partial class GhostGrids
         }
     }
 
-    private static void InstallNearby(string source, long grid, Detail detail, byte[] snapshot)
+    private static void InstallNearby(
+        string source,
+        long grid,
+        Detail detail,
+        MyObjectBuilder_CubeGrid builder,
+        int bytes
+    )
     {
         Fetching.Remove(grid);
         if (!Nearby.TryGetValue(grid, out var view) || view.Source != source || !CanDiscover(grid))
             return;
         try
         {
-            Install(source, grid, true, detail, snapshot, keepIds: true);
+            Install(source, grid, true, detail, builder, bytes, keepIds: true);
             Ghosts[grid].Discovered = true;
             Ghosts[grid].LastNear = Environment.TickCount64;
             Watched[grid] = source;

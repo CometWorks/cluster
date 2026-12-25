@@ -53,7 +53,7 @@ public static class ClusterConfig
         // the node moves every poseFrames frames (shellPoseFrames for a shell), its blocks that keep their own world matrix
         // every childrenEvery-th move (each move when it comes to rest). A ghost gets its full block list within
         // weaponRangeMeters of a player on this node, or with keepEntity within 1.2 times the game's sync distance if that
-        // is more (10 % hysteresis), the shell beyond.
+        // is more (10 % hysteresis), and the shell once no player was that near for shellAfterSeconds.
         // testDelayMs/testJitterMs (one way, a normal sample, 0 in production) hold each received batch back, in order;
         // sampleGrid records the true and the ghost's position of that source grid id every frame for the bench.
         ["ghost.feedErrorCm"] = "20",
@@ -67,6 +67,7 @@ public static class ClusterConfig
         ["ghost.shellPoseFrames"] = "30",
         ["ghost.childrenEvery"] = "6",
         ["ghost.weaponRangeMeters"] = "2000",
+        ["ghost.shellAfterSeconds"] = "60",
         // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and
         // a ghost changes between shell and full only beyond the game's sync distance (SE-3033). False builds it again at
         // each switch and changes the detail at weaponRangeMeters.

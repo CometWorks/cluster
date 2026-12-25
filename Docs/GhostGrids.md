@@ -1009,7 +1009,9 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
    cascades through all its blocks and is most of a moving ghost's cost. A record older than
    `ghost.maxExtrapolationMs` is held where it ends. A ghost at rest is placed once and left alone.
 6. **Detail.** With `detail=auto` (the default) the viewer builds the shell, and the full grid once an online player on
-   this node comes within the full range (10 % hysteresis in both directions). The switch rebuilds the ghost from a new
+   this node comes within the full range (10 % hysteresis in both directions). It goes back to the shell only when no
+   player was that near for `ghost.shellAfterSeconds`, and stays full if the shell has more than 70 % of its blocks
+   (SE-3161). The switch rebuilds the ghost from a new
    snapshot, and a client that has the grid sees it removed and a new grid that stands still until its second movement
    snapshot (0.5 to 2.4 s in the head-on runs of SE-3033). The full range is therefore the larger of
    `ghost.weaponRangeMeters` and 1.2 times the game's sync distance (3,600 m at the default 3,000 m), measured as the
@@ -2461,6 +2463,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `ghost.shellPoseFrames` | 30 | the same for a shell ghost |
 | `ghost.childrenEvery` | 6 | a moving ghost's blocks that keep their own world matrix are moved every Nth pose move (each move when it comes to rest) |
 | `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player, or within 1.2 times the game's sync distance if that is more and `ghost.keepEntity` is on |
+| `ghost.shellAfterSeconds` | 60 | with `auto` detail a full ghost becomes a shell this long after the last player left that range |
 | `ghost.keepEntity` | true | a unit's grid keeps its entity through ghost, shadow, sim and stop, and a ghost changes its detail only beyond the game's sync distance (see "Keeping the entity"); `false`: every switch builds the grid again and the detail changes at the weapon range |
 | `ghost.replaceBoostFrames` | 180 | a grid built in place of one the clients had, and a ghost that starts to move, is sent at the game's high priority this long (see "How it works", step 7); 0 = off |
 | `ghostCharacter.enabled` | true | ghost characters (see "Ghost characters"); `false`: none is built, fed or accepted |
