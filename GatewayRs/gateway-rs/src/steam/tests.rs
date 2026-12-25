@@ -634,6 +634,7 @@ fn a_held_join_keeps_the_login_for_the_accept() {
     worker.step(t0);
     let (mut correlation, request) = registry.expect(types::JOIN_REQUEST).unwrap();
     let session = request["session"].as_u64().unwrap();
+    assert_eq!((request["login"].as_bool(), request["waitedMs"].as_u64()), (Some(false), Some(0)));
     // Held for 25 s, re-asked every second.
     for second in 0..25u64 {
         let now = t0 + Duration::from_secs(second);
@@ -650,6 +651,8 @@ fn a_held_join_keeps_the_login_for_the_accept() {
         let (again, request) = registry.expect(types::JOIN_REQUEST).expect("re-ask");
         assert_eq!(worker.pending[&again].packets.len(), 2, "ticket and channel-0 control wait for admission");
         assert_eq!(request["session"].as_u64(), Some(session));
+        // SE-3197: C# ends the player's session on another relay only for a login.
+        assert_eq!((request["login"].as_bool(), request["waitedMs"].as_u64()), (Some(true), Some(1000 * (second + 1))));
         correlation = again;
     }
     assert!(registry.drain(types::CLIENT_MESSAGE, Duration::from_millis(200)).is_empty(), "nothing reaches C# before it accepts");

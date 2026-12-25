@@ -525,6 +525,12 @@ pub struct JoinRequest<'a> {
     pub service: &'a str,
     pub name: Option<&'a str>,
     pub remote: String,
+    /// SE-3197, Steam only: whether the login is among the packets that wait for the answer, and how long the join has
+    /// waited. A login ends the player's session on another relay; a late packet of an old connection doesn't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waited_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]

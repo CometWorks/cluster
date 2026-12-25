@@ -519,6 +519,8 @@ impl Worker {
             service: "DirectTransport",
             name: pending.name.as_deref(),
             remote: pending.addr.to_string(),
+            login: None,
+            waited_ms: None,
         };
         self.shared.set_pending(pending.client_id, Owner { worker: self.config.index, session: pending.session });
         self.shared.ipc.send_json(types::JOIN_REQUEST, correlation, &request);

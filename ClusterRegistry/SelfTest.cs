@@ -139,6 +139,7 @@ internal static partial class SelfTest
         ("region-start-grace", TestRegionStartGrace), // SE-2663
         ("region-late-host-fenced", TestRegionLateHostFenced), // SE-2663
         ("region-relay-rejoin", TestRegionRelayRejoin),
+        ("region-relay-rejoin-steam", TestRegionRelayRejoinSteam),
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
         ("region-link-continuation", TestRegionLinkContinuation),
         ("region-relay-steam", TestRegionRelaySteam),

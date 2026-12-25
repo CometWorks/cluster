@@ -227,6 +227,14 @@ internal sealed partial class DirectGateway
     {
         private int _answered;
         public ulong Session => session;
+
+        /// <summary>SE-3197: whether the login is among what waits at gateway-rs; null from one that doesn't say.</summary>
+        public bool? LoginWaits =>
+            message.Json.TryGetProperty("login", out JsonElement login) ? login.GetBoolean() : null;
+        public TimeSpan Waited =>
+            message.Json.TryGetProperty("waitedMs", out JsonElement waited)
+                ? TimeSpan.FromMilliseconds(waited.GetInt64())
+                : TimeSpan.Zero;
         public NetDataReader? Data => null;
         public object RemoteEndPoint => remote;
         public string? Region => relay.Region;
@@ -515,8 +523,10 @@ internal sealed partial class DirectGateway
                 request.Reject();
                 return;
             }
-            if (_clients.ContainsKey(userId))
+            if (_clients.TryGetValue(userId, out ClientSession? existing))
             {
+                if (HeldForOtherRelay(request, existing))
+                    return;
                 Console.Error.WriteLine(
                     $"Refused Steam session with {userId}: a session is already open"
                 );
@@ -575,6 +585,45 @@ internal sealed partial class DirectGateway
             if (session != null)
                 RemoveSession(session);
         }
+    }
+
+    /// <summary>A younger session isn't ended by a login on another relay, or two logins at almost the same time would
+    /// end each other. It is also how long a join without a login waits for one.</summary>
+    internal static TimeSpan RelayChangeAge = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// SE-3197: a player whose session is open on another relay. A login says that the player left it (the leave got lost),
+    /// so that session ends, as it does on Direct Transport (<see cref="OnConnectionRequest(ConnectionRequest)"/>) and as
+    /// gateway-rs ends one of its own relay. A session request or a late packet of the old connection says nothing, so the
+    /// join is held until gateway-rs reports the login. It is held for one more round after the end: the old session leaves
+    /// its node over another link than the new one comes in on. False: refuse it, as within one relay.
+    /// </summary>
+    private bool HeldForOtherRelay(ExternalJoinRequest request, ClientSession existing)
+    {
+        if (
+            request.Relay is not { } through
+            || (existing.Relay ?? _mainRelay) is not { } previous
+            || ReferenceEquals(through, previous)
+            || request.LoginWaits is not { } login
+            || !login && request.Waited >= RelayChangeAge
+        )
+            return false;
+        if (
+            login
+            && !existing.SwitchingBackend
+            && existing.DisconnectReason == null
+            && DateTimeOffset.UtcNow - existing.ConnectedAt >= RelayChangeAge
+        )
+        {
+            lock (existing.RelayLock)
+                existing.DisconnectReason ??= "logged in through another relay";
+            Console.WriteLine(
+                $"Ending client {existing.ClientId}'s session through relay {RelayName(previous)}: the player logs in again "
+                    + $"through relay {RelayName(through)} (SE-3197)"
+            );
+            RemoveDeadSession(existing, "the player logged in through another relay");
+        }
+        return request.Hold("the player's session on another relay is still open");
     }
 
     /// <summary>SteamEvent: the frontend's TicketValidated and GroupStatus callbacks, from gateway-rs.</summary>
