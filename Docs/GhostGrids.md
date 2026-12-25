@@ -644,8 +644,8 @@ change, and the two can't meet in one frame. Until then the parts look as the cl
 
 A target that only has a ghost of the station can't tell whose copy is the older one, and compares later. The parts do
 tell (SE-3117). A part keeps the places and the entity ids of its blocks, so the target finds them in the list of the
-blocks that came with the client. It takes the part's blocks off the client's station, 5,000 with each message
-(`kept_view_patch` in the log, `movedBlocks` in `GET /cluster/keep-view`), and sends the part right behind them. Without
+blocks that came with the client. Right before the part's data goes out, it takes the part's blocks off the client's
+station, 5,000 with each message (`kept_view_patch` in the log, `movedBlocks` in `GET /cluster/keep-view`). Without
 that the client refuses the whole part but reports it as loaded, and the player never sees it, not even after the next
 change of node. The station itself stays on the screen.
 
