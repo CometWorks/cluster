@@ -889,6 +889,13 @@ def npc(rig: Rig) -> None:
         return node(bench, name, f"/pilot-test-seats?grid={made['grid']}")
 
     view = rig.seen_seated(block, time.monotonic(), 30)
+    # The figure is there up to a moment before its posture: the first look can find it standing in the seat.
+    first, started = view.get("state"), time.monotonic()
+    view |= (
+        _poll(lambda: (v := rig.viewed(block)).get("state") == "Sitting" and v, 5, 0.1)
+        or {}
+    )
+    view |= {"firstState": first, "sitsAfter": round(time.monotonic() - started, 2)}
     here = seats(N2)
     rig.check(
         "an NPC in a seat of node-1: B's client has a puppet of it there",
