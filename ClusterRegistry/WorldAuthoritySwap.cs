@@ -260,6 +260,8 @@ internal sealed partial class DirectGateway
             return $"The standby World Authority is '{standby.Node}', not '{expected}'.";
         if (_registry!.StandbyRevisionRefusal(standby) is { } restarting)
             return restarting;
+        if (_registry.StandbyDataRefusal(standby) is { } data)
+            return data;
         NodeRegistration[] nodes = _registry!.Nodes();
         if (
             nodes.FirstOrDefault(node =>

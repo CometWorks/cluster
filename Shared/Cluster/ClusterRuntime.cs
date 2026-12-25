@@ -675,6 +675,7 @@ public static class ClusterRuntime
         m_control = new ClusterControlServer(null, null, null);
         m_control.Start(port);
         ConfigureNetworkIds();
+        TakeOverData();
         if (IsClustered)
         {
             PluginServices.Start();
@@ -943,6 +944,15 @@ public static class ClusterRuntime
                 if (registration.RootElement.TryGetProperty("MaintenanceId", out var initialPause))
                     Maintenance.Request(initialPause.GetString());
                 IdentifySharedStore(RegistryNodeEpoch);
+                m_dataSource = registration.RootElement.TryGetProperty(
+                    "DataSource",
+                    out JsonElement source
+                )
+                    ? (
+                        source.GetProperty("Node").GetString(),
+                        source.GetProperty("DataRoot").GetString()
+                    )
+                    : null;
                 HostStore = HostStoreFrom(
                     registration.RootElement,
                     Environment.GetEnvironmentVariable("CLUSTER_DATA_ROOT")
@@ -1527,6 +1537,74 @@ public static class ClusterRuntime
         Environment.Exit(0);
     }
 
+    // SE-3067: the slot and data root the registration names when another slot has the World Authority's data.
+    private static (string Node, string Root)? m_dataSource;
+
+    private static string OwnDataRoot =>
+        Environment.GetEnvironmentVariable("CLUSTER_DATA_ROOT") is { } data
+        && !string.IsNullOrWhiteSpace(data)
+            ? Path.GetFullPath(data)
+            : null;
+
+    /// <summary>
+    /// SE-3067: a World Authority promoted in the other slot copies the voxel journal and the mod Storage of the slot
+    /// that has them, and tells the Registry. After the registration, so its heartbeats keep the lease meanwhile, and
+    /// before the journal and the world load. A failure ends the process; the next one copies again.
+    /// </summary>
+    private static void TakeOverData()
+    {
+        if (m_dataSource is not { } source)
+            return;
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            int files = 0;
+            // Nothing is left to take over then. A cluster without a World Authority would not bring it back.
+            if (Directory.Exists(source.Root))
+                files = WorldAuthorityData.Copy(
+                    source.Root,
+                    OwnDataRoot,
+                    Environment.GetEnvironmentVariable("CLUSTER_WORLD_ID")
+                );
+            else
+                Console.Error.WriteLine(
+                    "[ClusterPlugin] ERROR: the data folder "
+                        + source.Root
+                        + " of "
+                        + source.Node
+                        + " is gone; serving with this slot's own voxel journal and mod Storage"
+                );
+            using JsonDocument _ = Post(
+                m_registryClient,
+                Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY").TrimEnd('/')
+                    + "/registry/world-authority/data?node="
+                    + Uri.EscapeDataString(Environment.GetEnvironmentVariable("CLUSTER_NODE_ID"))
+                    + "&epoch="
+                    + RegistryNodeEpoch.ToString(CultureInfo.InvariantCulture)
+                    + "&root="
+                    + Uri.EscapeDataString(OwnDataRoot)
+            );
+            Console.WriteLine(
+                string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[ClusterPlugin] wa_data taken over from={0} voxelFiles={1} ms={2}",
+                    source.Node,
+                    files,
+                    clock.ElapsedMilliseconds
+                )
+            );
+        }
+        catch (Exception exception)
+        {
+            FailNode(
+                "taking over the World Authority data of "
+                    + source.Node
+                    + " failed: "
+                    + exception.Message
+            );
+        }
+    }
+
     /// <summary>Orchestration §4.2: how long a node keeps asking an unreachable Gateway (CLUSTER_NODE_READY_TIMEOUT,
     /// seconds, 300 by default).</summary>
     private static TimeSpan NodeReadyTimeout() =>
@@ -1604,6 +1682,8 @@ public static class ClusterRuntime
             // SE-2502: the bundle this process runs, so a WA swap is not made onto a standby that Host is about to
             // restart onto another one.
             DeploymentRevision = NodeProcessIdentity.Revision,
+            // SE-3067: the other World Authority slot of this host copies this one's voxel journal and mod Storage.
+            DataRoot = IsWorldAuthority ? OwnDataRoot : null,
         };
         using StringContent content = new StringContent(
             JsonSerializer.Serialize(request),

@@ -3559,6 +3559,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     _registry.HandoverConfig()
                 );
                 registration["MaintenanceId"] = _registry.MaintenanceId ?? string.Empty;
+                if (_registry.WorldAuthorityDataSource(registered) is { } source)
+                    registration["DataSource"] =
+                        System.Text.Json.JsonSerializer.SerializeToNode(source);
                 WriteJson(context, 200, registration);
                 return;
             }
@@ -3642,6 +3645,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 WriteJson(context, 200, _registry.WorldAuthority());
+                return;
+            }
+            if (
+                _registry != null
+                && context.Request.HttpMethod == "POST"
+                && path.Equals("/registry/world-authority/data", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                _registry.ConfirmWorldAuthorityData(
+                    Required(context, "node"),
+                    long.Parse(Required(context, "epoch")),
+                    Required(context, "root")
+                );
+                WriteJson(context, 200, true);
                 return;
             }
             if (
