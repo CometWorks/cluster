@@ -17,6 +17,8 @@ region is far, and nobody plays from home. The region tier's confirm and dwell a
                        dead player selects several of them quickly, or changes its mind while its session is under way,
                        and respawns. Each time it is alive at the last one selected, with one body and no reconnect.
                        CLUSTER_TEST_QUICK=name,... runs some of the sequences (QUICK below).
+  P2-STAYHOME-ROOMS    SE-3104: the same while the node its session leaves is slow or dies, or the selected station moves
+                       (ROOMS below). CLUSTER_TEST_ROUNDS=N runs the sequences N times, without node-dies.
   P2-STAYHOME-BASE     SE-3098: the dead player selects the station and 1.5 s later a base in its own region, where one
                        player stands and one sits in a docked ship. Its session comes back from node-1: the base stays
                        on node-2 with everyone. -NEIGHBOR has a grid 40 m from the base, -DWELL a base that the region
@@ -49,6 +51,7 @@ import time
 import remote as multiregion
 from bench import survival_template
 from cluster import wait_until
+from rotation_aboard_scenario import node_at
 from scenarios_core import _enter_nearest_cockpit, _lines
 from scenarios_wa import _session
 from scenarios_wa_ops import _medical_click, _points
@@ -282,28 +285,53 @@ QUICK = {
     "pod-late": ["a", "ready", "pod"],
     "pod-early": ["a", 1.0, "pod"],
 }
+# SE-3104: a node that is slow, or dies, just as the session leaves it. "a2" is a third station, on station A's node.
+# A dict is a fault of the node the player's session is on (RespawnFaultRoutes), "home" goes there alive and dies,
+# "moves" has the selected station change its node. "stays" watches the button that long at the end, after "ready".
+ROOMS = {
+    # The old node still serves the player when the second station on it is selected
+    "same-node": ["a", "ready", {"beforeMs": 1500}, "clinic", 0.8, "a2"],
+    "same-node-back": ["a", "ready", {"beforeMs": 1500}, "clinic", 0.8, "a"],
+    # The client gets the removals so late that it still has the station selected last, and asks for nothing
+    "slow-node": ["a", "ready", {"stallMs": 1500}, "clinic", 0.8, "a"],
+    "slow-late": ["a", "ready", {"afterMs": 1500}, "clinic", 0.8, "b"],
+    # The station the player has just left is kept on its client for flip.keepViewSeconds only
+    "early-death": ["home", "a", {"stays": 14}],
+    "station-moves": ["a", "ready", "moves", {"stays": 14}],
+    # The old node takes the last selection with it. It is gone then: this one has to be the last
+    "node-dies": ["a", "ready", {"afterMs": 1500, "dies": "true"}, "clinic", 0.8, "b"],
+}
 # From then on the game respawns the player at its own pod without a respawn screen, so a run has one of them, the last
 LAST = ("pod-late", "pod-early")
 
 
-def case_quick(bed: Bed) -> None:
+def case_rooms(bed: Bed) -> None:
+    case_quick(bed, ROOMS)
+
+
+def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
     bench = bed.bench
     home, far = bed.active(HOME), bed.active(FAR)
     grids, rooms = {"a": bed.station}, {"a": bed.room}
-    for key, node, y, name in (("b", home[1], 3000, "stay-home-other"), ("clinic", far[0], 10000, "far-clinic")):
+    others = [("b", home[1], 3000, "stay-home-other"), ("clinic", far[0], 10000, "far-clinic")]
+    if sequences is ROOMS:
+        others.append(("a2", home[0], -6000, "stay-home-second"))
+    for key, node, y, name in others:
         path = f"/shadow-test-spawn?x={STATION_X}&y={y}&z=0&owner=0&pb=0&medbay=1&name={name}"
         spawned = bed.node(node, path, "POST")
         grids[key], rooms[key] = spawned["grid"], spawned["medbay"]
         bench.cluster.post(f"/registry/units/create?unit={grids[key]}&node={node}")
-    placed = bed.until(lambda: [bed.owner(grids[k]) for k in grids] == [home[0], home[1], far[0]], 30)
+    at_home = [HOME if key != "clinic" else FAR for key in grids]
+    placed = bed.until(lambda: [bed.owner(grids[k]) for k in grids] == [home[0], home[1], far[0], home[0]][: len(grids)], 30)
     bed.check("station A, station B and the clinic are on a node each", placed, {k: bed.owner(grids[k]) for k in grids})
     bed.join_far()
     api = bench.apis[PILOT]
     names = dict(zip(rooms, bed.points(*rooms.values())), pod="Space Pod")
-    chosen = [n for n in os.environ.get("CLUSTER_TEST_QUICK", "").split(",") if n] or [n for n in QUICK if n != LAST[0]]
+    chosen = [n for n in os.environ.get("CLUSTER_TEST_QUICK", "").split(",") if n]
+    chosen = chosen or [n for n in sequences if n != LAST[0]] * int(os.environ.get("CLUSTER_TEST_ROUNDS", "1"))
 
-    if any(label in LAST for label in chosen[:-1]):
-        raise ValueError(f"only the last sequence can be one of {LAST}")
+    if any(label in (*LAST, "node-dies") for label in chosen[:-1]):
+        raise ValueError(f"only the last sequence can be one of {LAST} or node-dies")
 
     def state() -> dict:
         found = _try(api.get_respawn_state)
@@ -326,8 +354,9 @@ def case_quick(bed: Bed) -> None:
         bed.place(living, STATION_X + 60 - x, height - y, -z)
 
     for label in chosen:
-        steps = QUICK[label]
-        target = [step for step in steps if step in names][-1]
+        steps = sequences[label]
+        target = [step for step in steps if isinstance(step, str) and step in names][-1]
+        stays = max([step.get("stays", 0) for step in steps if isinstance(step, dict)], default=0)
         # Away from everything, so its body goes to the far region. Then beside the clinic there, which its client has
         # therefore. A body beside a unit doesn't change the region without it.
         go(20000)
@@ -336,15 +365,33 @@ def case_quick(bed: Bed) -> None:
             bed.pin(grids["clinic"], far[0], "the clinic on the far node")
         go(10000)
         time.sleep(5)
-        settled = bed.until(lambda: list(bed.where(*grids.values()).values()) == [HOME, HOME, FAR, FAR], 60)
+        for key in ("a", "a2"):
+            if key in grids and bed.owner(grids[key]) != home[0]:
+                bed.pin(grids[key], home[0], f"station {key} on its node")
+        settled = bed.until(lambda: list(bed.where(*grids.values()).values()) == [*at_home, FAR], 60)
         bed.check(f"{label}: the player is by the clinic in the far region", settled, bed.where(*grids.values()))
         before = connected()
+        if steps[0] == "home":
+            # Beside station A, and then to station B's node. Its client has station A still.
+            steps = steps[1:]
+            bed.place(bed.bound_body(PILOT)[1], y=-10000)
+            bed.until(lambda: bed.row(PILOT).get("Node") == home[0], 180)
+            time.sleep(8)
+            bed.place(bed.bound_body(PILOT)[1], y=3000)
+            bed.until(lambda: bed.row(PILOT).get("Node") == home[1] and bed.bound_body(PILOT), 60, 0.05)
         _, body = bed.die()
         screen = _medical_click(bench, api, names[steps[0]])
         took = []
         for step in steps[1:]:
             at = time.monotonic()
-            if step in names:
+            if isinstance(step, dict):
+                if fault := {k: v for k, v in step.items() if k != "stays"}:
+                    here = node_at(bench, (_session(bench, PILOT) or {}).get("backend"))
+                    bed.node(here, "/debug/respawn-fault?" + "&".join(f"{k}={v}" for k, v in fault.items()), "POST")
+                continue
+            if step == "moves":
+                bed.pin(grids[target], home[1], f"station {target} on another node")
+            elif step in names:
                 api.control_click(text=names[step], screen=screen)
             elif step == "ready":
                 time.sleep(0.6)
@@ -369,6 +416,17 @@ def case_quick(bed: Bed) -> None:
             enabled and waited <= BUTTON_SECONDS,
             {"seconds": waited, "steps": took, "where": bed.where(*grids.values()), "node": bed.row(PILOT).get("Node")},
         )
+        if stays:
+            end, on = time.monotonic() + stays, []
+            while time.monotonic() < end:
+                on.append(ready())
+                time.sleep(0.2)
+            off = round(0.2 * on.count(False), 1)
+            bed.check(
+                f"{label}: the respawn button is on after {stays} s, and was off for at most 3 s",
+                ready() and off <= 3,
+                {"off": off},
+            )
         if not done():
             _try(api.control_click, text="Respawn", screen=screen)
         alive = bed.until(done, 60, 0.25)
@@ -413,7 +471,8 @@ def case_quick(bed: Bed) -> None:
             {"bodies": found, "screens": screens, "connected": [before, connected()]},
         )
         homes = [bed.owner(grids["a"]), bed.owner(grids["b"])]
-        bed.check(f"{label}: both stations are where they were", homes == home[:2], homes)
+        if label not in ("station-moves", "node-dies"):
+            bed.check(f"{label}: both stations are where they were", homes == home[:2], homes)
 
 
 def case_base(bed: Bed, also: str = "ship") -> None:
@@ -736,7 +795,7 @@ def scenario(case, spares: int = 0, nodes: int = 2):
         bench.check("runs on the two-region rig with the delay on", bool(ready), str(multiregion.regions()))
         if not ready:
             return
-        if case is case_quick:
+        if case in (case_quick, case_rooms):
             # The respawn screen lists no pods in Creative
             bench.cluster.config.world_template = survival_template(bench)
         bed = Bed(bench)
@@ -754,10 +813,11 @@ def scenario(case, spares: int = 0, nodes: int = 2):
 
 
 SCENARIOS_STAY_HOME = {
-    f"P2-STAYHOME-{name}": (scenario(case, spares, 3 if case is case_quick else 2), f"SE-3063: {title}", "2")
+    f"P2-STAYHOME-{name}": (scenario(case, spares, 3 if case in (case_quick, case_rooms) else 2), f"SE-3063: {title}", "2")
     for name, case, spares, title in (
         ("RESPAWN", case_respawn, 0, "a far player respawns at a home station: it stays, the player comes to it"),
         ("QUICK", case_quick, 0, "a dead far player changes its mind on the respawn screen: alive at its last choice"),
+        ("ROOMS", case_rooms, 0, "the same while a node is slow or dies as the session leaves it"),
         ("BASE", case_base, 0, "a far player selects a home station, then its own base: nobody there moves"),
         ("BASE-NEIGHBOR", case_neighbor, 0, "the same with another grid beside the base"),
         ("BASE-DWELL", case_dwell, 0, "the same with a base that the region tier has just moved"),

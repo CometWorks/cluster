@@ -120,6 +120,7 @@ internal static class TestRoutes
         CollisionFilterFaultRoutes.Register(); // SE-1491 a stale collision filter refresh left by a drain's close
         GlobalBytesRoutes.Register(); // SE-2947 bytes of global state sent, per subsystem
         CommandResponseDropRoutes.Register(); // #1271 World Authority answers lost on the way back
+        RespawnFaultRoutes.Register(); // SE-3104 a node that is slow or dies while a dead player leaves it
         SettleTransitionHoldRoutes.Register(); // SE-2209 a slow transition after an async settlement was queued
         EarlyMirrorPassHarness.Register(); // SE-732 a member message sent before the world request
         GlobalSaveHoldRoutes.Register(); // #1270 a global save held before its registration

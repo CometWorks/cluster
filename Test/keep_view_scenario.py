@@ -22,6 +22,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   docks      A's ship docks in its first frame on the new node, so its unit ends there (ask for it)
   broken     A's ship breaks apart on the new node while that isn't ready for A, and the piece with A comes back (ask for
              it)
+  broken_left, broken_lost  the same, and before the Gateway's cleanup of the first change A leaves the seat that came
+             back, or the cockpit is taken apart (ask for them)
   scripts    A sits in the ship with eight running scripts that hold much memory and storage, three times there and
              back (ask for it)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
@@ -87,6 +89,8 @@ ON_REQUEST = (
     "crew",
     "docks",
     "broken",
+    "broken_left",
+    "broken_lost",
     "passes",
     "wall",
     "scripts",
@@ -2016,11 +2020,18 @@ class Rig:
             json.dumps(result),
         )
 
-    def broken(self) -> None:
+    def broken_left(self) -> None:
+        self.broken("unseat")
+
+    def broken_lost(self) -> None:
+        self.broken("lose-seat")
+
+    def broken(self, then: str = "") -> None:
         """A sits in a ship that comes to node-2, which is not ready for A, and breaks apart there. The cockpit comes back
         to node-1 as a unit of its own. SE-3143: node-1 still marks A as gone with the ship: the drop of that switch must not close
-        the body in the seat that came back.
+        the body in the seat that came back, also when A doesn't sit in it any more (`then`).
         """
+        leg = {"": "broken", "unseat": "broken_left"}.get(then, "broken_lost")
         bench = self.bench
         x, y, z = self.ship["at"]
         self.follow(A, N1)
@@ -2066,8 +2077,15 @@ class Rig:
             )
             self.pin(piece, N1)
             back = round(time.time() - start, 1)
+            if then:
+                wait_until(lambda: pilot(N1).get("grid") == piece, 10, "A in the seat")
+                time.sleep(0.5)
+                self.node(N1, f"/rich-test-act?grid={piece}&action={then}", "POST")
+                wait_until(lambda: not pilot(N1).get("seat"), 10, "A out of the seat")
             dropped = _poll(
-                lambda: fresh(node, f"character of client {A} dropped: body"), 40
+                lambda: fresh(node, f"character of client {A} dropped: body")
+                or fresh(node, f"character of client {A} stays: its seat is"),
+                40,
             )
         finally:
             self.node(N2, "/debug/hold-adopt?on=false", "POST")
@@ -2085,23 +2103,25 @@ class Rig:
             "forced": len(fresh(gateway, "orce reconnect")),
             "dropped": [line[-60:] for line in dropped or []],
         }
-        bench.record("broken", result)
+        bench.record(leg, result)
         print("BROKEN " + json.dumps(result), flush=True)
         bench.check(
-            "broken: node-1 dropped its mark of the first switch after the cockpit was back",
+            f"{leg}: node-1 dropped its mark of the first switch after the cockpit was back",
             bool(dropped) and before.get("grid") == ship,
             json.dumps(result["dropped"]),
         )
         bench.check(
-            "broken: the pilot lives in the seat that came back, with the same body and items",
-            after.get("grid") == piece
+            f"{leg}: the pilot lives, with the same body and items"
+            + ("" if then else ", in the seat that came back"),
+            (then or after.get("grid") == piece)
+            and after.get("id") == body
             and after.get("dead") is False
             and after.get("items") == before.get("items")
             and any("SteelPlate 7" in item for item in before.get("items") or []),
             json.dumps({"before": before, "after": after}),
         )
         bench.check(
-            "broken: the player stays connected, on node-1",
+            f"{leg}: the player stays connected, on node-1",
             result["session"] == N1
             and not result["reconnected"]
             and not result["forced"],
