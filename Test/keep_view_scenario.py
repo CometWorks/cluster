@@ -2715,6 +2715,8 @@ class Rig:
 
     def verdict(self) -> None:
         bench = self.bench
+        # A leg may end with a change of node: the last removals are still on their way.
+        time.sleep(3)
         bench.record("legs", self.legs)
         for client, probe in self.probes.items():
             shutil.copy(probe.path, bench.dir / f"probe-{client}.jsonl")
