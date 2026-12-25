@@ -39,7 +39,7 @@ Forget == /\ sent /\ unit = "source" /\ whole /\ sent' = FALSE
 
 \* character-drop at the end of the follow, switched or not.
 Drop == /\ follow /\ follow' = FALSE /\ sent' = FALSE
-        /\ LET back == unit = "source" /\ (CheckSeat \/ CheckRole /\ whole)
+        /\ LET back == unit = "source" /\ (CheckSeat \/ (CheckRole /\ whole))
                closes == sent /\ ~back
            IN /\ old' = (old /\ ~closes)
               /\ pilot' = (pilot /\ ~(closes /\ unit = "source") /\ ~(sent /\ back /\ Killed))
