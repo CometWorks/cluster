@@ -3,14 +3,20 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use relay::backlog::{MAX_PACKETS, RELIABLE_AGE, STATE_AGE};
+use relay::backlog::{CLIENT_PACKETS, RELIABLE_AGE, SERVER_PACKETS, STATE_AGE};
 use relay::{Event, LinkId, Packet, Which};
 
 use crate::node::NodeCmd;
 use crate::shared::Shared;
 use crate::worker::report;
 
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// The most packets and bytes. A node that lets a client go sends all that waits there at once.
+fn limits(side: Which) -> (usize, usize) {
+    match side {
+        Which::Client => (CLIENT_PACKETS, 16 * 1024 * 1024),
+        Which::Server => (SERVER_PACKETS, 48 * 1024 * 1024),
+    }
+}
 
 #[derive(Default)]
 struct Pending {
@@ -46,15 +52,16 @@ impl Traffic {
         let now = Instant::now();
         let input = side == Which::Client && packet.unreliable() && packet.is_client_update();
         let size = packet.payload.len();
+        let (max_packets, max_bytes) = limits(side);
         if input && let Some(slot) = pending.inputs.get_mut(&(link, packet.payload[9])) {
             let bytes = pending.bytes - slot.1.payload.len() + size;
-            if bytes <= MAX_BYTES {
+            if bytes <= max_bytes {
                 *slot = (now, packet);
                 pending.bytes = bytes;
             }
             return None;
         }
-        if pending.count >= MAX_PACKETS || size > MAX_BYTES - pending.bytes {
+        if pending.count >= max_packets || size > max_bytes - pending.bytes {
             let reliable = !packet.unreliable();
             pending.failed = reliable;
             if pending.count == 0 {

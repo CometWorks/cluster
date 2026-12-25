@@ -93,11 +93,13 @@ internal static partial class ClusterSelfTest
         ("keep-view", KeepView), // SE-3007
         ("keep-view-ready", KeepViewReady), // SE-3007
         ("leftover-components", LeftoverComponents), // SE-3137
+        ("sliced-build", SlicedBuildRules), // SE-3161
         ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
         ("physical-groups", PhysicalGroupRules),
         ("residual-shape", ResidualShapeRules),
+        ("whole-numbers", WholeNumbers),
         ("admin-safezone-retry", AdminSafeZoneRetry),
         ("lobby-entry", LobbyEntry),
         ("lobby-respawn-departure", LobbyRespawnDeparture),
@@ -132,6 +134,7 @@ internal static partial class ClusterSelfTest
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
         ("unit-save-trigger", GhostGrids.QueueUnitSavesSelfTest),
         ("unit-save-order", GhostGrids.SaveOrderSelfTest),
+        ("unit-save-late", GhostGrids.LateSaveSelfTest), // SE-3088
         ("ghost-seats", GhostGrids.EmptySeatsRules), // SE-2955
         ("ghost-character-feed", GhostCharacters.FeedVersionRules), // SE-3032
         ("returned-pilot", ReturnedPilot), // SE-2849
@@ -964,6 +967,8 @@ internal static partial class ClusterSelfTest
             return group;
         }
         bool Takes(IMyReplicable obj) => KeptView.TakesReady(server, client, endpoint, obj);
+        // SE-3139: whether the client can be showing it, so that the next node is to remove it.
+        bool Shows(IMyReplicable obj) => KeptView.SentWhole(server, client, endpoint, obj);
 
         void Streams<T>(IMyReplicable obj, int bytes, int parts)
             where T : IMyStreamableReplicable
@@ -971,6 +976,7 @@ internal static partial class ClusterSelfTest
             string what = $"{typeof(T).Name}, {bytes} bytes: ";
             MyStreamingEntityStateGroup<T> group = Add<T>(obj);
             Assert(!Takes(obj), what + "nothing is sent, the message is about an earlier copy");
+            Assert(!Shows(obj), what + "nothing is sent, so the client can't be showing it");
             var data = group.m_clientStreamData[endpoint];
             data.CreatingData = true;
             Assert(!Takes(obj), what + "the stream is being written");
@@ -983,12 +989,14 @@ internal static partial class ClusterSelfTest
             for (byte packet = 0; packet < parts; packet++)
             {
                 Assert(!Takes(obj), what + $"{packet} of {parts} parts are sent");
+                Assert(!Shows(obj), what + $"not to be seen with {packet} of {parts} parts");
                 Send(packet);
                 // The client's answer to the last part can come together with the message.
                 Assert(Takes(obj) == (packet == parts - 1), what + "taken with the last part");
                 data.LastSent = null;
             }
             Assert(Takes(obj), what + "all is sent and answered");
+            Assert(Shows(obj), what + "all is sent, the client may be showing it");
             foreach (var part in data.SendPackets.Values.ToArray())
                 data.FailedIncompletePackets.Add(part);
             Assert(Takes(obj), what + "parts are to be sent again");
@@ -1020,6 +1028,7 @@ internal static partial class ClusterSelfTest
         };
         Assert(Takes(body), "an object with other state groups only");
         Assert(Takes(new MyCubeGridReplicable()), "one the client doesn't have is the game's");
+        Assert(!Shows(new MyCubeGridReplicable()), "one the client was never given");
 
         // The client kept its copy and this one was taken over: nobody waits, and the count stays right.
         var kept = new MyCubeGridReplicable();
@@ -1139,6 +1148,41 @@ internal static partial class ClusterSelfTest
             "the client takes the next node's value of a property"
         );
 
+        had.Names = new() { [new Vector3I(0, 0, 0)] = 1, [new Vector3I(-3, 0, 0)] = 2 };
+        Dictionary<Vector3I, uint> current = new()
+        {
+            [new Vector3I(0, 0, 0)] = 1,
+            [new Vector3I(-3, 0, 0)] = 3,
+            [new Vector3I(4, 0, 0)] = 4,
+        };
+        List<Vector3I> Renamed(GridBlocks client) =>
+            GridBlocks.Renamed(
+                client.Names,
+                at => current.TryGetValue(at, out uint hash) ? hash : null
+            );
+        Assert(
+            Renamed(had).SequenceEqual([new Vector3I(-3, 0, 0)]),
+            "a changed text, and not that of a block that is built with it"
+        );
+        GridBlocks withGhost = had.Own();
+        withGhost.Show(new Vector3I(0, 0, 0), null);
+        withGhost.Show(new Vector3I(-3, 0, 0), 5);
+        withGhost.Show(new Vector3I(4, 0, 0), 6, 3);
+        Assert(
+            Renamed(withGhost.Current())
+                .OrderBy(at => at.X)
+                .SequenceEqual([new Vector3I(-3, 0, 0), new Vector3I(4, 0, 0)]),
+            "a hit block keeps its old text, one that a ghost showed has the ghost's"
+        );
+
+        string[] texts = ["", "a", "abcd", "abce", "abcda", "abcdb", "abcd\0"];
+        Assert(
+            texts.Select(text => BlockTexts.HashOf([text])).Distinct().Count() == texts.Length
+                && BlockTexts.HashOf(["ab", "c"]) != BlockTexts.HashOf(["a", "bc"])
+                && BlockTexts.HashOf([new string('x', 9)]) == BlockTexts.HashOf(["xxxxxxxxx"]),
+            "texts by their content"
+        );
+
         ClientHandoverState state = new();
         state.Replicables.Add(new ClientReplicableState { NetworkId = 7 });
         state.Replicables.Add(
@@ -1179,6 +1223,15 @@ internal static partial class ClusterSelfTest
                 Stamp = StableNetworkIds.HashOf("settings") >> 11,
             }
         );
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = 10,
+                Key = 102,
+                RootKey = 102,
+                Groups = ClientReplicableState.NotConfirmed,
+            }
+        );
         state.Grids.Add(had);
         ClientHandoverState read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
         Assert(
@@ -1205,12 +1258,76 @@ internal static partial class ClusterSelfTest
                 && zone.Stamp == StableNetworkIds.HashOf("settings") >> 11,
             "a loose object and a zone with the hash of its settings survive the codec"
         );
+        Assert(
+            read.Replicables.Where(one => one.IsUnconfirmed).Select(one => one.NetworkId).Single()
+                == 10,
+            "a grid that the client may have only in part is marked, and no other"
+        );
+        Assert(
+            KeptView.WaitsForFetches(),
+            "what hangs under a grid that is still to be fetched is held longer, up to a limit, nothing else"
+        );
+        Assert(
+            KeptView.TakesTurns(),
+            "unconfirmed grids are replaced one at a time, and one that doesn't get out doesn't hold up the rest"
+        );
+        Assert(
+            KeptView.ReportsAdd(),
+            "the line about a change of the node counts each grid once, with its longest times"
+        );
+        long ticked = 0;
+        Assert(
+            KeptView.StoodStill(ref ticked, 5000) == 0
+                && KeptView.StoodStill(ref ticked, 5016) == 0
+                && KeptView.StoodStill(ref ticked, 35_016) == 30_000
+                && KeptView.StoodStill(ref ticked, 35_032) == 0,
+            "a long frame is off no deadline"
+        );
         Assert(GhostGrids.LooseSurvivesTheWire(), "loose entities survive the end marker");
         Assert(
             read.Grids.Count == 1
                 && read.Grids[0].Sum == had.Sum
-                && read.Grids[0].Blocks.SequenceEqual(had.Blocks),
-            "the blocks survive the codec"
+                && read.Grids[0].Blocks.SequenceEqual(had.Blocks)
+                && !read.Grids[0].NamesLeftOut
+                && read.Grids[0].Names.OrderBy(x => x.Value).SequenceEqual(had.Names),
+            "the blocks and their names survive the codec"
+        );
+
+        // SE-3106: a block that was just hit gets its integrity from the next node, whatever the hash says.
+        had.Unsure = [new Vector3I(-3, 0, 0)];
+        read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
+        change.Clear();
+        Assert(
+            GridBlocks.Compare(read.Grids[0], had, remove, build, change)
+                && change.SequenceEqual([new Vector3I(-3, 0, 0)]),
+            "a block the client may have otherwise counts as changed"
+        );
+        LateIntegrity.Watch watch = new(100_000);
+        Vector3I once = new(1, 0, 0),
+            always = new(2, 0, 0);
+        watch.Note(new Vector3I(9, 0, 0), 94_000);
+        watch.Note(once, 96_000);
+        List<string> sent = new();
+        for (long at = 100_000; at <= 140_000; at += 500)
+        {
+            // Changes until long after the client came.
+            if (at <= 125_000)
+                watch.Note(always, at);
+            foreach (Vector3I cell in watch.Take(at, 10))
+                sent.Add($"{cell.X}@{(at - 100_000) / 1000.0}");
+        }
+        Assert(
+            sent.SequenceEqual(["1@0", "2@10", "2@20", "2@28"]) && watch.Over(140_000),
+            "once when it is quiet, every ten seconds while it isn't: " + string.Join(" ", sent)
+        );
+        watch = new(100_000);
+        for (int i = 0; i < 25; i++)
+            watch.Note(new Vector3I(i, 0, 0), 100_000);
+        Assert(
+            watch.Take(104_000, 10).Count == 10
+                && watch.Take(104_100, 10).Count == 10
+                && watch.Take(104_200, 10).Count == 5,
+            "no more than asked for at a time"
         );
 
         // As much as a client may keep: the state is written, and only the largest grids go without their blocks.
@@ -1236,6 +1353,7 @@ internal static partial class ClusterSelfTest
             GridBlocks one = new() { Grid = count };
             for (int i = 0; i < count; i++)
                 one.Add(new Vector3I(i % 1000, i / 1000, 0), (uint)i);
+            one.Unsure = count == 100 ? null : [new Vector3I(1, 0, 0)];
             full.Grids.Add(one);
         }
         read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(full));
@@ -1523,6 +1641,19 @@ internal static partial class ClusterSelfTest
                 && exported.Count == 0,
             "an inventory with nothing undelivered exports nothing"
         );
+        Assert(
+            ReplicationClientViewPatch.ExportInventoryHeld(
+                groups,
+                endpoint,
+                exported,
+                replaced: true
+            ) > 0
+                && exported.Count == 2
+                && exported[1].ItemsSaid
+                && exported[1].Items.SequenceEqual(new[] { iron }),
+            "the client's items go with an inventory another one takes the place of"
+        );
+        exported.Clear();
         sourceData.SendPackets[200] = sent;
         Assert(
             ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported) > 0

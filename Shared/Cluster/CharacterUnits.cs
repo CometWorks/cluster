@@ -16,6 +16,7 @@ using Sandbox.Engine.Networking;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Multiplayer;
+using Sandbox.Game.Replication;
 using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
@@ -277,11 +278,51 @@ internal static partial class CharacterUnits
     /// checks the client's bindings against them.</summary>
     internal static void Bind(ClientHandoverState snapshot)
     {
+        if (
+            KeptView.Enabled
+            && MyEntities.TryGetEntityById(snapshot.CharacterEntityId, out MyCharacter body, false)
+        )
+            LeaveOldShip(
+                snapshot,
+                StableNetworkIds.KeyOf(MyExternalReplicable.FindByObject(body)),
+                body.Parent is not MyCockpit seat ? body.EntityId
+                    : IsSimulated(seat.CubeGrid) ? seat.CubeGrid.EntityId
+                    : 0
+            );
         snapshot.ControlledReplicableId = ReplicationServerPatch.NetworkIdOf(
             snapshot.ControlledEntityId
         );
         snapshot.CharacterReplicableId = ReplicationServerPatch.NetworkIdOf(
             snapshot.CharacterEntityId
+        );
+    }
+
+    /// <summary>
+    /// SE-3143: the client's view was taken when its ship left. When the ship broke apart since, the body came back in a
+    /// piece of it, or on its feet, and the client controls that instead. Only for a body that sat in the ship the view
+    /// names: one that flies another ship by remote control, or stands at a terminal, didn't.
+    /// </summary>
+    /// <param name="body">The stable key of the body.</param>
+    /// <param name="now">What the body controls here: the grid of its seat or itself. 0: not known.</param>
+    internal static void LeaveOldShip(ClientHandoverState view, ulong body, long now)
+    {
+        long ship = view.ControlledEntityId;
+        if (
+            ship == 0
+            || now == 0
+            || now == ship
+            || ship == view.CharacterEntityId
+            || !view.Replicables.Any(entry =>
+                entry.IsBody
+                && entry.Key == body
+                && entry.RootKey == StableNetworkIds.KeyOfGrid(ship)
+            )
+        )
+            return;
+        view.LeftGrid = ship;
+        view.ControlledEntityId = now;
+        Log(
+            $"character {view.CharacterEntityId} is no longer in the ship {ship} its client has it in, but in {now}"
         );
     }
 
@@ -712,6 +753,7 @@ internal static partial class CharacterUnits
     {
         if (Sent.IsEmpty)
             return;
+        ForgetReturned(IsSimulated, id => MyEntities.GetEntityById(id));
         foreach (SentBody sent in Sent.Values)
         {
             if (
@@ -734,6 +776,39 @@ internal static partial class CharacterUnits
                 body.Physics.LinearVelocity = velocity;
         }
     }
+
+    /// <summary>
+    /// Game thread, every frame, SE-3143: a pilot whose seat is simulated here again, in whatever unit, is this node's own,
+    /// and its entry goes in that frame. The Gateway's drop of the first departure can come many seconds later, and then
+    /// the pilot may have left the seat, or lost it. Nothing would tell the body from the old copy any more: both have the
+    /// same entity id.
+    /// </summary>
+    private static void ForgetReturned(Func<MyCubeGrid, bool> simulated, Func<long, MyEntity> find)
+    {
+        if (ClusterSeams.HoldSentCheck?.Invoke() == true)
+            return;
+        foreach (SentBody sent in Sent.Values)
+        {
+            if (
+                !sent.Seated
+                || find(sent.Character)
+                    is not MyCharacter { MarkedForClose: false, Parent: MyCockpit seat } pilot
+                || seat.Pilot != pilot
+                || !simulated(seat.CubeGrid)
+                || !Sent.TryRemove(sent.Client, out _)
+            )
+                continue;
+            Stays(sent);
+            Log(
+                $"character of client {sent.Client} stays: its seat is simulated here again, unit {UnitService.UnitOf(seat.CubeGrid.EntityId)}, was {sent.Unit}"
+            );
+        }
+    }
+
+    private static bool IsSimulated(MyCubeGrid grid) =>
+        !GhostGrids.IsGhostGrid(grid.EntityId)
+        && !GhostGrids.IsShadowGrid(grid.EntityId)
+        && UnitService.StateOf(UnitService.UnitOf(grid.EntityId)).Role == UnitNodeState.Sim;
 
     /// <summary>
     /// Game thread, SE-2966: true when the body must not die here because it went with a unit at T or was released: the
@@ -1217,12 +1292,14 @@ internal static partial class CharacterUnits
             }
             case "character-late-room":
             {
-                string late = ClusterControlServer.Invoke(() =>
-                    RemotePullService.TakeLateRoom(client)
-                );
+                (string late, string lateRespawn) = ClusterControlServer.Invoke(() =>
+                {
+                    string pressed = RemotePullService.TakeLateRespawn(client);
+                    return (RemotePullService.TakeLateRoom(client), pressed);
+                });
                 if (late != null)
                     Log("bodyless client " + client + " selected another room while it left");
-                answer = JsonSerializer.Serialize(new { preview = late });
+                answer = JsonSerializer.Serialize(new { preview = late, respawn = lateRespawn });
                 break;
             }
             case "character-release":

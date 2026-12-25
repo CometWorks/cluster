@@ -6,10 +6,12 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Sandbox.Common.ObjectBuilders;
 using Sandbox.Definitions;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
@@ -88,6 +90,10 @@ internal static partial class GhostGrids
     {
         byte[] body = new byte[stream.BytePosition];
         Marshal.Copy(stream.DataPointer, body, 0, body.Length);
+        // The stream leaves old bits behind its last one, and a block with those looks changed.
+        int used = (int)(stream.BitPosition & 7);
+        if (used != 0)
+            body[^1] &= (byte)((1 << used) - 1);
         return body;
     }
 
@@ -153,6 +159,64 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid grid = ReadHeader(state.Header);
         grid.CubeBlocks = state.Blocks.Values.Select(ReadBlock).ToList();
         return grid;
+    }
+
+    private static long m_sumTicks;
+    private static long m_sumMaxTicks;
+    private static long m_sumMismatches;
+
+    /// <summary>A checksum over all blocks and headers of a unit's state, the same on every node and in any order.</summary>
+    private static string Sum(Dictionary<long, GridState> grids)
+    {
+        ulong sum = 0;
+        foreach ((long grid, GridState state) in grids)
+        {
+            sum += Of(grid, state.Header);
+            foreach ((long key, byte[] bytes) in state.Blocks)
+                sum += Of(key, bytes);
+        }
+        return sum.ToString("x16", CultureInfo.InvariantCulture);
+
+        static ulong Of(long key, byte[] bytes)
+        {
+            ReadOnlySpan<ulong> words = MemoryMarshal.Cast<byte, ulong>(bytes);
+            uint crc = 0;
+            foreach (ulong word in words)
+                crc = BitOperations.Crc32C(crc, word);
+            foreach (byte rest in bytes.AsSpan(words.Length * sizeof(ulong)))
+                crc = BitOperations.Crc32C(crc, rest);
+            // Mixed, so that the values of two blocks that changed places, or two changes, don't cancel out.
+            ulong mixed =
+                ((ulong)crc << 32 | (uint)bytes.Length) ^ ((ulong)key * 0x9E3779B97F4A7C15);
+            mixed = (mixed ^ mixed >> 30) * 0xBF58476D1CE4E5B9;
+            mixed = (mixed ^ mixed >> 27) * 0x94D049BB133111EB;
+            return mixed ^ mixed >> 31;
+        }
+    }
+
+    internal static void SumSelfTest()
+    {
+        static Dictionary<long, GridState> Unit(params (long Key, byte[] Bytes)[] blocks) =>
+            new() { [7] = Next(null, [1, 2, 3], blocks.ToList(), []) };
+        byte[] one = Enumerable.Range(0, 21).Select(i => (byte)i).ToArray();
+        byte[] two = one.ToArray();
+        two[20]++;
+        string sum = Sum(Unit((1, one), (2, two)));
+        (string What, Dictionary<long, GridState> Unit, bool Same)[] cases =
+        [
+            ("another order", Unit((2, two), (1, one)), true),
+            ("two blocks that changed places", Unit((1, two), (2, one)), false),
+            ("a block less", Unit((1, one)), false),
+            ("a changed last byte", Unit((1, one), (2, one)), false),
+            ("another id", Unit((1, one), (3, two)), false),
+        ];
+        foreach ((string what, Dictionary<long, GridState> unit, bool same) in cases)
+            if (Sum(unit) == sum != same)
+                throw new Exception("state checksum: " + what);
+        if (Sum(Unit((-5, one))) != "7054c2dd6b818f78")
+            throw new Exception(
+                "state checksum: another value than on other hosts: " + Sum(Unit((-5, one)))
+            );
     }
 
     private static bool Same(byte[] a, byte[] b) =>
@@ -496,6 +560,9 @@ internal static partial class GhostGrids
         public long SinceMs;
         public long Epoch;
         public UnitSnapshot Saved;
+
+        /// <summary>SE-3088: the last save at this epoch failed, so the next one needs a slow slot.</summary>
+        public bool Failed;
     }
 
     private static readonly Dictionary<long, UnitSaveState> UnitSaveStates = new();
@@ -508,15 +575,51 @@ internal static partial class GhostGrids
             ChangedCarriers.Add(unit);
     }
 
-    /// <summary>SE-2893: when each unit's last kept save (periodic, stop or park) was written, any thread.</summary>
+    /// <summary>SE-2893: when each unit's last kept save (periodic, stop or park) was captured, any thread.</summary>
     private static readonly ConcurrentDictionary<long, long> LastSavedMs = new();
 
-    /// <summary>SE-2893: the periodic auto-saves being written, at most <see cref="UnitSaveConcurrency"/>.</summary>
-    private static int m_periodicSaves;
+    /// <summary>SE-3088: a kept save counts from its capture, not from the end of its upload, and one that arrives late
+    /// never sets the unit's time back.</summary>
+    private static void SavedAt(long unit, long capturedMs) =>
+        LastSavedMs.AddOrUpdate(unit, capturedMs, (_, known) => Math.Max(known, capturedMs));
 
-    /// <summary>SE-2893: one POST per owned unit at once tied up a thread pool thread each and flooded the Registry's
+    /// <summary>Self-test section <c>unit-save-late</c> (SE-3088): a unit with a save on its way gets no second one,
+    /// and a slow save that finishes late leaves the time of the last save right. Uses a unit id no world has.
+    /// </summary>
+    internal static void LateSaveSelfTest()
+    {
+        const long unit = -9_200_001;
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("unit-save-late: " + what);
+        }
+        UnitSaveSlots.Slot slot = SaveSlots.TryTake(true);
+        try
+        {
+            Check(slot != null, "no free slot");
+            Saving[unit] = true;
+            var state = new UnitSaveState { Epoch = 1 };
+            Check(
+                SaveUnitNow(unit, new UnitSnapshot(), state, slot) == 0 && Saving.ContainsKey(unit),
+                "a second save started beside the one on its way"
+            );
+            SavedAt(unit, 5_000);
+            SavedAt(unit, 40_000);
+            SavedAt(unit, 10_000);
+            Check(LastSavedMs[unit] == 40_000, "a late save set the time of the last save back");
+        }
+        finally
+        {
+            slot?.Release();
+            Saving.TryRemove(unit, out _);
+            LastSavedMs.TryRemove(unit, out _);
+        }
+    }
+
+    /// <summary>SE-2893: the periodic auto-saves being written. One POST per owned unit at once tied up a thread pool thread each and flooded the Registry's
     /// lock, so its heartbeats took seconds and leases lapsed. A few at a time keep up with hundreds of units.</summary>
-    private const int UnitSaveConcurrency = 4;
+    private static readonly UnitSaveSlots SaveSlots = new();
 
     private static double m_saveTokens;
     private static long m_saveByteTokens;
@@ -565,6 +668,7 @@ internal static partial class GhostGrids
             {
                 state.Epoch = epoch;
                 state.Saved = null;
+                state.Failed = false;
                 // A new owner just loaded the state it would save, and the Registry may not have recorded it as the
                 // owner yet: a save sent at once was refused (409) after many flips on the test cluster.
                 state.EarliestMs = state.DueMs =
@@ -590,17 +694,26 @@ internal static partial class GhostGrids
                 Interlocked.Increment(ref m_unitSavesUnchanged);
                 continue;
             }
-            if (
-                m_saveTokens < 1
-                || Interlocked.Read(ref m_saveByteTokens) <= 0
-                || Volatile.Read(ref m_periodicSaves) >= UnitSaveConcurrency
-            )
+            UnitSaveSlots.Slot slot =
+                m_saveTokens < 1 || Interlocked.Read(ref m_saveByteTokens) <= 0
+                    ? null
+                    : SaveSlots.TryTake(state.Failed);
+            if (slot == null)
             {
                 Interlocked.Increment(ref m_unitSavesDeferred);
+                if (state.Failed && m_saveTokens >= 1)
+                {
+                    // It waits for a slow slot and doesn't hold up the others. A look at it costs a snapshot.
+                    state.EarliestMs = state.DueMs = nowMs + 500;
+                    continue;
+                }
                 break;
             }
-            if (SaveUnitNow(unit, snapshot, state) == 0)
+            if (SaveUnitNow(unit, snapshot, state, slot) == 0)
+            {
+                slot.Release();
                 continue;
+            }
             // A body hopping seats or drifting along the edge of a unit's box would save it once a second.
             if (ChangedCarriers.Remove(unit))
                 state.EarliestMs =
@@ -1050,7 +1163,12 @@ internal static partial class GhostGrids
     /// <summary>Game thread: captures <paramref name="unit"/> as a save (the scripts' Save() runs) and writes it to the
     /// Registry off the game thread as a periodic save. Returns the stamp, 0 when the unit is not here or a save of it
     /// is still out.</summary>
-    private static long SaveUnitNow(long unit, UnitSnapshot snapshot, UnitSaveState state)
+    private static long SaveUnitNow(
+        long unit,
+        UnitSnapshot snapshot,
+        UnitSaveState state,
+        UnitSaveSlots.Slot slot
+    )
     {
         // SE-2939: a regroup of the unit is on its way with a newer save of it.
         if (Regrouping.ContainsKey(unit) || !Saving.TryAdd(unit, true))
@@ -1066,7 +1184,6 @@ internal static partial class GhostGrids
         long stamp = NextStamp();
         long epoch = state.Epoch;
         bool carrierChanged = ChangedCarriers.Contains(unit);
-        Interlocked.Increment(ref m_periodicSaves);
         WriteUnitSave(
             unit,
             builders,
@@ -1083,6 +1200,10 @@ internal static partial class GhostGrids
                     )
                     {
                         now.Saved = kept ? snapshot : null;
+                        now.Failed = !kept;
+                        if (!kept)
+                            // Never at once, so the units waiting for a slow slot get it first.
+                            now.DueMs = Environment.TickCount64 + UnitSaveLimit.RetryMs;
                         if (!kept && carrierChanged)
                         {
                             now.EarliestMs = Environment.TickCount64 + 1000;
@@ -1092,6 +1213,7 @@ internal static partial class GhostGrids
                 });
             },
             periodicEpoch: epoch,
+            slot: slot,
             loose: CaptureLoose(unit),
             pluginStates: PluginHandoverService.Checkpoint(builders.Select(grid => grid.EntityId))
         );
@@ -1127,6 +1249,7 @@ internal static partial class GhostGrids
         byte[] profiles = null,
         VRageMath.BoundingSphereD? sphere = null,
         long periodicEpoch = 0,
+        UnitSaveSlots.Slot slot = null,
         MyObjectBuilder_EntityBase[] loose = null,
         UnitRest? rest = null,
         string pluginStates = null
@@ -1135,12 +1258,14 @@ internal static partial class GhostGrids
         bool periodic = periodicEpoch != 0;
         // SE-2939: the loose entities the unit adopted follow its grids in the body; grids= counts every entity.
         int entities = builders.Length + (loose?.Length ?? 0);
+        long capturedMs = Environment.TickCount64;
         RegistryWrite(() =>
         {
             bool kept = false;
+            byte[] body = null;
             try
             {
-                byte[] body = Zip(
+                body = Zip(
                     PartitionSaveFile.SerializeEntities(
                         builders
                             .Cast<MyObjectBuilder_EntityBase>()
@@ -1194,31 +1319,31 @@ internal static partial class GhostGrids
                 string gateway = Environment
                     .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
                     ?.TrimEnd('/');
-                using HttpResponseMessage response = ClusterRuntime
-                    .RegistryClient.PostAsync(
-                        gateway
-                            + "/registry/units/save?unit="
-                            + unit.ToString(CultureInfo.InvariantCulture)
-                            + "&node="
-                            + Uri.EscapeDataString(NodeId)
-                            + "&epoch="
-                            + Interlocked
-                                .Read(ref ClusterRuntime.RegistryNodeEpoch)
-                                .ToString(CultureInfo.InvariantCulture)
-                            + "&stamp="
-                            + stamp.ToString(CultureInfo.InvariantCulture)
-                            + "&wall="
-                            + wall.ToString(CultureInfo.InvariantCulture)
-                            + "&grids="
-                            + entities.ToString(CultureInfo.InvariantCulture)
-                            + "&bodies="
-                            + string.Join(",", BodiesIn(builders, loose))
-                            + (periodic ? "&durable=0" : "")
-                            + offline,
-                        new ByteArrayContent(body)
-                    )
-                    .GetAwaiter()
-                    .GetResult();
+                using HttpResponseMessage response = PostSave(
+                    gateway
+                        + "/registry/units/save?unit="
+                        + unit.ToString(CultureInfo.InvariantCulture)
+                        + "&node="
+                        + Uri.EscapeDataString(NodeId)
+                        + "&epoch="
+                        + Interlocked
+                            .Read(ref ClusterRuntime.RegistryNodeEpoch)
+                            .ToString(CultureInfo.InvariantCulture)
+                        + "&stamp="
+                        + stamp.ToString(CultureInfo.InvariantCulture)
+                        + "&wall="
+                        + wall.ToString(CultureInfo.InvariantCulture)
+                        + "&grids="
+                        + entities.ToString(CultureInfo.InvariantCulture)
+                        + "&bodies="
+                        + string.Join(",", BodiesIn(builders, loose))
+                        + (periodic ? "&durable=0" : "")
+                        + offline,
+                    body,
+                    unit,
+                    periodicEpoch,
+                    slot
+                );
                 string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 // SE-2939: the unit's row ended (merged into another unit, or its last grid gone): nothing to keep,
                 // and a final state waiting for this save may go.
@@ -1232,23 +1357,84 @@ internal static partial class GhostGrids
                     throw new InvalidOperationException((int)response.StatusCode + " " + answer);
                 kept = true;
                 LostUnseen.TryRemove(unit, out _);
-                LastSavedMs[unit] = Environment.TickCount64;
+                SavedAt(unit, capturedMs);
                 Interlocked.Increment(ref m_unitSaves);
                 Interlocked.Add(ref m_unitSaveBytes, body.Length);
             }
             catch (Exception exception)
             {
                 Interlocked.Increment(ref m_unitSaveErrors);
-                Log("auto-save of unit " + unit + " failed: " + exception.Message);
+                Log(
+                    "auto-save of unit "
+                        + unit
+                        + " failed ("
+                        + (body?.Length ?? 0)
+                        + " bytes): "
+                        + exception.Message
+                );
             }
             finally
             {
                 Saving.TryRemove(unit, out _);
-                if (periodic)
-                    Interlocked.Decrement(ref m_periodicSaves);
+                slot?.Release();
                 done?.Invoke(kept);
             }
         });
+    }
+
+    // The limit of an upload is UnitSaveLimit's; the client's own only backs it up.
+    private static readonly HttpClient SaveClient = UnitSaveClient();
+
+    private static HttpClient UnitSaveClient()
+    {
+        HttpClient client = ClusterHttp.Client(
+            TimeSpan.FromMilliseconds(2 * UnitSaveLimit.UploadMs)
+        );
+        ClusterRuntime.AuthorizeRegistryClient(client);
+        return client;
+    }
+
+    /// <summary>Uploads a unit's save within <see cref="UnitSaveLimit"/>; blocks the calling write thread.</summary>
+    private static HttpResponseMessage PostSave(
+        string url,
+        byte[] body,
+        long unit,
+        long periodicEpoch,
+        UnitSaveSlots.Slot slot
+    )
+    {
+        using var cancel = new CancellationTokenSource();
+        long started = Environment.TickCount64;
+        Task<HttpResponseMessage> post = SaveClient.PostAsync(
+            url,
+            new ByteArrayContent(body),
+            cancel.Token
+        );
+        while (Task.WaitAny([post], 250) < 0)
+        {
+            long elapsed = Environment.TickCount64 - started;
+            if (
+                !UnitSaveLimit.Over(
+                    elapsed,
+                    ClusterRuntime.PauseRequested,
+                    periodicEpoch != 0,
+                    FinalPassStarted,
+                    periodicEpoch == 0 || UnitService.Simulates(unit, periodicEpoch),
+                    elapsed < UnitSaveLimit.SlowMs || slot == null || slot.Slow()
+                )
+            )
+                continue;
+            cancel.Cancel();
+            // The call has to be over before the write counts as settled.
+            Task.WaitAny([post]);
+            if (post.IsCompletedSuccessfully)
+                break;
+            throw new TimeoutException(
+                "not stored within " + elapsed / 1000 + " s",
+                post.Exception
+            );
+        }
+        return post.GetAwaiter().GetResult();
     }
 
     private static int m_registryWrites;
@@ -1421,6 +1607,9 @@ internal static partial class GhostGrids
         public long Patched;
         public long Rebuilt;
 
+        /// <summary>SE-3168: how long the final state took to read at the start.</summary>
+        public double DecodeMs;
+
         /// <summary>SE-2852: when the last state arrived, and the announced T this node acked (local ms).</summary>
         public long LastStateMs;
         public long AckedTMs;
@@ -1434,15 +1623,18 @@ internal static partial class GhostGrids
     internal static (int Status, object Answer) OnShadow(
         string source,
         byte[] body,
-        string position = null
+        string position = null,
+        string sum = null
     )
     {
         if (Volatile.Read(ref UnitFaults.Cut) == 1)
             return (503, new { applied = false, reason = "test: cut" });
         ShadowMessage message = ReadShadow(body);
         Interlocked.Add(ref m_shadowBytesIn, body.Length);
+        List<AheadGrid> compare = MySandboxGameInvoke(() => WorthAhead(message));
+        ShadowAhead ahead = compare == null ? null : WorkAhead(message, compare);
         (int status, object answer) = MySandboxGameInvoke(() =>
-            ApplyShadow(source, message, position)
+            ApplyShadow(source, message, position, sum, ahead)
         );
         if (message.End && status == 200 && UnitFaults.Take(ref UnitFaults.DropStarted))
             return (
@@ -1452,7 +1644,13 @@ internal static partial class GhostGrids
         return (status, answer);
     }
 
-    private static (int, object) ApplyShadow(string source, ShadowMessage message, string position)
+    private static (int, object) ApplyShadow(
+        string source,
+        ShadowMessage message,
+        string position,
+        string sum,
+        ShadowAhead ahead
+    )
     {
         long started = Stopwatch.GetTimestamp();
         // SE-2852: an end marker repeated after this node started at its grant is answered again.
@@ -1484,6 +1682,17 @@ internal static partial class GhostGrids
             );
         if (!message.End && WaitsForPlayers(message))
             return (409, new { applied = false, reason = "players" });
+        // SE-3168: nothing of it is applied until all of its grids stand here, each built over several frames.
+        if (!message.End && BuildsMissing(source, message, shadow, ahead) is > 0 and var missing)
+            return (
+                409,
+                new
+                {
+                    applied = false,
+                    reason = "building",
+                    missing,
+                }
+            );
         if (
             !UnitService.OnShadowState(
                 message.Unit,
@@ -1498,6 +1707,9 @@ internal static partial class GhostGrids
             message.Snapshot && shadow != null && shadow.Grant == message.Grant
                 ? shadow.Grids
                 : null;
+        // Its grids are plain ghosts again, which take this grant's first state in place.
+        if (shadow != null && shadow.Grant != message.Grant)
+            DowngradeUnit(message.Unit);
         if (shadow == null || message.Snapshot || shadow.Grant != message.Grant)
             shadow = Shadows[message.Unit] = new ShadowUnit
             {
@@ -1517,50 +1729,46 @@ internal static partial class GhostGrids
             ) in message.Grids
         )
         {
-            List<(long Key, byte[] Bytes)> changed = sentChanged;
-            List<long> removed = sentRemoved;
-            if (!shadow.Grids.TryGetValue(grid, out GridState old))
-                previous?.TryGetValue(grid, out old);
+            // held: the unit's last state here, which a state goes on from. old: what the entity shows, which is
+            // another one for a plain ghost and for an outdated shadow.
+            if (!shadow.Grids.TryGetValue(grid, out GridState held))
+                previous?.TryGetValue(grid, out held);
+            GridState old = held;
             // SE-2916: a full ghost of the unit that knows what it shows takes the first state in place.
             bool fromGhost = false;
+            string stale = null;
             if (
                 old == null
-                && message.Snapshot
+                && message.Snapshot | BuildsOverFrames
                 && Ghosts.TryGetValue(grid, out Ghost plain)
                 && plain.Unit == 0
-                && plain.State != null
+                && (plain.State != null || BuildsOverFrames)
                 && plain.Built == Detail.Full
                 && plain.Entity is { MarkedForClose: false }
             )
             {
                 old = plain.State;
+                if (old == null)
+                    stale = "its builder is unknown";
                 plain.Unit = message.Unit;
                 plain.Source = source;
                 fromGhost = true;
             }
-            bool headerChanged = header != null;
-            if (message.Snapshot && old != null)
+            // SE-3168: it doesn't show the last state, but an older one or one nobody knows.
+            else if (old != null && Ghosts.TryGetValue(grid, out Ghost kept) && kept.Stale != null)
             {
-                // A snapshot on a state this node holds: only what differs is a change, and what it lacks is removed.
-                headerChanged = header != null && !Same(old.Header, header);
-                HashSet<long> keys = changed.Select(block => block.Key).ToHashSet();
-                removed = old.Blocks.Keys.Where(key => !keys.Contains(key)).ToList();
-                changed = changed
-                    .Where(block =>
-                        !old.Blocks.TryGetValue(block.Key, out byte[] was)
-                        || !Same(was, block.Bytes)
-                    )
-                    .ToList();
+                stale = kept.Stale;
+                old = kept.State;
             }
-            // The previous shadow and the end marker agree on pose and velocities.
-            // A plain ghost can be stale and is not evidence that the ship was resting.
-            if (message.End && old != null && !fromGhost && !headerChanged)
-                steady.Add(grid);
-            GridState next = new GridState
-            {
-                Header = header ?? old?.Header,
-                Blocks = old == null || message.Snapshot ? new() : new(old.Blocks),
-            };
+            AheadGrid done = ahead?.Of(grid, held, old);
+            GridState next =
+                done?.Next
+                ?? Next(
+                    message.Snapshot ? null : held,
+                    header ?? held?.Header,
+                    sentChanged,
+                    sentRemoved
+                );
             if (next.Header == null)
                 return (
                     409,
@@ -1571,17 +1779,57 @@ internal static partial class GhostGrids
                         grid,
                     }
                 );
-            // The state takes what was sent; the diff of a snapshot only decides how the entity follows.
-            foreach ((long key, byte[] bytes) in sentChanged)
-                next.Blocks[key] = bytes;
-            foreach (long key in sentRemoved)
-                next.Blocks.Remove(key);
+            // The previous shadow and the end marker agree on pose and velocities.
+            // A plain ghost can be stale and is not evidence that the ship was resting.
+            if (message.End && held != null && Same(held.Header, next.Header))
+                steady.Add(grid);
             shadow.Grids[grid] = next;
+            // SE-3168: the start builds the whole unit again from this state, whatever its grids show.
+            if (
+                message.End
+                && RebuildsAtEnd(message)
+                && Ghosts.TryGetValue(grid, out Ghost last)
+                && last.Unit == message.Unit
+            )
+            {
+                last.State = old;
+                last.Stale ??= "subgrids";
+                last.Revision++;
+                Watched[grid] = source;
+                continue;
+            }
+            bool partly = false;
             string cause =
-                old == null ? null : PatchCause(grid, old, next, headerChanged, changed, removed);
+                old == null
+                    ? stale
+                    : PatchCause(
+                        grid,
+                        () =>
+                            done?.Change
+                            ?? CompareSent(
+                                message,
+                                held,
+                                old,
+                                next,
+                                header,
+                                sentChanged,
+                                sentRemoved
+                            ),
+                        out partly
+                    );
+            // SE-3168: the ghost keeps what it shows. The end marker builds the grid from the unit's state, once.
+            if (cause != null && BuildsOverFrames && Outdated(grid, message.Unit, cause))
+            {
+                Ghosts[grid].State = partly ? null : old;
+                Watched[grid] = source;
+                CountRebuild(cause);
+                continue;
+            }
             if (old != null && cause == null)
             {
                 patched++;
+                Ghosts[grid].Stale = null;
+                Ghosts[grid].State = null;
                 if (fromGhost)
                 {
                     Watched[grid] = source;
@@ -1591,16 +1839,15 @@ internal static partial class GhostGrids
             }
             if (fromGhost)
                 Log("ghost of grid " + grid + " is built again as a shadow: " + cause);
-            else if (old == null && Ghosts.TryGetValue(grid, out Ghost held) && held.Unit == 0)
+            else if (old == null && Ghosts.TryGetValue(grid, out Ghost shown) && shown.Unit == 0)
                 Log(
                     "ghost of grid "
                         + grid
                         + " is built again as a shadow: "
-                        + (held.State == null ? "its builder is unknown" : held.Built + " detail")
+                        + (shown.State == null ? "its builder is unknown" : shown.Built + " detail")
                 );
             if (cause != null)
-                lock (RebuildCauses)
-                    RebuildCauses[cause] = RebuildCauses.TryGetValue(cause, out int n) ? n + 1 : 1;
+                CountRebuild(cause);
             Install(source, grid, auto: true, Detail.Full, Assemble(next), 0, message.Unit);
             Watched[grid] = source;
             if (old != null)
@@ -1629,6 +1876,40 @@ internal static partial class GhostGrids
         Interlocked.Add(ref m_shadowRebuilt, rebuilt);
         Interlocked.Add(ref m_shadowApplyTicks, Stopwatch.GetTimestamp() - started);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        // SE-3168: the unit would start from another state than its owner stopped with. The owner sends the whole of it.
+        if (message.End && !message.Snapshot && sum != null)
+        {
+            if (UnitFaults.Take(ref UnitFaults.LoseBlock))
+                shadow
+                    .Grids[message.Unit]
+                    .Blocks.Remove(shadow.Grids[message.Unit].Blocks.Keys.Last());
+            long summed = Stopwatch.GetTimestamp();
+            string mine = Sum(shadow.Grids);
+            AddCost(ref m_sumTicks, ref m_sumMaxTicks, summed);
+            if (mine != sum)
+            {
+                shadow.Stamp = 0;
+                Interlocked.Increment(ref m_sumMismatches);
+                Log(
+                    "unit "
+                        + message.Unit
+                        + " is not started at the end marker of grant "
+                        + message.Grant
+                        + ": its state here is not the one "
+                        + source
+                        + " stopped with; it sends the whole state"
+                );
+                return (
+                    409,
+                    new
+                    {
+                        applied = false,
+                        reason = "base",
+                        held = 0L,
+                    }
+                );
+            }
+        }
         // RefuseEnd too: rock cut near the unit is not here yet. The owner asked before it sent the end marker, so this
         // is a World Authority or a link that is silent.
         if (
@@ -1724,7 +2005,7 @@ internal static partial class GhostGrids
         // SE-2852 OnEnd: the end marker starts this node from the shadow it just completed.
         bool startedHere = message.End && UnitService.OnEnd(message.Unit, message.Grant);
         if (startedHere)
-            StartFromShadow(shadow, steady);
+            StartFromShadow(shadow, steady, ahead);
         return (
             200,
             new
@@ -1739,12 +2020,94 @@ internal static partial class GhostGrids
         );
     }
 
+    /// <summary>The state after a message: what was sent on top of <paramref name="held"/>, null for a whole grid.</summary>
+    private static GridState Next(
+        GridState held,
+        byte[] header,
+        List<(long Key, byte[] Bytes)> sent,
+        List<long> gone
+    )
+    {
+        GridState next = new() { Header = header };
+        if (held != null)
+            next.Blocks = new(held.Blocks);
+        foreach ((long key, byte[] bytes) in sent)
+            next.Blocks[key] = bytes;
+        foreach (long key in gone)
+            next.Blocks.Remove(key);
+        return next;
+    }
+
+    /// <summary>What a grid that shows <paramref name="old"/> has to change to show <paramref name="next"/>.</summary>
+    private static (
+        bool Header,
+        List<(long Key, byte[] Bytes)> Changed,
+        List<long> Removed
+    ) Difference(GridState old, GridState next) =>
+        (
+            !Same(old.Header, next.Header),
+            next.Blocks.Where(block =>
+                    !old.Blocks.TryGetValue(block.Key, out byte[] was) || !Same(was, block.Value)
+                )
+                .Select(block => (block.Key, block.Value))
+                .ToList(),
+            old.Blocks.Keys.Where(key => !next.Blocks.ContainsKey(key)).ToList()
+        );
+
     /// <summary>
     /// Game thread: applies the change of one grid to its shadow in place. Null when it was applied, else why the grid
     /// has to be rebuilt. The pose is left to the ghost feed: a shadow is placed where the source's movement predicts.
     /// </summary>
-    private static string PatchCause(
-        long grid,
+    /// <param name="partly">Some of the change may have been applied.</param>
+    private static string PatchCause(long grid, Func<GridChange> compare, out bool partly)
+    {
+        partly = false;
+        if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Entity == null || ghost.Unit == 0)
+            return "no shadow";
+        GridChange change = compare();
+        if (change.Cause != null || change.Paths.Count == 0)
+            return change.Cause;
+        try
+        {
+            DeltaAppliers.Apply(ghost.Entity, change.Left, change.Right, change.Paths, null);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            partly = true;
+            return "applier: " + Shorten(exception.Message);
+        }
+    }
+
+    /// <summary>The change from one state of a grid to another: why the grid has to be built again, or what the appliers
+    /// take.</summary>
+    private sealed class GridChange
+    {
+        public string Cause;
+        public MyObjectBuilder_CubeGrid Left,
+            Right;
+        public List<string> Paths = new();
+    }
+
+    /// <summary>Any thread: what was sent is the difference to the state held here. The entity follows from what it shows.
+    /// </summary>
+    private static GridChange CompareSent(
+        ShadowMessage message,
+        GridState held,
+        GridState shown,
+        GridState next,
+        byte[] header,
+        List<(long Key, byte[] Bytes)> changed,
+        List<long> removed
+    )
+    {
+        bool headerChanged = header != null;
+        if (message.Snapshot || shown != held)
+            (headerChanged, changed, removed) = Difference(shown, next);
+        return Compare(shown, next, headerChanged, changed, removed);
+    }
+
+    private static GridChange Compare(
         GridState old,
         GridState next,
         bool headerChanged,
@@ -1752,10 +2115,8 @@ internal static partial class GhostGrids
         List<long> removed
     )
     {
-        if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Entity == null || ghost.Unit == 0)
-            return "no shadow";
         if (removed.Count > 0)
-            return "block removed";
+            return new() { Cause = "block removed" };
         List<MyObjectBuilder_CubeBlock> before = new(),
             after = new(),
             armorBefore = new(),
@@ -1763,7 +2124,7 @@ internal static partial class GhostGrids
         foreach ((long key, byte[] bytes) in changed)
         {
             if (!old.Blocks.TryGetValue(key, out byte[] was))
-                return "block added";
+                return new() { Cause = "block added" };
             (key < 0 ? armorBefore : before).Add(ReadBlock(was));
             (key < 0 ? armorAfter : after).Add(ReadBlock(bytes));
         }
@@ -1778,29 +2139,63 @@ internal static partial class GhostGrids
             armorLeft.CubeBlocks = armorBefore;
             armorRight.CubeBlocks = armorAfter;
             if (ImportRoundTrip.DiffPaths(armorLeft, armorRight).Count > 0)
-                return "armor block";
+                return new() { Cause = "armor block" };
         }
         if (!headerChanged && before.Count == 0)
-            return null;
+            return new();
         left.CubeBlocks = before;
         right.CubeBlocks = after;
-        List<string> paths = ImportRoundTrip
-            .DiffPaths(left, right)
+        bool keepParts = KeepParts;
+        if (keepParts && StorageChange(left, right) is { } changedKey)
+            return new() { Cause = "mod storage " + changedKey };
+        WithoutPilots(left);
+        WithoutPilots(right);
+        List<string> paths = DeltaClassifier
+            .WithoutCounts(ImportRoundTrip.DiffPaths(left, right))
             .Where(path => DeltaClassifier.Classify(path) != DeltaClassifier.Tier.Pose)
             .ToList();
-        if (paths.Count == 0)
-            return null;
-        foreach (string path in paths)
-            if (DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Rebuild)
-                return DeltaClassifier.Leaf(path);
-        try
+        string[] causes = paths
+            .Where(path =>
+                DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Rebuild
+                || !keepParts && DeltaClassifier.NeedsParts(path)
+            )
+            .Select(DeltaClassifier.Where)
+            .Distinct()
+            .Take(6)
+            .ToArray();
+        if (causes.Length > 0)
+            return new() { Cause = string.Join(" + ", causes) };
+        return new()
         {
-            DeltaAppliers.Apply(ghost.Entity, left, right, paths, null);
-            return null;
-        }
-        catch (Exception exception)
+            Left = left,
+            Right = right,
+            Paths = paths,
+        };
+    }
+
+    /// <summary>SE-3168: the seats as a ghost has them: a shadow has no pilot (<see cref="EmptySeats"/>), and what the
+    /// pilot changes in the seat comes with it at the start (<see cref="Seat"/>).</summary>
+    private static void WithoutPilots(MyObjectBuilder_CubeGrid builder)
+    {
+        EmptySeats(builder);
+        foreach (
+            MyObjectBuilder_Cockpit seat in builder.CubeBlocks.OfType<MyObjectBuilder_Cockpit>()
+        )
         {
-            return "applier: " + Shorten(exception.Message);
+            seat.PilotRelativeWorld = null;
+            seat.PilotGunDefinition = null;
+            seat.PilotJetpackEnabled = null;
+            seat.IsInFirstPersonView = false;
+            seat.SitAnimation = 0;
+            seat.ComponentContainer?.Components?.RemoveAll(data =>
+                data.Component
+                    is VRage.Game.ObjectBuilders.Components.MyObjectBuilder_HierarchyComponentBase
+                    {
+                        Children: null or { Count: 0 }
+                    }
+            );
+            if (seat.ComponentContainer?.Components is { Count: 0 })
+                seat.ComponentContainer = null;
         }
     }
 
@@ -1814,6 +2209,8 @@ internal static partial class GhostGrids
         if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Unit != unit)
             return null;
         ghost.Unit = 0;
+        if (BuildsOverFrames)
+            ghost.LastNear = Environment.TickCount64 + NextGrantMs;
         return ghost;
     }
 
@@ -1827,7 +2224,9 @@ internal static partial class GhostGrids
             // SE-2916: the ghost shows the shadow's last state, the base of its next upgrade in place.
             if (Downgrade(grid, unit) is { Built: Detail.Full } ghost && KeepEntity)
             {
-                ghost.State = shadow.Grids[grid];
+                if (ghost.Stale == null)
+                    ghost.State = shadow.Grids[grid];
+                ghost.Stale = null;
                 ghost.Revision++;
             }
         }
@@ -1983,7 +2382,7 @@ internal static partial class GhostGrids
                 ref Shared.Patches.MyPhysicsIdleWorldsPatch.SkippedWorlds
             ),
             physicsStepUs = Ticks(MyPhysicsSeams.StepWallTicks),
-            unitSavesInFlight = Volatile.Read(ref m_periodicSaves),
+            unitSavesInFlight = SaveSlots.InFlight,
             ownedUnits = m_ownedUnits,
             oldestUnitSaveAgeS = m_oldestSaveAgeS,
             p95UnitSaveAgeS = m_p95SaveAgeS,

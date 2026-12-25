@@ -22,6 +22,9 @@ internal static partial class SelfTest
         public GatewayRegistry Registry { get; private set; }
         public Dictionary<string, NodeRegistration> Nodes { get; } = [];
 
+        /// <summary>The node whose heartbeats in <see cref="Lose"/> say it does not serve yet.</summary>
+        public string? Loading { get; set; }
+
         public UnitBed()
         {
             Console.SetOut(TextWriter.Null);
@@ -54,7 +57,7 @@ internal static partial class SelfTest
                 {
                     foreach (NodeRegistration row in Nodes.Values)
                         if (!m_silent.Contains(row.Node))
-                            Registry.Heartbeat(row.Node, row.Epoch);
+                            Registry.Heartbeat(row.Node, row.Epoch, serving: row.Node != Loading);
                 }
             );
             Registry.ExpireLeases();
@@ -631,6 +634,14 @@ internal static partial class SelfTest
                 "a restarted owner is replaced"
             );
             UnitAssert(bed.Row.Epoch == 2, "at a new epoch");
+        }
+        using (var bed = new UnitBed())
+        {
+            // SE-3066: "three" owns nothing, but it still loads its world.
+            bed.Registry.CreateUnit(TestUnit + 1, "two");
+            bed.Loading = "three";
+            bed.Lose("one");
+            UnitAssert(bed.Row.Owner.Node == "two", "a loading node only when no other can");
         }
     }
 

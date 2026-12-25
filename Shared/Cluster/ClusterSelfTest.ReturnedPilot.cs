@@ -53,14 +53,15 @@ internal static partial class CharacterUnits
     /// SE-2849, node self-test "returned-pilot", game thread: a ship leaves with its pilot, breaks apart on the other
     /// node, and the piece with the seat comes back as another unit before the Gateway's drop of the first departure. The
     /// drop closes the copy when the seat did not come back, and leaves the pilot alone when it did, also after a hit
-    /// that the old copy took. The grids never enter the scene.
+    /// that the old copy took. SE-3143: the entry goes in the frame in which the seat is simulated here, so the pilot also
+    /// lives when the drop finds the seat empty or gone. The grids never enter the scene.
     /// </summary>
     internal static void ReturnedPilotRules(Action<bool, string> check)
     {
         const ulong client = 2849; // no Steam id
         const long gone = 0x7FFF_0000_0000_0B21; // a unit this node does not know
 
-        void Case(string name, bool returned, bool late, bool lives)
+        void Case(string name, bool returned, bool late, bool lives, bool left = false)
         {
             var seat = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Cockpit>(
                 "LargeBlockCockpit"
@@ -78,6 +79,8 @@ internal static partial class CharacterUnits
             try
             {
                 check(pilot != null, name + ": the seat has no pilot (the fixture is wrong)");
+                // The game does it in the grid's first frame, which this one never has.
+                grid.GetFatBlocks<MyCockpit>().First().Hierarchy.AddChild(pilot);
                 Sent[client] = new SentBody
                 {
                     Client = client,
@@ -97,7 +100,15 @@ internal static partial class CharacterUnits
                     );
                     pilot.StatComp.Health.Value = 0;
                 }
-                bool dropped = Drop(client, returned ? [grid] : []);
+                ForgetReturned(_ => false, _ => pilot);
+                check(Sent.ContainsKey(client), name + ": the entry went with the seat away");
+                if (left)
+                {
+                    ForgetReturned(one => one == grid, _ => pilot);
+                    check(!Sent.ContainsKey(client), name + ": the entry outlived the return");
+                }
+                // One who left the seat, or lost it, is in no cockpit the drop could find.
+                bool dropped = Drop(client, returned && !left ? [grid] : []);
                 check(!Sent.ContainsKey(client), name + ": the entry is still there");
                 check(
                     dropped != lives && pilot.MarkedForClose != lives && !Dies(pilot),
@@ -117,8 +128,58 @@ internal static partial class CharacterUnits
             }
         }
 
+        // The client's view and what the body controls now: the old ship goes only for one that sat in it.
+        void View(
+            string name,
+            long controlled,
+            long satIn,
+            long now,
+            long expected,
+            bool kept = true
+        )
+        {
+            const long body = 0x7FFF_0000_0000_0B22;
+            var view = new ClientHandoverState
+            {
+                CharacterEntityId = body,
+                ControlledEntityId = controlled,
+            };
+            view.Replicables.Add(
+                new ClientReplicableState
+                {
+                    IsBody = true,
+                    Key = kept ? 1ul : 0,
+                    RootKey =
+                        !kept ? 0
+                        : satIn == body ? 1ul
+                        : StableNetworkIds.KeyOfGrid(satIn),
+                }
+            );
+            LeaveOldShip(view, 1, now == -1 ? body : now);
+            if (expected == -1)
+                expected = body;
+            check(
+                view.ControlledEntityId == expected
+                    && view.LeftGrid == (expected == controlled ? 0 : controlled),
+                $"{name}: controls {view.ControlledEntityId}, left {view.LeftGrid}"
+            );
+        }
+
+        const long ship = 101,
+            piece = 102,
+            remote = 103;
+        View("in a piece of the ship", ship, ship, piece, piece);
+        View("out of the seat that came back", ship, ship, -1, -1);
+        View("in the ship the piece broke from", ship, ship, ship, ship);
+        View("flies another ship by remote control", remote, ship, ship, remote);
+        View("the same, and its own ship broke apart", remote, ship, piece, remote);
+        View("in a ghost's seat", ship, ship, 0, ship);
+        View("no view kept", ship, ship, piece, ship, kept: false);
+
         Case("the seat stayed away", returned: false, late: false, lives: false);
         Case("the seat came back", returned: true, late: false, lives: true);
         Case("the seat came back after a late hit", returned: true, late: true, lives: true);
+        Case("the pilot left the seat that came back", true, late: false, lives: true, left: true);
+        Case("the same after a late hit", true, late: true, lives: true, left: true);
     }
 }

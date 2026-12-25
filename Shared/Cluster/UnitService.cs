@@ -237,6 +237,14 @@ internal static class UnitService
         return state;
     }
 
+    internal static bool MayShadow(long unit, long grant)
+    {
+        lock (Lock)
+            return !States.TryGetValue(unit, out UnitNodeState state)
+                || state.Role is UnitNodeState.Ghost or UnitNodeState.Shadow
+                    && state.MayShadow(grant);
+    }
+
     /// <summary>Game thread: a shadow state of <paramref name="grant"/> arrived; true when this node may hold it.</summary>
     internal static bool OnShadowState(long unit, long grant, long stamp, long held) =>
         Change(unit, state => state.OnDelta(grant, stamp, held));

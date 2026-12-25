@@ -79,7 +79,7 @@ routes, under the same error handling.
 | --- | --- |
 | `GET /cluster/partitions` | the node's load report, which the Gateway's unit loop reads every pass: `simulationRatio`, `threadLoad`, `unitsLoadUs`, `syncDistance`, `margin` (`partition.margin`, the co-location envelope around the units), `encounters` (the World Authority's encounter deadlines), and `partitions`, always an empty array for Registries before SE-2946. The route keeps its name |
 | `GET /cluster/partition-of?entity=ID` | `{entity, partition, unit}`: the unit the entity is in (0: none). `partition` is always 0, kept for Registries before SE-2946 |
-| `POST /cluster/adopt`, `POST /cluster/adopt-ready` | adoption of a client view on the target or its restoration on the source (the character follow of a flip) |
+| `POST /cluster/adopt`, `POST /cluster/adopt-ready` | adoption of a client view on the target or its restoration on the source (the character follow of a flip). The node adopts whichever session of the client it has, so the Gateway asks only while the captured session is open, and holds the client's next join while a request runs (SE-3167) |
 
 ### Ghost grids
 

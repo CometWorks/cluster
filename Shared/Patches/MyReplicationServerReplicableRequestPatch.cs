@@ -41,7 +41,7 @@ public static class MyReplicationServerReplicableRequestPatch
                     : GhostGrids.IsGhostGrid(entityId)
             );
         if (add && hasMedicalRoom)
-            ClusterReplicationDemand.LateRoom?.Invoke(packet.Sender, entityId, medicalRoom, flags);
+            ClusterReplicationDemand.Room?.Invoke(packet.Sender, entityId, medicalRoom, flags);
         if (
             __instance.m_clientStates.ContainsKey(packet.Sender)
             && (!add || waits || __instance.m_callback.GetReplicableByEntityId(entityId) == null)

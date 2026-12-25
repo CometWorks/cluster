@@ -569,6 +569,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ServedNode[] served;
             try
             {
+                await LearnWhoKeepsViews();
                 served = ServedNodes();
             }
             catch (Exception)
@@ -628,6 +629,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private void CollectSaveCatalog()
     {
         if (_registry == null || (DateTime.UtcNow - _lastCatalogGc).TotalSeconds < CatalogGcSeconds)
+            return;
+        if (
+            Volatile.Read(ref _swapRunning) != 0
+            || (_lastCatalogGc == DateTime.MinValue && !_registry.ReadyForFirstRetention())
+        )
             return;
         _lastCatalogGc = DateTime.UtcNow;
         try
@@ -1008,7 +1014,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ClientRoute? route;
             try
             {
-                route = accessPending ? null : _registry?.ResolveClientRoute(clientId);
+                route = accessPending ? null : RouteOfJoin(clientId);
             }
             catch (RegistryBusyException busy)
             {
@@ -1288,67 +1294,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 link.LastActivity = DateTimeOffset.UtcNow;
                 Interlocked.Increment(ref _nodePackets);
                 Interlocked.Add(ref _nodeBytes, wirePayload.Length);
-                NodeLinkPacket envelope = DirectTransportCodec.DecodeNodeLink(
-                    wirePayload,
-                    deliveryMethod
-                );
-                if (envelope.Kind == NodeLinkMessage.Plugin)
-                {
-                    RoutePluginMessage(link, envelope.Payload);
-                    return;
-                }
-                if (envelope.Kind == NodeLinkMessage.Global)
-                {
-                    RouteGlobalMessage(link, envelope.Payload);
-                    return;
-                }
-                if (!_clients.TryGetValue(envelope.ClientId, out ClientSession? target))
-                    return;
-                lock (target.RelayLock)
-                {
-                    if (!ReferenceEquals(target.Link, link))
-                        return;
-                    if (
-                        envelope.Kind
-                        is NodeLinkMessage.AttachAck
-                            or NodeLinkMessage.DetachAck
-                            or NodeLinkMessage.Detach
+                foreach (
+                    NodeLinkPacket envelope in DirectTransportCodec.DecodeNodeLinks(
+                        wirePayload,
+                        deliveryMethod
                     )
-                    {
-                        OnNodeControl(target, link, envelope.Kind);
-                        return;
-                    }
-                    if (envelope.Kind != NodeLinkMessage.Relay)
-                        return;
-                    target.LastNodeActivity = DateTimeOffset.UtcNow;
-                    GatewayPacket packet = new(
-                        envelope.ClientId,
-                        envelope.Channel,
-                        envelope.Payload,
-                        envelope.Delivery
-                    );
-                    if (!ShouldRelayServerPacket(target, packet))
-                        return;
-                    if (
-                        ReferenceEquals(target.ValidationLink, link)
-                        && DirectTransportCodec.TryGetGameMessageId(packet, out byte targetMessage)
-                        && targetMessage == 7
-                    )
-                    {
-                        target.TargetServerPacketSeen = true;
-                        CompleteTargetReadiness(target);
-                    }
-                    if (target.BufferServerPackets)
-                    {
-                        if (!target.ServerBacklog.TryEnqueue(packet))
-                            ForceReconnect(
-                                target,
-                                "server-backlog-overflow (" + target.ServerBacklog.Describe() + ")"
-                            );
-                    }
-                    else
-                        SendToClient(target, packet);
-                }
+                )
+                    OnNodePacket(link, envelope);
             }
         }
         catch (Exception e)
@@ -1364,6 +1316,67 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ref _relayAllocations,
                 GC.GetAllocatedBytesForCurrentThread() - allocated
             );
+        }
+    }
+
+    private void OnNodePacket(NodeLink link, NodeLinkPacket envelope)
+    {
+        if (envelope.Kind == NodeLinkMessage.Plugin)
+        {
+            RoutePluginMessage(link, envelope.Payload);
+            return;
+        }
+        if (envelope.Kind == NodeLinkMessage.Global)
+        {
+            RouteGlobalMessage(link, envelope.Payload);
+            return;
+        }
+        if (!_clients.TryGetValue(envelope.ClientId, out ClientSession? target))
+            return;
+        lock (target.RelayLock)
+        {
+            if (!ReferenceEquals(target.Link, link))
+                return;
+            if (
+                envelope.Kind
+                is NodeLinkMessage.AttachAck
+                    or NodeLinkMessage.DetachAck
+                    or NodeLinkMessage.Detach
+            )
+            {
+                OnNodeControl(target, link, envelope.Kind);
+                return;
+            }
+            if (envelope.Kind != NodeLinkMessage.Relay)
+                return;
+            target.LastNodeActivity = DateTimeOffset.UtcNow;
+            GatewayPacket packet = new(
+                envelope.ClientId,
+                envelope.Channel,
+                envelope.Payload,
+                envelope.Delivery
+            );
+            if (!ShouldRelayServerPacket(target, packet))
+                return;
+            if (
+                ReferenceEquals(target.ValidationLink, link)
+                && DirectTransportCodec.TryGetGameMessageId(packet, out byte targetMessage)
+                && targetMessage == 7
+            )
+            {
+                target.TargetServerPacketSeen = true;
+                CompleteTargetReadiness(target);
+            }
+            if (target.BufferServerPackets)
+            {
+                if (!target.ServerBacklog.TryEnqueue(packet))
+                    ForceReconnect(
+                        target,
+                        "server-backlog-overflow (" + target.ServerBacklog.Describe() + ")"
+                    );
+            }
+            else
+                SendToClient(target, packet);
         }
     }
 
@@ -1616,7 +1629,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // SE-2096: a World Authority swap holds the regular nodes' frames for it.
                 if (
                     origin == source.Node
-                    && HoldFrozenFrame(ref payload, ref generation, kind, authority.Generation)
+                    && HoldFrozenFrame(
+                        ref payload,
+                        ref generation,
+                        kind,
+                        authority.Generation,
+                        origin,
+                        source.Epoch,
+                        root
+                    )
                 )
                 {
                     Interlocked.Increment(ref _globalMessages);
@@ -1694,7 +1715,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private static void SendGlobal(
         NodeLink link,
         byte[] payload,
-        DeliveryMethod delivery = DeliveryMethod.ReliableOrdered
+        DeliveryMethod delivery = DeliveryMethod.ReliableOrdered,
+        bool requireRelay = false
     )
     {
         lock (link.Sync)
@@ -1705,7 +1727,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 );
             var packet = new NodeLinkPacket(NodeLinkMessage.Global, 0, 0, payload, delivery);
             if (link.External)
-                SendExternalNodeLink(link, packet); // T-0229: gateway-rs holds the link
+                SendExternalNodeLink(link, packet, requireRelay: requireRelay); // T-0229: gateway-rs holds the link
             else
                 link.Peer.Send(DirectTransportCodec.EncodeNodeLink(packet), 0, packet.Delivery);
         }
@@ -1756,6 +1778,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private bool OnClientMessage(ClientSession session, GatewayPacket packet, byte messageId)
     {
         {
+            if (
+                messageId == ReplicationRequest.MessageId
+                && ReplicationRequest.TryRead(packet.Payload, out ReplicationRequest asked)
+            )
+                NoteRoom(session, asked);
             if (messageId == VanillaJoinCodec.ClientConnectedMessageId)
             {
                 // T-0248: a login on a session that is still open while the cluster is shutting down. The
@@ -1833,7 +1860,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         try
         {
             if (!waitingForAccess)
-                route = _registry?.ResolveClientRoute(userId);
+                route = RouteOfJoin(userId);
         }
         catch (RegistryBusyException busy)
         {
@@ -2019,7 +2046,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     {
         DateTimeOffset started = DateTimeOffset.UtcNow;
         (ClientRoute? route, string? last, bool gaveUp) = await WaitForRoute(
-            () => _registry?.ResolveClientRoute(session.ClientId),
+            () => RouteOfJoin(session.ClientId),
             session.Client?.Frontend == "dt" ? null : session.RouteDeferred,
             TimeSpan.FromSeconds(SteamRouteWaitSeconds),
             TimeSpan.FromSeconds(1),
@@ -2735,12 +2762,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private void EnsureCurrentClientSession(ClientSession session)
     {
-        if (
-            !_clients.TryGetValue(session.ClientId, out ClientSession? current)
-            || !ReferenceEquals(current, session)
-        )
+        if (!IsCurrentClientSession(session))
             throw new ClientSessionEndedException();
     }
+
+    private bool IsCurrentClientSession(ClientSession session) =>
+        _clients.TryGetValue(session.ClientId, out ClientSession? current)
+        && ReferenceEquals(current, session);
 
     private bool WaitForSwitchSignal(
         ClientSession session,
@@ -2773,6 +2801,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     /// <summary>Self-tests only: the switch's connect, detach and attach waits (10 s).</summary>
     internal static TimeSpan? SwitchTimeoutOverride;
+
+    /// <summary>SE-3133: how long a switch waits for the old node's detach ack before it gives up and the client is
+    /// disconnected. The detach waits in the client's queue to its node, which can be long on a far node's link. Unset:
+    /// as long as the switch's other steps. While the old node still sends to the client, <see cref="WaitForDetach"/>
+    /// waits on. Override with CLUSTER_DETACH_TIMEOUT_SECONDS; a respawn on another node ends after 30 s anyway.
+    /// </summary>
+    internal static TimeSpan? DetachTimeout =
+        int.TryParse(
+            Environment.GetEnvironmentVariable("CLUSTER_DETACH_TIMEOUT_SECONDS"),
+            out int detachSeconds
+        )
+        && detachSeconds > 0
+            ? TimeSpan.FromSeconds(detachSeconds)
+            : null;
 
     private void SwitchBackend(ClientSession session, IPEndPoint backend) =>
         SwitchBackend(session, backend, out _);
@@ -2845,7 +2887,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             session.DetachingLink = null;
                 }
                 else if (
-                    SendDetach(source, session) && !WaitForDetach(session, source, timeout, abandon)
+                    SendDetach(source, session)
+                    && !WaitForDetach(session, source, DetachTimeout ?? timeout, timeout, abandon)
                 )
                     throw new DetachTimeoutException(
                         "Timed out detaching source backend " + source.Endpoint
@@ -3533,9 +3576,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 System.Text.Json.Nodes.JsonObject registration = (System.Text.Json.Nodes.JsonObject)
                     System.Text.Json.JsonSerializer.SerializeToNode(registered)!;
                 registration["HandoverConfig"] = System.Text.Json.JsonSerializer.SerializeToNode(
-                    _registry.HandoverConfig()
+                    _registry.HandoverConfig().ForNode()
                 );
                 registration["MaintenanceId"] = _registry.MaintenanceId ?? string.Empty;
+                if (_registry.WorldAuthorityDataSource(registered) is { } source)
+                    registration["DataSource"] = System.Text.Json.JsonSerializer.SerializeToNode(
+                        source
+                    );
                 WriteJson(context, 200, registration);
                 return;
             }
@@ -3619,6 +3666,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 WriteJson(context, 200, _registry.WorldAuthority());
+                return;
+            }
+            if (
+                _registry != null
+                && context.Request.HttpMethod == "POST"
+                && path.Equals("/registry/world-authority/data", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                _registry.ConfirmWorldAuthorityData(
+                    Required(context, "node"),
+                    long.Parse(Required(context, "epoch")),
+                    Required(context, "root")
+                );
+                WriteJson(context, 200, true);
                 return;
             }
             if (
@@ -3830,7 +3891,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/handover-config", StringComparison.OrdinalIgnoreCase)
             )
             {
-                WriteJson(context, 200, _registry.HandoverConfig());
+                WriteJson(context, 200, _registry.HandoverConfig().ForNode());
                 return;
             }
             if (
@@ -3987,7 +4048,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
                         GlobalFreeze: _globalFrozen,
                         MaintenanceId: pause ?? string.Empty,
-                        WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
+                        WaSwap: node.Role == NodeRole.WA
+                            && node.State is NodeState.Closed or NodeState.Empty
+                            && node.Node == _swapClosing,
                         GatewayInstance: GatewayInstanceId,
                         LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(regionHost),
                         RegionHostHoldSeconds: _registry.RegionHostHoldSecondsFor(regionHost),
@@ -6081,19 +6144,24 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             if (reliableBacklog >= 4096)
             {
                 session.ReliableBacklogStarted ??= DateTimeOffset.UtcNow;
-                session.WithheldCreditBytes += packet.Payload.Length + 10;
+                session.WithheldCreditBytes += packet.Payload.Length + 10 + NodeLinkMessageCredit;
             }
             else
             {
                 if (session.ReliableBacklogStarted == null)
                 {
-                    int credit = session.WithheldCreditBytes + packet.Payload.Length + 10;
+                    int credit =
+                        session.WithheldCreditBytes
+                        + packet.Payload.Length
+                        + 10
+                        + NodeLinkMessageCredit;
                     session.WithheldCreditBytes = 0;
                     if (session.Link != null)
                         SendCredit(session.Link, session.ClientId, credit);
                 }
                 else
-                    session.WithheldCreditBytes += packet.Payload.Length + 10;
+                    session.WithheldCreditBytes +=
+                        packet.Payload.Length + 10 + NodeLinkMessageCredit;
             }
         }
     }
@@ -7284,6 +7352,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         /// body had left again, and the next one.</summary>
         public string? UnadoptedView;
 
+        public volatile AskedRoom? Room;
+
         /// <summary>T-0357: why the last Attach was not sent (null = sent or nothing to say); logged on change.</summary>
         public string? AttachSkipped;
 
@@ -7546,8 +7616,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>The credit a node gets for a client on each attach: how much it may send before the Gateway forwards any.</summary>
     internal const int NodeLinkCreditBytes = 4 * 1024 * 1024;
 
-    /// <summary>What a switch may buffer for a client from its nodes; see ClientSession.ServerBacklog.</summary>
-    internal const int ServerBacklogBytes = 3 * NodeLinkCreditBytes;
+    /// <summary>What a packet costs of it on top of its size (NodeLinkCodec.MessageCredit, SE-3133).</summary>
+    internal const int NodeLinkMessageCredit = 1500;
+
+    /// <summary>What may wait for a client from its nodes, during a switch (ClientSession.ServerBacklog) or behind its
+    /// transport: two windows, and the 32 MiB that a node sends without credit when it lets a client go (SE-3131).</summary>
+    internal const int ServerBacklogBytes = 12 * NodeLinkCreditBytes;
 
     internal sealed class BoundedPacketQueue
     {

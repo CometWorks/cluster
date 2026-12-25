@@ -19,7 +19,10 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   clean            the flip itself
   lost-announce    the first announcement is lost: the second one flips
   lost-ack         the first ack is lost: the second announcement flips
-  late-ack         every ack arrives after T: the owner gives the grant back and simulates on
+  late-ack         every ack arrives after T, with flip.readyWaitSeconds 0: the owner gives the grant back and
+                   simulates on
+  late-ack-lead    every ack takes 1.5 s: the owner announces T further ahead, and the unit flips
+  late-ack-silent  every ack takes 2.5 s: the owner simulates on and gives the grant back after flip.readyWaitSeconds
   cut-before-t     the link between the nodes is cut before the announcement: the silent shadow asks, the probe ends
                    the grant, the owner keeps the unit at a new epoch
   plugin-move      plugin state arrives once despite a lost started reply
@@ -151,6 +154,8 @@ CASES = [
     "lost-announce",
     "lost-ack",
     "late-ack",
+    "late-ack-lead",
+    "late-ack-silent",
     "cut-before-t",
     "plugin-move",
     "plugin-stay",
@@ -218,6 +223,24 @@ NODE_TIMEOUT = 600
 
 def node(bench, name: str, path: str, method: str = "GET", timeout: float = 120):
     return bench.cluster.node(name, path, method, timeout=timeout)
+
+
+def check_logs(bench) -> None:
+    """No start of a unit threw on a node. A sender repeats a refused end marker, so a flip that threw ends well."""
+    found = [
+        line[:300]
+        for name in (N1, N2)
+        for path in sorted(bench.run_root.glob(f"{name}.log*"))
+        for line in path.read_text(errors="replace").splitlines()
+        if re.search(
+            r"control request failed|end marker of unit .*(: 5\d\d |failed: )|\bghost: .*Exception",
+            line,
+        )
+        and "Game is not running" not in line
+    ]
+    bench.check(
+        "no end marker was refused and no start threw", not found, "; ".join(found[:5])
+    )
 
 
 def units(bench, name: str, grid: int) -> dict:
@@ -841,24 +864,54 @@ def case_lost_ack(bench, case: Case) -> None:
 
 
 def case_late_ack(bench, case: Case) -> None:
+    bench.cluster.handover_config({"flip.readyWaitSeconds": "0"})
+    try:
+        time.sleep(2)
+        gives_back(bench, case, 1500, 0)
+    finally:
+        bench.cluster.handover_config({"flip.readyWaitSeconds": None})
+
+
+def case_late_ack_silent(bench, case: Case) -> None:
+    # Longer than the longest lead (2 s), shorter than flip.queryMs, after which the target asks the Registry.
+    gives_back(bench, case, 2500, 30)
+
+
+def case_late_ack_lead(bench, case: Case) -> None:
+    before = last_runs(bench, N1, case.grid)
+    case.grant()
+    fault(bench, N2, ackDelayMs=1500)
+    case.flip()
+    case.owner_is(N2)
+    fault(bench, N2, ackDelayMs=0)
+    case.finish(N2, before, "the state before the flip")
+
+
+def gives_back(bench, case: Case, ack_ms: int, after_s: int) -> None:
+    """No ack comes before T: the grant ends ``after_s`` seconds after the flip was asked for, not earlier."""
     case.grant()
     abandons = flips(bench, N1)["abandons"]
-    fault(bench, N2, ackDelayMs=1500)
+    fault(bench, N2, ackDelayMs=ack_ms)
+    asked = time.monotonic()
     case.flip()
     wait_until(
         lambda: flips(bench, N1)["abandons"] > abandons,
-        30,
-        "late-ack: the owner gives the grant back",
+        30 + after_s,
+        f"{case.name}: the owner gives the grant back",
+    )
+    took = time.monotonic() - asked
+    case.check(
+        f"the owner waited {after_s} s for the target", took >= after_s, f"{took:.1f} s"
     )
     wait_until(
         lambda: row(bench, case.grid)["Grant"] is None,
         30,
-        "late-ack: the Registry clears the grant",
+        f"{case.name}: the Registry clears the grant",
     )
     wait_until(
         lambda: units(bench, N2, case.grid)["role"] == "ghost",
         30,
-        "late-ack: node-2's shadow ends",
+        f"{case.name}: node-2's shadow ends",
     )
     fault(bench, N2, ackDelayMs=0)
     r = row(bench, case.grid)
@@ -1282,12 +1335,8 @@ def detail_approach(bench, case: Case) -> dict:
     Returns where the ghost switched from the shell to the full grid, the rebuilds and node-2's grid adds and removes
     after that, and the priority of its movement snapshots right after the switch and later.
     """
-    node(
-        bench,
-        N2,
-        f"/ghost-watch?source={N1}&grid={case.grid}&detail=auto&keepIds=true",
-        "POST",
-    )
+    watch = f"/ghost-watch?source={N1}&grid={case.grid}&detail=auto&keepIds=true"
+    node(bench, N2, watch, "POST")
     status = node(bench, N2, "/ghosts")
     full, sync = status["fullRangeMeters"], status["syncMeters"]
 
@@ -1296,6 +1345,7 @@ def detail_approach(bench, case: Case) -> dict:
             {"ghost.testViewerAt": f"{case.x},{meters},{aside}"}
         )
 
+    bench.cluster.handover_config({"ghost.shellAfterSeconds": "3"})
     try:
         view(1.3 * full)
         time.sleep(4)  # the detail pass runs once a second
@@ -1309,6 +1359,10 @@ def detail_approach(bench, case: Case) -> dict:
             time.sleep(1)
             diagonal = ghost_row(bench, N2, case.grid)["detail"]
         view(1.3 * full)
+        # A new ghost: this ship is too small for its full one to become a shell again (ShellSavesLittle).
+        time.sleep(10)
+        node(bench, N2, f"/ghost-watch?grid={case.grid}", "DELETE")
+        node(bench, N2, watch, "POST")
         wait_until(
             lambda: ghost_row(bench, N2, case.grid)["detail"] == "shell",
             30,
@@ -1340,7 +1394,9 @@ def detail_approach(bench, case: Case) -> dict:
             "rebuildsAfter": node(bench, N2, "/ghosts")["rebuilds"] - rebuilds,
         }
     finally:
-        bench.cluster.handover_config({"ghost.testViewerAt": None})
+        bench.cluster.handover_config(
+            {"ghost.testViewerAt": None, "ghost.shellAfterSeconds": None}
+        )
         node(bench, N2, f"/ghost-watch?grid={case.grid}", "DELETE")
 
 
@@ -1381,7 +1437,8 @@ def case_keep_entity(bench, case: Case) -> None:
     SE-3033: nor does a detail switch replace it where a client has it."""
     results = {}
     approach = {}
-    bench.cluster.handover_config({"ghost.keepEntity": "false"})
+    shell = {"ghost.shellAfterSeconds": "3"}
+    bench.cluster.handover_config({"ghost.keepEntity": "false", **shell})
     try:
         time.sleep(2)
         results["off"] = round_trips(bench, case)
@@ -1395,6 +1452,7 @@ def case_keep_entity(bench, case: Case) -> None:
         bench, Case(bench, case.name + "-approach-on", case.index, offset=17000.0)
     )
     bench.record("keep-entity-detail-approach", approach)
+    bench.cluster.handover_config({"ghost.shellAfterSeconds": None})
     check_detail_approach(case, approach)
     results["on"] = round_trips(
         bench, Case(bench, case.name + "-on", case.index, offset=5000.0)

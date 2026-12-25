@@ -1,12 +1,15 @@
 //! The gateway <-> node link wire format (DirectTransportCodec.cs): the LiteNetLib connect data
-//! of a node link, the client handshake, and the `[kind u8][clientId u64 LE][body]` envelope.
-//! Validation matches the C# decoder exactly; an envelope it rejects closes the node link.
+//! of a node link, the client handshake, and the `[kind u8][clientId u64 LE][body]` envelope,
+//! alone or several in one message. Validation matches the C# decoder exactly; an envelope it rejects closes the node link.
 
 pub const PROTOCOL_KEY: &str = "SE-DirectTransport-v1";
-pub const NODE_LINK_KEY: &str = "SE-ClusterNodeLink-v2";
+/// v3: either side may send several envelopes in one message, see [`envelopes`].
+pub const NODE_LINK_KEY: &str = "SE-ClusterNodeLink-v3";
 pub const NODE_LINK_ID: u64 = u64::MAX;
 pub const ATTACH_LIMIT: usize = 4096;
 pub const PLUGIN_LIMIT: usize = 128 * 1024;
+/// The first byte of a message with several envelopes, where a single one has its [`Kind`].
+pub const PACKED: u8 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -89,6 +92,25 @@ pub fn decode(datagram: &[u8]) -> Result<Envelope<'_>, Invalid> {
             let (&channel, payload) = rest.split_first().ok_or(Invalid("Unknown or truncated node-link packet"))?;
             Envelope::Relay { client_id, channel, payload }
         }
+    })
+}
+
+/// The envelopes of a message: one, or `[PACKED]([length u16 LE][envelope])+` when several waited for a link that carries
+/// 64 packets per round trip (SE-3133; [`lnl::Config::pack_waiting`] and NodeLinkPacking.cs write it).
+pub fn envelopes(message: &[u8]) -> impl Iterator<Item = Result<Envelope<'_>, Invalid>> {
+    let packed = message.first() == Some(&PACKED);
+    let mut rest = Some(if packed { &message[1..] } else { message });
+    std::iter::from_fn(move || {
+        let left = rest.take()?;
+        if !packed {
+            return Some(decode(left));
+        }
+        let next = left.split_first_chunk().and_then(|(length, left)| left.split_at_checked(u16::from_le_bytes(*length) as usize));
+        let Some((envelope, left)) = next else {
+            return Some(Err(Invalid("Packed node-link message is truncated")));
+        };
+        rest = (!left.is_empty()).then_some(left);
+        Some(decode(envelope))
     })
 }
 
@@ -289,6 +311,26 @@ mod tests {
         assert!(decode(&frame(7, &vec![0; 200_000], &[0; 8])).is_ok(), "global is not capped");
         assert!(decode(&frame(8, &vec![0; PLUGIN_LIMIT + 1], &[0; 8])).is_err());
         assert!(encode(&Envelope::Attach { client_id: 1, body: &[0; 4097] }).is_err());
+    }
+
+    #[test]
+    fn several_envelopes_in_one_message() {
+        let frames = [encode(&Envelope::Detach { client_id: 42 }).unwrap(), encode(&Envelope::Credit { client_id: 42, credit: 5 }).unwrap(), game(43, 17, 1)];
+        let mut packed = vec![PACKED];
+        for frame in &frames {
+            packed.extend_from_slice(&(frame.len() as u16).to_le_bytes());
+            packed.extend_from_slice(frame);
+        }
+        assert!(envelopes(&packed).eq(frames.iter().map(|frame| decode(frame))));
+        for frame in &frames {
+            assert!(envelopes(frame).eq([decode(frame)]), "alone it stays as it is");
+        }
+        assert!(envelopes(&packed[..packed.len() - 1]).last().unwrap().is_err());
+        assert!(envelopes(&[PACKED]).last().unwrap().is_err(), "none");
+        assert!(envelopes(&[PACKED, 1]).last().unwrap().is_err());
+        let nested = [&[PACKED, packed.len() as u8, 0][..], &packed].concat();
+        assert!(envelopes(&nested).all(|envelope| envelope.is_err()), "no pack in a pack");
+        assert!(envelopes(&[]).all(|envelope| envelope.is_err()));
     }
 
     #[test]

@@ -83,7 +83,38 @@ internal static partial class SelfTest
                     "the swapped Gateway runs the candidate"
                 );
             }
-            using (Open(candidate)) { } // a restart of the swapped Gateway keeps it
+            // SE-2494: a node that restarts under the swapped Gateway still spawns from the deployment's bundle.
+            using (
+                GatewayRegistry registry = new(
+                    directory,
+                    new(
+                        CurrentToken,
+                        null,
+                        "cluster",
+                        "world",
+                        candidate.Revision,
+                        "binary",
+                        "types",
+                        "settings",
+                        3000
+                    ),
+                    () => DateTimeOffset.UtcNow,
+                    managedDeployment: candidate
+                )
+            )
+            {
+                NodeJoinRequest join = Join("r1", "127.0.0.1:28550", Guid.NewGuid());
+                Check(
+                    Throws<RegistryConflictException>(() =>
+                        registry.RegisterNode(join with { ClusterConfigHash = "config-other" })
+                    ),
+                    "a third revision is refused"
+                );
+                Check(
+                    registry.RegisterNode(join).Node == "r1",
+                    "SE-2494: a node on the deployment's revision joins the swapped Gateway"
+                );
+            }
             using (GatewayRegistry registry = Open(candidate))
             {
                 Check(

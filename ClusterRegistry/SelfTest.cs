@@ -58,6 +58,7 @@ internal static partial class SelfTest
         ("managed-roll", TestManagedRoll),
         ("managed-standby", TestManagedStandby),
         ("wa-standby-newest-slot", TestStandbyNewestSlot),
+        ("wa-data", TestWorldAuthorityData),
         ("wa-parked-holder", TestParkedWorldAuthorityHolder),
         ("managed-roll-back", TestManagedRollBack),
         ("managed-roll-gateway-only", TestManagedRollGatewayOnly),
@@ -84,6 +85,7 @@ internal static partial class SelfTest
         ("steam-logon", TestSteamLogon),
         ("maintenance-pause", TestMaintenancePause),
         ("maintenance-pause-units", TestMaintenancePauseUnits),
+        ("unit-save-limit", TestUnitSaveLimit), // SE-3088
         ("roll-gate-units", TestRollGateUnits),
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),
@@ -97,7 +99,9 @@ internal static partial class SelfTest
         ("late-removal", () => TestLateRemoval(external: false)), // SE-3098
         ("late-removal-external", () => TestLateRemoval(external: true)),
         ("character-follow-retry", TestCharacterFollowRetry),
+        ("keeps-views", TestKeepsViews),
         ("late-drop", TestLateDrop),
+        ("follow-ends-with-session", TestFollowEndsWithSession), // SE-3167
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("respawn-neighbors", TestRespawnNeighbors), // SE-3020
@@ -215,6 +219,8 @@ internal static partial class SelfTest
         ("unit-save-link-loss", TestUnitSaveLinkLoss),
         ("unit-save-clean-stop", TestUnitSaveCleanStop),
         ("unit-empty-holds", TestUnitEmptyHolds),
+        ("lost-empty-answer", TestLostEmptyAnswer), // SE-3181
+        ("lost-final-answer", TestLostFinalAnswer), // SE-3181
         ("unit-grant-lost-closed", TestUnitGrantLostClosed), // SE-2943
         ("unit-save-copies", TestUnitSaveCopies),
         ("unit-save-import-regroup", TestUnitSaveImportRegroup),
@@ -630,7 +636,7 @@ internal static partial class SelfTest
         var wrongNodeVersion = new NetDataWriter();
         wrongNodeVersion.Put(DirectTransportConstants.ProtocolKey);
         wrongNodeVersion.Put(DirectTransportCodec.NodeLinkId);
-        wrongNodeVersion.Put("SE-ClusterNodeLink-v1");
+        wrongNodeVersion.Put("SE-ClusterNodeLink-v2");
         wrongNodeVersion.Put(CurrentToken);
         var wrongNodeReader = new NetDataReader(wrongNodeVersion.CopyData());
         Assert(
@@ -640,7 +646,7 @@ internal static partial class SelfTest
         var untokenedNodeHandshake = new NetDataWriter();
         untokenedNodeHandshake.Put(DirectTransportConstants.ProtocolKey);
         untokenedNodeHandshake.Put(DirectTransportCodec.NodeLinkId);
-        untokenedNodeHandshake.Put("SE-ClusterNodeLink-v2");
+        untokenedNodeHandshake.Put("SE-ClusterNodeLink-v3");
         var untokenedReader = new NetDataReader(untokenedNodeHandshake.CopyData());
         Assert(
             DirectTransportCodec.TryDecodeHandshake(untokenedReader, out _)
@@ -1866,6 +1872,28 @@ internal static partial class SelfTest
                     document.Revision == 2
                         && document.Values.Count == 2
                         && document.Values["tee.async"] == "true"
+                );
+                var mixed = reopened.SetHandoverConfig(
+                    new Dictionary<string, string?>
+                    {
+                        ["roll.settleSeconds"] = "5",
+                        ["roll.stepTimeoutSeconds"] = "120",
+                        ["roll.minSimSpeed"] = "0.9",
+                        ["roll.maxHandoverAborts"] = "0",
+                        ["rotation.lifetimeSeconds"] = "0",
+                        ["roll.typo"] = "1",
+                    }
+                );
+                var node = mixed.ForNode();
+                Assert(node.Revision == mixed.Revision && mixed.Revision == 3);
+                Assert(
+                    node.Values.Count == 3
+                        && node.Values["tee.async"] == "true"
+                        && node.Values["rotation.lifetimeSeconds"] == "0"
+                );
+                Assert(
+                    mixed.Values.Count == 8
+                        && reopened.HandoverConfig().Values["roll.settleSeconds"] == "5"
                 );
             }
         }
@@ -6292,33 +6320,31 @@ internal static partial class SelfTest
                 nodePeers[index] = request.Accept();
                 Interlocked.Increment(ref nodeConnections[index]);
             };
-            listener.NetworkReceiveEvent += (peer, reader, _, delivery) =>
-            {
-                NodeLinkPacket packet = DirectTransportCodec.DecodeNodeLink(
-                    reader.GetRemainingBytes(),
-                    delivery
-                );
-                nodePackets.Enqueue((index, packet));
-                if (packet.Kind is NodeLinkMessage.Attach or NodeLinkMessage.Detach)
+            listener.OnNodeLinkPacket(
+                (peer, packet) =>
                 {
-                    NodeLinkMessage kind =
-                        packet.Kind == NodeLinkMessage.Attach
-                            ? NodeLinkMessage.AttachAck
-                            : NodeLinkMessage.DetachAck;
-                    NodeLinkPacket ack = new(
-                        kind,
-                        packet.ClientId,
-                        0,
-                        [],
-                        DeliveryMethod.ReliableOrdered
-                    );
-                    peer.Send(
-                        DirectTransportCodec.EncodeNodeLink(ack),
-                        (byte)(packet.ClientId % 16),
-                        ack.Delivery
-                    );
+                    nodePackets.Enqueue((index, packet));
+                    if (packet.Kind is NodeLinkMessage.Attach or NodeLinkMessage.Detach)
+                    {
+                        NodeLinkMessage kind =
+                            packet.Kind == NodeLinkMessage.Attach
+                                ? NodeLinkMessage.AttachAck
+                                : NodeLinkMessage.DetachAck;
+                        NodeLinkPacket ack = new(
+                            kind,
+                            packet.ClientId,
+                            0,
+                            [],
+                            DeliveryMethod.ReliableOrdered
+                        );
+                        peer.Send(
+                            DirectTransportCodec.EncodeNodeLink(ack),
+                            (byte)(packet.ClientId % 16),
+                            ack.Delivery
+                        );
+                    }
                 }
-            };
+            );
             NetManager manager = TestManager(listener);
             Assert(manager.Start(IPAddress.Loopback, IPAddress.IPv6Any, nodePorts[index]));
             return manager;
@@ -6907,6 +6933,13 @@ internal static partial class SelfTest
                         "handover-capture=2:2-2",
                         $"handover-capture={writes}:2-{to}"
                     );
+                // SE-3067: a Gateway swap keeps the relays, so the new build must read their IPC version.
+                static ClusterProtocol.Compatibility.Surface[] Relay(string reads) =>
+                    ClusterProtocol.Compatibility.Parse("relay-ipc=0:" + reads)!;
+                Assert(RelayIpcRefusal(ClusterProtocol.Compatibility.Surfaces) == null);
+                Assert(RelayIpcRefusal([]) == null);
+                Assert(RelayIpcRefusal(Relay("3-4")) == null);
+                Assert(RelayIpcRefusal(Relay("4-4"))!.Contains("speak 3"));
                 Assert(Bumped(2, 3) != ClusterProtocol.Compatibility.Own);
                 Assert(ClusterProtocol.Compatibility.Refusal(Bumped(2, 3)) == null);
                 Assert(

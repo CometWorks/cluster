@@ -26,8 +26,9 @@ internal static class Compatibility
     {
         // Join request and reply, heartbeat and the other JSON calls of a node on the registry.
         new("registry-api", 2, 1, 2),
-        // Gateway to node link: connect key SE-ClusterNodeLink-v2 and the NodeLinkMessage kinds.
-        new("node-link", 2, 2, 2),
+        // Gateway to node link: connect key SE-ClusterNodeLink-v3 and the NodeLinkMessage kinds.
+        // 3: several messages in one (SE-3133).
+        new("node-link", 3, 3, 3),
         // Node control server routes the Gateway and peer nodes call: unit flips, ghost feeds and shadows, adopt.
         new("node-control", 2, 1, 2),
         // The partition handover capture frame. Nothing writes or reads it since SE-2946; the entry stays so a build that
@@ -68,6 +69,10 @@ internal static class Compatibility
         // refuses a peer; the Gateway refuses a swap while a node without it runs.
         new("gateway-swap", 0, 1, 1),
         new("maintenance-pause", 0, 1, 1),
+        // SE-3067: the relays' IPC with the Gateway (RelayIpcServer.Version). An online roll leaves the relays on their old
+        // build until the next start, so the Gateway refuses a swap onto a build that cannot read the version it speaks
+        // with them. Writes 0: nodes never see it, and builds from before it would refuse an unknown surface.
+        new("relay-ipc", 0, 3, 3),
     };
 
     internal static bool CanPause(string? text) =>

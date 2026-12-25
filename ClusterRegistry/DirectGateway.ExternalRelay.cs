@@ -529,7 +529,7 @@ internal sealed partial class DirectGateway
             try
             {
                 if (!waitingForAccess)
-                    route = _registry?.ResolveClientRoute(userId);
+                    route = RouteOfJoin(userId);
             }
             // T-0237: "come back shortly" is resolved again at admission (AdmitValidatedClient).
             catch (RegistryBusyException busy)
@@ -1149,10 +1149,11 @@ internal sealed partial class DirectGateway
     }
 
     // DetachAck is ordered behind the source's remaining credit (up to 4 MiB).
-    // Only traffic on that session and link buys more time. Never attach without the ack.
+    // After the limit only traffic on that session and link buys more time. Never attach without the ack.
     private bool WaitForDetach(
         ClientSession session,
         NodeLink source,
+        TimeSpan limit,
         TimeSpan timeout,
         CancellationToken abandon
     )
@@ -1160,7 +1161,14 @@ internal sealed partial class DirectGateway
         const int maxWaits = 4;
         for (int attempt = 1; ; attempt++)
         {
-            if (WaitForSwitchSignal(session, session.DetachCompleted, timeout, abandon))
+            if (
+                WaitForSwitchSignal(
+                    session,
+                    session.DetachCompleted,
+                    attempt == 1 ? limit : timeout,
+                    abandon
+                )
+            )
                 return true;
             if (
                 attempt >= maxWaits
@@ -1383,6 +1391,11 @@ internal sealed partial class DirectGateway
             case "switchPackets":
                 // SE-3098: late are the old node's packets that came after the switch began, such as removals.
                 Console.WriteLine($"Client {session.ClientId} switch packets: {detail}");
+                return;
+            case "waited":
+                Console.WriteLine(
+                    $"Client {session.ClientId} was behind, packets waited here: {detail}"
+                );
                 return;
         }
     }
@@ -1627,11 +1640,13 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>A control frame toward a node through gateway-rs (the external half of SendNodeLink).
-    /// <paramref name="via"/>: the relay of the client's session, when the caller has it.</summary>
+    /// <paramref name="via"/>: the relay of the client's session, when the caller has it.
+    /// <paramref name="requireRelay"/>: throw instead of dropping the frame when no relay holds the link.</summary>
     private static void SendExternalNodeLink(
         NodeLink link,
         NodeLinkPacket packet,
-        RelayIpcServer? via = null
+        RelayIpcServer? via = null,
+        bool requireRelay = false
     )
     {
         // A client's frames go through the relay that terminates it (SE-2194); Global and Plugin
@@ -1643,7 +1658,11 @@ internal sealed partial class DirectGateway
             ? ClientFrameRelay(via, () => link.RelayFor?.Invoke(packet.ClientId), link.Relay)
             : link.Relay;
         if (relay == null)
+        {
+            if (requireRelay)
+                throw new IOException("Missing relay for " + link.Endpoint);
             return;
+        }
         try
         {
             switch (packet.Kind)
@@ -1719,7 +1738,12 @@ internal sealed partial class DirectGateway
                     return;
             }
         }
-        catch (IOException) { }
+        catch (IOException error) when (!requireRelay)
+        {
+            Console.Error.WriteLine(
+                $"relay: failed to send {packet.Kind} to {link.Endpoint}: {error.Message}"
+            );
+        }
     }
 
     /// <summary>SE-2220: the smallest cap any region's path MTU asks for, 0 when none does.</summary>

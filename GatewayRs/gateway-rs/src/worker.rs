@@ -235,6 +235,7 @@ pub(crate) fn report(shared: &Shared, client_id: u64, session: u64, event: relay
             "switchPackets",
             Some(format!("lateSent={late_sent} lateHeld={late_held} held={held} heldMs={held_ms}")),
         ),
+        relay::Event::Waited { packets, longest_ms, ms } => ("waited", Some(format!("packets={packets} longestMs={longest_ms} ms={ms}"))),
     };
     shared.ipc.send_json(types::CLIENT_EVENT, 0, &ClientEvent { client_id, session, event: name, detail });
 }
@@ -373,10 +374,22 @@ impl Worker {
     /// Feeds what the stabilizer handed on into the clients' relay sessions.
     fn hand_on(&mut self, now: Instant) {
         for (client_id, channel, reliable, payload) in std::mem::take(&mut self.stabilizer.delivered) {
-            let packet = Packet { channel, delivery: stabilize::delivery_of(reliable), payload };
-            if self.with_client(client_id, |session, io| session.on_client_packet(packet, now, io).is_err()) == Some(true) {
-                self.invalid_client_frames += 1;
-            }
+            self.client_packet(client_id, Packet { channel, delivery: stabilize::delivery_of(reliable), payload }, now);
+        }
+    }
+
+    fn client_packet(&mut self, client_id: u64, packet: Packet, now: Instant) {
+        // SE-3167: a client logs in once per connection. Its node would refuse another login with "Already joined", so end
+        // the connection: the client joins again.
+        if packet.is_login()
+            && let Some(client) = self.clients.get(&client_id)
+            && client.session.connect_packet().is_some()
+        {
+            self.disconnect(client_id, client.session.session, "logged in again on an open connection");
+            return;
+        }
+        if self.with_client(client_id, |session, io| session.on_client_packet(packet, now, io).is_err()) == Some(true) {
+            self.invalid_client_frames += 1;
         }
     }
 
@@ -437,12 +450,7 @@ impl Worker {
                 }
                 self.stabilizer.engine.on_game_packet(client_id, ms);
                 let delivery = Delivery::from_byte(method as u8).unwrap_or(Delivery::ReliableOrdered);
-                let invalid = self.with_client(client_id, |session, io| {
-                    session.on_client_packet(Packet { channel, delivery, payload }, now, io).is_err()
-                });
-                if invalid == Some(true) {
-                    self.invalid_client_frames += 1;
-                }
+                self.client_packet(client_id, Packet { channel, delivery, payload }, now);
             }
             Event::Disconnected { peer, reason, data, .. } => {
                 if let Some(data) = data {
@@ -696,6 +704,7 @@ impl Worker {
             "clientBacklogBytes": status.client_backlog_bytes,
             "serverBacklog": status.server_backlog_packets,
             "serverBacklogBytes": status.server_backlog_bytes,
+            "waiting": status.waiting_packets,
             "withheldCredit": status.withheld_credit,
             "reliableBacklogMs": status.reliable_backlog_ms,
             "reliableBacklog": self.endpoint.reliable_queue_len(client.peer, 0, true),

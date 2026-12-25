@@ -79,6 +79,7 @@ variant constants keep the other readings checkable. The code follows the decide
 | `OnEnd` | The target starts on the end marker and tells the source and the Registry | step 5 |
 | `HoldAnnounce` | The target answers an announcement with "held" in place of the ack, because the unit would be inside a grid it simulates at T (`Overlap` switch) | SE-3029 |
 | `OnHeld` | The source hears "held" for the T it waits for: that announcement is not one of the `MaxAttempts`, for at most `MaxHolds` of them (the time the source waits for the grid in the way to leave). A "held" that comes after T, or after the wait is used up, counts like an announcement without an answer | SE-3029 |
+| `Unanswered` | T is here and the target has not answered at all: its game thread stands still. The source simulates on, and the announcement is not one of the `MaxAttempts`, for at most `MaxHolds` of them together with the "held" ones | SE-3168 |
 | `RefuseEnd` | The target takes the final state of an end marker and does not start, because the unit is inside a grid it simulates. It promises nothing; the stopped source's query and the probe decide (`Overlap` switch) | SE-3029 |
 | `StopSave` | The stopped source writes its final state as the group's auto-save | Decision 2 |
 | `OnStarted` | The source drops its copy once the target started and the final state is saved | Decision 2 |
@@ -134,6 +135,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `OnAnnounce` | `GhostGrids.OnAnnounce` (`POST /cluster/ghost-announce`), guarded by `UnitNodeState.MayAck` |
 | `HoldAnnounce` | `GhostGrids.OnAnnounce` answers 409 `overlap` when `OverlapAtT` finds the unit inside a grid simulated there at T (`StartOverlap`, `Shared/Cluster/UnitOverlap.cs`, at rest `ShapeOverlap` in `GhostGrids.Overlap.cs`; `flip.overlapGuard`), and 409 `voxels` while this node has not applied the rock cut near the unit up to the position the announcement names (`HoldsCuts`; `voxel.fenceSeconds`). SE-3116: 409 `ids` while a grid simulated there holds entity ids of the unit's blocks (`HeldHere`, `GhostGrids.BlockIds.cs`). The `Overlap` switch stands for all three reasons |
 | `OnHeld`, `flip.holds`, `MaxHolds` | `SendAnnounce` keeps the attempt answered 409 `overlap`, `voxels` or `ids` (`FlipState.Held`). While the World Authority owes the source an answer for cuts near the unit, `TickFlips` holds the attempt itself, without a message; the model sees an announcement and its "held". `TickFlips` then calls `HeldAnnouncement`, which announces again after 100 ms without waiting for T and counts the answer in `FlipState.Holds` for `flip.overlapWaitSeconds` from the first one. `Announce` and `Abandon` compare `Attempt - Holds` with `flip.attempts` |
+| `Unanswered` | `NotAnswered` in `GhostGrids.Flip.cs`, at T of an announcement without an answer: `FlipState.Silent` counts those that are not among `flip.attempts`, for `flip.readyWaitSeconds` from the first one. A request that failed counts as an attempt, like a lost message in the model. The answer "building" (the shadow still lacks grids) is held like "held"; that the grids come over several frames is below the model. `LeadFor` only moves T, which has no length here |
 | `OnAck` | The announcement's answer, kept only for its own attempt (`FlipState.Acked`) |
 | `AtT` | `TickFlips` at T: `StopUnit` with the ack (`UnitNodeState.Stop`), else the next attempt |
 | Plugin callbacks at `AtT`, `OnEnd`, `OnStarted` and recovery | `StopUnitNow` captures `PluginHandoverService.Leaving` once after Stop. `SendEnd` and the stopped save carry the same hints. `StartFromShadow` delivers `Arrived` after promotion or rebuild. `DropStopped` calls `Left`, while `Resume` calls `Stayed` for the returning source. The callbacks have no separate ownership transitions. `IgcDeliveryService.UnitStopped`, `UnitReleased` and `UnitArriving` are called at the same points; [FlipMail](#flipmail) models them. |
@@ -233,9 +235,10 @@ Where the code differs from the model:
 - The model has no grids and no positions. With `Overlap` on, the target is free to hold any
   announcement and to refuse any end marker, each once per message, which covers every way the
   check in the code can come out (SE-3029).
-- The model has no clock for the source's wait: `MaxHolds` is the number of "held" answers that
-  fit into `flip.overlapWaitSeconds`. The code announces again as soon as it has the answer, the
-  model at `AtT`; without real time the two are the same step.
+- The model has no clock for the source's wait: `MaxHolds` is the number of "held" answers and
+  of announcements without any answer (`Unanswered`) that fit into `flip.overlapWaitSeconds` and
+  `flip.readyWaitSeconds`. The code announces again as soon as it has the answer, the model at
+  `AtT`; without real time the two are the same step.
 - A refused group resumes on the source as any frozen one (`OnDecision`). That the code reuses
   the entity it kept (`GhostGrids.ResumeInPlace`) and that the source keeps slow groups out of
   ghosts (`GhostGrids.Wall.cs`) is below the model: neither changes who simulates or from which
@@ -272,6 +275,9 @@ SE-2849 (`TellOver`, off only in `ShadowKept` and the five plan configurations t
 18 workers and a 30 GB heap (Linux), except the manual ones other than `ValidatedTwoLosses`. Their rows still show the
 runs without it.
 
+SE-3168 (`Unanswered`): the two `Holds` rows are of 2026-12-25, with 16 workers and a 20 GB heap (Linux). With `MaxHolds` 0
+the action never fires: `ValidatedOverlap` and `ValidatedLive` ran again and have the counts of before.
+
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
 | `Validated` | 2, 1, 2, 1, 1 | S1 to S4 hold | 132,036,545, 28,787,712 | 219 s |
@@ -291,8 +297,8 @@ runs without it.
 | `ValidatedOfflineKeepLive` | 0, 0, 1, 0, 0; `OfflineUnits`, 2 unloads | L1 to L4 hold | 39,855, 12,140 | 3 s |
 | `ValidatedOverlap` | 2, 1, 2, 1, 1; `Overlap` | S1 to S4 hold | 293,749,109, 64,697,480 | 511 s |
 | `ValidatedOverlapLive` | 0, 1, 1, 1, 1; `Overlap` | L1 to L3 hold | 4,619,161, 1,189,160 | 265 s |
-| `ValidatedOverlapHolds` | 1, 1, 1, 1, 1; `Overlap`, 2 holds | S1 to S4 hold | 67,999,575, 16,226,972 | 128 s |
-| `ValidatedOverlapHoldsLive` | 0, 1, 1, 1, 1; `Overlap`, 1 hold | L1 to L3 hold | 10,113,653, 2,610,752 | 421 s |
+| `ValidatedOverlapHolds` | 1, 1, 1, 1, 1; `Overlap`, 2 holds | S1 to S4 hold | 274,268,693, 61,895,084 | 534 s |
+| `ValidatedOverlapHoldsLive` | 0, 1, 1, 1, 1; `Overlap`, 1 hold | L1 to L3 hold | 19,244,293, 4,818,328 | 908 s |
 | `ShadowKept` | 0, 2, 1, 0, 0; two nodes, `Overlap`, `TellOver = FALSE` | L5 violated | 168,163, 55,209 | 4 s |
 | `ShadowOver` | same; `TellOver` | L1 to L3 and L5 hold | 7,714,793, 2,138,140 | 467 s |
 | `ValidatedOfflineFull` (manual) | 1, 1, 1, 1, 1; `OfflineUnits`, 1 unload | S1 to S5 hold | 819,690,075, 172,635,472 | 1249 s |
@@ -313,9 +319,7 @@ switch carries.
 
 `Overlap` (SE-3029) is off in every configuration but the four named after it, so the other rows'
 state counts are from before the switch existed and should not change: no "held" is sent there, and
-`OnHeld` never fires. The same holds for the first two `Overlap` rows, where `MaxHolds` is 0. The
-two `Holds` rows have not been checked with TLC; with `OnHeld` the module only went through the
-SANY parser.
+`OnHeld` never fires. The same holds for the first two `Overlap` rows, where `MaxHolds` is 0.
 
 ## Findings
 

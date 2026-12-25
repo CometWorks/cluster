@@ -5,3 +5,17 @@ FixedRollbackNoWaCheck.cfg  OnlineRoll.tla violates:WaAdmitted   ci
 FixedConfirmNoWaCheck.cfg   OnlineRoll.tla violates:WaAdmitted   ci
 GatewayOnly.cfg             OnlineRoll.tla pass                  ci
 GatewayOnlyNoFrom.cfg       OnlineRoll.tla violates:NodesAdmitted ci
+Regional.cfg                Regional.tla pass                  ci
+RegionalBefore.cfg          Regional.tla violates:LocalDrain   ci
+SpareRecovery.cfg           SpareRecovery.tla pass               ci
+SpareRecoveryBefore.cfg     SpareRecovery.tla violates:LocalCapacity ci
+Thaw.cfg                    Thaw.tla pass                       ci
+ThawBefore.cfg              Thaw.tla violates:Complete          ci
+Serving.cfg                 Serving.tla pass                    ci
+ServingBefore.cfg           Serving.tla violates:Ready          ci
+Reports.cfg                 Reports.tla pass                    ci
+ReportsBefore.cfg           Reports.tla violates:Distinct       ci
+RetentionStart.cfg          RetentionStart.tla pass               ci
+RetentionStartBefore.cfg    RetentionStart.tla violates:Admitted  ci
+ManagedHosts.cfg            ManagedHosts.tla pass                  ci
+ManagedHostsBefore.cfg      ManagedHosts.tla violates:LocalHold    ci

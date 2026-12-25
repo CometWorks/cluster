@@ -380,11 +380,21 @@ internal sealed partial class GatewayRegistry
                 plan.IncumbentAction = NodeIncumbentAction.Draining;
                 // A replacement with identical bad configuration would repeat the same failure.
                 // Hold this slot until a corrected deployment or explicit operator action.
-                plan.Desired = NodeDesiredState.Draining;
+                // SE-2609: not when the slot's plan names another revision than the one refused here, as after a
+                // rollback: the replacement runs that one.
+                if (failure is not null || AssignedRevision(plan) == revision)
+                    plan.Desired = NodeDesiredState.Draining;
                 plan.LastFailure = failure ?? "deployment_revision_mismatch";
                 Persist();
             }
         }
+    }
+
+    // A previous incarnation's Empty row can pass the holder check before any regular slot serves.
+    internal bool ReadyForFirstRetention()
+    {
+        lock (_lock)
+            return _state.ManagedDeployment is not { } deployment || ManagedStartServes(deployment);
     }
 
     private void AdvanceManagedReadiness()

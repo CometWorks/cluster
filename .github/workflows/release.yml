@@ -425,6 +425,7 @@ jobs:
           dotnet run --project Test/VoxelJournalCodec/VoxelJournalCodec.csproj -c Release -p:Dedicated64="$DEDICATED64"
           dotnet run --project Test/VoxelBaseCache/Cache.csproj -c Release
           dotnet run --project Test/UnitIndexDownload/UnitIndexDownload.csproj -c Release
+          dotnet run --project Test/WorldAuthorityData/WorldAuthorityDataChecks.csproj -c Release
           python3 -m unittest discover -s Test/tools -p 'test_*.py'
           (cd Cli && python3 -m unittest test_client_diagnostics)
 

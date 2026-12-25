@@ -7,7 +7,7 @@ namespace ClusterRegistry;
 internal static class DirectTransportCodec
 {
     public const ulong NodeLinkId = ulong.MaxValue;
-    private const string NodeLinkKey = "SE-ClusterNodeLink-v2";
+    private const string NodeLinkKey = "SE-ClusterNodeLink-v3";
 
     public static bool TryDecodeHandshake(NetDataReader reader, out ulong clientId) =>
         TryDecodeHandshake(reader, out clientId, out _);
@@ -112,6 +112,41 @@ internal static class DirectTransportCodec
             writer.Put(packet.Credit);
         return writer;
     }
+
+    /// <summary>The packets of a node's message: one, or [9]([length u16][packet])+ when several waited for the link
+    /// (SE-3133, NodeLinkCodec.Split).</summary>
+    public static NodeLinkPacket[] DecodeNodeLinks(byte[] message, DeliveryMethod delivery)
+    {
+        const byte Packed = 9;
+        if (message.Length == 0 || message[0] != Packed)
+            return [DecodeNodeLink(message, delivery)];
+        var packets = new List<NodeLinkPacket>();
+        int at = 1;
+        do
+        {
+            int length =
+                message.Length - at < 2
+                    ? 0
+                    : BinaryPrimitives.ReadUInt16LittleEndian(message.AsSpan(at));
+            at += 2;
+            if (length == 0 || length > message.Length - at)
+                throw new InvalidDataException("Packed node-link message is truncated");
+            packets.Add(DecodeNodeLink(message.AsSpan(at, length).ToArray(), delivery));
+            at += length;
+        } while (at < message.Length);
+        return packets.ToArray();
+    }
+
+    /// <summary>A node's side of the link, for the self-tests: each packet the Gateway sends.</summary>
+    public static void OnNodeLinkPacket(
+        this EventBasedNetListener listener,
+        Action<NetPeer, NodeLinkPacket> handle
+    ) =>
+        listener.NetworkReceiveEvent += (peer, reader, _, delivery) =>
+        {
+            foreach (NodeLinkPacket packet in DecodeNodeLinks(reader.GetRemainingBytes(), delivery))
+                handle(peer, packet);
+        };
 
     public static NodeLinkPacket DecodeNodeLink(byte[] payload, DeliveryMethod delivery)
     {

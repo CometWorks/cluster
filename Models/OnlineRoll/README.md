@@ -27,10 +27,10 @@ Sources: the 0.3.63 release tree (6b8cef04, on main dcb85fbd: PR 326, PR 363), `
 | --- | --- |
 | `RollStart` | `POST /admin/v1/roll`; `PointStandbys(candidate)` |
 | `RollStep` | `StartRollStep`: a spare, or the oldest serving node recycled into one, assigned the target; drain and Host restart in one step |
-| `RollEnd` | `StartRollStep` when every regular slot is on the target: `EndRoll` Rolled, or RolledBack with every plan cleared |
+| `RollEnd` | `StartRollStep` when every regular slot is live on the target: `EndRoll` Rolled, or RolledBack with every plan cleared |
 | `RollAbort`, `RollResume` | a failed gate, a step timeout or `roll/abort`; `roll` with the same candidate |
 | `RollBack` | `ManagedRoll.RollBack`: refused while the World Authority runs the candidate, and until a standby is parked; `PointStandbys(null)` |
-| `Confirm` | `ManagedRoll.ConfirmRoll`: needs a Rolled round and the World Authority on the candidate; every plan names the candidate |
+| `Confirm` | `ManagedRoll.ConfirmRoll`: needs a Rolled round, a parked standby on the previous deployment revision for two-WA deployments, every regular slot live and the World Authority on the candidate; every plan names the candidate |
 | `GatewaySwapCand`, `ConfirmGateway` | SE-2104's swap onto a candidate that changes the Gateway alone; `ConfirmGatewaySwap` (`gatewayOnly`) |
 | `NodeCrash`, `NodeSpawn` | a regular node dies; Host starts its slot from the bundle the plan names |
 | `WaSwap` | `POST /admin/v1/wa/swap` (`SwapRefusal`). The promotion registers the standby, so a revision the Registry does not admit fails the swap. Since SE-2502 `SwapRefusal` also asks `StandbyRevisionRefusal`: the standby's `DeploymentRevision` (from its join) against `AssignedRevision` of its slot's plan |
@@ -95,3 +95,58 @@ swap changes nothing.
 - A Host that still polls with the old revision after a confirm, until Quasar promotes the candidate there.
 - Whether the swap's promotion re-checks admission. The model assumes it does; without that the window of SE-2502 also
   opens after a RolledBack round.
+
+## Regional rotation
+
+Regional.tla checks the choice of a receiver separately for two regions. The
+same rule applies going forward and back. Each region has one drain left
+(`pending`). `spare` denotes regions with a ready spare on the target build.
+`links` denotes healthy regions as observed by the Registry. `Change` lets
+either set change between steps. `Drain` maps to the link check and spare
+selection in `StartRollStep`. `last` records the decision at that instant,
+so a later outage cannot invalidate a legal choice. RegionalBefore allows
+the former remote fallback. Regional requires all links and a local spare.
+The model does not predict failures after the drain starts.
+
+`SpareRecovery.tla` covers a serving node crash during a spare restart.
+`ready` tracks available spares. `designated` counts the fixed managed slots
+reserved as spares per host, including those restarting. `Promote` maps to
+`GatewayRegistry.PromoteSparesForDeadNodes`. The old fallback could take
+the other region's spare and return the dead slot as a second local spare.
+`LocalCapacity` checks that each host keeps its original count. When the
+local spare is unavailable, normal recovery claims handle the lost partitions.
+
+`Thaw.tla` expands the end of a World Authority swap. In
+`DirectGateway.SendFrozenFrames`, each `Drain` takes one queued frame.
+Submission to the link can fail at any point, including after a burst.
+`late` records crossing the freeze deadline. `Finish` maps to the
+completion decision in `RunWorldAuthoritySwap`. Before the check, even
+a partial drain could report success. The model checks local submission
+and elapsed time. It makes no claim about delivery after submission.
+
+`Serving.tla` expands the interval between a promoted authority proving
+its revision and its first serving heartbeat. The previous slot can park
+during that interval. `accepted` represents acting on the revision in
+`RollBack` or `ConfirmRoll`. Both use `WorldAuthorityRevision`, which
+also supplies the authority's running revision in `RollStatusCore`.
+
+`Reports.tla` follows one origin and subsystem during a freeze.
+`Report` is a full periodic report in `FrozenReports`. Values 1 and
+2 represent distinct wire frames. A repeated value has no effect on
+the reported state. `Command` represents all traffic outside the list,
+including deltas. `Accurate` preserves every command and the latest
+state. `Distinct` rejects repeated identical reports between changes.
+
+`RetentionStart.tla` models scheduling in `DirectGateway.CollectSaveCatalog`.
+`first` is true until the first scheduled pass. `ready` represents
+`GatewayRegistry.ReadyForFirstRetention` and `swapping` samples the
+swap flag at dispatch. A swap can still start during a running pass.
+Manual collection and the retention policy itself are outside this model.
+
+`ManagedHosts.tla` checks the input to the regional hold and spare
+models. Two slots report the same machine name. `Join` maps to
+`GatewayRegistry.RegisterNode` or loading the same managed generation.
+`registered` holds the host IDs used by `LinkLossHeld` and
+`PromoteSparesForDeadNodes`. `Lapse` is a cut inside the far host's
+hold window with a spare available only at home. Using the machine name
+loses the hold and makes the home spare look local to the far slot.

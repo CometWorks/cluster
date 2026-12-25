@@ -106,8 +106,9 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
   message 9). Replaying old steering after a switch would move the ship long after the pilot let go.
   The relay drains the remaining packets in order before new packets go to the node when the
   route reopens. `flushClient` is therefore implied.
-- Each relay backlog holds up to 4,096 packets within its configured byte limit. Each direction
-  between workers allows 4,096 game packets or 16 MiB per session. Only the newest unsent
+- The client backlog holds up to 4,096 packets, the server backlog 65,536, each within its configured byte limit.
+  Between workers a session may have 4,096 game packets or 16 MiB on their way to the node, and 65,536 or 48 MiB on
+  their way to the client. Only the newest unsent
   unreliable input for each link and receiver waits in that mailbox. A previous session's traffic
   cannot drain into its replacement.
 - Unreliable packets expire after 500 ms in a queue. Discarding downlink state returns node credit.
@@ -151,10 +152,18 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
   after the answer.
 - Admission is serialised in C#: gateway-rs's `JoinRequest`s and `SteamEvent`s are decided one at
   a time, as the in-process relay's poll thread does, so the member limit holds under a burst.
+- What a node sends for a client before the first attach of its session is dropped: a detach makes the node send all that
+  still waited for the client's previous session (SE-3131), and AttachAck comes behind that on the same channel.
 - It captures the client's CLIENT_CONNECTED packet for `replayConnect`.
-- It sends node credit exactly as `SendToClient` and `ReplenishClientCredit` do: payload + 10 per
+- It sends node credit exactly as `SendToClient` and `ReplenishClientCredit` do: payload + 10 + 1500 per
   forwarded packet, withheld while the client's reliable queue is at 4096 or more, released below
-  3072.
+  3072. The 1500 keep a full window of 4 MiB to 2,800 packets. Only the node that serves the client now gets credit:
+  another one starts with a window of its own.
+- The client's transport drops the connection when more than 8,192 reliable packets wait in it, and after the reconnect the
+  same flood came again (SE-3133). So it gets no more than 4096: what comes on top waits in gateway-rs, in order
+  (`waiting` in the status, limits as for the server backlog; the event `waited` tells how many and how long), and follows as the client confirms. Unreliable packets don't
+  wait. `ackBacklog` is reported when nothing has left a congested transport for 10 s. A long queue that moves is a slow
+  load, and the client stays.
 
 ## Messages
 
@@ -178,7 +187,7 @@ correlation.
 | 10 | `JoinRequest` (Rust→C#, corr) | `{clientId, session, service:"DirectTransport"/"Steam", name, remote}`. A Direct ConnectRequest, or a Steam P2P session: its session request, or the first packet from a user with no session (a rejoin inside the 30 s grace). See **Steam** |
 | 11 | `JoinAnswer` (answer to 10) | `{decision:"accept"/"hold"/"reject", reason?}`. On accept, C# then sets `link` with a `SessionUpdate`. On hold, gateway-rs re-asks every second while the request is held |
 | 12 | `ClientMessage` (Rust→C#) | `{clientId, session, messageId, packet:base64}` for the messages C# acts on: 14 CLIENT_CONNECTED and 8 CLIENT_READY. The packet is still relayed per the rules |
-| 15 | `ClientEvent` (Rust→C#) | `{clientId, session, event, detail?}`. Events: `disconnected{reason}`, `backlogOverflow{which}`, `backlogExpired`, `targetReady{endpoint}`, `silent`, `ackBacklog`, `duplicateServerData` |
+| 15 | `ClientEvent` (Rust→C#) | `{clientId, session, event, detail?}`. Events: `disconnected{reason}`, `backlogOverflow{which}`, `backlogExpired`, `targetReady{endpoint}`, `silent`, `ackBacklog`, `duplicateServerData`, `switchPackets{counts}`, `waited{counts}` |
 | 16 | `Disconnect` | `{clientId, session, reason, blockMs?}`. A refusal's JOIN_RESULT goes first as a `ClientSend`, and C# sends the `Disconnect` 250 ms later. With `blockMs` it is a boot (SE-1824): the Steam frontend closes the P2P session at once and refuses the client's session requests and packets for that long; Direct Transport just disconnects. C# does not wait for `disconnected` forever: a session it has sent `Disconnect` for is removed by its next force-reconnect, or after 45 s (#1221) |
 | 17 | `ForceReconnect` | `{clientId, session, reason}`. The channel-0 control message, then a disconnect after 25 ms |
 | 18 | `SessionUpdate` (corr optional) | `{clientId, session, link?, attached?, routable?, switching?, attachPending?, bufferServer?, suppressJoin?, validationLink?, flushClient?, flushServer?, discardServer?, resetTypeTable?}`. Fields that are present are applied in one step on the owning worker. The flushes run after the fields are applied and forward only if the new state allows it, which keeps today's `FlushClientBacklog` and `FinishSwitching` semantics. Answered `{ok, clientBacklog, serverBacklog}` when a correlation is given |
@@ -215,6 +224,13 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
 - `Disconnect` ends the auth session and the relay session (`disconnected` follows) but leaves the
   P2P session open for 30 s, so a player who comes straight back reaches us; the grace then closes it.
   A P2P connect failure ends it at once (`disconnected`, `steam-session-failed: <error>`).
+- SE-3167: the game sends one CLIENT_CONNECTED per join. When the client sends another one with a new ticket on a session
+  that already had its login, the player left without the cluster hearing of it. gateway-rs then ends the session as a
+  `Disconnect` does (`disconnected`, `logged in again`) and asks for a new one with that login, over the same P2P session.
+  Relayed to the node, the login got "Already joined", because the node still listed the player, until `silent` ended the
+  old session. A copy with the same ticket is dropped. While C# decides on a join, only the last login counts. A client
+  whose send queue has failed gets its P2P session closed instead. On Direct Transport, where a client connects anew for
+  each join, a second login ends the connection. `ReplayConnect` sends a login to a node and is not affected.
 - `silent` after 180 s without traffic, as before.
 - The Steam frontend is one more worker, so every per-client message routes to it by the owner map;
   `Status` carries its `steam` section (`/transport/status` shows it). SE-2104: `steam.logon` is
@@ -245,7 +261,7 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
 | 44 | `NodeFrame` | `{endpoint, kind:"attach"/"detach"/"credit", clientId, body?:base64, credit?}`. A control frame toward a node |
 
 Every relay keeps a link to every node, so a region relay's client can be routed to any node. The
-node-link handshake (`SE-DirectTransport-v1`, `u64::MAX`, `SE-ClusterNodeLink-v2`, join token) gets
+node-link handshake (`SE-DirectTransport-v1`, `u64::MAX`, `SE-ClusterNodeLink-v3`, join token) gets
 the relay id appended as one more LiteNetLib string. The main relay sends none. A node keeps one peer
 per relay id, attaches a client to the peer its attach arrived on, sends that client's frames there
 only, and ignores a detach from another peer. Global and Plugin frames use the main relay's peer.

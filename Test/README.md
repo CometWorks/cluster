@@ -127,6 +127,9 @@ their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`, `flip.overla
 `sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
 With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
 and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.
+`python Test/unit_spare_loading_scenario.py` (SE-3066) kills a node with eight units while the hot spare's replacement is
+still loading its world, and measures how long each unit is away. Red until SE-3066 is fixed: half of the units are
+given to the loading node and wait for its world. No client; about 3 minutes.
 `python Test/unit_keep_scenario.py [--cases preparing,parked]` (P2-UNIT-KEEP, SE-2969) has a client leave a station
 until placement asks for its unload, and come back: while the owner still prepares the park (the unload is withdrawn,
 the station is never parked and the client sees it in every sample) and once the owner has parked it (the offer is
@@ -142,6 +145,17 @@ of the far region respawns at a station that stays home, docks at it, has its no
 node after a restart, and meets it with no home node serving and with `unit.stayHome` off.
 In `P2-STAYHOME-QUICK` it changes its mind on the respawn screen: several stations and a drop pod in quick succession,
 and Respawn while its session is under way. `CLUSTER_TEST_QUICK=name,...` runs some of the sequences.
+`P2-STAYHOME-ROOMS` (SE-3104) does that while the node its session leaves is slow or dies (`/debug/respawn-fault` of the
+test plugin), dies itself right after a change of node (once more right after that respawn, too), and selects a station
+that moves, is refused or is gone. `CLUSTER_TEST_ROUNDS=N` repeats the sequences, `CLUSTER_TEST_QUICK` picks them by name.
+With `CLUSTER_MR_CLIENT_REGION` the player joins through the far region's relay, 220 ms from the home region.
+The legs `broken`, `broken_left` and `broken_lost` of `P2-KEEP-VIEW` (`CLUSTER_TEST_KEEP_LEGS`, SE-3143) have a ship break
+apart on the target while its pilot's seat comes back; in the last two the pilot leaves the seat, or loses it, right
+before the first node drops its copy. After each of them the player has to move and to sit down in another ship.
+`CLUSTER_TEST_KEEP_SURVIVAL=1` runs them in a Survival world. In `broken_lost` the pilot dies there, with the cockpit.
+In `broken_crew` another player sits in a seat that stays with the ship and
+flies it on. In `remote` the ship stays whole, and its pilot flies another grid by remote control meanwhile. Run at most
+two of them in one run.
 In the `P2-STAYHOME-BASE*` rows (SE-3098) it selects a station and then a base in its own region with others there: the
 base stays, unless its node retires.
 `python Test/unit_respawn_scenario.py [--cases ...]` (P2-UNIT-RESPAWN, SE-2911) has a player with no client respawn at
@@ -265,8 +279,49 @@ and a collector and a merge block that were switched off stay off.
 
 `python Test/ghost_end_scenario.py [--cases ...]` (P2-GHOST-END, SE-2849) needs no client. A unit is deleted, closed or
 merged after node-2 refused it or gave its grant back, one grid of a living unit is deleted (after a flip, and as a
-docked ship): the ghost on the other node goes within 25 s. All 20 ghosts stay while node-1 or the Gateway hangs for
-30 s, through a Gateway kill and a planned Gateway swap, and for 2 min after their units were unloaded.
+docked ship), or a unit is unloaded, also on a node it left before (SE-3169): the ghost on the other node goes within
+25 s, that of an unloaded unit after a minute and within 90 s. All 20 ghosts stay while node-1 or the Gateway hangs for
+30 s and through a Gateway kill and a planned Gateway swap.
+
+`python Test/ghost_leftover_scenario.py` (P2-GHOST-LEFTOVER, SE-3169) has one client and three nodes. A station leaves the
+player's node and goes offline. When the player later comes to its old place, the copy it left behind must be gone: it can't
+be seen, ground or shot, also when the station has gone on to a third node. One that is still offline is loaded
+for the player, who can then use it. When the node of a station in view is killed, the station must not vanish until
+another node has loaded it.
+
+`python Test/changes_scenario.py [--flips 54]` (P2-CHANGES, SE-3168) needs no client. Two ships whose blocks change all the
+time fly back and forth. At each start the target compares every block's bytes, and the ship it then simulates field by
+field, with the state the owner stopped with. One difference is allowed: the game puts a rotor's top that is more than 1 cm
+off its rotor back into place when it attaches it, after a load as well as after a flip. So the top alone may be as far off
+as the state has it off its rotor, or 2 cm, and turn up to 0.5 rad/s slower or faster. These flips are counted as "top
+aligned". `--yaw 179` turns the ships before each flip, which makes the state as wrong as it gets: the game sends an
+orientation as three parts of a quaternion, and the fourth that follows from them is off by up to 0.2 degrees there.
+
+Both rounds of changes also fail when a node refuses an end marker or a start throws: the source repeats the marker, so the
+flip ends well and nothing else shows it.
+
+`python Test/keep_view_scenario.py --legs pistons` (SE-3168) flies a player's ship with a piston of each type and a
+landing gear that holds a plate, a station with pistons and a bare piston, ten times there and back. The nodes run
+without the Bugfixes plugin, whose guard in the game's piston code hides a start that attaches a top too early. `--legs
+pistons_plate` seats the player in the plate, which stays while the ship is built again.
+
+`python Test/changes_view_scenario.py [--rounds 3]` (P2-CHANGES-VIEW, SE-3168) puts three clients with KeepViewProbe near
+such ships: a passenger, one player on the node the ships fly to and one on the node they leave. After every start, and
+after one change of each kind, each client's copies are compared with the nodes'. Kinds of fields that a client shows
+differently before any flip are left out, and the run prints them. An inventory's items reach a client once it opens the
+inventory, as the difference to what the node takes for the client's items, so those two are compared.
+
+`python Test/dock_time_scenario.py [--flips 8]` (P2-DOCK-TIME, SE-3168) needs no client. Ships of 1,000, 3,000 and 8,000
+blocks, docked and free, fly there and back. It prints how long each start takes and checks that the connectors hold, pass
+items on, undock and dock again.
+
+`python Test/apply_twins_scenario.py` (P2-APPLY-TWINS, SE-3168) needs no client. One node takes a block of every class and
+changes every value the appliers can set in place, once in place and once by building the block again. It fails on every field
+that differs then, except those HARMLESS in the file explains. Run it after a change to `DeltaAppliers.cs`.
+
+`python Test/sync_defaults_scenario.py` (P2-SYNC-DEFAULTS, SE-3168) needs no client. It builds every block class from a save
+with other values than the defaults, and lists the synced values the game leaves at their default: a client that kept its
+copy would take such a default for a change. HARMLESS in the file says why the others don't matter.
 
 `python Test/ghost_money_scenario.py` (P2-GHOST-MONEY, SE-2849) runs the requests that move money or items (contracts,
 store, cash, safe zone, building, hand tools) once at a station of the player's node, where each must work, and once at

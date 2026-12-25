@@ -6,7 +6,7 @@ use std::time::Instant;
 use crate::Output;
 use crate::consts::{CHANNELED_HEADER_SIZE, DEFAULT_WINDOW_SIZE, DeliveryMethod, MAX_SEQUENCE, relative_sequence_number};
 use crate::packet::{
-    Pool, channel_id, is_fragmented, property, sequence, set_property, set_sequence,
+    Pool, channel_id, is_fragmented, property, put_u16, sequence, set_property, set_sequence,
 };
 use crate::peer::{Deliver, Link};
 
@@ -22,6 +22,8 @@ pub(crate) struct SendCtx<'a, 'o> {
     pub now: Instant,
     /// `NetPeer.ResendDelay`, ms.
     pub resend_delay_ms: f64,
+    /// `Config::pack_waiting`.
+    pub pack_waiting: Option<u8>,
 }
 
 pub(crate) enum Channel {
@@ -276,6 +278,39 @@ impl ReliableChannel {
         }
     }
 
+    /// `first` and the waiting messages behind it that fit the MTU with it, in one packet; see `Config::pack_waiting`.
+    fn pack(&mut self, first: Vec<u8>, marker: u8, mtu: usize, pool: &mut Pool) -> Vec<u8> {
+        const LENGTH: usize = 2;
+        let size_in_pack = |raw: &[u8]| LENGTH + raw.len() - CHANNELED_HEADER_SIZE;
+        if is_fragmented(&first) {
+            return first;
+        }
+        let mut size = CHANNELED_HEADER_SIZE + 1 + size_in_pack(&first);
+        let mut more = 0;
+        for (_, next) in &self.outgoing {
+            if is_fragmented(next) || size + size_in_pack(next) > mtu {
+                break;
+            }
+            size += size_in_pack(next);
+            more += 1;
+        }
+        if more == 0 {
+            return first;
+        }
+        let mut packed = pool.get(size);
+        set_property(&mut packed, crate::PacketProperty::Channeled);
+        packed[CHANNELED_HEADER_SIZE] = marker;
+        let mut at = CHANNELED_HEADER_SIZE + 1;
+        for raw in std::iter::once(first).chain(self.outgoing.drain(..more).map(|(_, raw)| raw)) {
+            let message = &raw[CHANNELED_HEADER_SIZE..];
+            put_u16(&mut packed, at, message.len() as u16);
+            packed[at + LENGTH..][..message.len()].copy_from_slice(message);
+            at += LENGTH + message.len();
+            pool.put(raw);
+        }
+        packed
+    }
+
     fn send_next_packets(&mut self, ctx: &mut SendCtx) -> bool {
         if self.must_send_acks {
             self.must_send_acks = false;
@@ -285,6 +320,9 @@ impl ReliableChannel {
             && relative_sequence_number(self.local_seq, self.local_window_start) < WINDOW
         {
             let (at, mut p) = self.outgoing.pop_front().unwrap();
+            if self.ordered && let Some(marker) = ctx.pack_waiting {
+                p = self.pack(p, marker, ctx.link.mtu, ctx.pool);
+            }
             set_sequence(&mut p, self.local_seq as u16);
             p[3] = self.id;
             self.pending[(self.local_seq % WINDOW) as usize].init(p, at, ctx.now);

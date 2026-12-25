@@ -78,98 +78,101 @@ internal static partial class SelfTest
         var ids = new List<Guid>();
         var nodeListener = new EventBasedNetListener();
         nodeListener.ConnectionRequestEvent += request => request.Accept();
-        nodeListener.NetworkReceiveEvent += (peer, reader, _, delivery) =>
-        {
-            var packet = DirectTransportCodec.DecodeNodeLink(reader.GetRemainingBytes(), delivery);
-            if (packet.Kind != NodeLinkMessage.Global)
-                return;
-            using var document = JsonDocument.Parse(packet.Payload);
-            var envelope = document.RootElement;
-            string subsystem = envelope.GetProperty("Subsystem").GetString()!;
-            Guid id = envelope.GetProperty("OperationId").GetGuid();
-            Assert(
-                envelope.GetProperty("Origin").GetString() == "$gateway"
-                    && envelope.GetProperty("Generation").GetInt64() == generation
-            );
-            string result;
-            if (subsystem == "promotion-query")
-                result = JsonSerializer.Serialize(
+        nodeListener.OnNodeLinkPacket(
+            (peer, packet) =>
+            {
+                if (packet.Kind != NodeLinkMessage.Global)
+                    return;
+                using var document = JsonDocument.Parse(packet.Payload);
+                var envelope = document.RootElement;
+                string subsystem = envelope.GetProperty("Subsystem").GetString()!;
+                Guid id = envelope.GetProperty("OperationId").GetGuid();
+                Assert(
+                    envelope.GetProperty("Origin").GetString() == "$gateway"
+                        && envelope.GetProperty("Generation").GetInt64() == generation
+                );
+                string result;
+                if (subsystem == "promotion-query")
+                    result = JsonSerializer.Serialize(
+                        new
+                        {
+                            Entries = levels
+                                .Select(entry => new
+                                {
+                                    SteamId = entry.Key,
+                                    Level = entry.Value.Level,
+                                    Revision = entry.Value.Revision,
+                                })
+                                .ToArray(),
+                        }
+                    );
+                else if (notReady)
+                    result = string.Empty;
+                else if (subsystem == "promotion-access")
+                    result = "{}";
+                else
+                {
+                    Interlocked.Increment(ref commands);
+                    ids.Add(id);
+                    Assert(subsystem == "promotion-set");
+                    if (!ledger.TryGetValue(id, out result!))
+                    {
+                        using var payload = JsonDocument.Parse(
+                            envelope.GetProperty("Payload").GetString()!
+                        );
+                        ulong user = payload.RootElement.GetProperty("SteamId").GetUInt64();
+                        int level = payload.RootElement.GetProperty("Level").GetInt32();
+                        Assert(user == 7 && level is >= 0 and <= 4);
+                        long expected = payload
+                            .RootElement.GetProperty("ExpectedRevision")
+                            .GetInt64();
+                        Assert(expected == levels.GetValueOrDefault(user).Revision);
+                        levels[user] = (level, expected + 1);
+                        Interlocked.Increment(ref effects);
+                        ledger[id] = result = JsonSerializer.Serialize(
+                            new
+                            {
+                                SteamId = user,
+                                Level = level,
+                                Revision = expected + 1,
+                            }
+                        );
+                    }
+                }
+                if (corrupt && subsystem == "promotion-set")
+                    result = "{\"SteamId\":999,\"Level\":4}";
+                byte[] reply = JsonSerializer.SerializeToUtf8Bytes(
                     new
                     {
-                        Entries = levels
-                            .Select(entry => new
+                        Kind = "Response",
+                        Generation = generation,
+                        Subsystem = subsystem,
+                        Sequence = envelope.GetProperty("Sequence").GetInt64(),
+                        Origin = wa.Node,
+                        Target = "$gateway",
+                        Payload = JsonSerializer.Serialize(
+                            new
                             {
-                                SteamId = entry.Key,
-                                Level = entry.Value.Level,
-                                Revision = entry.Value.Revision,
-                            })
-                            .ToArray(),
+                                Success = !reject && !notReady,
+                                Payload = result,
+                                Error = notReady ? "promotion_not_ready"
+                                : reject ? "No handler on old WA"
+                                : "",
+                            }
+                        ),
+                        OperationId = id,
                     }
                 );
-            else if (notReady)
-                result = string.Empty;
-            else if (subsystem == "promotion-access")
-                result = "{}";
-            else
-            {
-                Interlocked.Increment(ref commands);
-                ids.Add(id);
-                Assert(subsystem == "promotion-set");
-                if (!ledger.TryGetValue(id, out result!))
-                {
-                    using var payload = JsonDocument.Parse(
-                        envelope.GetProperty("Payload").GetString()!
-                    );
-                    ulong user = payload.RootElement.GetProperty("SteamId").GetUInt64();
-                    int level = payload.RootElement.GetProperty("Level").GetInt32();
-                    Assert(user == 7 && level is >= 0 and <= 4);
-                    long expected = payload.RootElement.GetProperty("ExpectedRevision").GetInt64();
-                    Assert(expected == levels.GetValueOrDefault(user).Revision);
-                    levels[user] = (level, expected + 1);
-                    Interlocked.Increment(ref effects);
-                    ledger[id] = result = JsonSerializer.Serialize(
-                        new
-                        {
-                            SteamId = user,
-                            Level = level,
-                            Revision = expected + 1,
-                        }
-                    );
-                }
+                var response = new NodeLinkPacket(
+                    NodeLinkMessage.Global,
+                    0,
+                    0,
+                    reply,
+                    DeliveryMethod.ReliableUnordered
+                );
+                peer.Send(DirectTransportCodec.EncodeNodeLink(response), 0, response.Delivery);
             }
-            if (corrupt && subsystem == "promotion-set")
-                result = "{\"SteamId\":999,\"Level\":4}";
-            byte[] reply = JsonSerializer.SerializeToUtf8Bytes(
-                new
-                {
-                    Kind = "Response",
-                    Generation = generation,
-                    Subsystem = subsystem,
-                    Sequence = envelope.GetProperty("Sequence").GetInt64(),
-                    Origin = wa.Node,
-                    Target = "$gateway",
-                    Payload = JsonSerializer.Serialize(
-                        new
-                        {
-                            Success = !reject && !notReady,
-                            Payload = result,
-                            Error = notReady ? "promotion_not_ready"
-                            : reject ? "No handler on old WA"
-                            : "",
-                        }
-                    ),
-                    OperationId = id,
-                }
-            );
-            var response = new NodeLinkPacket(
-                NodeLinkMessage.Global,
-                0,
-                0,
-                reply,
-                DeliveryMethod.ReliableUnordered
-            );
-            peer.Send(DirectTransportCodec.EncodeNodeLink(response), 0, response.Delivery);
-        };
+        );
         NetManager node = TestManager(nodeListener);
         Assert(node.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, nodePort));
         Assert(backend.Start());

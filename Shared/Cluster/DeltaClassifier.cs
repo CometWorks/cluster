@@ -102,7 +102,76 @@ internal static class DeltaClassifier
         // SE-3050: a timer block that counts down, which the shadow stream sees change with every state.
         "CurrentTime",
         "IsCountingDown",
+        // SE-3168: what the blocks of a ship in use change all the time.
+        "Rotation",
+        "Elevation",
+        "CurrentAngle",
+        "CurrentPosition",
+        "CurrOpening",
+        "Opening",
+        "StoredPower",
+        "CurrentProgress",
+        "NextItemId",
+        "IsApproaching",
+        "IsConnecting",
+        "MasterToSlaveGrid",
+        "OccupiedAt",
+        // SE-3168: what scripts and pilots switch in flight.
+        "CueName",
+        "IsPlaying",
+        "IsLoopableSound",
+        "Volume",
+        "Range",
+        "LoopPeriod",
+        "IsJukeboxPlaying",
+        "CurrentSound",
+        "ThrustOverride",
+        "GyroPower",
+        "GyroOverride",
+        "TargetVelocity",
+        "ColorRed",
+        "ColorGreen",
+        "ColorBlue",
+        "ColorAlpha",
     };
+
+    /// <summary>SE-3168: what is applied in place only with <c>flip.keepParts</c>. Without it the grid is built again, as
+    /// before.</summary>
+    private static readonly HashSet<string> WithParts = new HashSet<string>
+    {
+        "CueName",
+        "IsPlaying",
+        "IsLoopableSound",
+        "Volume",
+        "Range",
+        "LoopPeriod",
+        "IsJukeboxPlaying",
+        "CurrentSound",
+        "SelectedSounds",
+        "ThrustOverride",
+        "GyroPower",
+        "GyroOverride",
+        "TargetAngularVelocity",
+        "TargetVelocity",
+        "ColorRed",
+        "ColorGreen",
+        "ColorBlue",
+        "ColorAlpha",
+        "ChargeMode",
+        "ProducerEnabled",
+        "DampenersEnabled",
+    };
+
+    internal static bool NeedsParts(string path) =>
+        WithParts.Contains(Field(path)) && Classify(path) == Tier.Scalar;
+
+    /// <summary>SE-3168: parts of a block's builder that are applied as a whole.</summary>
+    private static readonly Regex BlockPart = new Regex(
+        Entity
+            + Block
+            + @"/(GunBase|Queue|OtherQueue|MasterToSlaveGrid|TargetData|TargetAngularVelocity|SelectedSounds)(/|$)",
+        RegexOptions.Compiled
+    );
     private static readonly HashSet<string> EntityScalars = new HashSet<string>
     {
         "DisplayName",
@@ -142,6 +211,8 @@ internal static class DeltaClassifier
             return Tier.Derived;
         if (Component.IsMatch(path))
             return Tier.Component;
+        if (BlockPart.IsMatch(path))
+            return Tier.Scalar;
         Match m = PilotScalar.Match(path);
         if (m.Success)
             return CharacterScalars.Contains(m.Groups[m.Groups.Count - 1].Value)
@@ -160,6 +231,54 @@ internal static class DeltaClassifier
                 ? Tier.Scalar
                 : Tier.Rebuild;
         return Tier.Rebuild;
+    }
+
+    private const string Count = " child elements";
+
+    /// <summary>
+    /// SE-3168: the differing paths without the lines that only count. An element the game writes only when it isn't the
+    /// default (a velocity, a name) comes or goes with the value: the gate then reports the element and, for its parent,
+    /// the number of children, and that number alone made every moving ship a rebuild.
+    /// </summary>
+    internal static List<string> WithoutCounts(List<string> paths)
+    {
+        HashSet<string> named = new HashSet<string>();
+        foreach (string path in paths)
+            if (path.Contains(": present on the ") || path.Contains(": absent on the "))
+                named.Add(
+                    path.Substring(
+                        0,
+                        path.LastIndexOf('/', path.IndexOf(": ", StringComparison.Ordinal))
+                    )
+                );
+        return paths
+            .Where(path =>
+                !path.EndsWith(Count, StringComparison.Ordinal)
+                || !named.Contains(path.Substring(0, path.IndexOf(": ", StringComparison.Ordinal)))
+            )
+            .ToList();
+    }
+
+    /// <summary>The element of the block that the path is in, or the leaf outside of a block's own values.</summary>
+    internal static string Field(string path)
+    {
+        Match part = BlockPart.Match(path);
+        return part.Success ? part.Groups[2].Value : Leaf(path);
+    }
+
+    /// <summary>The path below the entity without ids and values, for the log.</summary>
+    internal static string Where(string residual)
+    {
+        int split = residual.IndexOf(": ", StringComparison.Ordinal);
+        string path = split < 0 ? residual : residual.Substring(0, split);
+        return Regex
+            .Replace(
+                path,
+                @"^MyObjectBuilder_Sector/SectorObjects/(MyObjectBuilder_EntityBase#-?\d+/)?|#-?\d+|\[\d+\]",
+                ""
+            )
+            .Replace("MyObjectBuilder_", "")
+            .Replace("CubeBlocks/CubeBlock/", "");
     }
 
     /// <summary>The leaf element name of a residual path, for the rebuild-cause histogram.</summary>

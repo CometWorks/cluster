@@ -79,6 +79,7 @@ RollStep(s) ==
 \* Every regular slot is on the target: Rolled, or RolledBack (every plan back to the deployment's).
 \* The World Authority slots are not looked at.
 RollEnd ==
+    /\ \A s \in Regs : run[s] = Target
     /\ roll.st = "Rolling" /\ \A s \in Regs : OnTarget(s)
     /\ roll' = [roll EXCEPT !.st = IF roll.back THEN "RolledBack" ELSE "Rolled"]
     /\ plan' = IF roll.back THEN [s \in Regs |-> "none"] ELSE plan
@@ -108,7 +109,9 @@ RollBack ==
 
 \* ManagedRoll.ConfirmRoll: the candidate becomes the deployment's revision; every slot names it.
 Confirm ==
+    /\ \E w \in Was : wrole[w] = "standby" /\ wrun[w] = dep
     /\ ~GwChange /\ roll.st = "Rolled" /\ ~roll.back
+    /\ \A s \in Regs : run[s] = Cand
     /\ ConfirmChecksWa => wrun[Active] = Cand
     /\ dep' = Cand
     /\ roll' = [roll EXCEPT !.st = "Confirmed", !.from = dep]

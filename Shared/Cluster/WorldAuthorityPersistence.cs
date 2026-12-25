@@ -414,7 +414,8 @@ internal sealed class WorldAuthorityPersistence
                     if (!save.Prepared)
                         Prepare(save);
                     ClusterSeams.BeforeGlobalSaveRegister?.Invoke(save.Generation, save.Sequence);
-                    Register(save, save.Parsed, save.Path);
+                    // SE-3181: a retry after a lost Empty answer (below) repeats only that report.
+                    save.Registration.Run(() => Register(save, save.Parsed, save.Path));
                     // Persist before answer (#1270): the commands this save holds may now be answered.
                     if (
                         GlobalStateChannel.HoldsResponsesThrough(save.LedgerOrder)
@@ -426,7 +427,11 @@ internal sealed class WorldAuthorityPersistence
                         // SE-2096: in a swap this process exits right after, so the standby must find the Final
                         // on a regular node first (it fetches a copy from here in 0.2-1.2 s).
                         if (m_swapExit)
+                        {
                             Recoverable(save);
+                            // SE-3067: the successor copies the journal once this is Empty.
+                            VoxelJournalService.Instance?.Seal();
+                        }
                         MarkEmpty();
                     }
                     MyLog.Default?.WriteLineAndConsole(
@@ -700,6 +705,7 @@ internal sealed class WorldAuthorityPersistence
         public string Path { get; set; }
         public PartitionSaveFile.Parsed Parsed { get; set; }
         public bool Prepared { get; set; }
+        public RegisterOnce Registration { get; } = new RegisterOnce();
         public long LedgerOrder { get; init; }
         public ManualResetEventSlim Completed { get; } = new ManualResetEventSlim();
     }
