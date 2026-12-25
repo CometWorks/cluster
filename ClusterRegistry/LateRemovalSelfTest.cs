@@ -61,43 +61,41 @@ internal static partial class SelfTest
         {
             var listener = new EventBasedNetListener();
             listener.ConnectionRequestEvent += request => request.Accept();
-            listener.NetworkReceiveEvent += (peer, reader, _, delivery) =>
-            {
-                NodeLinkPacket packet = DirectTransportCodec.DecodeNodeLink(
-                    reader.GetRemainingBytes(),
-                    delivery
-                );
-                if (
-                    packet.ClientId != clientId
-                    || packet.Kind is not (NodeLinkMessage.Attach or NodeLinkMessage.Detach)
-                )
-                    return;
-                void Send(NodeLinkMessage kind, byte[] payload) =>
-                    peer.Send(
-                        DirectTransportCodec.EncodeNodeLink(
-                            new(
-                                kind,
-                                clientId,
-                                kind == NodeLinkMessage.Relay ? (byte)2 : (byte)0,
-                                payload,
-                                DeliveryMethod.ReliableOrdered
-                            )
-                        ),
-                        (byte)(clientId % 16),
-                        DeliveryMethod.ReliableOrdered
-                    );
-                bool attach = packet.Kind == NodeLinkMessage.Attach;
-                // The Gateway began the switch before it sent this detach: the removal is late.
-                if (switching && !attach && index == 0)
-                    Send(NodeLinkMessage.Relay, GameFrame(7, Removal));
-                if (switching && attach && index == 1)
-                    attachAsked = true;
-                if (switching && (packet.Kind == silent || clientLeaves && attach))
-                    return;
-                Send(attach ? NodeLinkMessage.AttachAck : NodeLinkMessage.DetachAck, []);
-                if (switching && attach && index == 1)
-                    Send(NodeLinkMessage.Relay, GameFrame(7, New));
-            };
+            listener.OnNodeLinkPacket(
+                (peer, packet) =>
+                {
+                    if (
+                        packet.ClientId != clientId
+                        || packet.Kind is not (NodeLinkMessage.Attach or NodeLinkMessage.Detach)
+                    )
+                        return;
+                    void Send(NodeLinkMessage kind, byte[] payload) =>
+                        peer.Send(
+                            DirectTransportCodec.EncodeNodeLink(
+                                new(
+                                    kind,
+                                    clientId,
+                                    kind == NodeLinkMessage.Relay ? (byte)2 : (byte)0,
+                                    payload,
+                                    DeliveryMethod.ReliableOrdered
+                                )
+                            ),
+                            (byte)(clientId % 16),
+                            DeliveryMethod.ReliableOrdered
+                        );
+                    bool attach = packet.Kind == NodeLinkMessage.Attach;
+                    // The Gateway began the switch before it sent this detach: the removal is late.
+                    if (switching && !attach && index == 0)
+                        Send(NodeLinkMessage.Relay, GameFrame(7, Removal));
+                    if (switching && attach && index == 1)
+                        attachAsked = true;
+                    if (switching && (packet.Kind == silent || clientLeaves && attach))
+                        return;
+                    Send(attach ? NodeLinkMessage.AttachAck : NodeLinkMessage.DetachAck, []);
+                    if (switching && attach && index == 1)
+                        Send(NodeLinkMessage.Relay, GameFrame(7, New));
+                }
+            );
             return TestManager(listener);
         }
 

@@ -630,7 +630,7 @@ internal static partial class SelfTest
         var wrongNodeVersion = new NetDataWriter();
         wrongNodeVersion.Put(DirectTransportConstants.ProtocolKey);
         wrongNodeVersion.Put(DirectTransportCodec.NodeLinkId);
-        wrongNodeVersion.Put("SE-ClusterNodeLink-v1");
+        wrongNodeVersion.Put("SE-ClusterNodeLink-v2");
         wrongNodeVersion.Put(CurrentToken);
         var wrongNodeReader = new NetDataReader(wrongNodeVersion.CopyData());
         Assert(
@@ -640,7 +640,7 @@ internal static partial class SelfTest
         var untokenedNodeHandshake = new NetDataWriter();
         untokenedNodeHandshake.Put(DirectTransportConstants.ProtocolKey);
         untokenedNodeHandshake.Put(DirectTransportCodec.NodeLinkId);
-        untokenedNodeHandshake.Put("SE-ClusterNodeLink-v2");
+        untokenedNodeHandshake.Put("SE-ClusterNodeLink-v3");
         var untokenedReader = new NetDataReader(untokenedNodeHandshake.CopyData());
         Assert(
             DirectTransportCodec.TryDecodeHandshake(untokenedReader, out _)
@@ -6292,33 +6292,31 @@ internal static partial class SelfTest
                 nodePeers[index] = request.Accept();
                 Interlocked.Increment(ref nodeConnections[index]);
             };
-            listener.NetworkReceiveEvent += (peer, reader, _, delivery) =>
-            {
-                NodeLinkPacket packet = DirectTransportCodec.DecodeNodeLink(
-                    reader.GetRemainingBytes(),
-                    delivery
-                );
-                nodePackets.Enqueue((index, packet));
-                if (packet.Kind is NodeLinkMessage.Attach or NodeLinkMessage.Detach)
+            listener.OnNodeLinkPacket(
+                (peer, packet) =>
                 {
-                    NodeLinkMessage kind =
-                        packet.Kind == NodeLinkMessage.Attach
-                            ? NodeLinkMessage.AttachAck
-                            : NodeLinkMessage.DetachAck;
-                    NodeLinkPacket ack = new(
-                        kind,
-                        packet.ClientId,
-                        0,
-                        [],
-                        DeliveryMethod.ReliableOrdered
-                    );
-                    peer.Send(
-                        DirectTransportCodec.EncodeNodeLink(ack),
-                        (byte)(packet.ClientId % 16),
-                        ack.Delivery
-                    );
+                    nodePackets.Enqueue((index, packet));
+                    if (packet.Kind is NodeLinkMessage.Attach or NodeLinkMessage.Detach)
+                    {
+                        NodeLinkMessage kind =
+                            packet.Kind == NodeLinkMessage.Attach
+                                ? NodeLinkMessage.AttachAck
+                                : NodeLinkMessage.DetachAck;
+                        NodeLinkPacket ack = new(
+                            kind,
+                            packet.ClientId,
+                            0,
+                            [],
+                            DeliveryMethod.ReliableOrdered
+                        );
+                        peer.Send(
+                            DirectTransportCodec.EncodeNodeLink(ack),
+                            (byte)(packet.ClientId % 16),
+                            ack.Delivery
+                        );
+                    }
                 }
-            };
+            );
             NetManager manager = TestManager(listener);
             Assert(manager.Start(IPAddress.Loopback, IPAddress.IPv6Any, nodePorts[index]));
             return manager;

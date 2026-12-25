@@ -331,6 +331,7 @@ fn node_config(config: &Config) -> lnl::Config {
         }),
         disconnect_timeout_ms: if config.timeouts.node_disconnect_ms > 0 { config.timeouts.node_disconnect_ms as u32 } else { 30_000 },
         mtu_override: config.node_link_mtu,
+        pack_waiting: Some(crate::nodelink::PACKED),
         ..front
     }
 }

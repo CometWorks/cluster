@@ -1288,67 +1288,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 link.LastActivity = DateTimeOffset.UtcNow;
                 Interlocked.Increment(ref _nodePackets);
                 Interlocked.Add(ref _nodeBytes, wirePayload.Length);
-                NodeLinkPacket envelope = DirectTransportCodec.DecodeNodeLink(
-                    wirePayload,
-                    deliveryMethod
-                );
-                if (envelope.Kind == NodeLinkMessage.Plugin)
-                {
-                    RoutePluginMessage(link, envelope.Payload);
-                    return;
-                }
-                if (envelope.Kind == NodeLinkMessage.Global)
-                {
-                    RouteGlobalMessage(link, envelope.Payload);
-                    return;
-                }
-                if (!_clients.TryGetValue(envelope.ClientId, out ClientSession? target))
-                    return;
-                lock (target.RelayLock)
-                {
-                    if (!ReferenceEquals(target.Link, link))
-                        return;
-                    if (
-                        envelope.Kind
-                        is NodeLinkMessage.AttachAck
-                            or NodeLinkMessage.DetachAck
-                            or NodeLinkMessage.Detach
+                foreach (
+                    NodeLinkPacket envelope in DirectTransportCodec.DecodeNodeLinks(
+                        wirePayload,
+                        deliveryMethod
                     )
-                    {
-                        OnNodeControl(target, link, envelope.Kind);
-                        return;
-                    }
-                    if (envelope.Kind != NodeLinkMessage.Relay)
-                        return;
-                    target.LastNodeActivity = DateTimeOffset.UtcNow;
-                    GatewayPacket packet = new(
-                        envelope.ClientId,
-                        envelope.Channel,
-                        envelope.Payload,
-                        envelope.Delivery
-                    );
-                    if (!ShouldRelayServerPacket(target, packet))
-                        return;
-                    if (
-                        ReferenceEquals(target.ValidationLink, link)
-                        && DirectTransportCodec.TryGetGameMessageId(packet, out byte targetMessage)
-                        && targetMessage == 7
-                    )
-                    {
-                        target.TargetServerPacketSeen = true;
-                        CompleteTargetReadiness(target);
-                    }
-                    if (target.BufferServerPackets)
-                    {
-                        if (!target.ServerBacklog.TryEnqueue(packet))
-                            ForceReconnect(
-                                target,
-                                "server-backlog-overflow (" + target.ServerBacklog.Describe() + ")"
-                            );
-                    }
-                    else
-                        SendToClient(target, packet);
-                }
+                )
+                    OnNodePacket(link, envelope);
             }
         }
         catch (Exception e)
@@ -1364,6 +1310,67 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ref _relayAllocations,
                 GC.GetAllocatedBytesForCurrentThread() - allocated
             );
+        }
+    }
+
+    private void OnNodePacket(NodeLink link, NodeLinkPacket envelope)
+    {
+        if (envelope.Kind == NodeLinkMessage.Plugin)
+        {
+            RoutePluginMessage(link, envelope.Payload);
+            return;
+        }
+        if (envelope.Kind == NodeLinkMessage.Global)
+        {
+            RouteGlobalMessage(link, envelope.Payload);
+            return;
+        }
+        if (!_clients.TryGetValue(envelope.ClientId, out ClientSession? target))
+            return;
+        lock (target.RelayLock)
+        {
+            if (!ReferenceEquals(target.Link, link))
+                return;
+            if (
+                envelope.Kind
+                is NodeLinkMessage.AttachAck
+                    or NodeLinkMessage.DetachAck
+                    or NodeLinkMessage.Detach
+            )
+            {
+                OnNodeControl(target, link, envelope.Kind);
+                return;
+            }
+            if (envelope.Kind != NodeLinkMessage.Relay)
+                return;
+            target.LastNodeActivity = DateTimeOffset.UtcNow;
+            GatewayPacket packet = new(
+                envelope.ClientId,
+                envelope.Channel,
+                envelope.Payload,
+                envelope.Delivery
+            );
+            if (!ShouldRelayServerPacket(target, packet))
+                return;
+            if (
+                ReferenceEquals(target.ValidationLink, link)
+                && DirectTransportCodec.TryGetGameMessageId(packet, out byte targetMessage)
+                && targetMessage == 7
+            )
+            {
+                target.TargetServerPacketSeen = true;
+                CompleteTargetReadiness(target);
+            }
+            if (target.BufferServerPackets)
+            {
+                if (!target.ServerBacklog.TryEnqueue(packet))
+                    ForceReconnect(
+                        target,
+                        "server-backlog-overflow (" + target.ServerBacklog.Describe() + ")"
+                    );
+            }
+            else
+                SendToClient(target, packet);
         }
     }
 

@@ -696,8 +696,10 @@ fn run_link(test: &str, gateway_stabilizer: bool, client_plugin: bool, impair: I
         node.pump().unwrap();
         while let Some(event) = node.next_event() {
             if let Event::Receive { packet, .. } = event {
-                if let Ok(Envelope::Relay { payload, .. }) = nodelink::decode(packet.data()) {
-                    at_node.extend(counted(payload));
+                for envelope in nodelink::envelopes(packet.data()) {
+                    if let Ok(Envelope::Relay { payload, .. }) = envelope {
+                        at_node.extend(counted(payload));
+                    }
                 }
                 node.recycle(packet);
             }

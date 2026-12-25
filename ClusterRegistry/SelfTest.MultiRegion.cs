@@ -863,15 +863,13 @@ internal static partial class SelfTest
                 _peers[relayId] = peer;
                 _links[relayId] = _links.GetValueOrDefault(relayId) + 1;
             };
-            listener.NetworkReceiveEvent += (peer, reader, _, delivery) =>
-            {
-                string relayId = _relayOf[peer];
-                NodeLinkPacket packet = DirectTransportCodec.DecodeNodeLink(
-                    reader.GetRemainingBytes(),
-                    delivery
-                );
-                Later(relayId, () => Handle(relayId, packet));
-            };
+            listener.OnNodeLinkPacket(
+                (peer, packet) =>
+                {
+                    string relayId = _relayOf[peer];
+                    Later(relayId, () => Handle(relayId, packet));
+                }
+            );
             _manager = TestManager(listener);
             do Port = FreeUdpPort();
             while (!_manager.Start(IPAddress.Loopback, IPAddress.IPv6Any, Port));

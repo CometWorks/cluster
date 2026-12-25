@@ -1027,6 +1027,7 @@ impl Peer {
             pool: &mut *ctx.pool,
             now: ctx.now,
             resend_delay_ms,
+            pack_waiting: ctx.config.pack_waiting,
         };
         let mut count = channel_send_queue.len();
         while count > 0 {

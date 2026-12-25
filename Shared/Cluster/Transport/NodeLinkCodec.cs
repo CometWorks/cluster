@@ -15,6 +15,9 @@ internal enum NodeLinkMessage : byte
     Credit = 6,
     Global = 7,
     Plugin = 8,
+
+    /// <summary>Several of the others in one message, see <see cref="NodeLinkCodec.Split"/>.</summary>
+    Packed = 9,
 }
 
 internal readonly struct NodeLinkPacket
@@ -44,7 +47,41 @@ internal readonly struct NodeLinkPacket
 internal static class NodeLinkCodec
 {
     public const ulong NodeLinkId = ulong.MaxValue;
-    public const string ProtocolKey = "SE-ClusterNodeLink-v2";
+
+    /// <summary>v3: either side may send <see cref="NodeLinkMessage.Packed"/>.</summary>
+    public const string ProtocolKey = "SE-ClusterNodeLink-v3";
+
+    /// <summary>The packets of a message: one, or [9]([length u16][packet])+ when several waited for the link
+    /// (SE-3133).</summary>
+    public static List<byte[]> Split(byte[] message)
+    {
+        if (message.Length == 0 || message[0] != (byte)NodeLinkMessage.Packed)
+            return [message];
+        var packets = new List<byte[]>();
+        ReadOnlySpan<byte> rest = message.AsSpan(1);
+        do
+        {
+            int length = rest.Length < 2 ? 0 : BinaryPrimitives.ReadUInt16LittleEndian(rest);
+            if (length == 0 || length > rest.Length - 2)
+                throw new InvalidOperationException("Packed node-link message is truncated");
+            packets.Add(rest.Slice(2, length).ToArray());
+            rest = rest[(2 + length)..];
+        } while (rest.Length != 0);
+        return packets;
+    }
+
+    /// <summary>Writes what <see cref="Split"/> reads; <paramref name="target"/> has the exact size.</summary>
+    public static void Pack(List<ArraySegment<byte>> packets, Span<byte> target)
+    {
+        target[0] = (byte)NodeLinkMessage.Packed;
+        target = target[1..];
+        foreach (ArraySegment<byte> packet in packets)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(target, checked((ushort)packet.Count));
+            packet.AsSpan().CopyTo(target[2..]);
+            target = target[(2 + packet.Count)..];
+        }
+    }
 
     public static byte[] Write(
         NodeLinkMessage kind,

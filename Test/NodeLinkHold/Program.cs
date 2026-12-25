@@ -129,8 +129,8 @@ void Leaves(string what, uint[] removed, params (byte[] Frame, bool Stays)[] fra
         .Select(Convert.ToHexString)
         .ToArray();
     Check(
-        Until(() => got.Count >= rest.Length)
-            && got.Select(Convert.ToHexString).SequenceEqual(rest)
+        Until(() => got.Sum(x => NodeLinkCodec.Split(x).Count) >= rest.Length)
+            && got.SelectMany(NodeLinkCodec.Split).Select(Convert.ToHexString).SequenceEqual(rest)
             && objects + events
                 == frames.Count(x => !x.Stays && !NodeLinkCodec.TryReadRemoval(x.Frame, 1, out _)),
         $"{what}: {objects} new objects and {events} events taken back, {got.Count} of {rest.Length} arrive in order"
@@ -419,6 +419,72 @@ byte[] Stream(uint group, bool statistics, byte part = 0, byte parts = 1, bool s
 }
 NodeLinkQueue.Released(1, [Gone]);
 Check(NodeLinkQueue.DropNewObjects(link, 3, 1) == default, "a channel that was never used");
+
+// SE-3133: what waits together leaves together, on the ordered channels of a node link only.
+{
+    NodeLinkPacking.Install(new HarmonyLib.Harmony("node-link-hold"));
+    // LiteNetLib alone gets some 4,000 a second through here, with the 15 ms of the Gateway's side.
+    byte[][] few = Enumerable
+        .Range(0, 2_000)
+        .Select(i => Game(1, New, (uint)i + 1, size: i % 500 == 499 ? 3000 : 40 + i % 30))
+        .ToArray();
+    // Returns how many messages arrived for how many packets.
+    int Sends(string what, byte[][] many, DeliveryMethod method, bool ordered = true)
+    {
+        got.Clear();
+        foreach (byte[] frame in many)
+            link.Send(frame, 1, method);
+        List<byte[]> packets = [];
+        Until(() => (packets = got.SelectMany(NodeLinkCodec.Split).ToList()).Count >= many.Length);
+        IEnumerable<string> arrived = packets.Select(Convert.ToHexString),
+            sent = many.Select(Convert.ToHexString);
+        Check(
+            ordered
+                ? arrived.SequenceEqual(sent)
+                : arrived.OrderBy(x => x).SequenceEqual(sent.OrderBy(x => x)),
+            $"{what}: {packets.Count} packets in {got.Count} messages"
+        );
+        return got.Count;
+    }
+    Check(
+        Sends("another link", few, DeliveryMethod.ReliableOrdered) == few.Length,
+        "nothing is packed for a peer that isn't a Gateway"
+    );
+    NodeLinkPacking.Enable(link);
+    byte[][] many = Enumerable.Repeat(few, 10).SelectMany(x => x).ToArray();
+    Check(
+        Sends("a node link", many, DeliveryMethod.ReliableOrdered) < many.Length / 10,
+        "a tenth of the messages at most"
+    );
+    Check(
+        Sends("without an order", few, DeliveryMethod.ReliableUnordered, false) == few.Length,
+        "the other channel stays as it is"
+    );
+    got.Clear();
+    link.Send(few[0], 1, DeliveryMethod.ReliableOrdered);
+    Until(() => got.Count == 1);
+    Check(got[0].SequenceEqual(few[0]), "a message that leaves alone stays as it is");
+    // Taken back while it waits: SE-3103's removal works on the queue before anything is packed.
+    Leaves(
+        "a client leaves a packing link",
+        [1, Gone],
+        (Game(1, New, 1), false),
+        (Game(1, New, Stays), true),
+        (Game(1, New, Gone), false),
+        (Game(1, Event, Gone), false),
+        (Game(1, Remove, Gone), true)
+    );
+    foreach (string bad in new[] { "09", "0901", "090000", "09050001", "0903000102" })
+        try
+        {
+            NodeLinkCodec.Split(Convert.FromHexString(bad));
+            Check(false, bad + " is accepted");
+        }
+        catch (InvalidOperationException)
+        {
+            Check(true, bad + " is refused");
+        }
+}
 node.Stop();
 gateway.Stop();
 

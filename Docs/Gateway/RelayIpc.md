@@ -245,7 +245,7 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
 | 44 | `NodeFrame` | `{endpoint, kind:"attach"/"detach"/"credit", clientId, body?:base64, credit?}`. A control frame toward a node |
 
 Every relay keeps a link to every node, so a region relay's client can be routed to any node. The
-node-link handshake (`SE-DirectTransport-v1`, `u64::MAX`, `SE-ClusterNodeLink-v2`, join token) gets
+node-link handshake (`SE-DirectTransport-v1`, `u64::MAX`, `SE-ClusterNodeLink-v3`, join token) gets
 the relay id appended as one more LiteNetLib string. The main relay sends none. A node keeps one peer
 per relay id, attaches a client to the peer its attach arrived on, sends that client's frames there
 only, and ignores a detach from another peer. Global and Plugin frames use the main relay's peer.
