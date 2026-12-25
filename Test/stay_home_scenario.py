@@ -74,6 +74,7 @@ HOME, FAR = multiregion.MAIN_REGION, multiregion.REMOTE_REGION
 # Longer than a summons, the confirm and the dwell together.
 STAY_SECONDS = 70
 ALIVE_SECONDS = 15
+OFF_SECONDS = 5
 BUTTON_SECONDS = 15
 STATION_X = 20000.0
 
@@ -490,9 +491,11 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
                 on.append(ready())
                 time.sleep(0.2)
             off = round(0.2 * on.count(False), 1)
+            # A station that leaves the client's node takes the player along, and the button is off meanwhile: about a
+            # second, or up to 4 when the node had summoned the same station less than 5 s before (UnitRespawns.Summon).
             bed.check(
-                f"{label}: the respawn button is on after {stays} s, and was off for at most 3 s",
-                ready() and off <= 3,
+                f"{label}: the respawn button is on after {stays} s, and was off for at most {OFF_SECONDS} s",
+                bed.until(ready, OFF_SECONDS, 0.2) and off <= OFF_SECONDS,
                 {"off": off},
             )
         screens = [s.get("type") for s in _try(api.list_screens) or [] if isinstance(s, dict)]
