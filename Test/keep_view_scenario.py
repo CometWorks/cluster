@@ -54,6 +54,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   panels     a player and a script add to a text panel's text between the changes of its grid's node (SE-3107)
   beside     the station changes its node while its blocks are repaired and hit all the time. The players stay on their
              nodes, and 15 s later the blocks have the integrity their node knows (SE-3106)
+  last_hits  the ship changes its node, CLUSTER_TEST_KEEP_ROUNDS times, while its blocks are repaired and hit. That ends
+             with the change or shortly after, so nothing corrects a hit that counts twice for a player beside it (SE-3126)
   growing    B stays on node-2 while blocks are built, welded, painted and replaced on node-1's station: B sees them, also
              those that came while node-2 built its copy (SE-3185)
   welding    the same with a station that is welded and built on for CLUSTER_TEST_KEEP_WELD_SECONDS: what it costs both
@@ -116,6 +118,7 @@ LEGS = (
     "pace",
     "repairs",
     "beside",
+    "last_hits",
     "texts",
     "panels",
     "growing",
@@ -1225,6 +1228,36 @@ class Rig:
             print("BESIDE " + json.dumps(off), flush=True)
         self.bench.check(
             "beside: the blocks' integrity is what the client's node knows",
+            not any(wrong),
+            f"{sum(map(bool, wrong))} of {rounds} rounds: {json.dumps(wrong)[:600]}",
+        )
+
+    def last_hits(self) -> None:
+        ship = self.ship["grid"]
+        rounds, wrong = int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS", 8)), []
+        for number in range(rounds):
+            stop = threading.Event()
+
+            def work() -> None:
+                while not stop.wait(0.1):
+                    # A ship between two nodes takes no change.
+                    _try(self.change, ship, grow=True)
+
+            worker = threading.Thread(target=work, daemon=True)
+            worker.start()
+            time.sleep(2)
+            self.pin(ship, N1 if self.owner(ship) == N2 else N2)
+            time.sleep(number // 2 % 4 * 0.2)
+            stop.set()
+            worker.join(30)
+            time.sleep(10)
+            off = {}
+            for home in {self.session(client) for client in self.clients}:
+                off |= self.integrity_off(ship, home)
+            wrong.append(off)
+            print("LAST_HITS " + json.dumps(off), flush=True)
+        self.bench.check(
+            "last_hits: the blocks' integrity is what the client's node knows",
             not any(wrong),
             f"{sum(map(bool, wrong))} of {rounds} rounds: {json.dumps(wrong)[:600]}",
         )
