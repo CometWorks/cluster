@@ -345,14 +345,15 @@ def main(argv: list[str]) -> int:
     selection = args.scenarios or (CORE if args.set == "core" else [])
 
     runner = [str(TEST_DIR / "run_suite.py")]
-    if "MIX-WA-STANDBY" in selection:
-        if selection != ["MIX-WA-STANDBY"] or os.environ.get("CLUSTER_MR_REGIONS") != "1":
-            parser.error("run MIX-WA-STANDBY alone with CLUSTER_MR_REGIONS=1")
-        # Use one package on both sides. A selected scenario cannot qualify a release pair.
+    if any(name.startswith("MIX-") for name in selection):
+        if not all(name.startswith("MIX-") for name in selection) or os.environ.get("CLUSTER_MR_REGIONS") != "1":
+            parser.error("run the MIX- scenarios without others, with CLUSTER_MR_REGIONS=1")
+        # The builds: CLUSTER_PACKAGE is the old one, CLUSTER_MR_NEW_PACKAGE the new one (default: the same).
         if hostenv.HOST.package is None:
-            parser.error("MIX-WA-STANDBY needs an unpacked CLUSTER_PACKAGE")
-        package = str(hostenv.HOST.package)
-        runner = [str(TEST_DIR / "mixed_bench.py"), "--old", package, "--new", package]
+            parser.error("the MIX- scenarios need an unpacked CLUSTER_PACKAGE")
+        old = str(hostenv.HOST.package)
+        runner = [str(TEST_DIR / "mixed_bench.py"), "--old", old, "--new",
+                  os.environ.get("CLUSTER_MR_NEW_PACKAGE") or old]
 
     main_gb = available_gb(None)
     # In the netns bed every remote side shares this machine: each one gets what the sides before it left.
