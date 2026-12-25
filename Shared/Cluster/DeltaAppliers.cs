@@ -281,6 +281,7 @@ internal static class DeltaAppliers
                     );
                 for (int i = 0; i < screens; i++)
                 {
+                    TellScreen(panels.GetPanelComponent(i), panelsBuilder.TextPanelsContents[i]);
                     panels.GetPanelComponent(i)?.SelectedTexturesToDraw.Clear();
                     panels.SetPanelData(panelsBuilder.TextPanelsContents[i], i);
                 }
@@ -295,6 +296,7 @@ internal static class DeltaAppliers
                     throw new InvalidOperationException(what + ": another rotation of the screen");
                 if (lcdBuilder.TextPanelContent != null && lcd.m_activePanelComponent != null)
                 {
+                    TellScreen(lcd.m_activePanelComponent, lcdBuilder.TextPanelContent);
                     lcd.m_activePanelComponent.SelectedTexturesToDraw.Clear();
                     lcd.PopulateActivePanel(lcdBuilder.TextPanelContent);
                     // The block has the text a second time: what scripts read and add to, and what the next edit is
@@ -547,6 +549,32 @@ internal static class DeltaAppliers
         sound.m_playingSoundName = saved.CueName;
         sound.m_soundStartTime =
             Stopwatch.GetTimestamp() - (long)(saved.ElapsedSoundSeconds * Stopwatch.Frequency);
+    }
+
+    // A screen's text and images reach the clients that have the block by the game's own events only.
+    private static void TellScreen(
+        MyTextPanelComponent screen,
+        VRage.Game.ObjectBuilders.MySerializedTextPanelData saved
+    )
+    {
+        if (screen == null)
+            return;
+        string text = saved.Text ?? "";
+        if (screen.Text != text)
+            screen.m_changeTextRequest?.Invoke(screen, text);
+        List<string> before = screen
+            .SelectedTexturesToDraw.Select(image => image.Id.SubtypeName)
+            .ToList();
+        List<string> now = saved.SelectedImages ?? new List<string>();
+        if (before.SequenceEqual(now))
+            return;
+        int[] Places(List<string> images) =>
+            images
+                .Select(image => screen.Definitions.FindIndex(each => each.Id.SubtypeName == image))
+                .Where(index => index >= 0)
+                .ToArray();
+        screen.RemoveImagesFromSelectionRequest?.Invoke(screen, Places(before));
+        screen.AddImagesToSelectionRequest?.Invoke(screen, Places(now));
     }
 
     // The game's own steps, so that the clients that have the block get them too.
