@@ -143,8 +143,8 @@ node after a restart, and meets it with no home node serving and with `unit.stay
 In `P2-STAYHOME-QUICK` it changes its mind on the respawn screen: several stations and a drop pod in quick succession,
 and Respawn while its session is under way. `CLUSTER_TEST_QUICK=name,...` runs some of the sequences.
 `P2-STAYHOME-ROOMS` (SE-3104) does that while the node its session leaves is slow or dies (`/debug/respawn-fault` of the
-test plugin), dies itself right after a change of node (once more right after that respawn, too), and selects a station that moves, is
-refused or is gone. `CLUSTER_TEST_ROUNDS=N` repeats the sequences, `CLUSTER_TEST_QUICK` picks them by name.
+test plugin), dies itself right after a change of node (once more right after that respawn, too), and selects a station
+that moves, is refused or is gone. `CLUSTER_TEST_ROUNDS=N` repeats the sequences, `CLUSTER_TEST_QUICK` picks them by name.
 With `CLUSTER_MR_CLIENT_REGION` the player joins through the far region's relay, 220 ms from the home region.
 The legs `broken`, `broken_left` and `broken_lost` of `P2-KEEP-VIEW` (`CLUSTER_TEST_KEEP_LEGS`, SE-3143) have a ship break
 apart on the target while its pilot's seat comes back; in the last two the pilot leaves the seat, or loses it, right

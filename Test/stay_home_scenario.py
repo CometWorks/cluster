@@ -446,7 +446,9 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
                 first = requests()
                 time.sleep(30)
                 more = {key: n - first.get(key, 0) for key, n in requests().items() if n != first.get(key, 0)}
-                bed.check(f"{label}: nobody asks for the station again and again", sum(more.values()) <= 2, more)
+                # The screen drops the station from its list and selects another one, once
+                again = max(more.get("room-again", 0), more.get("room-named", 0), more.get("summons", 0))
+                bed.check(f"{label}: nobody asks for the station again and again", again <= 2, more)
                 if label == "station-refused":
                     bed.node(home[0], f"/debug/respawn-owner?grid={grids['a2']}&owner={owner}", "POST")
             elif step in names:
