@@ -418,3 +418,20 @@ internal static class GhostOwnerConfirmPatch
             "OnChangeOwnersRequestConfirmation"
         );
 }
+
+/// <summary>An offered block can change hands while the offer waits: only what is still the sender's is handed over.</summary>
+[HarmonyPatch(typeof(MyCubeGrid), nameof(MyCubeGrid.OnChangeOwnersRequestConfirmation))]
+internal static class StaleOwnerOfferPatch
+{
+    private static void Prefix(Guid requestBatchGuid, long gridId) =>
+        MySession.Static.OwnershipChangeRequests.RemoveAll(offer =>
+            offer.BatchGuid == requestBatchGuid
+            && offer.GridId == gridId
+            && MyEntities.GetEntityById(offer.BlockId) is MyCubeBlock block
+            && block.OwnerId != 0
+            && block.OwnerId != MySession.Static.Players.TryGetIdentityId(offer.Sender)
+            && !MySession
+                .Static.GetUserAllowedAdminSettings(offer.Sender)
+                .HasFlag(AdminSettingsEnum.UseTerminals)
+        );
+}

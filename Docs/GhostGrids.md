@@ -1221,6 +1221,9 @@ The cluster services see units (SE-2941):
   (`ContractOffers.AdoptStarted`). It did so up to a second later: a contract posted before was then removed as stale,
   and the reward was lost.
 
+  An offered block is handed over only while it's still the sender's (`StaleOwnerOfferPatch`), at the owner as well:
+  the game doesn't look again when the offer is accepted.
+
   Known limit: the client grays a safe zone's switch out until the zone's id changes, and a refusal changes nothing. The
   switch stays gray at that client until the zone changes or the client gets the station anew.
 
