@@ -151,6 +151,7 @@ internal static class TestRoutes
         VoxelFenceRoutes.Register(); // SE-2263 a grid in a fresh pit under a planet surface across a handover
         VoxelFlipWatch.Register(); // SE-2849 the rock under a mining ship at a flip
         KeepViewRoutes.Register(); // SE-3007 grids a client keeps over a change of its node
+        NewGridRoutes.Register(); // SE-3170 grids a player starts, and their physics
         DockHandoverRoutes.Register(); // SE-2432 docked, gear-locked and resting grids in a planet pit across a handover
         PlacementHullRoutes.Register(); // SE-2906 / SE-3027 an empty armor hull in a block placement check
         AddAsyncResultRoute(); // SE-2096 the outcome of a route started with async=1

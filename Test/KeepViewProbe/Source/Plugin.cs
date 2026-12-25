@@ -28,7 +28,7 @@ namespace KeepViewProbe;
 /// grid+ / grid- (a grid entered or left the scene; obj is the entity object), block+ / block- (counts per frame),
 /// sound (an emitter started or stopped), sync (more than 60 ms between two state updates from the server), create /
 /// destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250 ms),
-/// body (the player's own character object), bytes (received per second), move (the server's update of a moving grid
+/// solid (a grid is a station or a ship, with or without physics; on change), body (the player's own character object), bytes (received per second), move (the server's update of a moving grid
 /// arrived) and still (a moving grid stood still on the screen for more than 60 ms; step: how far it then jumped). Safe
 /// zones, floating objects and bags: <see cref="LooseObjects"/>.
 /// </summary>
@@ -44,6 +44,7 @@ public class Plugin : IPlugin
     private readonly Dictionary<long, MyCubeGrid> grids = new();
     private readonly Dictionary<long, (Vector3D At, long Since)> places = new();
     private readonly Dictionary<long, string> states = new();
+    private readonly Dictionary<long, string> solids = new();
     private readonly Dictionary<long, bool> sounds = new();
     private readonly Dictionary<long, MyCharacter> others = new();
     private readonly Dictionary<long, (int Added, int Removed, string What)> blocks = new();
@@ -191,6 +192,7 @@ public class Plugin : IPlugin
             Left(gone, grids[gone]);
             grids.Remove(gone);
             states.Remove(gone);
+            solids.Remove(gone);
         }
         foreach (KeyValuePair<long, (int Added, int Removed, string What)> each in blocks)
             Write(
@@ -255,6 +257,8 @@ public class Plugin : IPlugin
             nextState = now + 250;
             stateRound++;
             foreach (MyCubeGrid grid in grids.Values)
+                Solid(grid);
+            foreach (MyCubeGrid grid in grids.Values)
                 if (grid.CubeBlocks.Count < 400 || stateRound % 16 == 0)
                     State(grid);
         }
@@ -286,6 +290,17 @@ public class Plugin : IPlugin
             was.What
                 ?? $"{block.BlockDefinition.Id.SubtypeName}@{block.Position} {new System.Diagnostics.StackTrace(3, false).ToString().Replace('\n', '|').Replace("\r", "")}"
         );
+    }
+
+    // Whether the client takes the grid for a station, and whether it has a body to push and to stand on.
+    private void Solid(MyCubeGrid grid)
+    {
+        string solid =
+            $",\"static\":{(grid.IsStatic ? "true" : "false")},\"physics\":{(grid.Physics?.RigidBody != null ? "true" : "false")},\"fixed\":{(grid.Physics?.RigidBody?.IsFixed == true ? "true" : "false")},\"solid\":{(grid.Physics?.RigidBody?.InWorld == true ? "true" : "false")}";
+        if (solids.TryGetValue(grid.EntityId, out string was) && was == solid)
+            return;
+        solids[grid.EntityId] = solid;
+        Write("solid", $",\"id\":{grid.EntityId}{solid}");
     }
 
     // The same form as the test plugin's /keep-view-state.
