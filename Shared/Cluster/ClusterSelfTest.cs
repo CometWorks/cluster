@@ -1565,6 +1565,19 @@ internal static partial class ClusterSelfTest
                 && exported.Count == 0,
             "an inventory with nothing undelivered exports nothing"
         );
+        Assert(
+            ReplicationClientViewPatch.ExportInventoryHeld(
+                groups,
+                endpoint,
+                exported,
+                replaced: true
+            ) > 0
+                && exported.Count == 2
+                && exported[1].ItemsSaid
+                && exported[1].Items.SequenceEqual(new[] { iron }),
+            "the client's items go with an inventory another one takes the place of"
+        );
+        exported.Clear();
         sourceData.SendPackets[200] = sent;
         Assert(
             ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported) > 0
