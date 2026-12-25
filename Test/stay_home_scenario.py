@@ -285,6 +285,8 @@ QUICK = {
     "pod-late": ["a", "ready", "pod"],
     "pod-early": ["a", 1.0, "pod"],
 }
+# From then on the game respawns the player at its own pod without a respawn screen, so a run has one of them, the last
+LAST = ("pod-late", "pod-early")
 # SE-3104: a node that is slow, or dies, just as the session leaves it. "a2" is a third station, on station A's node.
 # A dict is a fault of the node the player's session is on (RespawnFaultRoutes), "home" goes there alive and dies,
 # "moves" has the selected station change its node. "stays" watches the button that long at the end, after "ready".
@@ -312,8 +314,6 @@ ROOMS = {
 NODE_DIES = ("node-dies", "node-dies-near")
 ROOMS_ONCE = ("station-refused", "station-gone", "node-dies")
 ON_REQUEST = (LAST[0], "pressed-early", "node-dies-near")
-# From then on the game respawns the player at its own pod without a respawn screen, so a run has one of them, the last
-LAST = ("pod-late", "pod-early")
 
 
 def case_rooms(bed: Bed) -> None:
