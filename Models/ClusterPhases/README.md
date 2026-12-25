@@ -146,7 +146,7 @@ its save was destroyed.
 - Merges, splits and the end of units are UnitLifecycle's (`Models/GhostFlip/UnitLifecycle.tla`);
   the set of units is fixed here. Characters are CharacterUnits'.
 - `Reassign` may pick any Active node. `ReassignTarget` picks the owner before the last flip first,
-  then by region, spares, save copies, host and unit count; it never picks a node that is not
+  then by region, spares, serving or loading, save copies, host and unit count; it never picks a node that is not
   Active, which is all the model relies on. Which node a unit starts on after a restart, with a hot
   spare and two regions, is `StartWait.tla`'s (see "The start wait"). A reassignment or a load onto a node whose process is
   gone before its lease lapses is left out: the unit would be reassigned again once that node is
@@ -308,7 +308,7 @@ Active node, so it can't show where the unit starts.
 | --- | --- |
 | `Register(n)`, `Starters` | `GatewayRegistry.Register` (`NoteRegisteredHere`); a slot outside `Starters` stays down for the whole start |
 | `Expire`, `expired` | `UnitOwnership.StartWaitHolds`: `unit.startWaitSeconds` after the first registration with this Registry process |
-| `Reassign(n)`, `Ordered`, `Preferred` | `UnitOwnership.ReconcileUnits`, `ReassignTarget`: the unit's region first, there a regular node before a spare, then the other regions; with `Wait` only a regular node of the unit's region until the deadline. Save copies, host and unit count only choose among equals and are left out |
+| `Reassign(n)`, `Ordered`, `Preferred` | `UnitOwnership.ReconcileUnits`, `ReassignTarget`: the unit's region first, there a regular node before a spare, then the other regions; with `Wait` only a regular node of the unit's region until the deadline. Whether the node serves already (SE-3066), save copies, host and unit count only choose among equals and are left out |
 | `Join` | `ResolveCharacterRoute`: a body aboard a unit joins the unit's owner, and is held while the unit has none. The holds of a join that loads something (`CharacterLoadNode`, a dead row on a spare) are the self-test's |
 
 `Wait` FALSE is the code before the fix. `StartsInRegion` says the unit starts on a regular node of its region

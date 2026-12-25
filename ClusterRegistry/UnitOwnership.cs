@@ -1194,7 +1194,8 @@ internal sealed partial class GatewayRegistry
     /// than the flip (GhostFlip's AnyNodeOnLoss: a cross-region flip whose target is lost before the final save is
     /// written rolled back to it). It qualifies only as a regular Active node at the same epoch that is not retiring
     /// (NodeLifecycle U-F2: a Closed one is draining, and may have reported Empty already). Then the unit stays in its
-    /// region while the region has a live node, so its players stay near it. Among those, a node on a host that holds a
+    /// region while the region has a live node, so its players stay near it. Among those, one that serves before one that
+    /// still loads its world, such as a spare just promoted (SE-3066), then a node on a host that holds a
     /// copy of the unit's current save (it loads from a local file), then one on the lost owner's host, then the fewest
     /// units. A region with no live node left (its host was lost) hands its units to the rest of the cluster by the
     /// same order. Skip retiring nodes. Use hot spares only as a fallback. During a maintenance pause
@@ -1228,6 +1229,7 @@ internal sealed partial class GatewayRegistry
             )
             .OrderBy(x => UnitNodeRegion(x.Node) == region ? 0 : 1)
             .ThenBy(x => _state.SpareNodes.Contains(x.Node) ? 1 : 0)
+            .ThenBy(x => x.Serving ? 0 : 1)
             .ThenBy(x =>
                 save != null
                 && HostOfNode(x.Node) is { } host
