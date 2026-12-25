@@ -74,7 +74,7 @@ from rotation_aboard_scenario import node_at
 N1, N2 = "node-1", "node-2"
 # In a leg whose name starts so, grids may leave the client's scene as long as they come back.
 RELOADS = "reloads: "
-# How long a client may take to work through the removals of the node it leaves. Up to 1.1 s seen, for 607 of them.
+# How long a client may take to work through the removals of the node it leaves: 1.1 s seen for 607, over 1.5 s for 959.
 REMOVALS_MS = 1500
 A, B, C, D = (CLIENT_ID + n for n in range(4))
 PROBE = Path(__file__).parent / "KeepViewProbe/KeepViewProbe.xml"
