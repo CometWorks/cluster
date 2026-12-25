@@ -535,6 +535,8 @@ def run(bench, selected: list[str]) -> None:
             {
                 **CONFIG,
                 **OVERLAP_CONFIG,
+                # give_back wants a late ack to end the grant, not to put T further ahead.
+                "flip.readyWaitSeconds": "0",
                 "flip.overlapWaitSeconds": "1",
                 # The node's delete route waits this long after a unit's load otherwise.
                 "gridDelete.linkSettleSeconds": "0",

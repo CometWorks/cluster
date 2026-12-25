@@ -154,7 +154,7 @@ class Rig:
             and taken[0]["controller"] == 0
             and not [s for s in here["standing"] if s["identity"] == self.identity()]
             and not self.on_foot(),
-            {"node-2": here, "client": self.on_foot()},
+            {"client": self.on_foot(), "standing": here["standing"], "node-2": here},
         )
 
     def look(self, block: int) -> None:
