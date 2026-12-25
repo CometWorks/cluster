@@ -586,13 +586,15 @@ or antenna, the spawn name and the button names. A block group counts as a text 
 one hash, and if it differs all of them are sent, 100,000 characters an update for all clients together. A script that
 writes to many LCDs so doesn't make the grid stream again. The node logs `kept_view_texts client= corrected= waiting=`
 15 s after each arrival, or when the client leaves before: the blocks and grids whose texts were sent. Most are LCDs
-that scripts write to. Three cases need more:
+that scripts write to. Four cases need more:
 
 - An event of a block reaches only a client that has the block's own replicable, which may come later than the grid. Its
   texts wait for that (`textsLate` in `GET /cluster/keep-view`). A client that leaves earlier takes the hash along, or
   0, which matches nothing.
 - A ghost's texts can be older than the client's and are not sent. They are compared once the owner's state is there.
 - A client that watches a ghost while it is updated in place gets its new texts too (`DeltaAppliers`).
+- An edit that reaches the old node while the unit is stopped for the change is refused. The player's screen shows it as
+  saved, so the node sends that player the texts that count, and the edit has to be made again.
 
 Not covered: an LCD's images and script drawings, toolbars, sorter filters, waypoints, a projector's offsets, store
 offers, and a group or button name that was removed.

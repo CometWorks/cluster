@@ -57,6 +57,7 @@ public static class MyReplicationServerPatch
         IMyReplicable current = sendAs as IMyReplicable ?? (sendAs as IMyStateGroup)?.Owner;
         if (current == null)
             return true;
+        IMyReplicable target = current;
         while (current.GetParent() != null)
             current = current.GetParent();
         long root = (current as IMyEntityReplicable)?.EntityId ?? 0;
@@ -75,6 +76,7 @@ public static class MyReplicationServerPatch
             return true;
         data.Return();
         GhostGrids.RequestRefused(root, site, "dropped", source.Value);
+        BlockTexts.Refused(site.MethodInfo?.Name, target, source.Value);
         return false;
     }
 }

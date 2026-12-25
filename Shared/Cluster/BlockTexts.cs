@@ -12,6 +12,7 @@ using Sandbox.Game.Replication;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Network;
 using VRage.ObjectBuilders;
 using VRage.Utils;
 using VRageMath;
@@ -233,6 +234,44 @@ internal static class BlockTexts
                 }
             }
         );
+    }
+
+    /// <summary>The requests that carry such a text.</summary>
+    private static readonly HashSet<string> Edits =
+    [
+        nameof(MyCubeGrid.OnChangeDisplayNameRequest),
+        nameof(MyCubeGrid.OnModifyGroupSuccess),
+        nameof(MyTerminalBlock.SetCustomNameEvent),
+        nameof(MyTerminalBlock.OnCustomDataChanged),
+        nameof(MyMultiTextPanelComponent.OnChangeTextRequest),
+        nameof(MyTextPanel.OnChangeDescription),
+        nameof(MyTextPanel.OnChangeTitle),
+        nameof(MyProgrammableBlock.UpdateProgram),
+        nameof(MyBeacon.SetHudTextEvent),
+        nameof(MyButtonPanel.SetButtonName),
+        nameof(MyMedicalRoom.SetSpawnTextEvent),
+    ];
+
+    /// <summary>Game thread: this node refused a client's edit. The client already shows it as if it were saved, so it gets
+    /// the texts that count.</summary>
+    internal static void Refused(string request, IMyReplicable target, ulong client)
+    {
+        if (request == null || !Edits.Contains(request))
+            return;
+        // A screen's event comes from a component of the block.
+        for (IMyReplicable one = target; one != null; one = one.GetParent())
+        {
+            MyEntity owner = one switch
+            {
+                MyTerminalReplicable { Instance: MyTerminalBlock block } => block,
+                MyCubeGridReplicable { Instance: { } grid } => grid,
+                _ => null,
+            };
+            if (owner == null)
+                continue;
+            Send(client, owner);
+            return;
+        }
     }
 
     /// <summary>What a patch of the live grid from <paramref name="changed"/> may give other texts, with the hashes of
