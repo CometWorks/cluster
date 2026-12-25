@@ -87,20 +87,21 @@ three-region run in the bed, from `Test/` on any host whose `host.env` has the s
 CLUSTER_MR_BED_HOSTS=3 CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py --bed netns --delay on P2-REGION-JOIN
 ```
 
-## World Authority swap under load
+## Two builds in two regions
 
-Run this scenario on its own with two regions and one unpacked package. From `Test/`:
+The scenarios of `mixed_bench.py` run here too, with node-1 at home and node-2 in the far region. `CLUSTER_PACKAGE` is
+the build that runs now and `CLUSTER_MR_NEW_PACKAGE` the candidate; without the second one both sides run the first.
+From `Test/`:
 
 ```sh
-CLUSTER_MR_REGIONS=1 CLUSTER_MR_CLIENT_REGION=far .venv/bin/python multiregion/rig.py --bed netns --delay on MIX-WA-STANDBY
+CLUSTER_MR_REGIONS=1 CLUSTER_MR_CLIENT_REGION=far .venv/bin/python multiregion/rig.py --bed netns --delay on \
+    MIX-WA-STANDBY MIX-UNIT-ABOARD MIX-UNIT-FLIGHT
 ```
 
-The client joins through the far relay. Omit `CLUSTER_MR_CLIENT_REGION` to join at home. The two
-regular nodes issue commands while the standby takes over and the original World Authority takes
-over again. Check both freeze durations, command failures, account balances and client continuity
-in `suite.log`. The rig uses the same package for both roles. The result has `complete: false`
-and cannot qualify a release pair for an online update. This scenario uses Direct Transport and
-cluster-hostd. Quasar promotion and Steam reconnects need separate tests.
+The client joins through the far relay. Omit `CLUSTER_MR_CLIENT_REGION` to join at home. `suite.log` has the freezes,
+the time each move took and every failed command. A selection of scenarios writes `complete: false` and cannot qualify
+a release for an online update: that takes the whole bench. The rig uses Direct Transport and cluster-hostd, so the
+Quasar part and Steam need `scripts/deploy-octahedron/online_drill.py` in the workspace repository.
 
 ## The delay
 

@@ -104,6 +104,6 @@ poll with `Stop`, so it ends with exit code 0 instead of a refusal.
 `Test/mixed_bench.py MIX-WA-STANDBY` swaps a WA on the old build to a standby on the new build, then to
 a standby on the old build again, while both nodes send journaled banking transfers and node-1 sends
 plugin global commands and both nodes' game threads send a steady burst of banking commands. It checks that no command failed, some were held across the freeze, the new WA
-holds every transfer exactly once, the old WA exited with 0 and the client never reconnected, and it
+holds every transfer exactly once, every voxel edit made up to the swap and a mod's Storage file (SE-3067), the old WA exited with 0 and the client never reconnected, and it
 records each freeze. On polaris (2026-12-01) both freezes took about 11 s, most of it the promoted WA's
 world load after its registration (`registeredMs` about 2.7 s, `servingMs` about 10.8 s).
