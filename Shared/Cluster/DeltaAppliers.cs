@@ -577,6 +577,61 @@ internal static class DeltaAppliers
         screen.AddImagesToSelectionRequest?.Invoke(screen, Places(now));
     }
 
+    /// <summary>More entries than this of an assembler's old queue stay on a client that keeps its copy.</summary>
+    private const int MaxQueue = 20;
+
+    /// <summary>Game thread: a client keeps its copy of the block, and of these values the game tells the changes only: a
+    /// tank's level and an assembler's queue.</summary>
+    internal static void TellUnsynced(ulong client, MyCubeBlock block)
+    {
+        if (block is MyGasTank tank)
+            GridBlocks.Only(
+                client,
+                () => MyMultiplayer.RaiseEvent(tank, x => x.OnFilledRatioCallback, tank.FilledRatio)
+            );
+        else if (block is MyAssembler assembler)
+        {
+            // An event only takes the type that declares it.
+            MyProductionBlock production = assembler;
+            List<MyProductionBlock.QueueItem> now = assembler.m_queue.ToList();
+            MyProductionBlock.QueueItem? current = assembler.m_currentQueueItem;
+            // The removal runs here as well: with the queue empty it does nothing.
+            assembler.m_queue.Clear();
+            GridBlocks.Only(
+                client,
+                () =>
+                {
+                    for (int i = 0; i < MaxQueue; i++)
+                        MyMultiplayer.RaiseEvent(
+                            production,
+                            x => x.OnRemoveQueueItem,
+                            0,
+                            MyFixedPoint.MaxValue,
+                            assembler.CurrentProgress
+                        );
+                    AddToQueue(production, now);
+                }
+            );
+            assembler.m_queue.AddRange(now);
+            assembler.m_currentQueueItem = current;
+        }
+    }
+
+    private static void AddToQueue(
+        MyProductionBlock production,
+        List<MyProductionBlock.QueueItem> items
+    )
+    {
+        for (int index = 0; index < items.Count; index++)
+            MyMultiplayer.RaiseEvent(
+                production,
+                x => x.OnAddQueueItemSuccess,
+                index,
+                (SerializableDefinitionId)items[index].Blueprint.Id,
+                items[index].Amount
+            );
+    }
+
     // The game's own steps, so that the clients that have the block get them too.
     private static void ApplyQueue(
         MyProductionBlock production,
@@ -614,14 +669,7 @@ internal static class DeltaAppliers
                     before[index].Amount,
                     progress
                 );
-            for (int index = 0; index < now.Count; index++)
-                MyMultiplayer.RaiseEvent(
-                    production,
-                    x => x.OnAddQueueItemSuccess,
-                    index,
-                    (SerializableDefinitionId)now[index].Blueprint.Id,
-                    now[index].Amount
-                );
+            AddToQueue(production, now);
         }
         production.m_queue.AddRange(now);
     }

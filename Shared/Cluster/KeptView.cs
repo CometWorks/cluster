@@ -856,6 +856,11 @@ internal static partial class KeptView
             {
                 TakeOver(server, replicable, client, view.Forget(key));
                 view.Report?.Claimed(key, Environment.TickCount64);
+                if (
+                    replicable is MyTerminalReplicable { Instance: { } kept }
+                    && !GhostGrids.IsGhost(kept.CubeGrid)
+                )
+                    DeltaAppliers.TellUnsynced(clientId, kept);
                 if (settings != null)
                     GridBlocks.Only(
                         clientId,
