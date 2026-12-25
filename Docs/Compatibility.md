@@ -32,6 +32,7 @@ this build writes and the range it reads:
 | `global-freeze` | no format but a behavior, `Writes` 0: a node that reads 1 holds its World Authority commands through a swap's freeze ([WorldAuthoritySwap.md](Gateway/WorldAuthoritySwap.md)); the Gateway refuses a swap while a node without it runs |
 | `maintenance-pause` | Behavior with `Writes` 0. A reader of 1 can acknowledge a [simulation pause](Gateway/Maintenance.md) from the game thread. Planned swaps require it. |
 | `gateway-swap` | a behavior, `Writes` 0: a node that reads 1 keeps its World Authority commands while the Gateway process is replaced, and sends the unanswered ones again to the new one ([GatewaySwap.md](Gateway/GatewaySwap.md)); the Gateway refuses a Gateway swap while a node without it runs |
+| `relay-ipc` | `Writes` 0: the IPC between the Gateway and gateway-rs. An online roll keeps the relays on their old build until the next start, so a Gateway swap is refused onto a build that cannot read the version the running relays speak. Change it together with `RelayIpcServer.Version` |
 
 The game's own serialization inside a save or a flip (object builders, the replication type
 table) is not a surface here. It belongs to the game and Magnetar build, which must be identical on

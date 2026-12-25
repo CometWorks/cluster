@@ -108,7 +108,8 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
 - **Clients & world state**: `GET /registry/client-routes`, `GET /registry/pod-placement`, `POST /registry/respawns/switch`,
   `GET /registry/lobby-landing`, `GET|POST /registry/voxel-bases`,
   `GET|POST /registry/voxel-journals`, `GET|POST /registry/voxel-replicas`,
-  `GET /registry/world-authority`
+  `GET /registry/world-authority`, `POST /registry/world-authority/data?node=&epoch=&root=` (the World Authority has
+  taken over the other slot's voxel journal and mod Storage, SE-3067)
 - **Steam ownership** (SE-1158): `POST /registry/steam/skins` takes `{userId, data}`, the inventory blob a client sends its
   node (base64), and answers `{skins}`, the armor and block skins Steam says are in it. Only for a player the Steam
   frontend admitted; 503 without a Steam frontend, 422 when Steam refuses the blob.
