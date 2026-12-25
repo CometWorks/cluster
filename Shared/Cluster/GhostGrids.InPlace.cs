@@ -500,6 +500,7 @@ internal static partial class GhostGrids
                 );
                 continue;
             }
+            KeptView.PilotsToCome(grid);
             cockpit.m_sitAnimation = saved.SitAnimation;
             cockpit.m_pilotJetpackEnabledBackup = saved.PilotJetpackEnabled;
             cockpit.m_savedPilot = pilot;

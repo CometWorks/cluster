@@ -106,7 +106,8 @@ internal static partial class KeptView
         /// <summary>Pilots on their way to the client as standing bodies: each sits down once the client has it.</summary>
         public readonly List<IMyReplicable> Seating = new();
 
-        /// <summary>The grids whose copy the client kept: this node never sent it their pilots.</summary>
+        /// <summary>The grids whose copy the client kept, or had from this node before their pilots sat down
+        /// (<see cref="PilotsToCome"/>): this node never sent it their pilots.</summary>
         public readonly HashSet<long> Kept = new();
 
         /// <summary>What becomes of the grids the client came with, until that is logged.</summary>
@@ -1119,6 +1120,17 @@ internal static partial class KeptView
         view.Seating.Add(replicable);
         Count("pilotsSeated");
         return true;
+    }
+
+    /// <summary>Game thread: the pilots of <paramref name="grid"/>, until now a ghost, are about to sit down in it. No
+    /// client that has the grid got them with it.</summary>
+    internal static void PilotsToCome(MyCubeGrid grid)
+    {
+        if (!Enabled || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root)
+            return;
+        foreach (MyClient client in Server().m_clientStates.Values)
+            if (client.Replicables.ContainsKey(root))
+                ViewOf(client.State.EndpointId.Id.Value).Kept.Add(grid.EntityId);
     }
 
     private static bool m_standing;
