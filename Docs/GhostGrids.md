@@ -1206,6 +1206,7 @@ The cluster services see units (SE-2941):
   | switching a safe zone | a zone on this node only |
   | taking items from a ghost's inventory, putting some in, picking up into it, eating from it | the items were doubled or lost (refused since SE-2940, the last two since SE-2849) |
   | welding by hand or ship, building a projection | the components were lost |
+  | changing the owner or the sharing of blocks, accepting an offered block | a change on this node only |
   | placing blocks, grinding | nothing: the game skips a grid that isn't `Editable`, as no ghost is |
 
   The answer is the game's for a missing block or the nearest one it has, and the player reads "That grid is on another
