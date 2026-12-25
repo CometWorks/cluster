@@ -39,7 +39,12 @@ internal static partial class GhostGrids
 
     /// <summary>Game thread, a shadow's state before anything of it is applied: how many of its grids have no full ghost
     /// here yet. Their builds start.</summary>
-    private static int BuildsMissing(string source, ShadowMessage message, ShadowUnit shadow)
+    private static int BuildsMissing(
+        string source,
+        ShadowMessage message,
+        ShadowUnit shadow,
+        ShadowAhead ahead
+    )
     {
         if (!BuildsOverFrames || !UnitService.MayShadow(message.Unit, message.Grant))
             return 0;
@@ -67,27 +72,22 @@ internal static partial class GhostGrids
             GridState known = null;
             if (!message.Snapshot)
                 shadow?.Grids.TryGetValue(grid, out known);
-            GridState state = new()
-            {
-                Header = header ?? known?.Header,
-                Blocks = known == null ? new() : new(known.Blocks),
-            };
+            GridState state =
+                ahead?.Of(grid, known, null)?.Next
+                ?? Next(known, header ?? known?.Header, changed, removed);
             if (state.Header == null)
                 return 0; // Refused below, for the header.
-            foreach ((long key, byte[] bytes) in changed)
-                state.Blocks[key] = bytes;
-            foreach (long key in removed)
-                state.Blocks.Remove(key);
             ShadowBuilds[grid] = long.MaxValue;
             long unit = message.Unit;
             try
             {
-                MyObjectBuilder_CubeGrid builder = Assemble(state);
+                MyObjectBuilder_CubeGrid builder = ahead?.Take(state) ?? Assemble(state);
                 BuildSliced(
                     builder,
                     Detail.Full,
                     keepIds: true,
-                    sliced => InstallMissing(source, unit, grid, builder, sliced)
+                    sliced => InstallMissing(source, unit, grid, builder, sliced),
+                    known: state
                 );
             }
             catch (Exception exception)
@@ -126,6 +126,135 @@ internal static partial class GhostGrids
         && ghost.Built == Detail.Full
         && ghost.Entity is { MarkedForClose: false }
         && ghost.Entity.EntityId == grid;
+
+    /// <summary>One grid of a state, worked out before the frame that applies it.</summary>
+    private sealed class AheadGrid
+    {
+        /// <summary>The state held here, and the one the grid shows, when it was compared.</summary>
+        public GridState Held,
+            Shown;
+        public GridState Next;
+
+        /// <summary>No full ghost of it is here yet, and whether its build is still to be started.</summary>
+        public bool Missing,
+            ToBuild;
+
+        /// <summary>Null: not compared.</summary>
+        public GridChange Change;
+    }
+
+    /// <summary>What of a state touches nothing in the world: comparing thousands of blocks with what the grids show and
+    /// reading them. Done in the frame that applied the state, a ship of 18,000 blocks held up its next node for 1.9 s.
+    /// </summary>
+    private sealed class ShadowAhead
+    {
+        public readonly Dictionary<long, AheadGrid> Grids = new();
+        public readonly Dictionary<GridState, MyObjectBuilder_CubeGrid> Builders = new();
+
+        /// <summary>Null when the grid's states here are others by now.</summary>
+        public AheadGrid Of(long grid, GridState held, GridState shown) =>
+            Grids.TryGetValue(grid, out AheadGrid done) && done.Held == held && done.Shown == shown
+                ? done
+                : null;
+
+        /// <summary>The state's builder, once: whoever builds from it changes it.</summary>
+        public MyObjectBuilder_CubeGrid Take(GridState state) =>
+            Builders.Remove(state, out MyObjectBuilder_CubeGrid builder) ? builder : null;
+    }
+
+    /// <summary>A state with fewer blocks to look at is done in its frame.</summary>
+    private const int AheadBlocks = 200;
+
+    /// <summary>Game thread: the states to work on before the frame that applies this message, null when it isn't worth
+    /// one more frame.</summary>
+    private static List<AheadGrid> WorthAhead(ShadowMessage message)
+    {
+        if (!BuildsOverFrames)
+            return null;
+        Shadows.TryGetValue(message.Unit, out ShadowUnit shadow);
+        ShadowUnit ended = null;
+        if (shadow?.Grant != message.Grant)
+            (ended, shadow) = (shadow, null);
+        if (!message.Snapshot && shadow?.Stamp != message.BaseStamp)
+            return null; // Refused.
+        List<AheadGrid> grids = new();
+        int blocks = 0;
+        foreach (var (grid, _, changed, _) in message.Grids)
+        {
+            AheadGrid one = new() { Missing = !HasFullGhost(grid) };
+            one.ToBuild =
+                one.Missing && !Fetching.Contains(grid) && !ShadowBuilds.ContainsKey(grid);
+            shadow?.Grids.TryGetValue(grid, out one.Held);
+            if (Ghosts.TryGetValue(grid, out Ghost ghost))
+            {
+                if (ghost.Stale != null || one.Held == null && ghost.Unit == 0 && !one.Missing)
+                    one.Shown = ghost.State;
+                else if (one.Held != null)
+                    one.Shown = one.Held;
+                // As it is once the shadow of the grant before has ended (DowngradeUnit).
+                else if (ghost.Unit == message.Unit && !one.Missing)
+                    ended?.Grids.TryGetValue(grid, out one.Shown);
+            }
+            blocks +=
+                message.End || one.Shown != one.Held
+                    ? changed.Count + (one.Held?.Blocks.Count ?? 0)
+                    : changed.Count;
+            grids.Add(one);
+        }
+        // While grids are missing, a state only starts their builds.
+        if (!message.End && grids.Exists(one => one.Missing))
+            for (int i = 0; i < grids.Count; i++)
+                if (!grids[i].ToBuild)
+                    grids[i] = null;
+        return blocks < AheadBlocks || grids.TrueForAll(one => one == null) ? null : grids;
+    }
+
+    /// <summary>The start of this unit builds all of its grids again.</summary>
+    private static bool RebuildsAtEnd(ShadowMessage message) =>
+        BuildsOverFrames && message.Grids.Count > 1;
+
+    /// <summary>Handler thread.</summary>
+    private static ShadowAhead WorkAhead(ShadowMessage message, List<AheadGrid> grids)
+    {
+        ShadowAhead ahead = new();
+        for (int i = 0; i < grids.Count; i++)
+        {
+            if (grids[i] is not { } one)
+                continue;
+            var (grid, header, changed, removed) = message.Grids[i];
+            try
+            {
+                one.Next = Next(
+                    message.Snapshot ? null : one.Held,
+                    header ?? one.Held?.Header,
+                    changed,
+                    removed
+                );
+                if (one.Next.Header == null)
+                    continue;
+                // The final state is built or started from, the first one of a grid that isn't here is built.
+                if (message.End || one.ToBuild)
+                    ahead.Builders[one.Next] = Assemble(one.Next);
+                if (one.Shown != null && !(message.End && RebuildsAtEnd(message)))
+                    one.Change = CompareSent(
+                        message,
+                        one.Held,
+                        one.Shown,
+                        one.Next,
+                        header,
+                        changed,
+                        removed
+                    );
+                ahead.Grids[grid] = one;
+            }
+            catch (Exception exception)
+            {
+                // The game thread does it again and deals with it.
+                Log("state of grid " + grid + " can't be worked out ahead: " + exception.Message);
+            }
+        }
+        return ahead;
+    }
 
     private static bool InstallMissing(
         string source,

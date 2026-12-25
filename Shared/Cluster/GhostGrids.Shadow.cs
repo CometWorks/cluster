@@ -1506,8 +1506,10 @@ internal static partial class GhostGrids
             return (503, new { applied = false, reason = "test: cut" });
         ShadowMessage message = ReadShadow(body);
         Interlocked.Add(ref m_shadowBytesIn, body.Length);
+        List<AheadGrid> compare = MySandboxGameInvoke(() => WorthAhead(message));
+        ShadowAhead ahead = compare == null ? null : WorkAhead(message, compare);
         (int status, object answer) = MySandboxGameInvoke(() =>
-            ApplyShadow(source, message, position, sum)
+            ApplyShadow(source, message, position, sum, ahead)
         );
         if (message.End && status == 200 && UnitFaults.Take(ref UnitFaults.DropStarted))
             return (
@@ -1521,7 +1523,8 @@ internal static partial class GhostGrids
         string source,
         ShadowMessage message,
         string position,
-        string sum
+        string sum,
+        ShadowAhead ahead
     )
     {
         long started = Stopwatch.GetTimestamp();
@@ -1555,7 +1558,7 @@ internal static partial class GhostGrids
         if (!message.End && WaitsForPlayers(message))
             return (409, new { applied = false, reason = "players" });
         // SE-3168: nothing of it is applied until all of its grids stand here, each built over several frames.
-        if (!message.End && BuildsMissing(source, message, shadow) is > 0 and var missing)
+        if (!message.End && BuildsMissing(source, message, shadow, ahead) is > 0 and var missing)
             return (
                 409,
                 new
@@ -1632,12 +1635,15 @@ internal static partial class GhostGrids
                 stale = kept.Stale;
                 old = kept.State;
             }
-            GridState next = Next(
-                message.Snapshot ? null : held,
-                header ?? held?.Header,
-                sentChanged,
-                sentRemoved
-            );
+            AheadGrid done = ahead?.Of(grid, held, old);
+            GridState next =
+                done?.Next
+                ?? Next(
+                    message.Snapshot ? null : held,
+                    header ?? held?.Header,
+                    sentChanged,
+                    sentRemoved
+                );
             if (next.Header == null)
                 return (
                     409,
@@ -1652,18 +1658,40 @@ internal static partial class GhostGrids
             // A plain ghost can be stale and is not evidence that the ship was resting.
             if (message.End && held != null && Same(held.Header, next.Header))
                 steady.Add(grid);
-            bool headerChanged = header != null;
-            List<(long Key, byte[] Bytes)> changed = sentChanged;
-            List<long> removed = sentRemoved;
-            // What was sent is the difference to the state held here. The entity follows from what it shows.
-            if ((message.Snapshot || old != held) && old != null)
-                (headerChanged, changed, removed) = Difference(old, next);
             shadow.Grids[grid] = next;
+            // SE-3168: the start builds the whole unit again from this state, whatever its grids show.
+            if (
+                message.End
+                && RebuildsAtEnd(message)
+                && Ghosts.TryGetValue(grid, out Ghost last)
+                && last.Unit == message.Unit
+            )
+            {
+                last.State = old;
+                last.Stale ??= "subgrids";
+                last.Revision++;
+                Watched[grid] = source;
+                continue;
+            }
             bool partly = false;
             string cause =
                 old == null
                     ? stale
-                    : PatchCause(grid, old, next, headerChanged, changed, removed, out partly);
+                    : PatchCause(
+                        grid,
+                        () =>
+                            done?.Change
+                            ?? CompareSent(
+                                message,
+                                held,
+                                old,
+                                next,
+                                header,
+                                sentChanged,
+                                sentRemoved
+                            ),
+                        out partly
+                    );
             // SE-3168: the ghost keeps what it shows. The end marker builds the grid from the unit's state, once.
             if (cause != null && BuildsOverFrames && Outdated(grid, message.Unit, cause))
             {
@@ -1852,7 +1880,7 @@ internal static partial class GhostGrids
         // SE-2852 OnEnd: the end marker starts this node from the shadow it just completed.
         bool startedHere = message.End && UnitService.OnEnd(message.Unit, message.Grant);
         if (startedHere)
-            StartFromShadow(shadow, steady);
+            StartFromShadow(shadow, steady, ahead);
         return (
             200,
             new
@@ -1906,21 +1934,64 @@ internal static partial class GhostGrids
     /// has to be rebuilt. The pose is left to the ghost feed: a shadow is placed where the source's movement predicts.
     /// </summary>
     /// <param name="partly">Some of the change may have been applied.</param>
-    private static string PatchCause(
-        long grid,
-        GridState old,
-        GridState next,
-        bool headerChanged,
-        List<(long Key, byte[] Bytes)> changed,
-        List<long> removed,
-        out bool partly
-    )
+    private static string PatchCause(long grid, Func<GridChange> compare, out bool partly)
     {
         partly = false;
         if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Entity == null || ghost.Unit == 0)
             return "no shadow";
+        GridChange change = compare();
+        if (change.Cause != null || change.Paths.Count == 0)
+            return change.Cause;
+        try
+        {
+            DeltaAppliers.Apply(ghost.Entity, change.Left, change.Right, change.Paths, null);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            partly = true;
+            return "applier: " + Shorten(exception.Message);
+        }
+    }
+
+    /// <summary>The change from one state of a grid to another: why the grid has to be built again, or what the appliers
+    /// take.</summary>
+    private sealed class GridChange
+    {
+        public string Cause;
+        public MyObjectBuilder_CubeGrid Left,
+            Right;
+        public List<string> Paths = new();
+    }
+
+    /// <summary>Any thread: what was sent is the difference to the state held here. The entity follows from what it shows.
+    /// </summary>
+    private static GridChange CompareSent(
+        ShadowMessage message,
+        GridState held,
+        GridState shown,
+        GridState next,
+        byte[] header,
+        List<(long Key, byte[] Bytes)> changed,
+        List<long> removed
+    )
+    {
+        bool headerChanged = header != null;
+        if (message.Snapshot || shown != held)
+            (headerChanged, changed, removed) = Difference(shown, next);
+        return Compare(shown, next, headerChanged, changed, removed);
+    }
+
+    private static GridChange Compare(
+        GridState old,
+        GridState next,
+        bool headerChanged,
+        List<(long Key, byte[] Bytes)> changed,
+        List<long> removed
+    )
+    {
         if (removed.Count > 0)
-            return "block removed";
+            return new() { Cause = "block removed" };
         List<MyObjectBuilder_CubeBlock> before = new(),
             after = new(),
             armorBefore = new(),
@@ -1928,7 +1999,7 @@ internal static partial class GhostGrids
         foreach ((long key, byte[] bytes) in changed)
         {
             if (!old.Blocks.TryGetValue(key, out byte[] was))
-                return "block added";
+                return new() { Cause = "block added" };
             (key < 0 ? armorBefore : before).Add(ReadBlock(was));
             (key < 0 ? armorAfter : after).Add(ReadBlock(bytes));
         }
@@ -1943,10 +2014,10 @@ internal static partial class GhostGrids
             armorLeft.CubeBlocks = armorBefore;
             armorRight.CubeBlocks = armorAfter;
             if (ImportRoundTrip.DiffPaths(armorLeft, armorRight).Count > 0)
-                return "armor block";
+                return new() { Cause = "armor block" };
         }
         if (!headerChanged && before.Count == 0)
-            return null;
+            return new();
         left.CubeBlocks = before;
         right.CubeBlocks = after;
         WithoutPilots(left);
@@ -1955,21 +2026,15 @@ internal static partial class GhostGrids
             .WithoutCounts(ImportRoundTrip.DiffPaths(left, right))
             .Where(path => DeltaClassifier.Classify(path) != DeltaClassifier.Tier.Pose)
             .ToList();
-        if (paths.Count == 0)
-            return null;
         foreach (string path in paths)
             if (DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Rebuild)
-                return DeltaClassifier.Where(path);
-        try
+                return new() { Cause = DeltaClassifier.Where(path) };
+        return new()
         {
-            DeltaAppliers.Apply(ghost.Entity, left, right, paths, null);
-            return null;
-        }
-        catch (Exception exception)
-        {
-            partly = true;
-            return "applier: " + Shorten(exception.Message);
-        }
+            Left = left,
+            Right = right,
+            Paths = paths,
+        };
     }
 
     /// <summary>SE-3168: the seats as a ghost has them: a shadow has no pilot (<see cref="EmptySeats"/>), and what the

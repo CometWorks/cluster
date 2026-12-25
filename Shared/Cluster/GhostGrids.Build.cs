@@ -136,7 +136,8 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid builder,
         Detail detail,
         bool keepIds,
-        Func<(SlicedBuild, GridState)?, bool> install
+        Func<(SlicedBuild, GridState)?, bool> install,
+        GridState known = null
     )
     {
         if (ClusterConfig.GetInt("ghost.buildMs") <= 0)
@@ -147,7 +148,8 @@ internal static partial class GhostGrids
         GridState state;
         try
         {
-            state = keepIds && detail == Detail.Full && KeepEntity ? Encode(builder) : null;
+            state =
+                known ?? (keepIds && detail == Detail.Full && KeepEntity ? Encode(builder) : null);
             Prepare(builder, keepIds);
         }
         catch

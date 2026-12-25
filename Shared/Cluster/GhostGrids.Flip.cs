@@ -1543,9 +1543,11 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: OnEnd started this node: the shadow's grids become the simulated unit.</summary>
-    private static void StartFromShadow(ShadowUnit shadow, HashSet<long> steady)
+    private static void StartFromShadow(ShadowUnit shadow, HashSet<long> steady, ShadowAhead ahead)
     {
-        MyObjectBuilder_CubeGrid[] builders = shadow.Grids.Values.Select(Assemble).ToArray();
+        MyObjectBuilder_CubeGrid[] builders = shadow
+            .Grids.Values.Select(state => ahead?.Take(state) ?? Assemble(state))
+            .ToArray();
         ScriptMemory.Arrived(shadow.PluginStates, builders);
         // SE-2916: the shadow's entities become the simulated grids where they can.
         if (!StartInPlace(shadow, builders, steady))
