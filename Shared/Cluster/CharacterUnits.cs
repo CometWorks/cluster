@@ -712,7 +712,7 @@ internal static partial class CharacterUnits
     {
         if (Sent.IsEmpty)
             return;
-        ForgetReturned(IsSimulated);
+        ForgetReturned(IsSimulated, id => MyEntities.GetEntityById(id));
         foreach (SentBody sent in Sent.Values)
         {
             if (
@@ -742,7 +742,7 @@ internal static partial class CharacterUnits
     /// the pilot may have left the seat, or lost it. Nothing would tell the body from the old copy any more: both have the
     /// same entity id.
     /// </summary>
-    private static void ForgetReturned(Func<MyCubeGrid, bool> simulated)
+    private static void ForgetReturned(Func<MyCubeGrid, bool> simulated, Func<long, MyEntity> find)
     {
         if (ClusterSeams.HoldSentCheck?.Invoke() == true)
             return;
@@ -750,7 +750,7 @@ internal static partial class CharacterUnits
         {
             if (
                 !sent.Seated
-                || MyEntities.GetEntityById(sent.Character)
+                || find(sent.Character)
                     is not MyCharacter { MarkedForClose: false, Parent: MyCockpit seat } pilot
                 || seat.Pilot != pilot
                 || !simulated(seat.CubeGrid)

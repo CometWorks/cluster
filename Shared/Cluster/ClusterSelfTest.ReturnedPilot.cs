@@ -98,11 +98,11 @@ internal static partial class CharacterUnits
                     );
                     pilot.StatComp.Health.Value = 0;
                 }
-                ForgetReturned(_ => false);
+                ForgetReturned(_ => false, _ => pilot);
                 check(Sent.ContainsKey(client), name + ": the entry went with the seat away");
                 if (left)
                 {
-                    ForgetReturned(one => one == grid);
+                    ForgetReturned(one => one == grid, _ => pilot);
                     check(!Sent.ContainsKey(client), name + ": the entry outlived the return");
                 }
                 // One who left the seat, or lost it, is in no cockpit the drop could find.
