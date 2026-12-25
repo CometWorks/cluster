@@ -47,6 +47,7 @@ public class Plugin : IPlugin
         VoxelFlipWatch.Update(); // SE-2849 the rock at a flip
         KeepViewRoutes.Update(); // SE-3007 a ship that docks as it arrives
         FlightTestRoutes.Update(); // SE-3050 where a flying ship is
+        ChangesRoutes.Update(); // SE-3168
     }
 
     public void Dispose() { }
