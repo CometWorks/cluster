@@ -391,8 +391,12 @@ class _WaData:
         except Exception:  # noqa: BLE001 - the node does not hold the asteroid yet
             return None
 
-    def _entries(self, wa: str) -> int:
-        return max((e["sequence"] for e in self._node(wa, f"/voxel-journal-entries?storage={self.storage}")), default=0)
+    def _entries(self, wa: str) -> dict:
+        """The journal's rows of the asteroid, sequence -> (operation, hash). A row whose cubes a later edit covers
+        keeps its place and operation as an empty stub: no hash."""
+        rows = self._node(wa, f"/voxel-journal-entries?storage={self.storage}")
+        return {row["sequence"]: (row["operationId"], row["hash"] if row["payloadBytes"] else None)
+                for row in rows}
 
     def edit(self) -> None:
         self.passes += 1
@@ -402,9 +406,9 @@ class _WaData:
 
     def before(self, wa: str) -> None:
         """Edits that the World Authority has and a Storage file. ``edit`` then writes just before the swap."""
-        start = self._entries(wa)
+        start = len(self._entries(wa))
         self.edit()
-        self.tail = wait_until(lambda: (lambda tail: tail if tail >= start + 1 else None)(self._entries(wa)), 60,
+        self.rows = wait_until(lambda: (lambda rows: rows if len(rows) > start else None)(self._entries(wa)), 60,
                                f"the edits in {wa}'s journal")
         name = f"SE3067-{wa}-{self.passes}.txt"
         folder = self.bench.cluster.config.root / f"{wa}-data" / "Storage"
@@ -413,22 +417,22 @@ class _WaData:
         self.files.append(name)
 
     def after(self, wa: str, label: str) -> None:
+        # The World Authority does not load the asteroid, so its journal is what is compared: it feeds every node.
         def settled():
             status = self._node("node-1", "/voxel-journal-status")
-            if status.get("outboundQueued") != 0 or status.get("dirtyRanges") != 0:
-                return None
-            mine = self._hashes("node-1")
-            return mine and mine == self._hashes(wa)
+            return status.get("outboundQueued") == 0 and status.get("dirtyRanges") == 0
 
         try:
-            same = bool(wait_until(settled, 90, f"{wa} to hold node-1's voxels"))
+            sent = bool(wait_until(settled, 90, "node-1 to send its last edits"))
         except ClusterError:
-            same = False
-        self.bench.check(f"{label}: {wa} holds every voxel edit, those made just before the swap too", same,
-                         f"node-1 {self._hashes('node-1')}, {wa} {self._hashes(wa)}")
-        tail = self._entries(wa)
-        self.bench.check(f"{label}: {wa} goes on with the journal of the slot before it", tail >= self.tail,
-                         f"sequence {self.tail} before, {tail} after")
+            sent = False
+        now = self._entries(wa)
+        lost = {sequence: (row, now.get(sequence)) for sequence, row in self.rows.items()
+                if now.get(sequence) not in (row, (row[0], None))}
+        self.bench.check(f"{label}: {wa} goes on with the journal of the slot before it", not lost,
+                         f"{len(self.rows)} rows before, lost or changed {json.dumps(lost)}")
+        self.bench.check(f"{label}: {wa} holds the edits made just before the swap too",
+                         sent and max(now, default=0) > max(self.rows), f"rows {sorted(self.rows)} before, {sorted(now)} after")
         folder = self.bench.cluster.config.root / f"{wa}-data" / "Storage"
         missing = [name for name in self.files if not (folder / name).is_file()]
         self.bench.check(f"{label}: {wa} has the mods' Storage files", not missing, json.dumps(missing))
@@ -510,6 +514,7 @@ def wa_standby(bench) -> None:
     standby = {"CLUSTER_WA_STANDBY": "1"}
     cluster.config.node_env_by_id["wa-2"] = standby
     try:
+        cluster.seed_sources(spec)
         cluster.start_node("wa-2")
         moved = _swap(bench, "wa-1", "wa-2", source, sink, burst, 0, f"{OLD}->{NEW}", data)
         builds["wa-1"] = OLD
