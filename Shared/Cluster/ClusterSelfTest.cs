@@ -88,6 +88,7 @@ internal static partial class ClusterSelfTest
         ("close-attached-children", CloseAttachedChildren),
         ("network-id-prefetch", NetworkIdPrefetch),
         ("network-id-lockfree", NetworkIdLockFree),
+        ("lcd-texture-list", LcdTextureList), // SE-3182
         ("inventory-message-ids", InventoryMessageIds),
         ("carried-body-ids", CarriedBodyIds),
         ("keep-view", KeepView), // SE-3007
