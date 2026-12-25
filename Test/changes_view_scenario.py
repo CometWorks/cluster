@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import wait_until
+from flip_scenario import check_logs
 from keep_view_scenario import A, B, C, CONFIG, N1, N2, PROBE, Rig
 from scenarios_core import _character
 from scenarios_wa_ops import _try
@@ -498,6 +499,7 @@ def scenario(bench, rounds: int, parts: str) -> None:
         len(whole) == len(between) or parts != "true",
         json.dumps(rig.flips)[:1500],
     )
+    check_logs(bench)
     bench.check(
         "what a client's own node shows later than the owner (information)",
         True,

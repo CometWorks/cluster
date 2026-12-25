@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import wait_until
-from flip_scenario import CONFIG, N1, N2, flips, node, row, units
+from flip_scenario import CONFIG, N1, N2, check_logs, flips, node, row, units
 
 MODES = ("values", "once", "all")
 BUSY_MS = 40
@@ -38,6 +38,7 @@ BUSY_MS = 40
 class Ship:
     def __init__(self, bench, name: str, x: int, armor: int, yaw: float):
         self.bench, self.name, self.owner = bench, name, N1
+        self.top, self.cut = None, False
         self.grid = node(
             bench, N1, f"/changes-ship?x={x}&y=50000&z=0&armor={armor}", "POST"
         )["grid"]
@@ -57,6 +58,30 @@ class Ship:
 
     def other(self) -> str:
         return N2 if self.owner == N1 else N1
+
+    def whole(self, result: dict) -> bool:
+        """The ship and its rotor's top are there, and what else its owner had is a block that the changes cut off: those
+        may destroy the armor under a block. It stays where it was, and the unit pass takes it into the ship's unit.
+        """
+        file = f"{self.grid}-{result['stamp']}.json"
+        path = self.bench.run_root / "changes" / file
+        if not path.exists():
+            return False
+        # Each grid's blocks, and its header as block 0.
+        grids = {
+            int(key): len(value) - 1
+            for key, value in json.loads(path.read_text()).items()
+        }
+        others = {key: count for key, count in grids.items() if key != self.grid}
+        if self.top is None and len(others) == 1:
+            self.top = next(iter(others))
+        pieces = [count for key, count in others.items() if key != self.top]
+        return (
+            self.grid in grids
+            and self.top in others
+            and result["grids"] == len(grids)
+            and (not pieces or self.cut and max(pieces) == 1)
+        )
 
     def results(self, name: str) -> list[dict]:
         found = node(self.bench, name, "/changes-results")
@@ -219,6 +244,7 @@ def scenario(bench, count: int, names: list[str], yaw: float, parts: str) -> Non
             if busy:
                 node(bench, busy, "/test-game-thread-load?ms=0", "POST")
         kinds.update(made)
+        ship.cut |= any(kind in made for kind in ("Raze", "Grind", "Damage"))
         modes[mode] += 1
         patched[
             "in place" if result["rebuilt"] == 0 else "with a grid built again"
@@ -227,7 +253,7 @@ def scenario(bench, count: int, names: list[str], yaw: float, parts: str) -> Non
         print("  " + line, flush=True)
         moved = aligned(result, ship.grid)
         patched["top aligned"] += moved
-        if result["wire"] or result["differs"] and not moved or result["grids"] != 2:
+        if result["wire"] or result["differs"] and not moved or not ship.whole(result):
             bad.append(line)
         if index % 6 == 5:
             result = ship.reload()
@@ -237,9 +263,10 @@ def scenario(bench, count: int, names: list[str], yaw: float, parts: str) -> Non
             if (
                 result["differs"]
                 and not aligned(result, ship.grid)
-                or result["grids"] != 2
+                or not ship.whole(result)
             ):
                 bad.append(line)
+    check_logs(bench)
     state = {name: flips(bench, name) for name in (N1, N2)}
     bench.check(
         f"{count} flips and {len(loads)} loads without a difference",

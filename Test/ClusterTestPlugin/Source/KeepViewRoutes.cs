@@ -188,10 +188,11 @@ internal static class KeepViewRoutes
                 );
             }
         );
-        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&cabin=true][&lower=true][&extra=N][&rotors=N][&tools=true]
+        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&cabin=true][&lower=true][&extra=N][&rotors=N][&tools=true][&pistons=true]
         //   -> {grid, docked, blocks:{NAME: ENTITY}}: a 7x7 floor with a seat, a container, a light, a text panel, a
         //   rotor, a jukebox and a sound block; docked: a small ship over its connector;
         //   cabin: a seat, a battery and a gyroscope on a floor of their own, joined by one armor block;
+        //   pistons: one of each type, extended and moving, and a landing gear over a plate, close enough to lock;
         //   tools: a drill, a welder and a grinder on stalks under it, clear of everything;
         //   rotors: N more rotors on a plate beside the floor, each with a grid of its own on it (keep-view-link);
         //   extra: N more blocks in slabs under it, four in ten with a terminal, past 10,000 one in ten.
@@ -227,7 +228,8 @@ internal static class KeepViewRoutes
                             Has("lower"),
                             Has("cabin"),
                             int.Parse(TestRoutes.Query(context, "rotors", "0")),
-                            Has("tools")
+                            Has("tools"),
+                            Has("pistons")
                         )
                     )
                 );
@@ -579,6 +581,16 @@ internal static class KeepViewRoutes
                     );
                 }
             );
+        // GET /keep-view-pistons?grid= -> its pistons and how their tops hold, its landing gear and who flies it.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-pistons",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Pistons(grid)));
+            }
+        );
         // POST /keep-view-fly?grid=&on=: the grid speeds up and turns until it is switched off, then it stands still.
         // Returns {speed, spin} it had.
         TestRoutes.Add(
@@ -846,7 +858,8 @@ internal static class KeepViewRoutes
         bool lower,
         bool cabin,
         int rotors,
-        bool tools
+        bool tools,
+        bool pistons
     )
     {
         var floor = new RichTestHarness.GridBuilder(name, at, 0) { IsStatic = isStatic };
@@ -953,6 +966,22 @@ internal static class KeepViewRoutes
             floor.Add<MyObjectBuilder_ShipWelder>("LargeShipWelder", 0, -4, -1).Enabled = false;
             floor.Add<MyObjectBuilder_ShipGrinder>("LargeShipGrinder", 2, -4, -1).Enabled = false;
         }
+        if (pistons)
+        {
+            foreach (
+                MyObjectBuilder_PistonBase piston in new[]
+                {
+                    floor.Add<MyObjectBuilder_ExtendedPistonBase>("LargePistonBase", -1, 1, 2),
+                    floor.Add<MyObjectBuilder_PistonBase>("LargePistonBase", 2, 1, 2),
+                }
+            )
+            {
+                piston.CurrentPosition = 1;
+                piston.Velocity = 0.01f;
+            }
+            floor.Add<MyObjectBuilder_LandingGear>("LargeBlockLandingGear", 0, -2, -1).AutoLock =
+                false;
+        }
         for (int i = 0; i < rotors; i++)
         {
             floor.Armor(4 + i / 7, 0, i % 7 - 3);
@@ -1008,6 +1037,14 @@ internal static class KeepViewRoutes
             docked = ship.Build();
         }
         grid ??= (MyCubeGrid)floor.Build();
+        if (pistons)
+        {
+            var plate = new RichTestHarness.GridBuilder(name + "-plate", at - 7 * Vector3D.Up, 0);
+            for (int x = -2; x <= 2; x++)
+            for (int z = -2; z <= 2; z++)
+                plate.Armor(x, 0, z);
+            plate.Build();
+        }
         return new
         {
             grid = grid.EntityId,
@@ -1049,6 +1086,9 @@ internal static class KeepViewRoutes
                     10 + 5 * i,
                     rotors[rotors.Length - 1 - 6 * i]
                 );
+        foreach (MyPistonBase piston in grid.GetFatBlocks<MyPistonBase>())
+            if (piston.TopBlock == null)
+                piston.RecreateTop(0, instantBuild: true);
         MyMotorAdvancedStator rotor = rotors.First();
         var connector = (Sandbox.ModAPI.IMyShipConnector)
             grid.GetFatBlocks<MyShipConnector>().FirstOrDefault();
@@ -1388,6 +1428,42 @@ internal static class KeepViewRoutes
         if (block != 0)
             ((MyCockpit)MyEntities.GetEntityById(block)).AttachPilot(body, 0);
         return new { body = body.EntityId, seat = (body.Parent as MyCockpit)?.EntityId ?? 0 };
+    }
+
+    private static object Pistons(long id)
+    {
+        if (MyEntities.GetEntityById(id) is not MyCubeGrid grid)
+            throw new KeyNotFoundException("No grid " + id);
+        MyCockpit seat = grid.GetFatBlocks<MyCockpit>().FirstOrDefault();
+        var gear = grid.GetFatBlocks<SpaceEngineers.Game.Entities.Blocks.MyLandingGear>()
+            .FirstOrDefault();
+        return new
+        {
+            pistons = grid.GetFatBlocks<MyPistonBase>()
+                .ToDictionary(
+                    piston => piston.GetType().Name,
+                    piston => new
+                    {
+                        position = piston.CurrentPosition,
+                        top = piston.TopGrid?.EntityId ?? 0,
+                        holds = piston.Constraint is { InWorld: true },
+                        off = piston.TopBlock == null || piston.Subpart3 == null
+                            ? -1
+                            : Vector3D.Distance(
+                                piston.GetTopGridMatrix().Translation,
+                                piston.TopGrid.GridIntegerToWorld(piston.TopBlock.Position)
+                            ),
+                        sameGroup = piston.TopGrid != null
+                            && MyCubeGridGroups.Static.Physical.HasSameGroup(grid, piston.TopGrid),
+                    }
+                ),
+            gear = gear?.LockMode.ToString(),
+            holds = gear?.GetAttachedEntity()?.GetTopMostParent().EntityId ?? 0,
+            pilot = seat?.Pilot?.EntityId ?? 0,
+            flies = seat == null
+                ? 0
+                : MySession.Static.Players.GetControllingPlayer(seat)?.Id.SteamId ?? 0,
+        };
     }
 
     private static object Tools(long id, string enabled)

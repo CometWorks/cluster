@@ -26,6 +26,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              back, or the cockpit is taken apart (ask for them)
   tools      A holds on a drill, a welder and a grinder of a ship that changes its node, and lets go during or after the
              change: nothing runs with nobody holding it (ask for it)
+  pistons    A flies a ship with a piston of each type, extended and moving, whose landing gear holds a plate, five times
+             there and back, on nodes without the Bugfixes plugin (ask for it alone)
   scripts    A sits in the ship with eight running scripts that hold much memory and storage, three times there and
              back (ask for it)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
@@ -73,7 +75,9 @@ from pathlib import Path
 from urllib.parse import quote
 
 import bench as bench_module
+import magnetar_config
 from cluster import wait_until
+from flip_scenario import check_logs
 from scenarios_ai import _post_json
 from scenarios_core import (
     CLIENT_ID,
@@ -109,6 +113,7 @@ LEGS = (
     "repeat",
 )
 ON_REQUEST = (
+    "pistons",
     "tools",
     "coast",
     "giveup",
@@ -1392,6 +1397,111 @@ class Rig:
     def moving(self) -> None:
         self.sit()
         self.changes("moving", int(os.environ.get("CLUSTER_TEST_KEEP_CHANGES", "10")))
+
+    def pistons(self) -> None:
+        """The grid with the pistons is built again at each start, their tops stay. All of it holds together afterwards, A
+        flies on and the gear keeps its plate. With it go a station with pistons, and a grid of nothing but one.
+        """
+        x, y, z = self.ship["at"]
+        ship = self.spawn("pistons", (x + 60, y + 30, z), pistons=True)
+        grid = ship["grid"]
+        station = self.spawn(
+            "piston-station", (x + 60, y + 130, z), pistons=True, static=True
+        )["grid"]
+        rig = self.node(
+            N1, f"/rich-test-spawn?kind=pistonrig&x={x + 60}&y={y + 230}&z={z}", "POST"
+        )["grids"][0]["grid"]
+        self.node(N1, f"/rich-test-act?grid={rig}&action=top", "POST")
+        wait_until(lambda: self.owner(rig), 30, "the rig is a unit")
+        old, self.ship = self.ship, {**self.ship, "grid": grid}
+        self.pin(grid, self.session(A))
+        self.stand(A, grid, x=0, z=0)
+        _enter_nearest_cockpit(self.bench, self.bench.apis[A])
+        time.sleep(5)
+        lock = f"/rich-test-act?grid={grid}&action=gear-lock"
+        self.node(self.owner(grid), lock, "POST")
+        time.sleep(3)
+        for name in (N1, N2):
+            folder = self.bench.run_root / "changes"
+            self.node(name, f"/changes-watch?dir={folder}", "POST")
+        whose = {"ship": grid, "station": station, "rig": rig}
+
+        def states() -> dict:
+            return {
+                what: self.node(self.owner(unit), f"/keep-view-pistons?grid={unit}")
+                for what, unit in whose.items()
+            }
+
+        def loose(now: dict) -> list:
+            """What does not hold, or is not what it was."""
+            found = [
+                f"{what} {name}: {json.dumps(p)}"
+                for what, state in now.items()
+                for name, p in state["pistons"].items()
+                if not (p["holds"] and p["sameGroup"] and 0 <= p["off"] < 0.05)
+                or p["top"] != before[what]["pistons"][name]["top"]
+            ]
+            ship = now["ship"]
+            if (
+                ship["gear"] != "Locked"
+                or ship["flies"] != int(A)
+                or not ship["holds"] == before["ship"]["holds"] != 0
+                or not ship["pilot"] == before["ship"]["pilot"] != 0
+            ):
+                found.append(f"ship: {json.dumps(ship)}")
+            return found
+
+        before = states()
+        self.bench.check(
+            "pistons: whole at first",
+            not loose(before)
+            and [len(s["pistons"]) for s in before.values()] == [2, 2, 1],
+            json.dumps(before),
+        )
+        for number in range(1, 11):
+            target = N2 if self.owner(grid) == N1 else N1
+            last, first = states(), {}
+
+            def others() -> None:
+                self.pin(station, target)
+                self.pin(rig, target)
+                # Soon after the start: later the game's own retries may have put things right.
+                time.sleep(1)
+                first.update(states())
+
+            self.leg("pistons", grid, target, during=others)
+            now = states()
+            print(f"  pistons {number}: {json.dumps([first, now])}", flush=True)
+            self.bench.check(
+                f"pistons {number}: a second after the start on {target} all holds",
+                not loose(first),
+                "; ".join(loose(first)),
+            )
+            still = [
+                f"{what} {name}"
+                for what, state in now.items()
+                for name, p in state["pistons"].items()
+                if p["position"] <= last[what]["pistons"][name]["position"]
+                and p["position"] < 10
+            ]
+            self.bench.check(
+                f"pistons {number}: and later, and all have moved on",
+                not loose(now) and not still,
+                "; ".join(loose(now) + still),
+            )
+            for what, unit in whose.items():
+                result = [
+                    r
+                    for r in self.node(target, "/changes-results")
+                    if r["unit"] == unit
+                ][-1:]
+                self.bench.check(
+                    f"pistons {number}: the {what} is the one the owner stopped with",
+                    bool(result) and result[0]["wire"] == 0,
+                    json.dumps(result)[:1500],
+                )
+        check_logs(self.bench)
+        self.ship = old
 
     def tools(self) -> None:
         """A holds on the ship's drill, welder or grinder while the ship changes its node, and lets go after it or in the
@@ -3116,6 +3226,10 @@ def run(bench, keep: str, legs: list[str]) -> None:
             time.sleep(0.3)
 
     threading.Thread(target=configure, daemon=True).start()
+    if "pistons" in legs and magnetar_config.BUGFIXES_ID in magnetar_config.HUB_PLUGINS:
+        # It guards the game's piston code, which hides what the cluster asks of it. A node also runs without the plugin
+        # when it can't be fetched.
+        magnetar_config.HUB_PLUGINS.remove(magnetar_config.BUGFIXES_ID)
     if {"rotate", "taken"} & set(legs):
         bench.start_cluster()  # all of it, or node control stays off
     else:

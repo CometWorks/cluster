@@ -225,6 +225,24 @@ def node(bench, name: str, path: str, method: str = "GET", timeout: float = 120)
     return bench.cluster.node(name, path, method, timeout=timeout)
 
 
+def check_logs(bench) -> None:
+    """No start of a unit threw on a node. A sender repeats a refused end marker, so a flip that threw ends well."""
+    found = [
+        line[:300]
+        for name in (N1, N2)
+        for path in sorted(bench.run_root.glob(f"{name}.log*"))
+        for line in path.read_text(errors="replace").splitlines()
+        if re.search(
+            r"control request failed|end marker of unit .*(: 5\d\d |failed: )|\bghost: .*Exception",
+            line,
+        )
+        and "Game is not running" not in line
+    ]
+    bench.check(
+        "no end marker was refused and no start threw", not found, "; ".join(found[:5])
+    )
+
+
 def units(bench, name: str, grid: int) -> dict:
     """This node's state of the unit; a node that never heard of it is a ghost."""
     for row in node(bench, name, "/units"):
