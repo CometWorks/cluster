@@ -552,6 +552,18 @@ internal static class DeltaAppliers
             case (MyTimerBlock timer, MyObjectBuilder_TimerBlock saved, "IsCountingDown"):
                 timer.IsCountingDown = saved.IsCountingDown;
                 return;
+            // SE-3168: a seat in use.
+            case (MyCockpit seat, MyObjectBuilder_Cockpit saved, "OxygenLevel"):
+                seat.m_oxygenFillLevel.SetLocalValue(saved.OxygenLevel);
+                return;
+            case (MyCockpit seat, MyObjectBuilder_Cockpit saved, "TargetData"):
+                seat.TargetData.TargetId = saved.TargetData.TargetId;
+                seat.TargetData.IsTargetLocked = saved.TargetData.IsTargetLocked;
+                seat.TargetData.LockingProgress = saved.TargetData.LockingProgress;
+                return;
+            case (MyShipController seat, MyObjectBuilder_ShipController saved, "OccupiedAt"):
+                seat.m_occupiedAt.SetLocalValue(saved.OccupiedAt);
+                return;
             // SE-3168: a turret that turns, a hinge or a piston that moves, a door, a drive that charges.
             case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "Rotation"):
                 turret.Rotation = saved.Rotation;

@@ -115,11 +115,12 @@ internal static class DeltaClassifier
         "IsApproaching",
         "IsConnecting",
         "MasterToSlaveGrid",
+        "OccupiedAt",
     };
 
     /// <summary>SE-3168: parts of a block's builder that are applied as a whole.</summary>
     private static readonly Regex BlockPart = new Regex(
-        Entity + Block + @"/(GunBase|Queue|OtherQueue|MasterToSlaveGrid)(/|$)",
+        Entity + Block + @"/(GunBase|Queue|OtherQueue|MasterToSlaveGrid|TargetData)(/|$)",
         RegexOptions.Compiled
     );
     private static readonly HashSet<string> EntityScalars = new HashSet<string>

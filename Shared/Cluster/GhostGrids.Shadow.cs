@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Sandbox.Common.ObjectBuilders;
 using Sandbox.Definitions;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
@@ -1822,6 +1823,8 @@ internal static partial class GhostGrids
             return null;
         left.CubeBlocks = before;
         right.CubeBlocks = after;
+        WithoutPilots(left);
+        WithoutPilots(right);
         List<string> paths = DeltaClassifier
             .WithoutCounts(ImportRoundTrip.DiffPaths(left, right))
             .Where(path => DeltaClassifier.Classify(path) != DeltaClassifier.Tier.Pose)
@@ -1840,6 +1843,32 @@ internal static partial class GhostGrids
         {
             partly = true;
             return "applier: " + Shorten(exception.Message);
+        }
+    }
+
+    /// <summary>SE-3168: the seats as a ghost has them: a shadow has no pilot (<see cref="EmptySeats"/>), and what the
+    /// pilot changes in the seat comes with it at the start (<see cref="Seat"/>).</summary>
+    private static void WithoutPilots(MyObjectBuilder_CubeGrid builder)
+    {
+        EmptySeats(builder);
+        foreach (
+            MyObjectBuilder_Cockpit seat in builder.CubeBlocks.OfType<MyObjectBuilder_Cockpit>()
+        )
+        {
+            seat.PilotRelativeWorld = null;
+            seat.PilotGunDefinition = null;
+            seat.PilotJetpackEnabled = null;
+            seat.IsInFirstPersonView = false;
+            seat.SitAnimation = 0;
+            seat.ComponentContainer?.Components?.RemoveAll(data =>
+                data.Component
+                    is VRage.Game.ObjectBuilders.Components.MyObjectBuilder_HierarchyComponentBase
+                    {
+                        Children: null or { Count: 0 }
+                    }
+            );
+            if (seat.ComponentContainer?.Components is { Count: 0 })
+                seat.ComponentContainer = null;
         }
     }
 
