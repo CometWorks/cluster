@@ -480,8 +480,8 @@ internal static partial class GhostGrids
                         return "connector connected";
                 }
             foreach (MyEntity entity in Tree(grid))
-                if (ModLogic(entity.GameLogic))
-                    return "mod logic";
+                if (ModLogic(entity.GameLogic) is { } type)
+                    return "mod logic " + type;
             ghosts.Add(ghost);
         }
         return null;
@@ -493,22 +493,26 @@ internal static partial class GhostGrids
             BindingFlags.Instance | BindingFlags.NonPublic
         );
 
-    /// <summary>A game logic component that is not the game's own: a mod's, with state in memory.</summary>
-    private static bool ModLogic(MyGameLogicComponent logic)
+    /// <summary>The type of a game logic component that is not the game's own, a mod's with state in memory, else null.</summary>
+    private static string ModLogic(MyGameLogicComponent logic)
     {
         if (logic == null || logic is MyNullGameLogicComponent)
-            return false;
+            return null;
         if (
             logic is MyCompositeGameLogicComponent
             && CompositeLogic?.GetValue(logic) is IEnumerable parts
         )
-            return parts.OfType<MyGameLogicComponent>().Any(ModLogic);
+            return parts
+                .OfType<MyGameLogicComponent>()
+                .Select(ModLogic)
+                .FirstOrDefault(x => x != null);
         string assembly = logic.GetType().Assembly.GetName().Name ?? "";
-        return !(
+        return
             assembly.StartsWith("Sandbox", StringComparison.Ordinal)
             || assembly.StartsWith("SpaceEngineers", StringComparison.Ordinal)
             || assembly.StartsWith("VRage", StringComparison.Ordinal)
-        );
+            ? null
+            : logic.GetType().FullName;
     }
 
     private static readonly FieldInfo PbInstance = HarmonyLib.AccessTools.Field(

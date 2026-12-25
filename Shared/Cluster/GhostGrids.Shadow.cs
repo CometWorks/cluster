@@ -1822,15 +1822,15 @@ internal static partial class GhostGrids
             return null;
         left.CubeBlocks = before;
         right.CubeBlocks = after;
-        List<string> paths = ImportRoundTrip
-            .DiffPaths(left, right)
+        List<string> paths = DeltaClassifier
+            .WithoutCounts(ImportRoundTrip.DiffPaths(left, right))
             .Where(path => DeltaClassifier.Classify(path) != DeltaClassifier.Tier.Pose)
             .ToList();
         if (paths.Count == 0)
             return null;
         foreach (string path in paths)
             if (DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Rebuild)
-                return DeltaClassifier.Leaf(path);
+                return DeltaClassifier.Where(path);
         try
         {
             DeltaAppliers.Apply(ghost.Entity, left, right, paths, null);

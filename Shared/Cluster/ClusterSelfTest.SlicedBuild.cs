@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using VRage;
@@ -25,6 +27,34 @@ internal static partial class ClusterSelfTest
             small++;
         Assert(small == 28, $"{small} small ghosts go at once");
 
+        // SE-3168: a velocity that goes to zero leaves the builder, and the number of the grid's children changes with it.
+        const string Grid = "MyObjectBuilder_Sector/SectorObjects/MyObjectBuilder_EntityBase#7";
+        const string Gun = Grid + "/CubeBlocks/MyObjectBuilder_CubeBlock#8/GunBase";
+        List<string> left = DeltaClassifier.WithoutCounts(
+            new List<string>
+            {
+                Grid + ": 9 != 8 child elements",
+                Grid + "/AngularVelocity: present on the source side, absent on the target side",
+                Gun + "/Items: 3 != 2 child elements",
+            }
+        );
+        Assert(left.Count == 2, "a count whose element is named is no change of its own");
+        Assert(
+            DeltaClassifier.Classify(left[0]) == DeltaClassifier.Tier.Pose,
+            "a velocity that comes or goes is the pose"
+        );
+        Assert(
+            left[1].EndsWith("child elements", StringComparison.Ordinal),
+            "a count that nothing explains stays"
+        );
+        Assert(
+            DeltaClassifier.Field(Gun + "/RemainingAmmo") == "GunBase",
+            "a gun's state is applied as a whole"
+        );
+        Assert(
+            DeltaClassifier.Where(Gun + "/RemainingAmmo: 3 != 2") == "GunBase/RemainingAmmo",
+            "the log names the place without ids and values"
+        );
         Assert(GhostGrids.Lead(500, 220) == 500, "a target that answers in time changes no T");
         Assert(GhostGrids.Lead(500, 800) == 1200, "T is later for one that answers slowly");
         Assert(GhostGrids.Lead(500, 9000) == 2000, "but no more than 2 s ahead");

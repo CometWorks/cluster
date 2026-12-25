@@ -12,7 +12,9 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.Weapons;
 using SpaceEngineers.Game.Entities.Blocks;
+using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Game.ObjectBuilders.ComponentSystem;
@@ -94,8 +96,14 @@ internal static class DeltaAppliers
                 );
             }
         }
+        HashSet<(long Block, string Field)> applied = new HashSet<(long, string)>();
         foreach (string residual in scalars)
-            ApplyScalar(entity, newBuilder, residual);
+        {
+            int split = residual.IndexOf(": ", StringComparison.Ordinal);
+            string path = split < 0 ? residual : residual.Substring(0, split);
+            if (applied.Add((BlockIdOf(path), DeltaClassifier.Field(path))))
+                ApplyScalar(entity, newBuilder, path);
+        }
     }
 
     /// <summary>
@@ -253,6 +261,20 @@ internal static class DeltaAppliers
                     panels.SetPanelData(panelsBuilder.TextPanelsContents[i], i);
                 }
                 return;
+            case SpaceEngineers.Game.EntityComponents.Blocks.MyLcdSurfaceComponent lcd:
+                // SE-3168: the text panel block's own screen, as OnAddedToContainer fills it.
+                if (builder is not MyObjectBuilder_LcdSurfaceComponent lcdBuilder)
+                    throw new InvalidOperationException(
+                        what + ": text panel builder is " + builder.GetType().Name
+                    );
+                if ((lcdBuilder.SelectedRotationIndex ?? 0) != lcd.SelectedRotationIndex)
+                    throw new InvalidOperationException(what + ": another rotation of the screen");
+                if (lcdBuilder.TextPanelContent != null && lcd.m_activePanelComponent != null)
+                {
+                    lcd.m_activePanelComponent.SelectedTexturesToDraw.Clear();
+                    lcd.PopulateActivePanel(lcdBuilder.TextPanelContent);
+                }
+                return;
             case Sandbox.Game.Components.MyTimerComponent timer:
                 if (builder is not MyObjectBuilder_TimerComponent)
                     throw new InvalidOperationException(
@@ -335,12 +357,10 @@ internal static class DeltaAppliers
     private static void ApplyScalar(
         MyEntity entity,
         MyObjectBuilder_EntityBase newBuilder,
-        string residual
+        string path
     )
     {
-        int split = residual.IndexOf(": ", StringComparison.Ordinal);
-        string path = split < 0 ? residual : residual.Substring(0, split);
-        string leaf = DeltaClassifier.Leaf(path);
+        string leaf = DeltaClassifier.Field(path);
         long blockId = BlockIdOf(path);
         if (PilotRef.IsMatch(path))
             throw new InvalidOperationException("pilot scalar not appliable yet: " + leaf);
@@ -426,6 +446,45 @@ internal static class DeltaAppliers
         timer.NeedsUpdate = updates;
     }
 
+    private static void ApplyGun(Sandbox.Game.Weapons.MyGunBase gun, MyObjectBuilder_GunBase saved)
+    {
+        if (
+            gun == null
+            || saved == null
+            || gun.CurrentAmmoMagazineId.SubtypeName != saved.CurrentAmmoMagazineName
+        )
+            throw new InvalidOperationException("another ammo magazine");
+        gun.SelectedAmmoType = saved.SelectedAmmoType;
+        gun.SetCurrentAmmo(saved.RemainingAmmo, triggerStackSplit: false);
+        gun.CurrentMagazines = saved.RemainingMagazines;
+        gun.LastShootTime = new DateTime(saved.LastShootTime);
+    }
+
+    internal static void ApplyConnector(
+        MyShipConnector connector,
+        MyObjectBuilder_ShipConnector saved
+    )
+    {
+        connector.TimeOfConnection.SetLocalValue(saved.TimeOfConnection);
+        MyDeltaTransform? masterToSlave =
+            saved.Connected ? default(MyDeltaTransform)
+            : saved.MasterToSlaveTransform is { } transform ? (MyDeltaTransform)transform
+            : null;
+        bool master = saved.IsMaster ?? saved.ConnectedEntityId < connector.EntityId;
+        connector.IsMaster = master;
+        connector.m_connectionState.SetLocalValue(
+            new MyShipConnector.State
+            {
+                IsMaster = master,
+                OtherEntityId = saved.ConnectedEntityId,
+                MasterToSlave = masterToSlave,
+                MasterToSlaveGrid = saved.MasterToSlaveGrid,
+            }
+        );
+        connector.m_approaching.SetLocalValue(saved.IsApproaching);
+        connector.m_connecting.SetLocalValue(saved.IsConnecting);
+    }
+
     private static void ApplyBlockScalar(
         MyCubeBlock block,
         MyObjectBuilder_CubeBlock builder,
@@ -492,6 +551,103 @@ internal static class DeltaAppliers
                 return;
             case (MyTimerBlock timer, MyObjectBuilder_TimerBlock saved, "IsCountingDown"):
                 timer.IsCountingDown = saved.IsCountingDown;
+                return;
+            // SE-3168: a turret that turns, a hinge or a piston that moves, a door, a drive that charges.
+            case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "Rotation"):
+                turret.Rotation = saved.Rotation;
+                return;
+            case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "Elevation"):
+                turret.Elevation = saved.Elevation;
+                return;
+            case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "GunBase"):
+                ApplyGun(turret.m_gunBase, saved.GunBase);
+                return;
+            case (MyUserControllableGun gun, MyObjectBuilder_UserControllableGun, "GunBase"):
+                ApplyGun(
+                    gun.GunBase,
+                    HarmonyLib.AccessTools.Field(builder.GetType(), "GunBase")?.GetValue(builder)
+                        as MyObjectBuilder_GunBase
+                );
+                return;
+            case (MyMotorStator rotor, MyObjectBuilder_MotorStator saved, "CurrentAngle"):
+                rotor.CurrentAngle = saved.CurrentAngle;
+                return;
+            case (MyPistonBase piston, MyObjectBuilder_PistonBase saved, "CurrentPosition"):
+                piston.m_currentPos = MathHelper.Clamp(
+                    saved.CurrentPosition,
+                    piston.BlockDefinition.Minimum,
+                    piston.BlockDefinition.Maximum
+                );
+                return;
+            case (
+                MyAirtightDoorGeneric door,
+                MyObjectBuilder_AirtightDoorGeneric saved,
+                "CurrOpening"
+            ):
+                door.m_currOpening = MathHelper.Clamp(saved.CurrOpening, 0f, 1f);
+                return;
+            case (MyDoor door, MyObjectBuilder_Door { Opening: >= 0 } saved, "Opening"):
+                door.m_currOpening = MathHelper.Clamp(saved.Opening, 0f, door.MaxOpen);
+                return;
+            case (MyJumpDrive drive, MyObjectBuilder_JumpDrive saved, "StoredPower"):
+                drive.m_storedPower.Value = Math.Min(
+                    saved.StoredPower,
+                    drive.BlockDefinition.PowerNeededForJump
+                );
+                return;
+            case (
+                MyProductionBlock production,
+                MyObjectBuilder_ProductionBlock saved,
+                "Queue"
+                    or "NextItemId"
+            ):
+                production.m_queue.Clear();
+                production.m_nextItemId = saved.NextItemId;
+                foreach (
+                    MyObjectBuilder_ProductionBlock.QueueItem item in saved.Queue
+                        ?? Array.Empty<MyObjectBuilder_ProductionBlock.QueueItem>()
+                )
+                {
+                    MyProductionBlock.QueueItem queued = production.DeserializeQueueItem(item);
+                    if (queued.Blueprint != null)
+                        production.m_queue.Add(queued);
+                }
+                return;
+            case (MyAssembler assembler, MyObjectBuilder_Assembler saved, "OtherQueue"):
+                assembler.m_otherQueue.Clear();
+                foreach (
+                    MyObjectBuilder_ProductionBlock.QueueItem item in saved.OtherQueue
+                        ?? Array.Empty<MyObjectBuilder_ProductionBlock.QueueItem>()
+                )
+                    if (
+                        Sandbox.Definitions.MyDefinitionManager.Static.TryGetBlueprintDefinitionByResultId(
+                            item.Id
+                        ) is
+                        { } blueprint
+                    )
+                        assembler.m_otherQueue.Add(
+                            new MyProductionBlock.QueueItem
+                            {
+                                Blueprint = blueprint,
+                                Amount = item.Amount,
+                            }
+                        );
+                return;
+            case (MyAssembler assembler, MyObjectBuilder_Assembler saved, "CurrentProgress"):
+                assembler.CurrentProgress = saved.CurrentProgress;
+                return;
+            // SE-3168: a connector's lock, as Init takes it from the builder. The shadow has no constraint.
+            case (
+                MyShipConnector connector,
+                MyObjectBuilder_ShipConnector saved,
+                "ConnectedEntityId"
+                    or "IsMaster"
+                    or "TimeOfConnection"
+                    or "IsApproaching"
+                    or "IsConnecting"
+                    or "MasterToSlaveGrid"
+            ):
+                ApplyConnector(connector, saved);
                 return;
         }
         throw new InvalidOperationException(
