@@ -1716,7 +1716,16 @@ def p2_vox_01(bench) -> None:
             if not seen:
                 # Descend. The move-to may stop at an edge of the tunnel just short of the point, inside the cut all the
                 # same, or steer around the edge and away: where the body is counts, and the leg is short.
-                looks.append({"step": "leg", **_fly_leg(api, mouth, 2, 20)})
+                # Flying, the move-to takes the edge for an obstacle and may steer the body tens of meters away: every
+                # second try switches the jetpack off and walks to the cut, so the body falls in.
+                if attempt % 2:
+                    _try(lambda: api.set_input_state(keys=["X"], mode="enqueue"))
+                    time.sleep(1)
+                    walk = _try(lambda: api.character_move_to(*mouth, speed="walk", timeout=8, reach=0.5))
+                    looks.append({"step": "walk", **(walk or {})})
+                    time.sleep(2)
+                else:
+                    looks.append({"step": "leg", **_fly_leg(api, mouth, 2, 20)})
                 seen = in_cut("descended")
             if seen:
                 break
