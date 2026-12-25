@@ -25,7 +25,7 @@ first, and that slot takes its place when it asks, except during a swap (SE-2661
 ## The swap
 
 `POST /admin/v1/world-authority/swap` (`{standby?, maxFreezeSeconds?}`, default and maximum 120 s)
-returns 409 unless a standby waits, the WA serves, and every regular node holds its commands through a
+returns 409 unless a standby waits, the WA serves, the standby can take over the WA's data (below), and every regular node holds its commands through a
 freeze (`global-freeze` in its contract, [Compatibility.md](../Compatibility.md)). Then it runs as an
 operation:
 
@@ -44,8 +44,8 @@ operation:
    game thread waits on a frozen command cannot serve its copy of the Final, so the promoted WA may
    fetch it from the old one. It then exits without the 90 s hold for draining peers that a cluster
    stop needs.
-4. **Promote.** The standby registers as the WA under a new generation, loads the world, restores the
-   Final and replays the journal after it, as any replacement WA does.
+4. **Promote.** The standby registers as the WA under a new generation, takes over the old slot's data, loads
+   the world, restores the Final and replays the journal after it, as any replacement WA does.
 5. **Thaw**, once the new WA serves and every node has acknowledged the pause under the new generation. The queued frames go to the new WA, rewritten to its generation. For
    10 s a frame still sent under the old generation is carried over the same way. A node applies a
    new generation on its game thread, which may be the thread waiting for the answer, so it also takes
@@ -64,6 +64,24 @@ simulation is held until failover restores a serving WA and the nodes acknowledg
 operation report `swap_failed`; its message names the slot that serves now (`authority=`, `authorityGeneration=`),
 which may be the standby (SE-2475). The [maintenance countdown](Maintenance.md) tells players to
 stay connected and gives an estimated pause duration.
+
+## The other slot's data (SE-3067)
+
+The voxel journal and the mods' Storage files live on the disk of the World Authority slot that wrote them; the
+Registry holds neither. The Registry therefore remembers the data slot: the World Authority slot whose disk has the
+current ones. Every promotion of the other slot takes them over, in a swap, after a crash and at a cold start:
+
+1. The registration answer names the data slot's folder (`DataSource`). Before it loads its journal and the world,
+   the new WA replaces its own journal and Storage with a copy from there. Journal and base files are never changed
+   after they are written, so those are hard links where the file system allows it.
+2. It confirms with `POST /registry/world-authority/data`, and only then is its slot the data slot. If it dies before
+   that, the next promotion copies from the same source again.
+3. In a swap, the old WA seals its journal before it reports Empty, so nothing it acknowledges can miss the copy.
+   A node whose voxel change it refuses sends it to the new WA.
+
+Both slots must be on one host, and both builds must support this (admin feature `waDataTransfer=v1` on the Gateway).
+The swap is refused otherwise, so an older build cannot be swapped in or out online. If the
+source folder is gone at the promotion, the WA logs an error and serves with the data it has.
 
 ## The old World Authority
 

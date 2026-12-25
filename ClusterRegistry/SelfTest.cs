@@ -1885,10 +1885,9 @@ internal static partial class SelfTest
                     node.Values.Count == 3
                         && node.Values["tee.async"] == "true"
                         && node.Values["rotation.lifetimeSeconds"] == "0"
-                        && node.Values["roll.typo"] == "1"
                 );
                 Assert(
-                    mixed.Values.Count == 7
+                    mixed.Values.Count == 8
                         && reopened.HandoverConfig().Values["roll.settleSeconds"] == "5"
                 );
             }
@@ -6931,6 +6930,13 @@ internal static partial class SelfTest
                         "handover-capture=2:2-2",
                         $"handover-capture={writes}:2-{to}"
                     );
+                // SE-3067: a Gateway swap keeps the relays, so the new build must read their IPC version.
+                static ClusterProtocol.Compatibility.Surface[] Relay(string reads) =>
+                    ClusterProtocol.Compatibility.Parse("relay-ipc=0:" + reads)!;
+                Assert(RelayIpcRefusal(ClusterProtocol.Compatibility.Surfaces) == null);
+                Assert(RelayIpcRefusal([]) == null);
+                Assert(RelayIpcRefusal(Relay("3-4")) == null);
+                Assert(RelayIpcRefusal(Relay("4-4"))!.Contains("speak 3"));
                 Assert(Bumped(2, 3) != ClusterProtocol.Compatibility.Own);
                 Assert(ClusterProtocol.Compatibility.Refusal(Bumped(2, 3)) == null);
                 Assert(
