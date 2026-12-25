@@ -291,9 +291,12 @@ QUICK = {
 ROOMS = {
     # The old node still serves the player when the second station on it is selected
     "same-node": ["a", "ready", {"beforeMs": 1500}, "clinic", 0.8, "a2"],
-    "same-node-back": ["a", "ready", {"beforeMs": 1500}, "clinic", 0.8, "a"],
+    "same-node-back": ["a", "ready", {"beforeMs": 1500}, "clinic", 0.8, "a", {"stays": 14}],
     # The client gets the removals so late that it still has the station selected last, and asks for nothing
-    "slow-node": ["a", "ready", {"stallMs": 1500}, "clinic", 0.8, "a"],
+    "slow-node": ["a", "ready", {"stallMs": 1500}, "clinic", 0.8, "a", {"stays": 14}],
+    # Known to fail, on request: the button is on for a moment more and is pressed while the node lets the player go. The
+    # body is made there, without its client, which is reconnected after 30 s.
+    "pressed-early": ["a", "ready", {"stallMs": 1500}, "clinic", 0.8, "a"],
     "slow-late": ["a", "ready", {"afterMs": 1500}, "clinic", 0.8, "b"],
     # The station the player has just left is kept on its client for flip.keepViewSeconds only
     "early-death": ["home", "a", {"stays": 14}],
@@ -307,7 +310,8 @@ ROOMS = {
     "node-dies-near": ["home", {"afterMs": 1500, "dies": "true"}, "clinic", 0.8, "a"],
 }
 NODE_DIES = ("node-dies", "node-dies-near")
-ROOMS_ONCE = ("station-refused", "station-gone", *NODE_DIES)
+ROOMS_ONCE = ("station-refused", "station-gone", "node-dies")
+ON_REQUEST = (LAST[0], "pressed-early", "node-dies-near")
 # From then on the game respawns the player at its own pod without a respawn screen, so a run has one of them, the last
 LAST = ("pod-late", "pod-early")
 
@@ -338,10 +342,10 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
     names = dict(zip(rooms, bed.points(*rooms.values())), pod="Space Pod")
     chosen = [n for n in os.environ.get("CLUSTER_TEST_QUICK", "").split(",") if n]
     if not chosen:
-        chosen = [n for n in sequences if n not in (LAST[0], *ROOMS_ONCE)] * int(
+        chosen = [n for n in sequences if n not in (*ON_REQUEST, *ROOMS_ONCE)] * int(
             os.environ.get("CLUSTER_TEST_ROUNDS", "1")
         )
-        chosen += [n for n in ROOMS_ONCE if n in sequences and n != NODE_DIES[1]]
+        chosen += [n for n in ROOMS_ONCE if n in sequences]
 
     if any(label in (*LAST, *NODE_DIES) for label in chosen[:-1]):
         raise ValueError(f"only the last sequence can be one of {LAST} or {NODE_DIES}")
@@ -396,13 +400,20 @@ def case_quick(bed: Bed, sequences: dict = QUICK) -> None:
         bed.check(f"{label}: the player is by the clinic in the far region", settled, bed.where(*grids.values()))
         before = connected()
         if steps[0] == "home":
-            # Beside station A, and then to station B's node. Its client has station A still.
+            # Beside station A, and then its body alone goes to station B's node. Its client has station A still.
             steps = steps[1:]
             bed.place(bed.bound_body(PILOT)[1], y=-10000)
             bed.until(lambda: bed.row(PILOT).get("Node") == home[0], 180)
             time.sleep(8)
-            bed.place(bed.bound_body(PILOT)[1], y=3000)
-            bed.until(lambda: bed.row(PILOT).get("Node") == home[1] and bed.bound_body(PILOT), 60, 0.05)
+            follow = f"client={PILOT}&source={home[0]}&target={home[1]}&unit=0&grant=-1"
+            bench.cluster.post(f"/registry/character-units/follow?{follow}")
+            moved = bed.until(
+                lambda: node_at(bench, (_session(bench, PILOT) or {}).get("backend")) == home[1]
+                and (bed.bound_body(PILOT) or [None])[0] == home[1],
+                60,
+                0.05,
+            )
+            bed.check(f"{label}: the player has just come to station B's node", moved, bed.row(PILOT).get("Node"))
         _, body = bed.die()
         screen = _medical_click(bench, api, names[steps[0]])
         took = []

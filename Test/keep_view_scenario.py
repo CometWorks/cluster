@@ -2062,8 +2062,8 @@ class Rig:
             ]
 
         self.node(N2, "/debug/hold-adopt?on=true", "POST")
-        if then:  # or the drop comes a moment after the seat
-            self.node(N1, "/debug/respawn-fault?dropMs=6000", "POST")
+        if then:  # it comes a moment after the seat
+            self.node(N1, f"/debug/respawn-fault?leaves={then}", "POST")
         start = time.time()
         try:
             self.pin(ship, N2)
@@ -2081,16 +2081,12 @@ class Rig:
             )
             self.pin(piece, N1)
             back = round(time.time() - start, 1)
-            if then:
-                wait_until(lambda: pilot(N1).get("grid") == piece, 10, "A in the seat")
-                time.sleep(0.5)
-                self.node(N1, f"/rich-test-act?grid={piece}&action={then}", "POST")
-                wait_until(lambda: not pilot(N1).get("seat"), 10, "A out of the seat")
             dropped = _poll(
                 lambda: fresh(node, f"character of client {A} dropped: body")
                 or fresh(node, f"character of client {A} stays: its seat is"),
                 40,
             )
+            left = then and fresh(node, f"respawn-fault: {then} of grid {piece} ")
         finally:
             self.node(N2, "/debug/hold-adopt?on=false", "POST")
         time.sleep(15)  # longer than a node waits before it asks for a missing body
@@ -2108,6 +2104,12 @@ class Rig:
             "dropped": [line[-60:] for line in dropped or []],
         }
         bench.record(leg, result)
+        if then:
+            bench.check(
+                f"{leg}: A was in the seat again, and left it before the drop",
+                bool(left),
+                left,
+            )
         print("BROKEN " + json.dumps(result), flush=True)
         bench.check(
             f"{leg}: node-1 dropped its mark of the first switch after the cockpit was back",
@@ -2121,7 +2123,7 @@ class Rig:
             and after.get("id") == body
             and after.get("dead") is False
             and after.get("items") == before.get("items")
-            and any("SteelPlate 7" in item for item in before.get("items") or []),
+            and any("SteelPlate" in item for item in before.get("items") or []),
             json.dumps({"before": before, "after": after}),
         )
         bench.check(

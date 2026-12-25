@@ -18,8 +18,8 @@ internal static class RespawnFaultRoutes
 {
     private static long m_beforeMs,
         m_stallMs,
-        m_afterMs,
-        m_dropMs;
+        m_afterMs;
+    private static string m_leaves = "";
     private static int m_dies;
     private static bool m_patched;
 
@@ -28,7 +28,8 @@ internal static class RespawnFaultRoutes
     /// ?beforeMs= the node lets the client go so much later and goes on with the game meanwhile,
     /// ?stallMs= the game thread stands still before it lets the client go,
     /// ?afterMs= the client is let go, and the Gateway hears of it so much later,
-    /// ?dropMs= SE-3143, not about the dead: the next copy of a body that left is dropped so much later,
+    /// ?leaves=unseat|lose-seat SE-3143, not about the dead: right before the next copy of a pilot is dropped, a pilot whose
+    /// seat came back leaves it, or loses it,
     /// ?dies=true the node is killed when the Gateway asks for a room selected late.
     /// </summary>
     public static void Register()
@@ -53,7 +54,7 @@ internal static class RespawnFaultRoutes
                 m_beforeMs = Ms(context, "beforeMs");
                 m_stallMs = Ms(context, "stallMs");
                 m_afterMs = Ms(context, "afterMs");
-                m_dropMs = Ms(context, "dropMs");
+                m_leaves = TestRoutes.Query(context, "leaves", "");
                 m_dies = TestRoutes.Query(context, "dies", "") == "true" ? 1 : 0;
                 Plugin.Log("respawn-fault armed " + context.Request.Url.Query);
                 TestRoutes.Json(context, 200, new { armed = true });
@@ -117,7 +118,7 @@ internal static class RespawnFaultRoutes
         if (path.EndsWith("/character-bodyless", StringComparison.Ordinal))
             Wait(ref m_beforeMs, "before the client goes");
         else if (path.EndsWith("/character-drop", StringComparison.Ordinal))
-            Wait(ref m_dropMs, "before the copy goes");
+            Leave(ulong.Parse(__0.Request.QueryString["client"]));
         else if (
             path.EndsWith("/character-late-room", StringComparison.Ordinal)
             && Interlocked.Exchange(ref m_dies, 0) != 0
@@ -126,6 +127,36 @@ internal static class RespawnFaultRoutes
             Plugin.Log("respawn-fault: the node dies");
             Process.GetCurrentProcess().Kill();
         }
+    }
+
+    private static void Leave(ulong client)
+    {
+        string how = Interlocked.Exchange(ref m_leaves, "");
+        if (how == "")
+            return;
+        TestRoutes.OnGameThread(() =>
+        {
+            var seat = MySession
+                .Static.Players.GetOnlinePlayers()
+                .Select(player => player.Character)
+                .Concat(
+                    MyEntities
+                        .GetEntities()
+                        .OfType<MyCubeGrid>()
+                        .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
+                        .Select(cockpit => cockpit.Pilot)
+                )
+                .Where(body =>
+                    body != null
+                    && MySession.Static.Players.TryGetSteamId(body.GetPlayerIdentityId()) == client
+                )
+                .Select(body => body.Parent as MyCockpit)
+                .FirstOrDefault(cockpit => cockpit != null);
+            Plugin.Log(
+                $"respawn-fault: {how} of grid {seat?.CubeGrid.EntityId ?? 0} before the copy goes"
+            );
+            return seat == null ? null : RichTestHarness.Act(seat.CubeGrid.EntityId, how);
+        });
     }
 
     private static void Stall() => Wait(ref m_stallMs, "on the game thread");
