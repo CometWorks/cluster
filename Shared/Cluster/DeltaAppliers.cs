@@ -616,6 +616,8 @@ internal static class DeltaAppliers
                 battery.CurrentStoredPower = bb.CurrentStoredPower;
                 // The game sends it with a change by power only.
                 battery.m_storedPower.Value = battery.CurrentStoredPower;
+                // From an earlier simulation here: a battery set to recharge would never charge again.
+                battery.m_isFull.Value = false;
                 return;
             case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "CustomName"):
                 terminal.SetCustomName(tb.CustomName ?? string.Empty);
