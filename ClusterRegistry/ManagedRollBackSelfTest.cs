@@ -92,6 +92,72 @@ internal static partial class SelfTest
             }
         }
 
+        // SE-2609: during a rollback the World Authority dies and the standby takes over that Host has not restarted onto
+        // the deployment's revision yet. When the round ends, the candidate is admitted no more and that World Authority
+        // is closed; its slot must start again on the deployment's revision. Red before SE-3067: the slot was held in
+        // Draining, as for a bad configuration, and no World Authority came back.
+        string heldRoot = Path.Combine(
+            Path.GetTempPath(),
+            "cluster-managed-roll-back-held-" + Guid.NewGuid()
+        );
+        TimeSpan newestWait = GatewayRegistry.NewestWorldAuthorityWait;
+        GatewayRegistry.NewestWorldAuthorityWait = TimeSpan.Zero; // the wait for the slot that died
+        try
+        {
+            using var held = new RollFleet(heldRoot, deployment);
+            NodeJoinRequest Asks(string node, int port, string revision) =>
+                Join(node, "127.0.0.1:" + port, Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                    ClusterConfigHash = revision,
+                    DeploymentRevision = revision,
+                };
+            foreach (ManagedSlot slot in deployment.Slots.Where(x => x.Role == NodeRole.Regular))
+                held.Register(slot.Node, current);
+            held.Revisions["wa-1"] = current;
+            NodeRegistration first = held.Registry.RegisterNode(Asks("wa-1", 28563, current));
+            held.Registry.SetHandoverConfig(
+                new Dictionary<string, string?>
+                {
+                    [GatewayRegistry.RotationLifetimeKey] = "0",
+                    [GatewayRegistry.RollSettleKey] = "2",
+                    [GatewayRegistry.RollStepTimeoutKey] = "300",
+                }
+            );
+            held.Tick(2);
+            held.Registry.StartRoll(new(candidate), "self-test");
+            Drive(held, candidate);
+            NodeJoinRequest standby = Asks("wa-2", 28564, candidate);
+            held.Registry.StandbyPoll(standby);
+            held.Registry.RollBack(new("test"), "self-test");
+            held.Registry.CloseNode(first.Node, first.Epoch);
+            held.Registry.MarkEmpty(first.Node, first.Epoch);
+            Check(held.Registry.StandbyPoll(standby), "the standby on the candidate takes over");
+            held.Revisions["wa-2"] = candidate;
+            NodeRegistration second = held.Registry.RegisterNode(standby);
+            Check(
+                Drive(held, current).State == Admin.RollState.RolledBack,
+                "the rollback ends under it"
+            );
+            held.Tick(2);
+            Check(
+                held.Live("wa-2") is { State: NodeState.Closed } closed
+                    && closed.Epoch == second.Epoch,
+                "the World Authority on the rolled back candidate is closed"
+            );
+            NodeSlotPlan plan = held.Registry.NodePlan().Single(x => x.SlotKey == "wa-2");
+            Check(
+                plan is { Desired: NodeDesiredState.Wanted, Revision: null },
+                $"its slot starts again on the deployment's revision: {plan.Desired} {plan.Revision}"
+            );
+        }
+        finally
+        {
+            GatewayRegistry.NewestWorldAuthorityWait = newestWait;
+            if (Directory.Exists(heldRoot))
+                Directory.Delete(heldRoot, true);
+        }
+
         string root = Path.Combine(
             Path.GetTempPath(),
             "cluster-managed-roll-back-" + Guid.NewGuid()
