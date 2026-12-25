@@ -50,9 +50,17 @@ class SlowProxy:
 
     def __init__(self, upstream: tuple[str, int]):
         self.upstream, self.mode, self.uploads = upstream, "pass", []
-        self.held, self.seen = set(), []  # units whose saves are held; (time, unit) of every periodic save
-        self.holding = set()  # connections with a held save: they stay open when the Registry closes its end
-        self.saving, self.doubled = set(), []  # units with an upload here; those that got a second one meanwhile
+        self.held, self.seen = (
+            set(),
+            [],
+        )  # units whose saves are held; (time, unit) of every periodic save
+        self.holding = (
+            set()
+        )  # connections with a held save: they stay open when the Registry closes its end
+        self.saving, self.doubled = (
+            set(),
+            [],
+        )  # units with an upload here; those that got a second one meanwhile
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.address = "127.0.0.1:%d" % self.listener.getsockname()[1]
         threading.Thread(target=self._accept, daemon=True).start()
@@ -66,8 +74,13 @@ class SlowProxy:
                 client.close()
                 continue
             server.settimeout(None)
-            for source, target, requests in ((client, server, True), (server, client, False)):
-                threading.Thread(target=self._pump, args=(source, target, requests), daemon=True).start()
+            for source, target, requests in (
+                (client, server, True),
+                (server, client, False),
+            ):
+                threading.Thread(
+                    target=self._pump, args=(source, target, requests), daemon=True
+                ).start()
 
     def _pump(self, source, target, requests):
         try:
@@ -109,7 +122,11 @@ class SlowProxy:
         periodic = b"durable=0" in head
         if periodic:
             self.seen.append((time.time(), unit))
-        mode = "hold" if periodic and unit in self.held else self.mode if periodic else "pass"
+        mode = (
+            "hold"
+            if periodic and unit in self.held
+            else self.mode if periodic else "pass"
+        )
         upload = {
             "mode": mode,
             "bytes": length,
@@ -141,7 +158,11 @@ class SlowProxy:
 
 
 def took(upload: dict) -> str:
-    return f"{upload['gaveUp'] - upload['began']:.1f} s" if upload["gaveUp"] else "not given up"
+    return (
+        f"{upload['gaveUp'] - upload['began']:.1f} s"
+        if upload["gaveUp"]
+        else "not given up"
+    )
 
 
 def start(bench, settings: dict) -> SlowProxy:
@@ -153,20 +174,35 @@ def start(bench, settings: dict) -> SlowProxy:
         "CLUSTER_GATEWAY_REGISTRY": f"http://{proxy.address}",
     }
     bench.start_cluster()
-    bench.cluster.handover_config({"offline.enabled": "false", "unit.placement": "false", **settings})
+    bench.cluster.handover_config(
+        {"offline.enabled": "false", "unit.placement": "false", **settings}
+    )
     return proxy
 
 
 def stations(bench, count: int) -> list[int]:
     grids = [
-        node(bench, N1, f"/shadow-test-spawn?x={i * 150}&y=0&z=60000&owner=0&pb=0", "POST")["grid"]
+        node(
+            bench,
+            N1,
+            f"/shadow-test-spawn?x={i * 150}&y=0&z=60000&owner=0&pb=0",
+            "POST",
+        )["grid"]
         for i in range(count)
     ]
     for grid in grids:
         if grid not in rows(bench):
-            _try(lambda: bench.cluster.post(f"/registry/units/create?unit={grid}&node={N1}"))
+            _try(
+                lambda: bench.cluster.post(
+                    f"/registry/units/create?unit={grid}&node={N1}"
+                )
+            )
     wait_until(
-        lambda: all(((rows(bench).get(g) or {}).get("Owner") or {}).get("Node") == N1 for g in grids) or None,
+        lambda: all(
+            ((rows(bench).get(g) or {}).get("Owner") or {}).get("Node") == N1
+            for g in grids
+        )
+        or None,
         60,
         "every station is a unit of node-1",
     )
@@ -191,7 +227,11 @@ def longest_gap(seen, units, since: float, until: float) -> float:
 def crowd(bench) -> None:
     proxy = start(bench, {"unit.saveSeconds": "30", "unit.saveMaxSeconds": "30"})
     grids = stations(bench, 20)
-    wait_until(lambda: {u for _, u in proxy.seen} >= set(grids) or None, 120, "every unit has a save")
+    wait_until(
+        lambda: {u for _, u in proxy.seen} >= set(grids) or None,
+        120,
+        "every unit has a save",
+    )
     began = time.time()
     time.sleep(90)
     held, others = grids[:8], grids[8:]
@@ -205,19 +245,33 @@ def crowd(bench) -> None:
     during = longest_gap(proxy.seen, others, settled, time.time())
     retried = longest_gap(proxy.seen, held, settled, time.time())
     saves = sum(1 for t, u in proxy.seen if t > began and u in others)
-    limits = sorted({round(u["gaveUp"] - u["began"]) for u in proxy.uploads if u["gaveUp"]})
+    limits = sorted(
+        {round(u["gaveUp"] - u["began"]) for u in proxy.uploads if u["gaveUp"]}
+    )
     bench.check(
         "8 units with stuck saves don't hold up the saves of 12 others",
         first <= before + 15 and during <= before + 3,
         f"longest time without a save {before} s before, {first} s in the first minute, {during} s after; {saves} saves of the others in 240 s; "
         f"{len(proxy.uploads)} stuck uploads, given up after {limits} s",
     )
-    bench.check("every stuck unit keeps getting its tries", retried <= 90, f"longest time without one {retried} s")
+    bench.check(
+        "every stuck unit keeps getting its tries",
+        retried <= 90,
+        f"longest time without one {retried} s",
+    )
     proxy.held = set()
     freed = time.time()
     done = _poll(lambda: {u for t, u in proxy.seen if t > freed} >= set(held), 60, 0.5)
-    bench.check("the stuck units are saved once the link works", bool(done), f"after {time.time() - freed:.0f} s")
-    bench.check("no unit had two saves on their way", not proxy.doubled, json.dumps(proxy.doubled[:5]))
+    bench.check(
+        "the stuck units are saved once the link works",
+        bool(done),
+        f"after {time.time() - freed:.0f} s",
+    )
+    bench.check(
+        "no unit had two saves on their way",
+        not proxy.doubled,
+        json.dumps(proxy.doubled[:5]),
+    )
     selftest(bench)
 
 
@@ -233,30 +287,42 @@ def run(bench) -> None:
     )
 
     proxy.mode = "pass"
-    first = _poll(lambda: stamp(bench, grid), 90, 1)  # the next period, where the slow save never got through
+    first = _poll(
+        lambda: stamp(bench, grid), 90, 1
+    )  # the next period, where the slow save never got through
     if not bench.check("the unit has a save", bool(first)):
         return
     proxy.mode = "once"
     proxy.uploads.clear()
     node(bench, N1, f"/shadow-test-cargo?grids={grid}&kg={KG}", "POST")
-    held = _poll(lambda: next((u for u in proxy.uploads if u["gaveUp"]), None), 150, 0.2)
+    held = _poll(
+        lambda: next((u for u in proxy.uploads if u["gaveUp"]), None), 150, 0.2
+    )
     if not bench.check("the node gave up a held upload", bool(held)):
         return
     newer = _poll(lambda: (stamp(bench, grid) or 0) > first and time.time(), 90, 0.5)
     bench.check(
         "the next try follows within 15 s and is stored",
         bool(newer) and newer - held["gaveUp"] <= 15,
-        f"given up after {took(held)}, stored {newer - held['gaveUp']:.1f} s later" if newer else "not stored in 90 s",
+        (
+            f"given up after {took(held)}, stored {newer - held['gaveUp']:.1f} s later"
+            if newer
+            else "not stored in 90 s"
+        ),
     )
 
     proxy.mode = "hold"
     proxy.uploads.clear()
     node(bench, N1, f"/shadow-test-cargo?grids={grid}&kg={KG}", "POST")
-    if not bench.check("a further save is held", bool(_poll(lambda: proxy.uploads, 100, 0.2))):
+    if not bench.check(
+        "a further save is held", bool(_poll(lambda: proxy.uploads, 100, 0.2))
+    ):
         return
     # Without placement a draining node keeps its units.
     bench.cluster.handover_config({"unit.placement": "true"})
-    bench.cluster.nodes_stop("recycle", N1, reason="SE-3088: a stop with a save on its way")
+    bench.cluster.nodes_stop(
+        "recycle", N1, reason="SE-3088: a stop with a save on its way"
+    )
     held = _poll(lambda: proxy.uploads[0]["gaveUp"] and proxy.uploads[0], 60, 0.2)
     bench.check(
         "a node that hands its units over gives the upload up early",
@@ -267,16 +333,30 @@ def run(bench) -> None:
     def left():
         _try(bench.cluster.actualize_step)
         row = rows(bench).get(grid) or {}
-        return row if row.get("Offline") or (row.get("Owner") or {}).get("Node") not in (None, N1) else None
+        return (
+            row
+            if row.get("Offline")
+            or (row.get("Owner") or {}).get("Node") not in (None, N1)
+            else None
+        )
 
     row = _poll(left, 180, 1)
     final = stamp(bench, grid) or 0
     bench.check(
         "the unit left the node with a save newer than the held one",
         bool(row) and final > max(u["stamp"] for u in proxy.uploads),
-        json.dumps({"offline": (row or {}).get("Offline"), "newerByS": (final - proxy.uploads[-1]["stamp"]) / 1e7}),
+        json.dumps(
+            {
+                "offline": (row or {}).get("Offline"),
+                "newerByS": (final - proxy.uploads[-1]["stamp"]) / 1e7,
+            }
+        ),
     )
-    bench.check("no unit had two saves on their way", not proxy.doubled, json.dumps(proxy.doubled[:5]))
+    bench.check(
+        "no unit had two saves on their way",
+        not proxy.doubled,
+        json.dumps(proxy.doubled[:5]),
+    )
 
 
 run.node_control = crowd.node_control = True
@@ -290,9 +370,17 @@ def main() -> int:
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
     outcome = bench_module.run_scenario(
-        scenario, "P2-SLOW-SAVE", "SE-3088: a unit save on a slow link gets through", "2", results
+        scenario,
+        "P2-SLOW-SAVE",
+        "SE-3088: a unit save on a slow link gets through",
+        "2",
+        results,
     )
-    print(json.dumps({"passed": outcome.passed, "error": outcome.error, "results": str(results)}))
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
     print("PASS" if outcome.passed else "FAIL")
     return 0 if outcome.passed else 1
 

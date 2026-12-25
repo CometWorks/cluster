@@ -35,17 +35,23 @@ from pathlib import Path
 
 from hostenv import HOST, Host
 
-
 # T-0403 (Viktor 2026-10-04, CH 2026-10-08): polaris has two identical AMD R9700 GPUs and Vulkan1 (PCI 0000:10:00.0)
 # belongs to another user's AI models, so every SE client started ON POLARIS - --no-render included - is pinned to
 # Vulkan0 (PCI 0000:0d:00.0); these two variables leave only 0d:00.0 enumerated (vulkaninfo-verified). Other hosts:
 # nothing. The same values as cluster-regression regression/env.py POLARIS_GPU_PIN and bin/pulsar-prewarm.
-POLARIS_GPU_PIN = {"DRI_PRIME": "pci-0000_0d_00_0", "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE": "1"}
+POLARIS_GPU_PIN = {
+    "DRI_PRIME": "pci-0000_0d_00_0",
+    "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE": "1",
+}
 
 
 def local_gpu_pin() -> dict[str, str]:
     import socket
-    return dict(POLARIS_GPU_PIN) if socket.gethostname().split(".")[0] == "polaris" else {}
+
+    return (
+        dict(POLARIS_GPU_PIN) if socket.gethostname().split(".")[0] == "polaris" else {}
+    )
+
 
 REMOTE_USER = "admin"
 REMOTE_PASSWORD = "SpaceEngineers"
@@ -55,7 +61,11 @@ REMOTE_PASSWORD = "SpaceEngineers"
 # found polaris' compiled variant different from the client hosts' (INCONSISTENT, the live start refused;
 # the CM re-aligned it twice). Seeded from the live cache on first use; the live one is never written.
 LIVE_PULSAR_GITHUB_CACHE = Path.home() / ".cache/Pulsar/Legacy/GitHub"
-PULSAR_GITHUB_CACHE = Path(os.environ.get("PULSAR_GITHUB_CACHE", Path.home() / ".cache/Pulsar-bench/Legacy/GitHub"))
+PULSAR_GITHUB_CACHE = Path(
+    os.environ.get(
+        "PULSAR_GITHUB_CACHE", Path.home() / ".cache/Pulsar-bench/Legacy/GitHub"
+    )
+)
 NUGET_PACKAGES = Path(os.environ.get("NUGET_PACKAGES", Path.home() / ".nuget/packages"))
 MAX_SOURCE_AGE_HOURS = "8760"
 
@@ -200,17 +210,30 @@ def set_client_cfg(cfg: Path) -> None:
     cfg.write_text(text, encoding="utf-8")
     check = cfg.read_text(encoding="utf-8")
     for key, value in CLIENT_CFG.items():
-        if not re.search(rf"<Key>{key}</Key>\s*<Value>\s*<Value[^>]*>{value}</Value>", check):
+        if not re.search(
+            rf"<Key>{key}</Key>\s*<Value>\s*<Value[^>]*>{value}</Value>", check
+        ):
             raise ClientError(f"{key}={value} did not stick in {cfg}")
 
 
 class Client:
     """One headless client process: its data directory, its process group and its Remote API."""
 
-    def __init__(self, root: Path, client_id: int, remote_port: int, connect: str, name: str | None = None,
-                 label: str | None = None, render: bool | None = None, max_fps: int = 15,
-                 resolution: str = "1280x720", host: Host = HOST, mods: tuple[int, ...] = (),
-                 dev_plugins: tuple[Path, ...] = ()) -> None:
+    def __init__(
+        self,
+        root: Path,
+        client_id: int,
+        remote_port: int,
+        connect: str,
+        name: str | None = None,
+        label: str | None = None,
+        render: bool | None = None,
+        max_fps: int = 15,
+        resolution: str = "1280x720",
+        host: Host = HOST,
+        mods: tuple[int, ...] = (),
+        dev_plugins: tuple[Path, ...] = (),
+    ) -> None:
         self.host = host
         # Client plugins loaded from a checkout as Pulsar dev folders, each named by its plugin XML (SE-2684)
         self.dev_plugins = dev_plugins
@@ -255,7 +278,12 @@ class Client:
     # -- staging ----------------------------------------------------------
 
     def prepare(self) -> None:
-        for folder in (self.data / "tmp", self.data / "cache", self.user_data, self.dumps):
+        for folder in (
+            self.data / "tmp",
+            self.data / "cache",
+            self.user_data,
+            self.dumps,
+        ):
             folder.mkdir(parents=True, exist_ok=True)
         template = self.host.pulsar_profile
         if not (template / "config.xml").is_file():
@@ -265,26 +293,40 @@ class Client:
         seed_cache(PULSAR_GITHUB_CACHE, LIVE_PULSAR_GITHUB_CACHE)
         if not self.pulsar_data.is_dir():
             self.pulsar_data.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(template, self.pulsar_data, symlinks=True,
-                            ignore=shutil.ignore_patterns("*.log", "info_*"))
+            shutil.copytree(
+                template,
+                self.pulsar_data,
+                symlinks=True,
+                ignore=shutil.ignore_patterns("*.log", "info_*"),
+            )
         # What the plugins compile against, from an earlier client's home: a new home fetches it from the NuGet feed,
         # and without an answer from there the client never starts. Copied without times, NuGet's own cache has an age.
         seed = os.environ.get("CLIENT_NUGET_SEED")
         for folder in (".config/Pulsar/NuGet", ".local/share/NuGet"):
             if seed and not (self.home / folder).is_dir():
-                shutil.copytree(Path(seed) / folder, self.home / folder, copy_function=shutil.copyfile)
+                shutil.copytree(
+                    Path(seed) / folder,
+                    self.home / folder,
+                    copy_function=shutil.copyfile,
+                )
         share_cache(self.pulsar_data / "GitHub", PULSAR_GITHUB_CACHE)
         # Profiles and their source registrations are one pinned version set. Refresh both on
         # reused homes, or changing a task's Remote fixture leaves the old source silently loaded.
         for folder in ("Profiles", "Sources"):
             if (template / folder).is_dir():
-                shutil.copytree(template / folder, self.pulsar_data / folder, dirs_exist_ok=True)
+                shutil.copytree(
+                    template / folder, self.pulsar_data / folder, dirs_exist_ok=True
+                )
         pin_source_age(self.pulsar_data)
         current = self.pulsar_data / "Profiles/Current.xml"
         if current.is_file():
             ids = "".join(f"<unsignedLong>{mod}</unsignedLong>" for mod in self.mods)
-            text = re.sub(r"<Mods\s*/>|<Mods>.*?</Mods>", f"<Mods>{ids}</Mods>" if ids else "<Mods />",
-                          current.read_text(), flags=re.S)
+            text = re.sub(
+                r"<Mods\s*/>|<Mods>.*?</Mods>",
+                f"<Mods>{ids}</Mods>" if ids else "<Mods />",
+                current.read_text(),
+                flags=re.S,
+            )
             current.write_text(text)
         # Pulsar loads a profile mod only when a source lists it
         sources_path = self.pulsar_data / "Sources/sources.xml"
@@ -297,7 +339,11 @@ class Client:
             for mod in self.mods:
                 if str(mod) not in known:
                     entry = ET.SubElement(listed, "Mod")
-                    for tag, value in (("Name", f"BenchMod{mod}"), ("ID", str(mod)), ("Enabled", "true")):
+                    for tag, value in (
+                        ("Name", f"BenchMod{mod}"),
+                        ("ID", str(mod)),
+                        ("Enabled", "true"),
+                    ):
                         ET.SubElement(entry, tag).text = value
             sources.write(sources_path, encoding="utf-8", xml_declaration=True)
         for manifest in self.dev_plugins:
@@ -310,7 +356,9 @@ class Client:
             else:
                 cfg.write_text(GAME_CFG)
         set_client_cfg(cfg)
-        (self.user_data / "Remote.cfg").write_text(REMOTE_CFG.format(port=self.remote_port, password=REMOTE_PASSWORD))
+        (self.user_data / "Remote.cfg").write_text(
+            REMOTE_CFG.format(port=self.remote_port, password=REMOTE_PASSWORD)
+        )
         # Seed the shader cache file by file: the runtime HLSL compiler is flaky, a cache miss can
         # kill a rendering client at load.
         warm = live / "ShaderCache2"
@@ -331,8 +379,12 @@ class Client:
         if local is None:
             local = ET.SubElement(sources.getroot(), "LocalPluginSources")
         entry = ET.SubElement(local, "LocalPlugin")
-        for tag, value in (("Name", manifest.stem), ("Folder", str(manifest.parent)), ("File", manifest.name),
-                           ("Enabled", "true")):
+        for tag, value in (
+            ("Name", manifest.stem),
+            ("Folder", str(manifest.parent)),
+            ("File", manifest.name),
+            ("Enabled", "true"),
+        ):
             ET.SubElement(entry, tag).text = value
         sources.write(sources_path, encoding="utf-8", xml_declaration=True)
         current_path = self.pulsar_data / "Profiles/Current.xml"
@@ -346,17 +398,35 @@ class Client:
         current.write(current_path, encoding="utf-8", xml_declaration=True)
 
     def argv(self) -> list[str]:
-        argv = [str(self.host.pulsar_launcher),
-                "-noSplash", "-noPrompt", "-noUpdate", "-lazySteam", "-multiInstance", "-useHome",
-                "-bin64", str(self.host.client_bin64),
-                "--headless", "--max-fps", str(self.max_fps), "--resolution", self.resolution,
-                "--no-audio",
-                "--client-id", str(self.client_id), "--client-name", self.name,
-                "--connect", self.connect]
+        argv = [
+            str(self.host.pulsar_launcher),
+            "-noSplash",
+            "-noPrompt",
+            "-noUpdate",
+            "-lazySteam",
+            "-multiInstance",
+            "-useHome",
+            "-bin64",
+            str(self.host.client_bin64),
+            "--headless",
+            "--max-fps",
+            str(self.max_fps),
+            "--resolution",
+            self.resolution,
+            "--no-audio",
+            "--client-id",
+            str(self.client_id),
+            "--client-name",
+            self.name,
+            "--connect",
+            self.connect,
+        ]
         # SE-3007: CLUSTER_TEST_AUDIO=1 gives the clients sound, mixed into a file of their own.
         if os.environ.get("CLUSTER_TEST_AUDIO") == "1":
-            argv[argv.index("--no-audio"):argv.index("--no-audio") + 1] = [
-                "--audio-file", str(self.data / "audio.wav")]
+            argv[argv.index("--no-audio") : argv.index("--no-audio") + 1] = [
+                "--audio-file",
+                str(self.data / "audio.wav"),
+            ]
         if not self.render:
             argv += ["--no-render", "--bare-bones"]
         return argv
@@ -388,11 +458,19 @@ class Client:
         self.kill_leftovers()
         self.prepare()
         if self.log.exists() and self.log.stat().st_size:
-            self.log.rename(self.log.with_name(f"{self.log.name}.{time.strftime('%Y%m%d-%H%M%S')}"))
+            self.log.rename(
+                self.log.with_name(f"{self.log.name}.{time.strftime('%Y%m%d-%H%M%S')}")
+            )
         self.launched_at = time.time()
         with open(self.log, "wb", buffering=0) as log:
-            self.process = subprocess.Popen(self.argv(), env=self.environment(), stdout=log,
-                                            stderr=subprocess.STDOUT, start_new_session=True, cwd=self.data)
+            self.process = subprocess.Popen(
+                self.argv(),
+                env=self.environment(),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                cwd=self.data,
+            )
 
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
@@ -405,26 +483,44 @@ class Client:
             # Remote logs through the game's logger; its announcement need not reach stdout.
             # Old game logs remain in a reused client home and must not satisfy a new launch.
             logs = [self.log, *self.game_logs()]
-            if any(path.exists() and path.stat().st_mtime >= self.launched_at
-                   and pattern.search(path.read_text(errors="replace")) for path in logs):
+            if any(
+                path.exists()
+                and path.stat().st_mtime >= self.launched_at
+                and pattern.search(path.read_text(errors="replace"))
+                for path in logs
+            ):
                 return
             if self.process is not None and self.process.poll() is not None:
-                raise ClientError(f"client {self.key} exited with {self.process.returncode} before its "
-                                  f"Remote API started; see {self.log}")
+                raise ClientError(
+                    f"client {self.key} exited with {self.process.returncode} before its "
+                    f"Remote API started; see {self.log}"
+                )
             time.sleep(1)
-        raise ClientError(f"client {self.key}: Remote API did not start within {timeout:.0f}s ({self.log})")
+        raise ClientError(
+            f"client {self.key}: Remote API did not start within {timeout:.0f}s ({self.log})"
+        )
 
     def connect_rejected(self) -> bool:
         """Direct Transport refused or timed out the join, in a game log this launch wrote."""
-        logs = [path for path in self.user_data.glob("SpaceEngineers_*.log")
-                if path.stat().st_mtime >= self.launched_at - 5]
+        logs = [
+            path
+            for path in self.user_data.glob("SpaceEngineers_*.log")
+            if path.stat().st_mtime >= self.launched_at - 5
+        ]
         if not logs:
             return False
-        tail = max(logs, key=lambda path: path.stat().st_mtime).read_text(errors="replace")
-        return "ConnectionRejected" in tail or ("Direct link" in tail and "timed out" in tail)
+        tail = max(logs, key=lambda path: path.stat().st_mtime).read_text(
+            errors="replace"
+        )
+        return "ConnectionRejected" in tail or (
+            "Direct link" in tail and "timed out" in tail
+        )
 
     def game_logs(self) -> list[Path]:
-        return sorted(self.user_data.glob("SpaceEngineers_*.log"), key=lambda path: path.stat().st_mtime)
+        return sorted(
+            self.user_data.glob("SpaceEngineers_*.log"),
+            key=lambda path: path.stat().st_mtime,
+        )
 
     def stop(self) -> None:
         """SIGKILL the client's process group, then anything that still carries its HOME."""
