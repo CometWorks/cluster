@@ -635,6 +635,27 @@ A dead player's session keeps nothing. The respawn screen asks for the grid of a
 doesn't have it, and a kept one that the target doesn't have goes after `flip.keepViewSeconds`: the Respawn button would
 stay disabled (SE-3098).
 
+The screen asks once per selection at most, and says which grid was selected in an event of its own. So the node
+remembers the room each dead player selected last, from either of them (SE-3104). Once a second it answers the request
+again until the client has the room, and again when the client loses it. With every move of the session the selection
+goes along, and one made while the old node lets the client go follows (`character-late-room`). The Gateway notes the
+last request it relayed as well and uses it when the old node dies before that answer. The repetition ends when the
+player selects another room, logs off, has been alive for 10 s or has had the room for 60 s, and 5 minutes after the
+selection at the latest. A room that is gone or that the player may not use isn't asked for again, and a grid that isn't
+on the node is called up for `offline.callUpSeconds` only. A client that waits longer than 5 s is logged, and once more
+when it has the room:
+
+```
+[ClusterPlugin] respawn-room client=… grid=… room=… still waits after 5.0 s
+[ClusterPlugin] respawn-room client=… grid=… room=… has it after 7.0 s
+```
+
+**A pilot who comes back early** (SE-3143). A ship leaves with its pilot and the target isn't ready for the client. If the
+seat is simulated on the first node again meanwhile, in the same unit or, after the ship broke apart, in another one, the
+pilot is that node's own again. Its entry as a body that left goes in that frame (`stays: its seat is simulated here
+again`). The Gateway's `character-drop` for the first departure can come seconds later. It names only the client, and by
+then the pilot may have left the seat or lost the cockpit. If a drop ever closes such a pilot, the line says `PILOT LOST`.
+
 **Fallbacks** are for one grid each: more than 500 changed blocks, another number of state groups, a taken id, a copy
 the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
 /cluster/keep-view` counts them, and the node logs `kept_view_drop ... reason=`. Not covered: the deformation of blocks.
