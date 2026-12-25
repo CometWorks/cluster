@@ -129,6 +129,12 @@ Periodic saves (SE-2893) are paced so that hundreds of owned units don't flood t
   the whole unit once a second. Changes can roll back until the save commits. The body itself can't get lost in that
   time: it boards with a save of its own (SE-2982, see "Characters"), which the first unit save with the body replaces.
   A failed passenger save retries after a second if the owner still holds the same epoch.
+- An upload may take 30 s (SE-3088), so a big ship gets through from a host with a slow link to the Registry. It is
+  given up 10 s after its start where something waits for it: a maintenance pause, a stop of the node, or the unit's
+  handover to its next owner. A failed periodic save is tried again after 10 s. An upload that
+  takes more than 2 s, and each retry, needs one of 4 slow slots beside the 4 normal ones; an upload that finds none
+  free is given up at 10 s. So a unit whose saves don't get through takes a normal slot from the others only once. The Registry keeps the save with the
+  newest stamp, whatever order they arrive in. Self-tests: `unit-save-limit` and, on a node, `unit-save-late`. Rig: `Test/slow_unit_save_scenario.py`.
 - It saves the unit only when it changed since its last save at this epoch, or that save is `unit.saveMaxSeconds` old.
   A change is a grid that came or went, a changed block count or integrity (damage, building), a move of more than
   `unit.saveMoveMeters`, stored energy or gas off by more than 5 % of capacity, an item type whose amount moved by

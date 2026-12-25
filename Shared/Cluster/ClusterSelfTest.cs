@@ -134,6 +134,7 @@ internal static partial class ClusterSelfTest
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
         ("unit-save-trigger", GhostGrids.QueueUnitSavesSelfTest),
         ("unit-save-order", GhostGrids.SaveOrderSelfTest),
+        ("unit-save-late", GhostGrids.LateSaveSelfTest), // SE-3088
         ("ghost-seats", GhostGrids.EmptySeatsRules), // SE-2955
         ("ghost-character-feed", GhostCharacters.FeedVersionRules), // SE-3032
         ("returned-pilot", ReturnedPilot), // SE-2849

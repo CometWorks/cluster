@@ -560,6 +560,9 @@ internal static partial class GhostGrids
         public long SinceMs;
         public long Epoch;
         public UnitSnapshot Saved;
+
+        /// <summary>SE-3088: the last save at this epoch failed, so the next one needs a slow slot.</summary>
+        public bool Failed;
     }
 
     private static readonly Dictionary<long, UnitSaveState> UnitSaveStates = new();
@@ -572,15 +575,51 @@ internal static partial class GhostGrids
             ChangedCarriers.Add(unit);
     }
 
-    /// <summary>SE-2893: when each unit's last kept save (periodic, stop or park) was written, any thread.</summary>
+    /// <summary>SE-2893: when each unit's last kept save (periodic, stop or park) was captured, any thread.</summary>
     private static readonly ConcurrentDictionary<long, long> LastSavedMs = new();
 
-    /// <summary>SE-2893: the periodic auto-saves being written, at most <see cref="UnitSaveConcurrency"/>.</summary>
-    private static int m_periodicSaves;
+    /// <summary>SE-3088: a kept save counts from its capture, not from the end of its upload, and one that arrives late
+    /// never sets the unit's time back.</summary>
+    private static void SavedAt(long unit, long capturedMs) =>
+        LastSavedMs.AddOrUpdate(unit, capturedMs, (_, known) => Math.Max(known, capturedMs));
 
-    /// <summary>SE-2893: one POST per owned unit at once tied up a thread pool thread each and flooded the Registry's
+    /// <summary>Self-test section <c>unit-save-late</c> (SE-3088): a unit with a save on its way gets no second one,
+    /// and a slow save that finishes late leaves the time of the last save right. Uses a unit id no world has.
+    /// </summary>
+    internal static void LateSaveSelfTest()
+    {
+        const long unit = -9_200_001;
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("unit-save-late: " + what);
+        }
+        UnitSaveSlots.Slot slot = SaveSlots.TryTake(true);
+        try
+        {
+            Check(slot != null, "no free slot");
+            Saving[unit] = true;
+            var state = new UnitSaveState { Epoch = 1 };
+            Check(
+                SaveUnitNow(unit, new UnitSnapshot(), state, slot) == 0 && Saving.ContainsKey(unit),
+                "a second save started beside the one on its way"
+            );
+            SavedAt(unit, 5_000);
+            SavedAt(unit, 40_000);
+            SavedAt(unit, 10_000);
+            Check(LastSavedMs[unit] == 40_000, "a late save set the time of the last save back");
+        }
+        finally
+        {
+            slot?.Release();
+            Saving.TryRemove(unit, out _);
+            LastSavedMs.TryRemove(unit, out _);
+        }
+    }
+
+    /// <summary>SE-2893: the periodic auto-saves being written. One POST per owned unit at once tied up a thread pool thread each and flooded the Registry's
     /// lock, so its heartbeats took seconds and leases lapsed. A few at a time keep up with hundreds of units.</summary>
-    private const int UnitSaveConcurrency = 4;
+    private static readonly UnitSaveSlots SaveSlots = new();
 
     private static double m_saveTokens;
     private static long m_saveByteTokens;
@@ -629,6 +668,7 @@ internal static partial class GhostGrids
             {
                 state.Epoch = epoch;
                 state.Saved = null;
+                state.Failed = false;
                 // A new owner just loaded the state it would save, and the Registry may not have recorded it as the
                 // owner yet: a save sent at once was refused (409) after many flips on the test cluster.
                 state.EarliestMs = state.DueMs =
@@ -654,17 +694,26 @@ internal static partial class GhostGrids
                 Interlocked.Increment(ref m_unitSavesUnchanged);
                 continue;
             }
-            if (
-                m_saveTokens < 1
-                || Interlocked.Read(ref m_saveByteTokens) <= 0
-                || Volatile.Read(ref m_periodicSaves) >= UnitSaveConcurrency
-            )
+            UnitSaveSlots.Slot slot =
+                m_saveTokens < 1 || Interlocked.Read(ref m_saveByteTokens) <= 0
+                    ? null
+                    : SaveSlots.TryTake(state.Failed);
+            if (slot == null)
             {
                 Interlocked.Increment(ref m_unitSavesDeferred);
+                if (state.Failed && m_saveTokens >= 1)
+                {
+                    // It waits for a slow slot and doesn't hold up the others. A look at it costs a snapshot.
+                    state.EarliestMs = state.DueMs = nowMs + 500;
+                    continue;
+                }
                 break;
             }
-            if (SaveUnitNow(unit, snapshot, state) == 0)
+            if (SaveUnitNow(unit, snapshot, state, slot) == 0)
+            {
+                slot.Release();
                 continue;
+            }
             // A body hopping seats or drifting along the edge of a unit's box would save it once a second.
             if (ChangedCarriers.Remove(unit))
                 state.EarliestMs =
@@ -1114,7 +1163,12 @@ internal static partial class GhostGrids
     /// <summary>Game thread: captures <paramref name="unit"/> as a save (the scripts' Save() runs) and writes it to the
     /// Registry off the game thread as a periodic save. Returns the stamp, 0 when the unit is not here or a save of it
     /// is still out.</summary>
-    private static long SaveUnitNow(long unit, UnitSnapshot snapshot, UnitSaveState state)
+    private static long SaveUnitNow(
+        long unit,
+        UnitSnapshot snapshot,
+        UnitSaveState state,
+        UnitSaveSlots.Slot slot
+    )
     {
         // SE-2939: a regroup of the unit is on its way with a newer save of it.
         if (Regrouping.ContainsKey(unit) || !Saving.TryAdd(unit, true))
@@ -1130,7 +1184,6 @@ internal static partial class GhostGrids
         long stamp = NextStamp();
         long epoch = state.Epoch;
         bool carrierChanged = ChangedCarriers.Contains(unit);
-        Interlocked.Increment(ref m_periodicSaves);
         WriteUnitSave(
             unit,
             builders,
@@ -1147,6 +1200,10 @@ internal static partial class GhostGrids
                     )
                     {
                         now.Saved = kept ? snapshot : null;
+                        now.Failed = !kept;
+                        if (!kept)
+                            // Never at once, so the units waiting for a slow slot get it first.
+                            now.DueMs = Environment.TickCount64 + UnitSaveLimit.RetryMs;
                         if (!kept && carrierChanged)
                         {
                             now.EarliestMs = Environment.TickCount64 + 1000;
@@ -1156,6 +1213,7 @@ internal static partial class GhostGrids
                 });
             },
             periodicEpoch: epoch,
+            slot: slot,
             loose: CaptureLoose(unit),
             pluginStates: PluginHandoverService.Checkpoint(builders.Select(grid => grid.EntityId))
         );
@@ -1191,6 +1249,7 @@ internal static partial class GhostGrids
         byte[] profiles = null,
         VRageMath.BoundingSphereD? sphere = null,
         long periodicEpoch = 0,
+        UnitSaveSlots.Slot slot = null,
         MyObjectBuilder_EntityBase[] loose = null,
         UnitRest? rest = null,
         string pluginStates = null
@@ -1199,12 +1258,14 @@ internal static partial class GhostGrids
         bool periodic = periodicEpoch != 0;
         // SE-2939: the loose entities the unit adopted follow its grids in the body; grids= counts every entity.
         int entities = builders.Length + (loose?.Length ?? 0);
+        long capturedMs = Environment.TickCount64;
         RegistryWrite(() =>
         {
             bool kept = false;
+            byte[] body = null;
             try
             {
-                byte[] body = Zip(
+                body = Zip(
                     PartitionSaveFile.SerializeEntities(
                         builders
                             .Cast<MyObjectBuilder_EntityBase>()
@@ -1258,31 +1319,31 @@ internal static partial class GhostGrids
                 string gateway = Environment
                     .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
                     ?.TrimEnd('/');
-                using HttpResponseMessage response = ClusterRuntime
-                    .RegistryClient.PostAsync(
-                        gateway
-                            + "/registry/units/save?unit="
-                            + unit.ToString(CultureInfo.InvariantCulture)
-                            + "&node="
-                            + Uri.EscapeDataString(NodeId)
-                            + "&epoch="
-                            + Interlocked
-                                .Read(ref ClusterRuntime.RegistryNodeEpoch)
-                                .ToString(CultureInfo.InvariantCulture)
-                            + "&stamp="
-                            + stamp.ToString(CultureInfo.InvariantCulture)
-                            + "&wall="
-                            + wall.ToString(CultureInfo.InvariantCulture)
-                            + "&grids="
-                            + entities.ToString(CultureInfo.InvariantCulture)
-                            + "&bodies="
-                            + string.Join(",", BodiesIn(builders, loose))
-                            + (periodic ? "&durable=0" : "")
-                            + offline,
-                        new ByteArrayContent(body)
-                    )
-                    .GetAwaiter()
-                    .GetResult();
+                using HttpResponseMessage response = PostSave(
+                    gateway
+                        + "/registry/units/save?unit="
+                        + unit.ToString(CultureInfo.InvariantCulture)
+                        + "&node="
+                        + Uri.EscapeDataString(NodeId)
+                        + "&epoch="
+                        + Interlocked
+                            .Read(ref ClusterRuntime.RegistryNodeEpoch)
+                            .ToString(CultureInfo.InvariantCulture)
+                        + "&stamp="
+                        + stamp.ToString(CultureInfo.InvariantCulture)
+                        + "&wall="
+                        + wall.ToString(CultureInfo.InvariantCulture)
+                        + "&grids="
+                        + entities.ToString(CultureInfo.InvariantCulture)
+                        + "&bodies="
+                        + string.Join(",", BodiesIn(builders, loose))
+                        + (periodic ? "&durable=0" : "")
+                        + offline,
+                    body,
+                    unit,
+                    periodicEpoch,
+                    slot
+                );
                 string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 // SE-2939: the unit's row ended (merged into another unit, or its last grid gone): nothing to keep,
                 // and a final state waiting for this save may go.
@@ -1296,23 +1357,84 @@ internal static partial class GhostGrids
                     throw new InvalidOperationException((int)response.StatusCode + " " + answer);
                 kept = true;
                 LostUnseen.TryRemove(unit, out _);
-                LastSavedMs[unit] = Environment.TickCount64;
+                SavedAt(unit, capturedMs);
                 Interlocked.Increment(ref m_unitSaves);
                 Interlocked.Add(ref m_unitSaveBytes, body.Length);
             }
             catch (Exception exception)
             {
                 Interlocked.Increment(ref m_unitSaveErrors);
-                Log("auto-save of unit " + unit + " failed: " + exception.Message);
+                Log(
+                    "auto-save of unit "
+                        + unit
+                        + " failed ("
+                        + (body?.Length ?? 0)
+                        + " bytes): "
+                        + exception.Message
+                );
             }
             finally
             {
                 Saving.TryRemove(unit, out _);
-                if (periodic)
-                    Interlocked.Decrement(ref m_periodicSaves);
+                slot?.Release();
                 done?.Invoke(kept);
             }
         });
+    }
+
+    // The limit of an upload is UnitSaveLimit's; the client's own only backs it up.
+    private static readonly HttpClient SaveClient = UnitSaveClient();
+
+    private static HttpClient UnitSaveClient()
+    {
+        HttpClient client = ClusterHttp.Client(
+            TimeSpan.FromMilliseconds(2 * UnitSaveLimit.UploadMs)
+        );
+        ClusterRuntime.AuthorizeRegistryClient(client);
+        return client;
+    }
+
+    /// <summary>Uploads a unit's save within <see cref="UnitSaveLimit"/>; blocks the calling write thread.</summary>
+    private static HttpResponseMessage PostSave(
+        string url,
+        byte[] body,
+        long unit,
+        long periodicEpoch,
+        UnitSaveSlots.Slot slot
+    )
+    {
+        using var cancel = new CancellationTokenSource();
+        long started = Environment.TickCount64;
+        Task<HttpResponseMessage> post = SaveClient.PostAsync(
+            url,
+            new ByteArrayContent(body),
+            cancel.Token
+        );
+        while (Task.WaitAny([post], 250) < 0)
+        {
+            long elapsed = Environment.TickCount64 - started;
+            if (
+                !UnitSaveLimit.Over(
+                    elapsed,
+                    ClusterRuntime.PauseRequested,
+                    periodicEpoch != 0,
+                    FinalPassStarted,
+                    periodicEpoch == 0 || UnitService.Simulates(unit, periodicEpoch),
+                    elapsed < UnitSaveLimit.SlowMs || slot == null || slot.Slow()
+                )
+            )
+                continue;
+            cancel.Cancel();
+            // The call has to be over before the write counts as settled.
+            Task.WaitAny([post]);
+            if (post.IsCompletedSuccessfully)
+                break;
+            throw new TimeoutException(
+                "not stored within " + elapsed / 1000 + " s",
+                post.Exception
+            );
+        }
+        return post.GetAwaiter().GetResult();
     }
 
     private static int m_registryWrites;
@@ -2260,7 +2382,7 @@ internal static partial class GhostGrids
                 ref Shared.Patches.MyPhysicsIdleWorldsPatch.SkippedWorlds
             ),
             physicsStepUs = Ticks(MyPhysicsSeams.StepWallTicks),
-            unitSavesInFlight = Volatile.Read(ref m_periodicSaves),
+            unitSavesInFlight = SaveSlots.InFlight,
             ownedUnits = m_ownedUnits,
             oldestUnitSaveAgeS = m_oldestSaveAgeS,
             p95UnitSaveAgeS = m_p95SaveAgeS,

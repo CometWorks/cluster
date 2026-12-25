@@ -85,6 +85,7 @@ internal static partial class SelfTest
         ("steam-logon", TestSteamLogon),
         ("maintenance-pause", TestMaintenancePause),
         ("maintenance-pause-units", TestMaintenancePauseUnits),
+        ("unit-save-limit", TestUnitSaveLimit), // SE-3088
         ("roll-gate-units", TestRollGateUnits),
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),

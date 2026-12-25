@@ -126,6 +126,9 @@ public static class ClusterRuntime
     public static string NodeState => m_nodeState;
 
     private static readonly MaintenancePause Maintenance = new();
+
+    /// <summary>The Registry has asked for a maintenance pause: what the pause waits for should end soon.</summary>
+    internal static bool PauseRequested => Maintenance.Requested;
     internal static string MaintenanceId => Maintenance.Held;
 
     /// <summary>Game thread only: called while it waits out a global command freeze.</summary>
