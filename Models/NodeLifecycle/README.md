@@ -280,7 +280,7 @@ and 6 GB, `UnitsFixedLarge` with 14 workers and 16 GB.
 | `UnitsStallLive.cfg` | 2, 1; 1, 0, 0, 0, 0, 0, 1, 1; 4 | `ReassignActive`, `EmptyWaitsResume` | L1 to L5, U2, U3 | pass | 317,496, 76,512 | 59 s |
 | `UnitsFixedLarge.cfg` | 3, 1; 1, 1, 1, 1, 1, 1, 1, 1; 5 | `ReassignActive`, `EmptyHolds` | S2, S3, S4, S6, S7, U1 | pass | 1,509,371,146, 277,655,266 | 1,541 s |
 
-2026-12-25, ai1 (Linux, 32 cores), SE-3181, 4 workers and 4 GB heap per run. The earlier configurations give the same
+2026-12-25, a test host (Linux, 32 cores), SE-3181, 4 workers and 4 GB heap per run. The earlier configurations give the same
 results as before.
 
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
