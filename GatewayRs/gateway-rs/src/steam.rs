@@ -625,7 +625,7 @@ impl Pending {
         if self.gone || (packet.unreliable() && packet.is_client_update()) {
             return;
         }
-        if self.packets.len() >= relay::backlog::MAX_PACKETS || self.bytes + packet.payload.len() > PENDING_BYTES {
+        if self.packets.len() >= relay::backlog::CLIENT_PACKETS || self.bytes + packet.payload.len() > PENDING_BYTES {
             self.gone = !packet.unreliable();
             return;
         }
@@ -656,6 +656,11 @@ impl SendQueue {
         self.packets = packets;
         self.bytes = bytes;
         self.failed |= packets > relay::backlog::TRANSPORT_PACKETS || bytes > Self::MAX_BYTES;
+    }
+
+    /// In packets. The bytes have a limit as well: half of it counts as much as half of the packets.
+    fn level(&self) -> usize {
+        self.packets.max(self.bytes / (Self::MAX_BYTES / relay::backlog::TRANSPORT_PACKETS))
     }
 
     fn reserve(&mut self, size: usize, reliable: bool) -> bool {
@@ -723,23 +728,23 @@ impl<A: SteamApi> relay::Io for SteamIo<'_, A> {
             let Stabilizer { engine, delivered, .. } = &mut *self.stabilizer;
             let mut tx = SteamTx { api: &mut *self.api, counters: &mut *self.counters, queued: Some(&mut *self.queued), delivered };
             if engine.try_send(client_id, &packet.payload, unreliable, packet.channel, now, &mut tx) {
-                return Some(self.queued.packets);
+                return Some(self.queued.level());
             }
         }
         let reliable = !packet.unreliable();
         if !self.queued.reserve(packet.payload.len(), reliable) {
-            return Some(self.queued.packets);
+            return Some(self.queued.level());
         }
         if !self.api.send(client_id, packet.channel, reliable, &packet.payload) {
             self.queued.failed |= reliable;
             return None;
         }
         self.counters.sent += 1;
-        Some(self.queued.packets)
+        Some(self.queued.level())
     }
 
     fn client_reliable_queue(&self, _client_id: u64) -> Option<usize> {
-        Some(self.queued.packets)
+        Some(self.queued.level())
     }
 
     fn send_credit(&mut self, link: LinkId, client_id: u64, bytes: i32) {
@@ -1525,6 +1530,7 @@ impl<A: SteamApi> SteamWorker<A> {
             "clientBacklogBytes": status.client_backlog_bytes,
             "serverBacklog": status.server_backlog_packets,
             "serverBacklogBytes": status.server_backlog_bytes,
+            "waiting": status.waiting_packets,
             "withheldCredit": status.withheld_credit,
             "reliableBacklogMs": status.reliable_backlog_ms,
             "reliableBacklog": client.queued.packets,

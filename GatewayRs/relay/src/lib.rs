@@ -97,6 +97,9 @@ pub enum Event {
     /// reliable packets of the node being left that came after the switch began, passed on at once or held.
     /// `held`: all packets held at the end, for `held_ms`.
     SwitchPackets { late_sent: u32, late_held: u32, held: usize, held_ms: u64 },
+    /// The last packet that waited behind the client's transport went there: how many did, the longest wait of one, and how
+    /// long there were some. From there each has the transport's queue ahead of it, 4096 packets.
+    Waited { packets: usize, longest_ms: u64, ms: u64 },
 }
 
 /// The data plane under one session: the transport implements it per worker.
@@ -133,8 +136,8 @@ impl Default for Limits {
         Self {
             client_backlog_bytes: 4 * 1024 * 1024,
             client_backlog_age: Duration::from_secs(10),
-            // SE-1887: three node-link credit windows (ClusterRegistry ServerBacklogBytes).
-            server_backlog_bytes: 3 * 4 * 1024 * 1024,
+            // The 32 MiB that a node lets go at once, and what the next one may send ahead.
+            server_backlog_bytes: 48 * 1024 * 1024,
             withhold_above: 4096,
             release_below: 3072,
             ack_backlog_limit: Duration::from_secs(10),
@@ -182,6 +185,7 @@ pub struct SessionStatus {
     pub client_backlog_bytes: usize,
     pub server_backlog_packets: usize,
     pub server_backlog_bytes: usize,
+    pub waiting_packets: usize,
     pub withheld_credit: i64,
     pub reliable_backlog_ms: Option<u64>,
     pub duplicate_server_data: u64,
@@ -210,8 +214,15 @@ pub struct Session {
     type_table_sent: bool,
     client_backlog: Backlog,
     server_backlog: Backlog,
+    /// Behind the client's transport, which takes no more than [`Limits::withhold_above`] and so never overflows.
+    waiting: Backlog,
+    /// Of those that waited since `waiting` was last empty: their number and the longest wait.
+    waited: (usize, Duration),
     withheld_credit: i64,
     reliable_backlog_started: Option<Instant>,
+    /// Since when nothing has left the client's transport, and the queue there at the last look with what was added since.
+    acked: Instant,
+    expected_queue: usize,
     connect_packet: Option<Packet>,
     duplicate_server_data: u64,
     last_client_activity: Instant,
@@ -247,10 +258,14 @@ impl Session {
             validation_link: None,
             target_armed: false,
             type_table_sent: false,
-            client_backlog: Backlog::new(limits.client_backlog_bytes, Some(limits.client_backlog_age)),
-            server_backlog: Backlog::new(limits.server_backlog_bytes, None),
+            client_backlog: Backlog::new(backlog::CLIENT_PACKETS, limits.client_backlog_bytes, Some(limits.client_backlog_age)),
+            server_backlog: Backlog::new(backlog::SERVER_PACKETS, limits.server_backlog_bytes, None),
+            waiting: Backlog::new(backlog::SERVER_PACKETS, limits.server_backlog_bytes, None),
+            waited: (0, Duration::ZERO),
             withheld_credit: 0,
             reliable_backlog_started: None,
+            acked: now,
+            expected_queue: 0,
             connect_packet: None,
             duplicate_server_data: 0,
             last_client_activity: now,
@@ -338,7 +353,7 @@ impl Session {
         if packet.unreliable() && packet.is_client_update() {
             return;
         }
-        if let Err(packet) = self.client_backlog.try_enqueue(packet, now) && !packet.unreliable() {
+        if let Err(packet) = self.client_backlog.try_enqueue(0, packet, now) && !packet.unreliable() {
             self.fail(Report::ClientOverflow, now, io);
         }
     }
@@ -348,7 +363,7 @@ impl Session {
             self.reliable_stalled(now, io);
             return;
         }
-        while let Some((at, held)) = self.client_backlog.pop() {
+        while let Some((at, _, held)) = self.client_backlog.pop() {
             if held.unreliable() && now.saturating_duration_since(at) >= backlog::STATE_AGE {
                 continue;
             }
@@ -413,7 +428,7 @@ impl Session {
             }
         }
         if self.buffer_server {
-            if let Err(packet) = self.server_backlog.try_enqueue(packet, now) {
+            if let Err(packet) = self.server_backlog.try_enqueue(from, packet, now) {
                 if packet.unreliable() {
                     send_credit(io, from, self.client_id, packet.payload.len() as i64 + CREDIT_OVERHEAD);
                 } else {
@@ -421,33 +436,63 @@ impl Session {
                 }
             }
         } else {
-            self.send_to_client(packet, now, io);
+            self.send_to_client(from, packet, now, io);
         }
         Ok(())
     }
 
-    /// `SendToClient`: relay and pay the node credit, withheld while the client's reliable queue is
-    /// congested.
-    fn send_to_client(&mut self, packet: Packet, now: Instant, io: &mut impl Io) {
+    /// `SendToClient`: relay and pay the node credit. A reliable packet that the client's transport shouldn't take now waits
+    /// here instead: a transport that overflows costs the client the connection, and the same flood comes again after the
+    /// reconnect (SE-3133).
+    fn send_to_client(&mut self, from: LinkId, packet: Packet, now: Instant, io: &mut impl Io) {
         if self.failed.is_some() {
             return;
         }
-        if !packet.unreliable() && io.client_reliable_queue(self.client_id).is_some_and(|n| n >= backlog::TRANSPORT_PACKETS) {
-            self.fail(Report::ServerOverflow, now, io);
+        if packet.unreliable() || self.waiting.is_empty() && self.has_room(io) {
+            self.pass(from, packet, now, io);
             return;
         }
+        self.reliable_backlog_started.get_or_insert(now);
+        if self.waiting.try_enqueue(from, packet, now).is_err() {
+            self.fail(Report::ServerOverflow, now, io);
+        }
+    }
+
+    /// Also without a transport: there `pass` drops the packet.
+    fn has_room(&self, io: &impl Io) -> bool {
+        io.client_reliable_queue(self.client_id).is_none_or(|queue| queue < self.limits.withhold_above)
+    }
+
+    /// Credit is withheld while the client's reliable queue is congested, and only the node that serves the client now gets
+    /// any: another one starts with a window of its own.
+    fn pass(&mut self, from: LinkId, packet: Packet, now: Instant, io: &mut impl Io) {
         let cost = packet.payload.len() as i64 + CREDIT_OVERHEAD;
+        let before = io.client_reliable_queue(self.client_id).unwrap_or(0);
         let Some(queue) = io.send_to_client(self.client_id, packet) else { return };
+        self.expected_queue += queue.saturating_sub(before);
         if queue >= self.limits.withhold_above {
             self.reliable_backlog_started.get_or_insert(now);
-            self.withheld_credit += cost;
-        } else if self.reliable_backlog_started.is_none() {
-            let credit = std::mem::take(&mut self.withheld_credit) + cost;
-            if let Some(link) = self.link {
-                send_credit(io, link, self.client_id, credit);
-            }
-        } else {
-            self.withheld_credit += cost;
+        }
+        if self.link != Some(from) {
+            return;
+        }
+        self.withheld_credit += cost;
+        if self.reliable_backlog_started.is_none() {
+            let credit = std::mem::take(&mut self.withheld_credit);
+            send_credit(io, from, self.client_id, credit);
+        }
+    }
+
+    fn drain_waiting(&mut self, now: Instant, io: &mut impl Io) {
+        let since = self.waiting.age(now);
+        while self.has_room(io) {
+            let Some((at, from, packet)) = self.waiting.pop() else { break };
+            self.waited = (self.waited.0 + 1, self.waited.1.max(now.saturating_duration_since(at)));
+            self.pass(from, packet, now, io);
+        }
+        if self.waited.0 != 0 && self.waiting.is_empty() {
+            let (packets, longest) = std::mem::take(&mut self.waited);
+            self.event(io, Event::Waited { packets, longest_ms: longest.as_millis() as u64, ms: since.as_millis() as u64 });
         }
     }
 
@@ -469,6 +514,9 @@ impl Session {
             }
         }
         if let Some(link) = update.link {
+            if link != self.link {
+                self.withheld_credit = 0;
+            }
             self.link = link;
         }
         if let Some(value) = update.attached {
@@ -503,13 +551,13 @@ impl Session {
         // `bufferServer` is still set and clears the flag in a second update, so a node packet
         // between the two was enqueued and then stranded by an update that carried no flush.
         if update.flush_server || !self.buffer_server {
-            while let Some((at, packet)) = self.server_backlog.pop() {
+            while let Some((at, from, packet)) = self.server_backlog.pop() {
                 if packet.unreliable() && now.saturating_duration_since(at) >= backlog::STATE_AGE {
-                    if let Some(link) = self.link {
-                        send_credit(io, link, self.client_id, packet.payload.len() as i64 + CREDIT_OVERHEAD);
+                    if self.link == Some(from) {
+                        send_credit(io, from, self.client_id, packet.payload.len() as i64 + CREDIT_OVERHEAD);
                     }
                 } else {
-                    self.send_to_client(packet, now, io);
+                    self.send_to_client(from, packet, now, io);
                 }
             }
         }
@@ -543,6 +591,12 @@ impl Session {
             self.fail(reason, now, io);
             return;
         }
+        let queue = io.client_reliable_queue(self.client_id).unwrap_or(0);
+        if queue < self.expected_queue || queue == 0 {
+            self.acked = now;
+        }
+        self.expected_queue = queue;
+        self.drain_waiting(now, io);
         self.replenish_credit(io);
         // C# acts on an expired backlog only once the client is admitted (`Credential != null`),
         // and a pending join falls through to the checks below; so the report does not end the pass.
@@ -554,9 +608,10 @@ impl Session {
         if self.client_backlog.is_expired(now) {
             self.report(io, Report::Expired, Event::BacklogExpired, now);
         }
+        // A long queue on a far client is a slow load. Only one that doesn't move at all is stuck.
         if self
             .reliable_backlog_started
-            .is_some_and(|started| now.saturating_duration_since(started) >= self.limits.ack_backlog_limit)
+            .is_some_and(|started| now.saturating_duration_since(started.max(self.acked)) >= self.limits.ack_backlog_limit)
         {
             self.reliable_stalled(now, io);
         } else if silence_limit.is_some_and(|limit| now.saturating_duration_since(self.last_client_activity) >= limit) {
@@ -572,7 +627,7 @@ impl Session {
             return;
         }
         match io.client_reliable_queue(self.client_id) {
-            Some(queue) if queue < self.limits.release_below => {}
+            Some(queue) if queue < self.limits.release_below && self.waiting.is_empty() => {}
             _ => return,
         }
         self.reliable_backlog_started = None;
@@ -598,6 +653,7 @@ impl Session {
             client_backlog_bytes: self.client_backlog.bytes(),
             server_backlog_packets: self.server_backlog.len(),
             server_backlog_bytes: self.server_backlog.bytes(),
+            waiting_packets: self.waiting.len(),
             withheld_credit: self.withheld_credit,
             reliable_backlog_ms: self.reliable_backlog_started.map(|at| now.saturating_duration_since(at).as_millis() as u64),
             duplicate_server_data: self.duplicate_server_data,

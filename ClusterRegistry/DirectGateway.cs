@@ -7576,8 +7576,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>What a packet costs of it on top of its size (NodeLinkCodec.MessageCredit, SE-3133).</summary>
     internal const int NodeLinkMessageCredit = 1500;
 
-    /// <summary>What a switch may buffer for a client from its nodes; see ClientSession.ServerBacklog.</summary>
-    internal const int ServerBacklogBytes = 3 * NodeLinkCreditBytes;
+    /// <summary>What may wait for a client from its nodes, during a switch (ClientSession.ServerBacklog) or behind its
+    /// transport: two windows, and the 32 MiB that a node sends without credit when it lets a client go (SE-3131).</summary>
+    internal const int ServerBacklogBytes = 12 * NodeLinkCreditBytes;
 
     internal sealed class BoundedPacketQueue
     {

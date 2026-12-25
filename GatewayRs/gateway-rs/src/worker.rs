@@ -235,6 +235,7 @@ pub(crate) fn report(shared: &Shared, client_id: u64, session: u64, event: relay
             "switchPackets",
             Some(format!("lateSent={late_sent} lateHeld={late_held} held={held} heldMs={held_ms}")),
         ),
+        relay::Event::Waited { packets, longest_ms, ms } => ("waited", Some(format!("packets={packets} longestMs={longest_ms} ms={ms}"))),
     };
     shared.ipc.send_json(types::CLIENT_EVENT, 0, &ClientEvent { client_id, session, event: name, detail });
 }
@@ -696,6 +697,7 @@ impl Worker {
             "clientBacklogBytes": status.client_backlog_bytes,
             "serverBacklog": status.server_backlog_packets,
             "serverBacklogBytes": status.server_backlog_bytes,
+            "waiting": status.waiting_packets,
             "withheldCredit": status.withheld_credit,
             "reliableBacklogMs": status.reliable_backlog_ms,
             "reliableBacklog": self.endpoint.reliable_queue_len(client.peer, 0, true),

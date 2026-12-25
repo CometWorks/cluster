@@ -1392,6 +1392,11 @@ internal sealed partial class DirectGateway
                 // SE-3098: late are the old node's packets that came after the switch began, such as removals.
                 Console.WriteLine($"Client {session.ClientId} switch packets: {detail}");
                 return;
+            case "waited":
+                Console.WriteLine(
+                    $"Client {session.ClientId} was behind, packets waited here: {detail}"
+                );
+                return;
         }
     }
 

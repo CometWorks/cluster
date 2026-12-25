@@ -867,7 +867,7 @@ fn mailbox_rejects_stale_or_superseded_work_and_caps_reliable_traffic() {
     assert_eq!(registry.expect(types::CLIENT_EVENT).unwrap().1["event"], "ackBacklog");
 
     owner(3);
-    let queued: Vec<_> = (0..relay::backlog::MAX_PACKETS).map(|_| enqueue(Delivery::ReliableOrdered).unwrap()).collect();
+    let queued: Vec<_> = (0..relay::backlog::CLIENT_PACKETS).map(|_| enqueue(Delivery::ReliableOrdered).unwrap()).collect();
     assert!(enqueue(Delivery::ReliableOrdered).is_none());
     assert_eq!(registry.expect(types::CLIENT_EVENT).unwrap().1["event"], "backlogOverflow");
     for pending in queued {

@@ -106,8 +106,9 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
   message 9). Replaying old steering after a switch would move the ship long after the pilot let go.
   The relay drains the remaining packets in order before new packets go to the node when the
   route reopens. `flushClient` is therefore implied.
-- Each relay backlog holds up to 4,096 packets within its configured byte limit. Each direction
-  between workers allows 4,096 game packets or 16 MiB per session. Only the newest unsent
+- The client backlog holds up to 4,096 packets, the server backlog 65,536, each within its configured byte limit.
+  Between workers a session may have 4,096 game packets or 16 MiB on their way to the node, and 65,536 or 48 MiB on
+  their way to the client. Only the newest unsent
   unreliable input for each link and receiver waits in that mailbox. A previous session's traffic
   cannot drain into its replacement.
 - Unreliable packets expire after 500 ms in a queue. Discarding downlink state returns node credit.
@@ -154,8 +155,13 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
 - It captures the client's CLIENT_CONNECTED packet for `replayConnect`.
 - It sends node credit exactly as `SendToClient` and `ReplenishClientCredit` do: payload + 10 + 1500 per
   forwarded packet, withheld while the client's reliable queue is at 4096 or more, released below
-  3072. The 1500 keep a full window of 4 MiB to 2,800 packets: many small ones would overflow the client's
-  channel (8,192) before credit is withheld.
+  3072. The 1500 keep a full window of 4 MiB to 2,800 packets. Only the node that serves the client now gets credit:
+  another one starts with a window of its own.
+- The client's transport drops the connection when more than 8,192 reliable packets wait in it, and after the reconnect the
+  same flood came again (SE-3133). So it gets no more than 4096: what comes on top waits in gateway-rs, in order
+  (`waiting` in the status, limits as for the server backlog; the event `waited` tells how many and how long), and follows as the client confirms. Unreliable packets don't
+  wait. `ackBacklog` is reported when nothing has left a congested transport for 10 s. A long queue that moves is a slow
+  load, and the client stays.
 
 ## Messages
 
@@ -179,7 +185,7 @@ correlation.
 | 10 | `JoinRequest` (Rust→C#, corr) | `{clientId, session, service:"DirectTransport"/"Steam", name, remote}`. A Direct ConnectRequest, or a Steam P2P session: its session request, or the first packet from a user with no session (a rejoin inside the 30 s grace). See **Steam** |
 | 11 | `JoinAnswer` (answer to 10) | `{decision:"accept"/"hold"/"reject", reason?}`. On accept, C# then sets `link` with a `SessionUpdate`. On hold, gateway-rs re-asks every second while the request is held |
 | 12 | `ClientMessage` (Rust→C#) | `{clientId, session, messageId, packet:base64}` for the messages C# acts on: 14 CLIENT_CONNECTED and 8 CLIENT_READY. The packet is still relayed per the rules |
-| 15 | `ClientEvent` (Rust→C#) | `{clientId, session, event, detail?}`. Events: `disconnected{reason}`, `backlogOverflow{which}`, `backlogExpired`, `targetReady{endpoint}`, `silent`, `ackBacklog`, `duplicateServerData` |
+| 15 | `ClientEvent` (Rust→C#) | `{clientId, session, event, detail?}`. Events: `disconnected{reason}`, `backlogOverflow{which}`, `backlogExpired`, `targetReady{endpoint}`, `silent`, `ackBacklog`, `duplicateServerData`, `switchPackets{counts}`, `waited{counts}` |
 | 16 | `Disconnect` | `{clientId, session, reason, blockMs?}`. A refusal's JOIN_RESULT goes first as a `ClientSend`, and C# sends the `Disconnect` 250 ms later. With `blockMs` it is a boot (SE-1824): the Steam frontend closes the P2P session at once and refuses the client's session requests and packets for that long; Direct Transport just disconnects. C# does not wait for `disconnected` forever: a session it has sent `Disconnect` for is removed by its next force-reconnect, or after 45 s (#1221) |
 | 17 | `ForceReconnect` | `{clientId, session, reason}`. The channel-0 control message, then a disconnect after 25 ms |
 | 18 | `SessionUpdate` (corr optional) | `{clientId, session, link?, attached?, routable?, switching?, attachPending?, bufferServer?, suppressJoin?, validationLink?, flushClient?, flushServer?, discardServer?, resetTypeTable?}`. Fields that are present are applied in one step on the owning worker. The flushes run after the fields are applied and forward only if the new state allows it, which keeps today's `FlushClientBacklog` and `FinishSwitching` semantics. Answered `{ok, clientBacklog, serverBacklog}` when a correlation is given |
