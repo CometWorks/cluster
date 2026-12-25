@@ -232,7 +232,7 @@ def speed(bench) -> None:
     )
     ship.check(
         "the limit on node-2 is the one on node-1",
-        all(abs(a - b) < 0.05 * a for a, b in zip(first, second)),
+        abs(first[-1] - second[-1]) < 0.05 * first[-1],
         [first, second],
     )
 

@@ -24,6 +24,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              it)
   broken_left, broken_lost  the same, and before the Gateway's cleanup of the first change A leaves the seat that came
              back, or the cockpit is taken apart (ask for them)
+  tools      A holds on a drill, a welder and a grinder of a ship that changes its node, and lets go during or after the
+             change: nothing runs with nobody holding it (ask for it)
   scripts    A sits in the ship with eight running scripts that hold much memory and storage, three times there and
              back (ask for it)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
@@ -97,6 +99,7 @@ LEGS = (
     "repeat",
 )
 ON_REQUEST = (
+    "tools",
     "coast",
     "giveup",
     "gateway",
@@ -1284,6 +1287,95 @@ class Rig:
     def moving(self) -> None:
         self.sit()
         self.changes("moving", int(os.environ.get("CLUSTER_TEST_KEEP_CHANGES", "10")))
+
+    def tools(self) -> None:
+        """A holds on the ship's drill, welder or grinder while the ship changes its node, and lets go after it or in the
+        middle of it. Nothing may run with nobody holding it, on either node, and the switch in the terminal works.
+        """
+        x, y, z = self.ship["at"]
+        ship = self.spawn("tools", (x + 60, y + 30, z), tools=True)
+        grid = ship["grid"]
+        old, self.ship = self.ship, {**self.ship, "grid": grid}
+        self.pin(grid, self.session(A))
+        self.stand(A, grid, x=0, z=0)
+        _enter_nearest_cockpit(self.bench, self.bench.apis[A])
+        hold = self.probes[A].path.with_name(self.probes[A].path.name + ".hold")
+
+        def held(what: str) -> None:
+            new = hold.with_name(hold.name + ".new")
+            new.write_text(what)
+            new.rename(hold)
+
+        def state(node: str) -> dict:
+            return self.node(node, f"/keep-view-tools?grid={grid}")
+
+        def still(node: str) -> bool:
+            seen = state(node)
+            return not seen["held"] and not any(
+                tool["runs"] or tool["wants"] or tool["byHand"]
+                for tool in seen["tools"].values()
+            )
+
+        def shown() -> list:
+            rows = [e for e in self.probes[A].events() if e["e"] == "tools"]
+            return rows[-1]["works"] if rows else []
+
+        tools = {
+            "MyShipDrill": "Drill LargeBlockDrill",
+            "MyShipWelder": "ShipWelder LargeShipWelder",
+            "MyShipGrinder": "ShipGrinder LargeShipGrinder",
+        }
+        for name, what in tools.items():
+            for early in (False, True):
+                label = (
+                    f"tools: {name}, let go {'during' if early else 'after'} the change"
+                )
+                source = self.owner(grid)
+                target = N2 if source == N1 else N1
+                held(what)
+                runs = _poll(lambda: state(source)["tools"][name]["runs"], 10)
+                self.bench.check(
+                    f"{label}: it runs at first", runs, json.dumps(state(source))
+                )
+
+                def let_go() -> None:
+                    if early:
+                        held("")
+
+                self.leg("tools", grid, target, during=let_go)
+                after, left = state(target), state(source)
+                print(f"  {label}: {json.dumps([after, left, shown()])}", flush=True)
+                if not early:
+                    # Known limit (SE-3184): the new node doesn't go on, the button has to be pressed again.
+                    held("")
+                for node in (target, source):
+                    self.bench.check(
+                        f"{label}: it stops on {node}",
+                        _poll(lambda: still(node), 5),
+                        json.dumps(state(node)),
+                    )
+                self.bench.check(
+                    f"{label}: A sees it stop",
+                    _poll(lambda: not shown(), 5),
+                    json.dumps(shown()),
+                )
+                # Back on the node where it was held: nothing of that is left.
+                self.leg("tools", grid, source)
+                self.bench.check(
+                    f"{label}: it stays off on {source} later",
+                    still(source),
+                    json.dumps(state(source)),
+                )
+                for value in ("true", "false"):
+                    path = f"/keep-view-tools?grid={grid}&enabled={value}"
+                    seen = self.node(source, path, "POST")["tools"]
+                    self.bench.check(
+                        f"{label}: the terminal switches it to {value}",
+                        all(t["enabled"] == (value == "true") for t in seen.values()),
+                        json.dumps(seen),
+                    )
+                    time.sleep(1)
+        self.ship = old
 
     def changes(self, name: str, count: int, after=None) -> None:
         """The pause of a change, as the clients see it on a ship that moves: the pilot, and the player nearby.

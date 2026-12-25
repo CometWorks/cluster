@@ -12,9 +12,12 @@ using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Replication.StateGroups;
+using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
+using VRage.Game;
+using VRage.Game.ModAPI;
 using VRage.Library.Collections;
 using VRage.Network;
 using VRage.Plugins;
@@ -49,6 +52,9 @@ public class Plugin : IPlugin
     private readonly Dictionary<long, (int Added, int Removed, string What)> blocks = new();
     private object body;
     private string path;
+    private bool worked;
+    private long holdAt,
+        nextTools;
     private int stateRound;
     private long nextState,
         nextFlush,
@@ -90,6 +96,56 @@ public class Plugin : IPlugin
         {
             Sample(now);
             EditTexts();
+        }
+        // PATH.view, entity ids: PATH.view.json has what the player sees of these grids, PATH.ID.xml each one's builder.
+        if (File.Exists(path + ".view"))
+        {
+            long[] ids = File.ReadAllText(path + ".view")
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(long.Parse)
+                .ToArray();
+            File.Delete(path + ".view");
+            GridView.Write(ids, path);
+        }
+        // PATH.hold, "type subtype": the player at the controls selects these tools and holds the button; empty: lets go.
+        if (
+            File.Exists(path + ".hold") && MySession.Static?.ControlledEntity is MyShipController at
+        )
+        {
+            string[] what = File.ReadAllText(path + ".hold")
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            File.Delete(path + ".hold");
+            if (what.Length == 0)
+                at.EndShoot(MyShootActionEnum.PrimaryAction);
+            else
+            {
+                at.SwitchToWeapon(
+                    MyDefinitionId.Parse("MyObjectBuilder_" + what[0] + "/" + what[1])
+                );
+                holdAt = now + 1500;
+            }
+        }
+        if (holdAt != 0 && now > holdAt)
+        {
+            holdAt = 0;
+            (MySession.Static?.ControlledEntity as MyShipController)?.BeginShoot(
+                MyShootActionEnum.PrimaryAction
+            );
+        }
+        if (now > nextTools && MySession.Static?.ControlledEntity is MyShipController seat)
+        {
+            nextTools = now + 500;
+            string[] works = seat
+                .CubeGrid.GetFatBlocks<MyFunctionalBlock>()
+                .Where(block => block is IMyGunObject<MyDeviceBase> { IsShooting: true })
+                .Select(block => "\"" + block.GetType().Name + "\"")
+                .ToArray();
+            if (works.Length > 0 || worked)
+                Write(
+                    "tools",
+                    $",\"id\":{seat.CubeGrid.EntityId},\"works\":[{string.Join(',', works)}]"
+                );
+            worked = works.Length > 0;
         }
         if (MySession.Static?.LocalCharacter is { } self)
         {

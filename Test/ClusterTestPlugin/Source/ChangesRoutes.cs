@@ -7,16 +7,22 @@ using ClusterPlugin;
 using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Definitions;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.GameSystems;
+using Sandbox.Game.Replication;
+using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.Screens.Helpers;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Network;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
 using VRageMath;
@@ -31,20 +37,29 @@ internal static class ChangesRoutes
 
     private static readonly Dictionary<long, Run> Runs = new();
     private static readonly List<object> Results = new();
+
+    /// <summary>The last frames of each ship's rotor top, for a comparison that finds it elsewhere.</summary>
+    private static readonly Dictionary<long, Queue<string>> Tops = new();
     private static string s_dir;
 
     private sealed class Run
     {
         public string Mode;
+        public string[] Skip;
         public int Every;
         public int Frame;
         public int Structural;
+        public string Last;
+        public double TopOff = 0.004;
         public Random Random;
         public readonly Dictionary<string, int> Made = new();
     }
 
     public static void Register()
     {
+        RegisterView();
+        SyncDefaultsRoutes.Register();
+        ApplyTwinRoutes.Register();
         // POST /changes-watch?dir=: every final state is kept in the folder, and every start is compared with it.
         TestRoutes.Add(
             "POST",
@@ -88,6 +103,7 @@ internal static class ChangesRoutes
                 var run = new Run
                 {
                     Mode = TestRoutes.Query(context, "mode"),
+                    Skip = TestRoutes.Query(context, "skip", "").Split(','),
                     Every = (int)TestRoutes.Long(context, "every"),
                     Random = new Random((int)TestRoutes.Long(context, "seed")),
                 };
@@ -100,6 +116,7 @@ internal static class ChangesRoutes
                             ? old.Made
                             : new();
                         Runs[grid] = run;
+                        Tops.TryAdd(grid, new());
                         return before;
                     })
                 );
@@ -121,6 +138,319 @@ internal static class ChangesRoutes
                 );
             }
         );
+    }
+
+    /// <summary>For changes_view_scenario.py: what the clients show of a grid against what a node has.</summary>
+    private static void RegisterView()
+    {
+        // GET /changes-view?grid= -> what a player should see of the grid, by this node's copy of it.
+        TestRoutes.Add(
+            "GET",
+            "/changes-view",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => KeepViewProbe.GridView.Of(Grid(id)))
+                );
+            }
+        );
+        // GET /changes-items?grid=&client= -> "x,y,z items0": what this node takes for the client's items. It sends the
+        // difference to its own ones once the client opens the inventory, so a client that has other items shows wrong ones.
+        TestRoutes.Add(
+            "GET",
+            "/changes-items",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                var client = new EndpointId((ulong)TestRoutes.Long(context, "client"));
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Items(Grid(id), new Endpoint(client, 0)))
+                );
+            }
+        );
+        // GET /changes-compare?grid=&file= -> how the builder a client wrote differs from this node's, field by field.
+        TestRoutes.Add(
+            "GET",
+            "/changes-compare",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                string theirs = File.ReadAllText(TestRoutes.Query(context, "file"));
+                MyObjectBuilder_CubeGrid builder = TestRoutes.OnGameThread(() =>
+                    KeepViewProbe.GridView.Builder(Grid(id))
+                );
+                using var mine = new MemoryStream();
+                MyObjectBuilderSerializerKeen.SerializeXML(mine, builder);
+                List<string> differs = ImportRoundTrip.ResidualsOfXml(
+                    System.Text.Encoding.UTF8.GetString(mine.ToArray()).TrimStart('\uFEFF'),
+                    theirs.TrimStart('\uFEFF')
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new { differs, shape = ImportRoundTrip.ResidualShape(differs, out _) }
+                );
+            }
+        );
+        // POST /changes-crew?grid= -> its seats and the body of an NPC beside the ship; then POST /changes-sit?body=&block=
+        // once the clients have the body: a player's use of a seat ends the same way.
+        TestRoutes.Add(
+            "POST",
+            "/changes-crew",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyCockpit[] seats = Grid(id).GetFatBlocks<MyCockpit>().ToArray();
+                        MyCockpit open = Seat(seats, "OpenCockpitLarge");
+                        MatrixD at = open.WorldMatrix;
+                        return new
+                        {
+                            npc = open.EntityId,
+                            body = GhostCharacterTestRoutes
+                                .Body(at.Translation + at.Up * 5)
+                                .EntityId,
+                            passenger = Seat(seats, "PassengerSeatLarge").EntityId,
+                        };
+                    })
+                );
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/changes-sit",
+            context =>
+            {
+                long body = TestRoutes.Long(context, "body"),
+                    block = TestRoutes.Long(context, "block");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var seat = (MyCockpit)MyEntities.GetEntityById(block);
+                        seat.AttachPilot((MyCharacter)MyEntities.GetEntityById(body), 0);
+                        return new { pilot = seat.Pilot?.EntityId ?? 0 };
+                    })
+                );
+            }
+        );
+        // POST /changes-turn?grid=&yaw=: the ship and its rotor's top face that way, at rest.
+        TestRoutes.Add(
+            "POST",
+            "/changes-turn",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                double yaw = TestRoutes.Double(context, "yaw");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyCubeGrid ship = Grid(grid);
+                        MatrixD to = MatrixD.CreateRotationY(MathHelper.ToRadians(yaw));
+                        to.Translation = ship.PositionComp.GetPosition();
+                        // Teleport() keeps the orientation.
+                        MatrixD turn = ship.PositionComp.WorldMatrixInvScaled * to;
+                        foreach (
+                            MyCubeGrid part in MyCubeGridGroups
+                                .Static.Physical.GetGroupNodes(ship)
+                                .ToArray()
+                        )
+                        {
+                            MatrixD pose = part.PositionComp.WorldMatrixRef * turn;
+                            part.PositionComp.SetWorldMatrix(ref pose, null, true);
+                            part.Physics.LinearVelocity = part.Physics.AngularVelocity =
+                                Vector3.Zero;
+                        }
+                        return new { };
+                    })
+                );
+            }
+        );
+        // GET /changes-top?grid= -> how far the top is off the rotor that holds it; -1: none holds one.
+        TestRoutes.Add(
+            "GET",
+            "/changes-top",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => new { off = TopOff(Grid(grid), -1) })
+                );
+            }
+        );
+        // GET /changes-dock?grid= -> what holds the grid's connectors to the others, and how well (dock_time_scenario.py).
+        TestRoutes.Add(
+            "GET",
+            "/changes-dock",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Docks(Grid(grid))));
+            }
+        );
+        // POST /changes-dock-act?grid=&action=move|open|close: 5 ore from the grid's connector to the other one, as a script
+        // does it; undock; dock again.
+        TestRoutes.Add(
+            "POST",
+            "/changes-dock-act",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                string action = TestRoutes.Query(context, "action");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => DockAct(Grid(grid), action))
+                );
+            }
+        );
+        // POST /changes-geared?x=&y=&z= -> {plate, ship}: a ship with a piston over a plate with a rotor, its landing gear
+        // close enough to lock.
+        TestRoutes.Add(
+            "POST",
+            "/changes-geared",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Geared(at)));
+            }
+        );
+    }
+
+    private static MyCubeGrid Grid(long id) =>
+        MyEntities.GetEntityById(id) as MyCubeGrid
+        ?? throw new KeyNotFoundException("No grid " + id);
+
+    private static MyCockpit Seat(MyCockpit[] seats, string subtype) =>
+        seats.First(seat => seat.BlockDefinition.Id.SubtypeName == subtype);
+
+    private static Dictionary<string, string> Items(MyCubeGrid grid, Endpoint client)
+    {
+        var server = (MyReplicationServer)MyMultiplayer.ReplicationLayer;
+        var found = new Dictionary<string, string>();
+        foreach (MyCubeBlock block in grid.GetFatBlocks())
+            for (int i = 0; i < block.InventoryCount; i++)
+                foreach (
+                    MyEntityInventoryStateGroup group in server
+                        .m_replicableGroups.Where(pair =>
+                            pair.Key is MyInventoryReplicable items
+                            && items.Instance == block.GetInventory(i)
+                        )
+                        .SelectMany(pair => pair.Value)
+                        .OfType<MyEntityInventoryStateGroup>()
+                )
+                    if (group.m_clientInventoryUpdate?.TryGetValue(client, out var data) == true)
+                        found[
+                            $"{block.Position.X},{block.Position.Y},{block.Position.Z} items{i}"
+                        ] = string.Join(
+                            " ",
+                            data.ClientItems.Select(item =>
+                                item.Item.Content.SubtypeName
+                                + ":"
+                                + KeepViewProbe.GridView.N((double)item.Amount)
+                            )
+                        );
+        return found;
+    }
+
+    private static object DockAct(MyCubeGrid grid, string action)
+    {
+        MyShipConnector connector = grid.GetFatBlocks<MyShipConnector>().First();
+        var script = (Sandbox.ModAPI.Ingame.IMyShipConnector)connector;
+        if (action != "move")
+        {
+            if (action == "open")
+                script.Disconnect();
+            else
+                script.Connect();
+            return new { status = script.Status.ToString() };
+        }
+        MyInventory from = connector.GetInventory(),
+            to = connector.m_other.GetInventory();
+        from.AddItems(5, new MyObjectBuilder_Ore { SubtypeName = "Iron" });
+        MyFixedPoint had = to.CurrentMass;
+        int last = from.GetItemsCount() - 1;
+        bool moved = ((VRage.Game.ModAPI.Ingame.IMyInventory)from).TransferItemTo(
+            (VRage.Game.ModAPI.Ingame.IMyInventory)to,
+            last,
+            null,
+            true,
+            null
+        );
+        return new { moved, arrived = (double)(to.CurrentMass - had) };
+    }
+
+    private static object Docks(MyCubeGrid grid) =>
+        grid.GetFatBlocks<MyShipConnector>()
+            .Where(connector => connector.m_connectionState.Value.OtherEntityId != 0)
+            .Select(connector =>
+            {
+                MyShipConnector other = connector.m_other;
+                Vector3 speed = default;
+                if (other != null)
+                    speed =
+                        grid.Physics.GetVelocityAtPoint(other.PositionComp.GetPosition())
+                        - other.CubeGrid.Physics.GetVelocityAtPoint(
+                            other.PositionComp.GetPosition()
+                        );
+                return new
+                {
+                    connector.Connected,
+                    connector.InConstraint,
+                    inWorld = connector.m_constraint?.InWorld,
+                    status = ((Sandbox.ModAPI.Ingame.IMyShipConnector)connector).Status.ToString(),
+                    sameGroup = other != null
+                        && MyCubeGridGroups.Static.Physical.HasSameGroup(grid, other.CubeGrid),
+                    apart = other == null
+                        ? -1
+                        : Vector3D.Distance(
+                            connector.PositionComp.GetPosition(),
+                            other.PositionComp.GetPosition()
+                        ),
+                    speed = speed.Length(),
+                };
+            })
+            .ToArray();
+
+    private static object Geared(Vector3D at)
+    {
+        var plate = new RichTestHarness.GridBuilder(
+            "changes-plate",
+            at + new Vector3D(0, -7, 0),
+            Owner(0)
+        );
+        for (int x = -4; x <= 4; x++)
+        for (int z = -4; z <= 4; z++)
+            plate.Armor(x, 0, z);
+        plate.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 4, 1, 4);
+        plate.Add<MyObjectBuilder_InteriorLight>("SmallLight", 4, 1, 2);
+        plate.Add<MyObjectBuilder_MotorStator>("LargeStator", -4, 1, -4);
+        var ship = new RichTestHarness.GridBuilder("changes-geared", at, Owner(0));
+        for (int z = 0; z <= 2; z++)
+            ship.Armor(0, 0, z);
+        ship.Add<MyObjectBuilder_LandingGear>("LargeBlockLandingGear", 0, -2, 0).AutoLock = false;
+        ship.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 0, 1, 0);
+        ship.Add<MyObjectBuilder_ExtendedPistonBase>("LargePistonBase", 0, 1, 2).Velocity = 0.03f;
+        MyEntity first = plate.Build();
+        return new { plate = first.EntityId, ship = ship.Build().EntityId };
     }
 
     // ------------------------------------------------------------------ the comparison
@@ -178,6 +508,9 @@ internal static class ChangesRoutes
         );
         File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(hashes));
         File.Move(file + ".tmp", file + ".json");
+        Plugin.Log($"changes: saved stamp={stamp} {Poses(builders)} live {LivePoses(builders)}");
+        if (Tops.TryGetValue(unit, out Queue<string> lines))
+            File.WriteAllLines(file + ".top", lines);
     }
 
     /// <summary>The save of a stopped unit can come after its start, when a periodic one is still being written.</summary>
@@ -255,6 +588,7 @@ internal static class ChangesRoutes
         List<string> differs;
         int blocks = 0,
             grids = 0;
+        double topOffInState = -1;
         string file = FileOf(unit, stamp) + ".state";
         if (!File.Exists(file))
             differs = ["no final state of the owner"];
@@ -274,6 +608,7 @@ internal static class ChangesRoutes
                 .Where(grid => grid is { MarkedForClose: false } && !GhostGrids.IsGhost(grid))
                 .Select(grid => grid.GetObjectBuilder())
                 .ToArray();
+            topOffInState = TopOff(unit, owner.Cast<MyObjectBuilder_CubeGrid>().ToArray());
             grids = mine.Length;
             blocks = mine.OfType<MyObjectBuilder_CubeGrid>().Sum(grid => grid.CubeBlocks.Count);
             // The order of a grid's blocks says nothing.
@@ -287,6 +622,9 @@ internal static class ChangesRoutes
                         )
                 );
             differs = ImportRoundTrip.Residuals(owner, mine);
+            Plugin.Log(
+                $"changes: {how} stamp={stamp} owner {Poses(owner)} here {Poses(mine)} live {LivePoses(owner)}"
+            );
             if (mine.Length != owner.Length)
                 differs.Add($"{mine.Length} grids of {owner.Length}");
         }
@@ -298,6 +636,8 @@ internal static class ChangesRoutes
                 stamp,
                 grids,
                 blocks,
+                topOff = MyEntities.GetEntityById(unit) is MyCubeGrid hull ? TopOff(hull) : -1,
+                topOffInState,
                 patched,
                 rebuilt,
                 wire = wire.Count,
@@ -358,9 +698,13 @@ internal static class ChangesRoutes
         ship.Armor(13, 1, 4);
         ship.Armor(15, 1, 4);
         ship.Armor(14, 2, 4);
+        ship.Armor(14, 2, 3); // Holds the one above: the sound block has a mount on its back only.
         ship.Add<MyObjectBuilder_SoundBlock>("LargeBlockSoundBlock", 14, 1, 4);
-        ship.Add<MyObjectBuilder_Jukebox>("Jukebox", 23, 1, 4);
+        ship.Add<MyObjectBuilder_Jukebox>("Jukebox", 9, 1, 11);
         ship.Add<MyObjectBuilder_Thrust>("LargeBlockSmallThrust", 23, 1, 6);
+        ship.Add<MyObjectBuilder_AirtightSlideDoor>("LargeBlockSlideDoor", 1, 1, 11);
+        ship.Add<MyObjectBuilder_Cockpit>("OpenCockpitLarge", 3, 1, 11);
+        ship.Add<MyObjectBuilder_Cockpit>("PassengerSeatLarge", 5, 1, 11);
         var grid = (MyCubeGrid)ship.Build();
         foreach (MyRefinery refinery in grid.GetFatBlocks<MyRefinery>())
             refinery.InputInventory.AddItems(
@@ -385,19 +729,48 @@ internal static class ChangesRoutes
 
     public static void Update()
     {
+        foreach ((long id, Queue<string> lines) in Tops)
+            if (MyEntities.GetEntityById(id) is MyCubeGrid { MarkedForClose: false } ship)
+            {
+                WatchJump(id, ship);
+                lines.Enqueue(TopLine(ship));
+                if (lines.Count > 400)
+                    lines.Dequeue();
+            }
         foreach ((long id, Run run) in Runs)
         {
             if (
                 MyEntities.GetEntityById(id) is not MyCubeGrid { MarkedForClose: false } grid
                 || GhostGrids.IsGhost(grid)
-                || ++run.Frame % run.Every != 0
             )
+                continue;
+            WatchTop(grid, run);
+            if (++run.Frame % run.Every != 0)
                 continue;
             bool structural =
                 run.Mode == "all" && run.Random.Next(3) == 0
-                || run.Mode != "values" && run.Structural < 2;
-            Action<MyCubeGrid, Random>[] kinds = structural ? Structural : Values;
+                || run.Mode is "once" or "all" && run.Structural < 2;
+            // calm: without the toolbars, whose changes make the target build the ship again.
+            Action<MyCubeGrid, Random>[] kinds =
+                structural ? Structural
+                : run.Mode == "calm"
+                    ? [.. Values.Where(kind => kind != Bar && !run.Skip.Contains(kind.Method.Name))]
+                : Values;
             Action<MyCubeGrid, Random> kind = kinds[run.Random.Next(kinds.Length)];
+            if (run.Mode == "each") // every kind once, blocks first: a later one may need the new ones
+            {
+                structural = false;
+                kinds =
+                [
+                    .. Structural
+                        .Concat(Values)
+                        .Concat(Others)
+                        .Where(one => !run.Skip.Contains(one.Method.Name)),
+                ];
+                if (run.Frame / run.Every > kinds.Length)
+                    continue;
+                kind = kinds[run.Frame / run.Every - 1];
+            }
             if (structural)
                 run.Structural++;
             try
@@ -419,8 +792,137 @@ internal static class ChangesRoutes
                 );
                 continue;
             }
+            run.Last = kind.Method.Name;
             run.Made[kind.Method.Name] = run.Made.GetValueOrDefault(kind.Method.Name) + 1;
         }
+    }
+
+    /// <summary>Logs when the rotor's top gets further from its place than before, with the change made last.</summary>
+    private static void WatchTop(MyCubeGrid grid, Run run)
+    {
+        double off = TopOff(grid);
+        if (off < run.TopOff * 1.5)
+            return;
+        run.TopOff = off;
+        Plugin.Log(
+            $"changes: the rotor's top of {grid.EntityId} is {off:0.0000} m off, frame {run.Frame}, after {run.Last}, {TopLine(grid)}"
+        );
+    }
+
+    private static string Poses(IEnumerable<MyObjectBuilder_EntityBase> grids) =>
+        string.Join(
+            ", ",
+            grids
+                .OfType<MyObjectBuilder_CubeGrid>()
+                .Select(grid =>
+                    Pose(
+                        grid.PositionAndOrientation.Value.GetMatrix(),
+                        grid.LinearVelocity,
+                        grid.AngularVelocity
+                    )
+                )
+        );
+
+    private static string LivePoses(IEnumerable<MyObjectBuilder_EntityBase> grids) =>
+        string.Join(
+            ", ",
+            grids
+                .Select(grid => MyEntities.GetEntityById(grid.EntityId) as MyCubeGrid)
+                .Where(grid => grid?.Physics != null)
+                .Select(grid =>
+                    Pose(
+                        grid.WorldMatrix,
+                        grid.Physics.LinearVelocity,
+                        grid.Physics.AngularVelocity
+                    )
+                )
+        );
+
+    private static string Pose(MatrixD at, Vector3 speed, Vector3 spin)
+    {
+        static string Three(Vector3D v) => $"{v.X:0.00000} {v.Y:0.00000} {v.Z:0.00000}";
+        return $"[at {Three(at.Translation)} f {Three(at.Forward)} u {Three(at.Up)} v {Three(speed)} w {Three(spin)}]";
+    }
+
+    private static string TopLine(MyCubeGrid grid)
+    {
+        if (grid.GetFatBlocks<MyMotorStator>().FirstOrDefault() is not { } rotor)
+            return "no rotor";
+        MyGridPhysics hull = grid.Physics,
+            top = rotor.TopGrid?.Physics;
+        Vector3 at =
+            top == null
+                ? default
+                : hull.GetVelocityAtPoint(rotor.TopGrid.PositionComp.GetPosition());
+        return $"{Sandbox.MySandboxGame.Static.SimulationFrameCounter} ghost {GhostGrids.IsGhost(grid)} off {TopOff(grid):0.0000} speed {hull?.LinearVelocity.Length():0.00} spin {hull?.AngularVelocity.Length():0.000} "
+            + $"the top moves by {(top == null ? -1 : (top.LinearVelocity - at).Length()):0.000}, attached {rotor.IsAttached}, constraint {rotor.SafeConstraint?.InWorld} {rotor.SafeConstraint?.Enabled}, "
+            + $"active {hull?.RigidBody?.IsActive} {top?.RigidBody?.IsActive}, type {hull?.RigidBody?.GetMotionType()} {top?.RigidBody?.GetMotionType()}, mass {hull?.RigidBody?.Mass:0} {top?.RigidBody?.Mass:0}, "
+            + $"velocity {rotor.TargetVelocityRPM:0.0}, locked {rotor.m_rotorLock.Value}, lock {rotor.m_isLockActive.Value}";
+    }
+
+    /// <summary>By the measure of MyMotorStator.AlignGridsForAttach.</summary>
+    private static double TopOff(MyCubeGrid grid, double none = 0) =>
+        grid.GetFatBlocks<MyMotorStator>()
+            .Where(rotor => rotor.TopBlock != null)
+            .Select(rotor =>
+                Vector3D.Distance(
+                    Vector3D.Transform(rotor.DummyPosition, grid.WorldMatrix),
+                    Vector3D.Transform(
+                        rotor.TopBlock.Position * rotor.TopGrid.GridSize,
+                        rotor.TopGrid.WorldMatrix
+                    )
+                )
+            )
+            .DefaultIfEmpty(none)
+            .Max();
+
+    /// <summary>The same in a state. The game sends an orientation as three parts of a quaternion, and the fourth follows
+    /// from them: for a ship that is turned by nearly 180 degrees that is up to 0.2 degrees off.</summary>
+    private static double TopOff(long unit, MyObjectBuilder_CubeGrid[] state)
+    {
+        if (
+            MyEntities.GetEntityById(unit) is not MyCubeGrid hull
+            || hull.GetFatBlocks<MyMotorStator>().FirstOrDefault() is not { } rotor
+            || Top(rotor) is not { } top
+        )
+            return -1;
+        MatrixD Of(MyCubeGrid grid) =>
+            state
+                .First(one => one.EntityId == grid.EntityId)
+                .PositionAndOrientation.Value.GetMatrix();
+        return Vector3D.Distance(
+            Vector3D.Transform(rotor.DummyPosition, Of(hull)),
+            Vector3D.Transform(top.Position * top.CubeGrid.GridSize, Of(top.CubeGrid))
+        );
+    }
+
+    /// <summary>The top the rotor holds or, in its first frame, is about to take.</summary>
+    private static MyCubeBlock Top(MyMotorStator rotor) =>
+        MyEntities.GetEntityById(rotor.m_connectionState.Value.TopBlockId ?? 0) as MyCubeBlock;
+
+    /// <summary>Where the top was in the ship in the last frame. One that is put back into place jumps.</summary>
+    private static readonly Dictionary<long, Vector3D> TopAt = new();
+
+    private static void WatchJump(long id, MyCubeGrid ship)
+    {
+        if (
+            GhostGrids.IsGhost(ship)
+            || ship.GetFatBlocks<MyMotorStator>().FirstOrDefault() is not { } rotor
+            || Top(rotor) is not { } top
+        )
+        {
+            TopAt.Remove(id);
+            return;
+        }
+        Vector3D at = Vector3D.Transform(
+            top.PositionComp.GetPosition(),
+            ship.PositionComp.WorldMatrixNormalizedInv
+        );
+        if (TopAt.TryGetValue(id, out Vector3D before) && Vector3D.Distance(at, before) > 0.005)
+            Plugin.Log(
+                $"changes: the rotor's top of {id} jumps by {Vector3D.Distance(at, before):0.0000} m"
+            );
+        TopAt[id] = at;
     }
 
     private static readonly Action<MyCubeGrid, Random>[] Structural =
@@ -456,6 +958,24 @@ internal static class ChangesRoutes
         Dampeners,
     ];
 
+    /// <summary>What a shadow doesn't follow in place, made after a start only.</summary>
+    private static readonly Action<MyCubeGrid, Random>[] Others = [Door, Group];
+
+    private static void Door(MyCubeGrid grid, Random random)
+    {
+        MyAirtightDoorGeneric door = First<MyAirtightDoorGeneric>(grid);
+        door.Open = !door.Open;
+    }
+
+    private static void Group(MyCubeGrid grid, Random random)
+    {
+        var group = new MyBlockGroup();
+        group.Name.Append("group " + random.Next(3));
+        for (int i = 0; i < 3; i++)
+            group.Blocks.Add(Any(grid, random));
+        grid.ModifyGroup(group);
+    }
+
     private static T First<T>(MyCubeGrid grid)
         where T : MyCubeBlock => grid.GetFatBlocks<T>().First();
 
@@ -468,25 +988,16 @@ internal static class ChangesRoutes
     private static Vector3I Spot(Random random) =>
         new(random.Next(Wide), 1, 14 + random.Next(Wide - 14));
 
-    private static void Place(MyCubeGrid grid, Vector3I at, MyObjectBuilder_CubeBlock block)
-    {
-        if (grid.GetCubeBlock(at) != null)
-            return;
-        block.Min = at;
-        block.EntityId = MyEntityIdentifier.AllocateId();
-        block.Owner = block.BuiltBy = Owner(0);
-        grid.AddBlock(block, false);
-    }
-
     private static void AddBlock(MyCubeGrid grid, Random random) =>
-        Place(
-            grid,
-            Spot(random),
-            new MyObjectBuilder_CubeBlock { SubtypeName = "LargeBlockArmorBlock" }
-        );
+        KeepViewRoutes.Build(grid, Spot(random));
 
     private static void AddLight(MyCubeGrid grid, Random random) =>
-        Place(grid, Spot(random), new MyObjectBuilder_InteriorLight { SubtypeName = "SmallLight" });
+        KeepViewRoutes.Build(
+            grid,
+            Spot(random),
+            new MyDefinitionId(typeof(MyObjectBuilder_InteriorLight), "SmallLight"),
+            Vector3.Up
+        );
 
     /// <summary>One of the blocks added, else one of the armor blocks at the edge.</summary>
     private static MySlimBlock Loose(MyCubeGrid grid, Random random)
@@ -537,7 +1048,11 @@ internal static class ChangesRoutes
     {
         MyInteriorLight light = First<MyInteriorLight>(grid);
         light.Enabled = !light.Enabled;
-        light.Color = new Color(random.Next(256), random.Next(256), random.Next(256));
+        light.LightColorSync.Value = new Color(
+            random.Next(256),
+            random.Next(256),
+            random.Next(256)
+        );
     }
 
     private static MyInventory[] Cargo(MyCubeGrid grid) =>
@@ -620,18 +1135,33 @@ internal static class ChangesRoutes
     }
 
     private static void NewOwner(MyCubeGrid grid, Random random) =>
-        Any(grid, random).ChangeOwner(Owner(random.Next(6)), MyOwnershipShareModeEnum.Faction);
+        Own(Any(grid, random), Owner(random.Next(6)), MyOwnershipShareModeEnum.Faction);
+
+    /// <summary>As the game does it on a client's request: here and on the clients.</summary>
+    private static void Own(MyCubeBlock block, long owner, MyOwnershipShareModeEnum share)
+    {
+        block.CubeGrid.OnChangeOwner(block.EntityId, owner, share);
+        MyMultiplayer.RaiseEvent(
+            block.CubeGrid,
+            (MyCubeGrid x) => x.OnChangeOwner,
+            block.EntityId,
+            owner,
+            share
+        );
+    }
 
     private static void Share(MyCubeGrid grid, Random random)
     {
         MyTerminalBlock block = Any(grid, random);
-        block.ChangeOwner(block.OwnerId, (MyOwnershipShareModeEnum)random.Next(3));
+        Own(block, block.OwnerId, (MyOwnershipShareModeEnum)random.Next(3));
     }
 
     private static void Battery(MyCubeGrid grid, Random random)
     {
         MyBatteryBlock battery = First<MyBatteryBlock>(grid);
         battery.CurrentStoredPower = (float)random.NextDouble() * battery.MaxStoredPower;
+        // The game sends it only while the battery charges or gives power.
+        battery.m_storedPower.Value = battery.CurrentStoredPower;
         ((Sandbox.ModAPI.Ingame.IMyBatteryBlock)battery).ChargeMode =
             (Sandbox.ModAPI.Ingame.ChargeMode)random.Next(3);
     }

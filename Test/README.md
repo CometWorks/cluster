@@ -287,6 +287,32 @@ be seen, ground or shot, also when the station has gone on to a third node. One 
 for the player, who can then use it. When the node of a station in view is killed, the station must not vanish until
 another node has loaded it.
 
+`python Test/changes_scenario.py [--flips 54]` (P2-CHANGES, SE-3168) needs no client. Two ships whose blocks change all the
+time fly back and forth. At each start the target compares every block's bytes, and the ship it then simulates field by
+field, with the state the owner stopped with. One difference is allowed: the game puts a rotor's top that is more than 1 cm
+off its rotor back into place when it attaches it, after a load as well as after a flip. So the top alone may be as far off
+as the state has it off its rotor, or 2 cm, and turn up to 0.5 rad/s slower or faster. These flips are counted as "top
+aligned". `--yaw 179` turns the ships before each flip, which makes the state as wrong as it gets: the game sends an
+orientation as three parts of a quaternion, and the fourth that follows from them is off by up to 0.2 degrees there.
+
+`python Test/changes_view_scenario.py [--rounds 3]` (P2-CHANGES-VIEW, SE-3168) puts three clients with KeepViewProbe near
+such ships: a passenger, one player on the node the ships fly to and one on the node they leave. After every start, and
+after one change of each kind, each client's copies are compared with the nodes'. Kinds of fields that a client shows
+differently before any flip are left out, and the run prints them. An inventory's items reach a client once it opens the
+inventory, as the difference to what the node takes for the client's items, so those two are compared.
+
+`python Test/dock_time_scenario.py [--flips 8]` (P2-DOCK-TIME, SE-3168) needs no client. Ships of 1,000, 3,000 and 8,000
+blocks, docked and free, fly there and back. It prints how long each start takes and checks that the connectors hold, pass
+items on, undock and dock again.
+
+`python Test/apply_twins_scenario.py` (P2-APPLY-TWINS, SE-3168) needs no client. One node takes a block of every class and
+changes every value the appliers can set in place, once in place and once by building the block again. It fails on every field
+that differs then, except those HARMLESS in the file explains. Run it after a change to `DeltaAppliers.cs`.
+
+`python Test/sync_defaults_scenario.py` (P2-SYNC-DEFAULTS, SE-3168) needs no client. It builds every block class from a save
+with other values than the defaults, and lists the synced values the game leaves at their default: a client that kept its
+copy would take such a default for a change. HARMLESS in the file says why the others don't matter.
+
 `python Test/ghost_money_scenario.py` (P2-GHOST-MONEY, SE-2849) runs the requests that move money or items (contracts,
 store, cash, safe zone, building, hand tools) once at a station of the player's node, where each must work, and once at
 the ghost of another node's station, where nothing may change. `--expect-old` prints what an older build loses.

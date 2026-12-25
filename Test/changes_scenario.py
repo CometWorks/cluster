@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import sys
 import time
 from collections import Counter
@@ -34,7 +36,7 @@ BUSY_MS = 40
 
 
 class Ship:
-    def __init__(self, bench, name: str, x: int, armor: int):
+    def __init__(self, bench, name: str, x: int, armor: int, yaw: float):
         self.bench, self.name, self.owner = bench, name, N1
         self.grid = node(
             bench, N1, f"/changes-ship?x={x}&y=50000&z=0&armor={armor}", "POST"
@@ -42,6 +44,7 @@ class Ship:
         time.sleep(1)
         node(bench, N1, f"/rich-test-act?grid={self.grid}&action=top", "POST")
         time.sleep(1)
+        self.yaw = yaw
         try:
             bench.cluster.post(f"/registry/units/create?unit={self.grid}&node={N1}")
         except Exception as exception:  # noqa: BLE001 - the unit pass was faster
@@ -73,6 +76,9 @@ class Ship:
             return self.role(target) == "shadow"
 
         wait_until(shadow, 90, f"{self.name}: a shadow on {target}")
+        if self.yaw:
+            turn = f"/changes-turn?grid={self.grid}&yaw={self.yaw}"
+            node(self.bench, source, turn, "POST")
         node(
             self.bench,
             source,
@@ -126,33 +132,86 @@ class Ship:
             30,
             f"{self.name}: the comparison of the {what}",
         )
-        return self.results(name)[-1]
+        # A grid that is built again attaches its top some frames later, after the comparison.
+        top = wait_until(
+            lambda: [
+                off
+                for off in [
+                    node(self.bench, name, f"/changes-top?grid={self.grid}")["off"]
+                ]
+                if off >= 0
+            ],
+            30,
+            f"{self.name}: the rotor holds its top",
+        )
+        return {**self.results(name)[-1], "topOffLater": top[0]}
 
 
 def show(result: dict) -> str:
     return json.dumps(
         {
             key: result[key]
-            for key in "how grids blocks wire wireFirst differs differsFirst".split()
+            for key in "how grids blocks topOffInState topOff topOffLater wire wireFirst differs differsFirst".split()
         }
     )
 
 
-def scenario(bench, count: int) -> None:
+def aligned(result: dict, ship: int) -> bool:
+    """Only the rotor's top is elsewhere, by as much as the state itself has it off its rotor. The game puts a top that is
+    more than 1 cm off back into place when it attaches it (MyMotorStator.AlignGridsForAttach), after a load as well as here,
+    and the state has it off when the ship is turned by nearly 180 degrees (ChangesRoutes.TopOff).
+    """
+    lines = result["differsFirst"]
+    if not 0 < result["differs"] == len(lines):
+        return False
+    for line in lines:
+        # A ship at rest gives the top no velocity, which leaves the two fields out.
+        found = re.search(
+            r"EntityBase#(\d+)(: \d+ != \d+ child elements|/(Linear|Angular)Velocity: present on .*)$",
+            line,
+        )
+        if found and int(found[1]) != ship:
+            continue
+        found = re.search(
+            r"EntityBase#(\d+)/(PositionAndOrientation/Position|LinearVelocity|AngularVelocity)/@[xyz]: (\S+) != (\S+)$",
+            line,
+        )
+        if not found or int(found[1]) == ship:
+            return False
+        # Putting it back also gives it the speed of the rotor's grid, which is another one 45 m off a ship that turns.
+        limit = (
+            max(0.02, result["topOffInState"] + 0.002)
+            if found[2].endswith("Position")
+            else 0.5 if result["topOffInState"] < 0.01 else math.inf
+        )
+        if abs(float(found[3]) - float(found[4])) > limit:
+            return False
+    return True
+
+
+def scenario(bench, count: int, names: list[str], yaw: float, parts: str) -> None:
     bench.start_cluster()
     # What a parked ship would have produced and charged is another test's (offline_reference.py).
-    bench.cluster.handover_config({**CONFIG, "offline.compensate": "false"})
+    config = {**CONFIG, "offline.compensate": "false"}
+    if parts:
+        config["flip.keepParts"] = parts
+    bench.cluster.handover_config(config)
     for name in (N1, N2):
         node(bench, name, f"/changes-watch?dir={bench.run_root / 'changes'}", "POST")
     time.sleep(10)
-    ships = [Ship(bench, "small", 0, 576), Ship(bench, "big", 200000, 4500)]
+    ships = [
+        Ship(bench, name, x, armor, yaw)
+        for name, x, armor in (("small", 0, 576), ("big", 200000, 4500))
+        if name in names
+    ]
     kinds, modes, patched, bad, loads = Counter(), Counter(), Counter(), [], []
     for index in range(count):
-        ship, mode = ships[index % 2], MODES[index // 2 % 3]
+        ship, mode = ships[index % len(ships)], MODES[index // len(ships) % 3]
         busy = ship.other() if ship.name == "big" else None
         if busy:
             node(bench, busy, f"/test-game-thread-load?ms={BUSY_MS}", "POST")
-        if index == count - 1:
+        # Some end markers have the whole state, and nothing to lose: the next one that has changes takes it.
+        if index == count - 6:
             node(bench, ship.other(), "/unit-fault?loseBlock=1", "POST")
         try:
             result, made = ship.flip(mode, index + 1)
@@ -166,14 +225,20 @@ def scenario(bench, count: int) -> None:
         ] += 1
         line = f"flip {index + 1} {ship.name} {mode} to {ship.owner}: {sum(made.values())} changes, {show(result)}"
         print("  " + line, flush=True)
-        if result["wire"] or result["differs"] or result["grids"] != 2:
+        moved = aligned(result, ship.grid)
+        patched["top aligned"] += moved
+        if result["wire"] or result["differs"] and not moved or result["grids"] != 2:
             bad.append(line)
         if index % 6 == 5:
             result = ship.reload()
             line = f"load after flip {index + 1} on {ship.owner}: {show(result)}"
             print("  " + line, flush=True)
             loads.append(result)
-            if result["differs"] or result["grids"] != 2:
+            if (
+                result["differs"]
+                and not aligned(result, ship.grid)
+                or result["grids"] != 2
+            ):
                 bad.append(line)
     state = {name: flips(bench, name) for name in (N1, N2)}
     bench.check(
@@ -199,10 +264,13 @@ def scenario(bench, count: int) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--flips", type=int, default=54)
-    count = parser.parse_args().flips
+    parser.add_argument("--ships", default="small,big")
+    parser.add_argument("--yaw", type=float, default=0)
+    parser.add_argument("--parts", default="", help="flip.keepParts; empty: default")
+    args = parser.parse_args()
 
     def run(bench):
-        scenario(bench, count)
+        scenario(bench, args.flips, args.ships.split(","), args.yaw, args.parts)
 
     run.regular_nodes = 2
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-changes")

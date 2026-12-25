@@ -533,8 +533,13 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
     bursts = []
     for target in ("chest", *["seat"] * 8):
         fire = f"/ghost-hit-test-fire?grid={guns[target]}"
+        whole = rig.row(N1, block).get("integrity") or 0
         node(bench, viewer, f"{fire}&on=true", "POST")
         time.sleep(0.4)
+        # A busy host's node may not have fired in that time.
+        end = time.monotonic() + (3 if target == "seat" else 0)
+        while time.monotonic() < end and whole == rig.row(N1, block).get("integrity"):
+            time.sleep(0.1)
         node(bench, viewer, f"{fire}&on=false", "POST")
         time.sleep(1.5)
         if target == "chest":

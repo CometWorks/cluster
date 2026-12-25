@@ -267,6 +267,12 @@ class Client:
             self.pulsar_data.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(template, self.pulsar_data, symlinks=True,
                             ignore=shutil.ignore_patterns("*.log", "info_*"))
+        # What the plugins compile against, from an earlier client's home: a new home fetches it from the NuGet feed,
+        # and without an answer from there the client never starts. Copied without times, NuGet's own cache has an age.
+        seed = os.environ.get("CLIENT_NUGET_SEED")
+        for folder in (".config/Pulsar/NuGet", ".local/share/NuGet"):
+            if seed and not (self.home / folder).is_dir():
+                shutil.copytree(Path(seed) / folder, self.home / folder, copy_function=shutil.copyfile)
         share_cache(self.pulsar_data / "GitHub", PULSAR_GITHUB_CACHE)
         # Profiles and their source registrations are one pinned version set. Refresh both on
         # reused homes, or changing a task's Remote fixture leaves the old source silently loaded.

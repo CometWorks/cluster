@@ -7,6 +7,7 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
@@ -187,10 +188,11 @@ internal static class KeepViewRoutes
                 );
             }
         );
-        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&cabin=true][&lower=true][&extra=N][&rotors=N]
+        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&cabin=true][&lower=true][&extra=N][&rotors=N][&tools=true]
         //   -> {grid, docked, blocks:{NAME: ENTITY}}: a 7x7 floor with a seat, a container, a light, a text panel, a
         //   rotor, a jukebox and a sound block; docked: a small ship over its connector;
         //   cabin: a seat, a battery and a gyroscope on a floor of their own, joined by one armor block;
+        //   tools: a drill, a welder and a grinder on stalks under it, clear of everything;
         //   rotors: N more rotors on a plate beside the floor, each with a grid of its own on it (keep-view-link);
         //   extra: N more blocks in slabs under it, four in ten with a terminal, past 10,000 one in ten.
         TestRoutes.Add(
@@ -224,7 +226,8 @@ internal static class KeepViewRoutes
                             extra,
                             Has("lower"),
                             Has("cabin"),
-                            int.Parse(TestRoutes.Query(context, "rotors", "0"))
+                            int.Parse(TestRoutes.Query(context, "rotors", "0")),
+                            Has("tools")
                         )
                     )
                 );
@@ -299,10 +302,12 @@ internal static class KeepViewRoutes
                     return;
                 }
                 bool grow = TestRoutes.Query(context, "grow", "false") == "true";
+                // calm=true: only what a shadow takes over (flip.keepParts): an item, the light.
+                bool calm = TestRoutes.Query(context, "calm", "") == "true";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Change(grid, step, grow))
+                    TestRoutes.OnGameThread(() => Change(grid, step, grow, calm))
                 );
             }
         );
@@ -557,6 +562,23 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Seat(client, block)));
             }
         );
+        // GET /keep-view-tools?grid= -> its drills, welders and grinders, and what its seats take for held; POST with
+        // &enabled=: switches them, as the terminal does.
+        foreach (string verb in new[] { "GET", "POST" })
+            TestRoutes.Add(
+                verb,
+                "/keep-view-tools",
+                context =>
+                {
+                    long grid = TestRoutes.Long(context, "grid");
+                    string enabled = TestRoutes.Query(context, "enabled", "");
+                    TestRoutes.Json(
+                        context,
+                        200,
+                        TestRoutes.OnGameThread(() => Tools(grid, enabled))
+                    );
+                }
+            );
         // POST /keep-view-fly?grid=&on=: the grid speeds up and turns until it is switched off, then it stands still.
         // Returns {speed, spin} it had.
         TestRoutes.Add(
@@ -792,7 +814,8 @@ internal static class KeepViewRoutes
         int extra,
         bool lower,
         bool cabin,
-        int rotors
+        int rotors,
+        bool tools
     )
     {
         var floor = new RichTestHarness.GridBuilder(name, at, 0) { IsStatic = isStatic };
@@ -889,6 +912,15 @@ internal static class KeepViewRoutes
                 .Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", 1, 1, -7)
                 .CurrentStoredPower = 3f;
             floor.Add<MyObjectBuilder_Gyro>("LargeBlockGyro", -1, 1, -7);
+        }
+        if (tools)
+        {
+            for (int y = -4; y < 0; y++)
+            for (int x = -2; x <= 2; x += 2)
+                floor.Armor(x, y, 1);
+            floor.Add<MyObjectBuilder_Drill>("LargeBlockDrill", -2, -4, -2).Enabled = false;
+            floor.Add<MyObjectBuilder_ShipWelder>("LargeShipWelder", 0, -4, -1).Enabled = false;
+            floor.Add<MyObjectBuilder_ShipGrinder>("LargeShipGrinder", 2, -4, -1).Enabled = false;
         }
         for (int i = 0; i < rotors; i++)
         {
@@ -1061,14 +1093,14 @@ internal static class KeepViewRoutes
         return new { blocks = grid.BlocksCount };
     }
 
-    private static object Change(long id, int step, bool grow)
+    private static object Change(long id, int step, bool grow, bool calm = false)
     {
         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
         var row = new Vector3I(step % 6 - 3, -1, 3);
         // Ground down and built up again from time to time: the block stays for the next steps.
         MySlimBlock armor = grid.GetCubeBlock(row);
         float integrity = 0;
-        if (armor != null && !(grow && armor.Integrity < armor.MaxIntegrity * 0.5f))
+        if (armor != null && !calm && !(grow && armor.Integrity < armor.MaxIntegrity * 0.5f))
         {
             armor.IncreaseMountLevel(
                 armor.MaxIntegrity * 0.1f,
@@ -1088,19 +1120,21 @@ internal static class KeepViewRoutes
             );
             integrity = armor.Integrity;
         }
-        grid.SkinBlocks(
-            new Vector3I(3, 0, 3 - step % 4),
-            new Vector3I(3, 0, 3 - step % 4),
-            new Vector3(step % 10 / 10f, 0.5f, 0.2f),
-            null,
-            false
-        );
+        if (!calm)
+            grid.SkinBlocks(
+                new Vector3I(3, 0, 3 - step % 4),
+                new Vector3I(3, 0, 3 - step % 4),
+                new Vector3(step % 10 / 10f, 0.5f, 0.2f),
+                null,
+                false
+            );
         // A new block below the row, and the one of the step before is taken off.
         var at = new Vector3I(step % 6 - 3, -2, 3);
         MySlimBlock old = grid.GetCubeBlock(new Vector3I((step + 5) % 6 - 3, -2, 3));
-        if (old != null && !grow)
+        if (old != null && !grow && !calm)
             grid.RazeBlock(old.Position);
-        Build(grid, at);
+        if (!calm)
+            Build(grid, at);
         grid.GetFatBlocks<MyCargoContainer>()
             .First()
             .GetInventory(0)
@@ -1325,6 +1359,48 @@ internal static class KeepViewRoutes
         return new { body = body.EntityId, seat = (body.Parent as MyCockpit)?.EntityId ?? 0 };
     }
 
+    private static object Tools(long id, string enabled)
+    {
+        if (MyEntities.GetEntityById(id) is not MyCubeGrid grid)
+            throw new KeyNotFoundException("No grid " + id);
+        MyFunctionalBlock[] tools = grid.GetFatBlocks<MyFunctionalBlock>()
+            .Where(block => block is MyShipDrill or MyShipToolBase)
+            .ToArray();
+        if (enabled != "")
+            foreach (MyFunctionalBlock tool in tools)
+                tool.Enabled = enabled == "true";
+        return new
+        {
+            held = grid.GetFatBlocks<MyShipController>().Any(seat => seat.IsShooting()),
+            tools = tools.ToDictionary(
+                tool => tool.GetType().Name,
+                tool => new
+                {
+                    enabled = tool.Enabled,
+                    working = tool.IsWorking,
+                    runs = tool switch
+                    {
+                        MyShipDrill drill => drill.IsShooting,
+                        MyShipToolBase other => other.IsShooting,
+                        _ => false,
+                    },
+                    wants = tool switch
+                    {
+                        MyShipDrill drill => drill.m_wantsToDrill,
+                        MyShipToolBase other => other.m_wantsToActivate,
+                        _ => false,
+                    },
+                    byHand = tool switch
+                    {
+                        MyShipDrill drill => drill.m_isManuallyActivated,
+                        MyShipToolBase other => other.m_isManuallyActivated,
+                        _ => false,
+                    },
+                }
+            ),
+        };
+    }
+
     private static object Fly(long id, bool on)
     {
         if (MyEntities.GetEntityById(id) is not MyCubeGrid { Physics: not null } grid)
@@ -1386,7 +1462,7 @@ internal static class KeepViewRoutes
     /// <summary>Adds a block, armor by default, with the game's own replicated build call.</summary>
     /// <param name="up">Upside down by default, its foot at the block above: a programmable block holds on by its foot
     /// only.</param>
-    private static void Build(
+    internal static void Build(
         MyCubeGrid grid,
         Vector3I at,
         MyDefinitionId? type = null,
