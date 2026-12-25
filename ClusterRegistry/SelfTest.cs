@@ -210,6 +210,7 @@ internal static partial class SelfTest
         ("world-authority-shutdown", TestWorldAuthorityShutdown),
         ("global-save-stands-without-authority", TestGlobalSaveStandsWithoutAuthority),
         ("simulation-stall", TestSimulationStall),
+        ("start-stall", TestStartStall), // SE-3181
         ("snapshot-expiry", TestSnapshotExpiry),
         ("lease-stall-shield", TestLeaseStallShield),
         ("lease-self-fence", TestLeaseSelfFence),
@@ -3530,7 +3531,8 @@ internal static partial class SelfTest
                 TimeSpan.FromMinutes(2)
             );
             NodeRegistration node = Register(registry, "stalled", "local", Guid.NewGuid());
-            registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1);
+            registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 0);
+            registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1); // a step since it serves: it has started
             now += TimeSpan.FromSeconds(45); // SimulationStallDrain (SE-2013)
             Assert(
                 registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1).State

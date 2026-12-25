@@ -76,7 +76,7 @@ Where the documents and the code differ, the model follows the code:
 | §3.2: a Suspect node gets no new partitions and no handovers | There is no Suspect state. Before SE-2343 `RequireRegularActiveNode` checked the state, not the lease, so a node whose lease lapsed but was not swept yet could still be given work (finding F3). Now `RequireNode` refuses it like a Dead node. `ReassignTarget` runs inside the sweep after the lapsed nodes are Dead, so every Active node it can pick has a live lease |
 | §4.3: one heartbeat per second renews the node lease and, piggybacked, the lease of every partition | Two heartbeats on two threads post to the same route. The registration heartbeat (`Liveness = true`) renews the node lease only. The ownership heartbeat renews it too, and its answer names the units the node owns. A unit has no lease of its own |
 | §4.4: no heartbeat for `suspectAfter` (3 s) is Suspect, for `leaseTTL` (10 s) is Dead | Only the lease TTL exists: 10 s in `GatewayRegistry`, 15 s as the launcher's default (`CLUSTER_LEASE_TTL_SECONDS`). A transport disconnect changes nothing by itself |
-| §4.4: a simulation stall of 15 s closes the node, of 60 s kills it | 45 s and 90 s (`SimulationStallDrain`, `SimulationStallKill`) |
+| §4.4: a simulation stall of 15 s closes the node, of 60 s kills it | 45 s and 90 s (`SimulationStallDrain`, `SimulationStallKill`). 10 and 15 min while the node reports loads in flight or has not made a step since it serves (`Loading`, [SE-3181](https://tasks.cometworks.se/tasks/SE-3181)) |
 | §4.4 and §9.1: Dead after the lease TTL | Not while a hold applies: a network window holds the lease of a remote node (`LeaseHold`), a region link loss holds its nodes' leases (`LinkLossHeld`, and `ReconcileUnits` leaves their units alone), and the live-process hold keeps a silent node whose host still reports its process for up to 60 s (`LiveProcessHeld`) |
 | §4.5 step 3: the fenced node discards and exits when its heartbeat is answered `Fenced` | The same for any 409 on the ownership heartbeat loop, which also posts `nodes/empty`. A refused `nodes/empty` fences a Closed node; a 503 does not |
 | §6.6: no exit within `terminateTimeout` (30 s), then SIGTERM, then SIGKILL | The node's exit watchdog ends the process 60 s after the exit was requested. The executor kills an incarnation whose slot says `Kill` |
@@ -154,7 +154,8 @@ the epoch of each one and a renewal that arrives late only makes a lease longer.
 - No lease holds. `LeaseHold` (network window), `LinkLossHeld` and the live-process hold only make a
   lease longer for a known cause; they do not change the order of events.
 - A stall kill needs a node whose frames the Registry has not seen move (see `StallKill`), up to
-  `MaxStallKills` times, but no particular stall length: 90 s of it is any number of ticks here.
+  `MaxStallKills` times, but no particular stall length: 90 s of it, or 15 min in a node's start
+  (SE-3181), is any number of ticks here.
 - The node closes the grids of a unit the heartbeat answer does not give it in the heartbeat step.
   In the code the game thread does it on its next update.
 - The resume is one step from start to grids. Its save is always there; a missing or late save

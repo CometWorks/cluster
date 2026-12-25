@@ -17,7 +17,7 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     // The stall budget while a node reports loads in flight (RecoveryLoadsPending, the voxel journal
     // applies since SE-2946) - a load can freeze its game thread legitimately. Kill is the hard cap that
-    // still reaps a genuinely hung loader.
+    // still reaps a genuinely hung loader. SE-3181: also until a node has made a step since it serves (Stepped).
     private static readonly TimeSpan SimulationStallRecoveryDrain = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan SimulationStallRecoveryKill = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan ExecutorSilence = TimeSpan.FromSeconds(60);
@@ -1075,6 +1075,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 configurationFailure
             );
             bool nowServing = (serving ?? true) && ManagedNodeReady(current);
+            bool servedBefore = current.Serving;
             if (current.Serving != nowServing)
             {
                 current.Serving = nowServing;
@@ -1130,6 +1131,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 {
                     current.SimulationFrame = simulationFrame.Value;
                     current.SimulationProgress = now;
+                    // No commit of its own: after a restart the next frame sets it again.
+                    current.Stepped |= servedBefore && nowServing;
                 }
                 // A node loading content can hold its game thread for minutes (2026-08-11: node-3 was
                 // fenced on every boot). While the node reports loads in flight it gets the long budget;
@@ -1137,11 +1140,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 else if (
                     current.State == NodeState.Active
                     && now - current.SimulationProgress
-                        >= (
-                            current.RecoveryLoadsPending > 0
-                                ? SimulationStallRecoveryDrain
-                                : SimulationStallDrain
-                        )
+                        >= (Loading(current) ? SimulationStallRecoveryDrain : SimulationStallDrain)
                 )
                 {
                     current.State = NodeState.Closed;
@@ -1168,6 +1167,14 @@ internal sealed partial class GatewayRegistry : IDisposable
             return current;
         }
     }
+
+    /// <summary>
+    /// Whether one simulation step of the node may take minutes: it reports loads in flight, or it is still starting. The
+    /// step that takes over the World Authority's state took 68 s and 201 s on a loaded host (SE-3181), and the node's
+    /// own thread reported Serving in the middle of it. So a start ends with the first step after that report.
+    /// </summary>
+    private static bool Loading(NodeRegistration node) =>
+        node.RecoveryLoadsPending > 0 || !node.Stepped;
 
     public NodeRegistration CloseNode(string node, long epoch, TimeSpan? forceDrainAfter = null)
     {
@@ -1509,7 +1516,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                                     && now - x.Heard < _leaseTtl / 2
                                     && now - x.SimulationProgress
                                         >= (
-                                            x.RecoveryLoadsPending > 0
+                                            Loading(x)
                                                 ? SimulationStallRecoveryKill
                                                 : SimulationStallKill
                                         )
@@ -5338,6 +5345,10 @@ internal sealed record NodeRegistration(
     /// unrouted-client pick could all hand work to a node that had not loaded its world yet
     /// (T-0053/T-0059). Reported by each heartbeat; a heartbeat that omits it counts as serving.</summary>
     public bool Serving { get; set; }
+
+    /// <summary>SE-3181: this incarnation has made a simulation step since it reported <see cref="Serving"/>. Until then
+    /// it is starting, and a long step is no stall.</summary>
+    public bool Stepped { get; set; }
 
     [JsonIgnore]
     public AccessLobbyReport? AccessLobby { get; set; }
