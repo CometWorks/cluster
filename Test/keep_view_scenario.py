@@ -2045,14 +2045,16 @@ class Rig:
         self.sit()
         x, y, z = self.ship["at"]
         delays = os.environ.get("CLUSTER_TEST_KEEP_SPLIT_AFTER") or "0.5,0.2,0.8,0.5"
+        extra = int(os.environ.get("CLUSTER_TEST_KEEP_SPLIT_EXTRA") or 6000)
         for number, after in enumerate(delays.split(",")):
+            above = y + 90 + 60 * max(1, extra // 6000) * (number + 1)
             self.pin(ship, N2)
             self.follow(A, N2)
             known = set(self.grids(N2)) | set(self.grids(N1))
             whole = self.node(
                 N2,
-                f"/keep-view-spawn?x={x}&y={y + 150 + 60 * number}&z={z}&name=behind{number}&static=true"
-                f"&extra={os.environ.get('CLUSTER_TEST_KEEP_SPLIT_EXTRA') or 6000}",
+                f"/keep-view-spawn?x={x}&y={above}&z={z}&name=behind{number}&static=true"
+                f"&extra={extra}",
                 "POST",
             )["grid"]
             self.pin(whole, N2)
