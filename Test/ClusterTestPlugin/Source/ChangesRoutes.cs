@@ -133,6 +133,10 @@ internal static class ChangesRoutes
             var harmony = new Harmony("ClusterTestPlugin.changes");
             Type type = typeof(GhostGrids);
             harmony.Patch(
+                AccessTools.Method(type, "SendEnd"),
+                prefix: new HarmonyMethod(typeof(ChangesRoutes), nameof(Ending))
+            );
+            harmony.Patch(
                 AccessTools.Method(type, "WriteUnitSave"),
                 prefix: new HarmonyMethod(typeof(ChangesRoutes), nameof(Saved))
             );
@@ -175,6 +179,10 @@ internal static class ChangesRoutes
         File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(hashes));
         File.Move(file + ".tmp", file + ".json");
     }
+
+    /// <summary>The save of a stopped unit can come after its start, when a periodic one is still being written.</summary>
+    private static void Ending(GhostGrids.StoppedUnit stopped) =>
+        Saved(stopped.Unit, stopped.Builders, stopped.Stamp, 0);
 
     private static Dictionary<long, string> Hashes(GhostGrids.GridState state)
     {

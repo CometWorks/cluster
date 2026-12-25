@@ -1317,12 +1317,8 @@ def detail_approach(bench, case: Case) -> dict:
     Returns where the ghost switched from the shell to the full grid, the rebuilds and node-2's grid adds and removes
     after that, and the priority of its movement snapshots right after the switch and later.
     """
-    node(
-        bench,
-        N2,
-        f"/ghost-watch?source={N1}&grid={case.grid}&detail=auto&keepIds=true",
-        "POST",
-    )
+    watch = f"/ghost-watch?source={N1}&grid={case.grid}&detail=auto&keepIds=true"
+    node(bench, N2, watch, "POST")
     status = node(bench, N2, "/ghosts")
     full, sync = status["fullRangeMeters"], status["syncMeters"]
 
@@ -1345,6 +1341,10 @@ def detail_approach(bench, case: Case) -> dict:
             time.sleep(1)
             diagonal = ghost_row(bench, N2, case.grid)["detail"]
         view(1.3 * full)
+        # A new ghost: this ship is too small for its full one to become a shell again (ShellSavesLittle).
+        time.sleep(10)
+        node(bench, N2, f"/ghost-watch?grid={case.grid}", "DELETE")
+        node(bench, N2, watch, "POST")
         wait_until(
             lambda: ghost_row(bench, N2, case.grid)["detail"] == "shell",
             30,
