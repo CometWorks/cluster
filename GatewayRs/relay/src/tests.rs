@@ -4,6 +4,9 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::frame::crc32;
 
+/// Of a packet, on top of its size.
+const COST: i32 = CREDIT_OVERHEAD as i32;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Out {
     Node(LinkId, u8),
@@ -232,8 +235,8 @@ fn planned_holds_preserve_reliable_traffic_and_expire_only_state() {
         io.paused = false;
         s.apply(&SessionUpdate { attach_pending: Some(false), ..routed(1) }, now + Duration::from_secs(60), &mut io);
         assert_eq!(io.take_relayed(), vec![
-            Out::Client(1), Out::Credit(1, 14), Out::Credit(1, 14),
-            Out::Client(3), Out::Credit(1, 14), Out::Node(1, 1), Out::Node(1, 3)
+            Out::Client(1), Out::Credit(1, 4 + COST), Out::Credit(1, 4 + COST),
+            Out::Client(3), Out::Credit(1, 4 + COST), Out::Node(1, 1), Out::Node(1, 3)
         ], "{hold}");
     }
 }
@@ -333,7 +336,7 @@ fn node_packets_only_from_the_current_link_and_credit_is_paid() {
     s.on_node_packet(2, raw(1, 20), now, &mut io).unwrap();
     assert_eq!(io.take(), vec![], "stale link");
     s.on_node_packet(1, raw(2, 20), now, &mut io).unwrap();
-    assert_eq!(io.take(), vec![Out::Client(2), Out::Credit(1, 30)]);
+    assert_eq!(io.take(), vec![Out::Client(2), Out::Credit(1, 20 + COST)]);
 
     let mut bad = game(9, 3);
     bad.payload[0] = 0;
@@ -355,14 +358,14 @@ fn credit_is_withheld_while_the_client_is_congested_and_released_below_the_mark(
     io.queue = 4000; // below the withhold mark, but the episode has started: still withheld
     s.on_node_packet(1, raw(2, 40), now, &mut io).unwrap();
     assert_eq!(io.take(), vec![Out::Client(1), Out::Client(2)]);
-    assert_eq!(s.status(now).withheld_credit, 150);
+    assert_eq!(s.status(now).withheld_credit, 130 + 2 * COST as i64);
     s.maintain(now + Duration::from_millis(100), None, &mut io);
     assert_eq!(io.take(), vec![], "not below 3072 yet");
     io.queue = 3071;
     s.maintain(now + Duration::from_millis(200), None, &mut io);
-    assert_eq!(io.take(), vec![Out::Credit(1, 150)]);
+    assert_eq!(io.take(), vec![Out::Credit(1, 130 + 2 * COST)]);
     s.on_node_packet(1, raw(3, 0), now, &mut io).unwrap();
-    assert_eq!(io.take(), vec![Out::Client(3), Out::Credit(1, 11)]);
+    assert_eq!(io.take(), vec![Out::Client(3), Out::Credit(1, 1 + COST)]);
 
     io.queue = 5000;
     s.on_node_packet(1, raw(4, 0), now, &mut io).unwrap();
@@ -379,7 +382,7 @@ fn join_suppression_and_duplicate_server_data() {
     s.apply(&routed(1), now, &mut io);
     s.apply(&SessionUpdate { suppress_join: Some(true), ..Default::default() }, now, &mut io);
     s.on_node_packet(1, game(12, 1), now, &mut io).unwrap();
-    assert_eq!(io.take(), vec![Out::Client(1), Out::Credit(1, 22)], "no type table yet: the join sequence passes");
+    assert_eq!(io.take(), vec![Out::Client(1), Out::Credit(1, 12 + COST)], "no type table yet: the join sequence passes");
     s.on_node_packet(1, game(6, 2), now, &mut io).unwrap();
     s.on_node_packet(1, game(6, 3), now, &mut io).unwrap();
     for id in [2, 12, 13, 20] {
@@ -388,12 +391,12 @@ fn join_suppression_and_duplicate_server_data() {
     s.on_node_packet(1, game(21, 5), now, &mut io).unwrap();
     assert_eq!(
         io.take(),
-        vec![Out::Client(2), Out::Credit(1, 22), Out::Event(Event::DuplicateServerData), Out::Client(5), Out::Credit(1, 22)]
+        vec![Out::Client(2), Out::Credit(1, 12 + COST), Out::Event(Event::DuplicateServerData), Out::Client(5), Out::Credit(1, 12 + COST)]
     );
     assert_eq!(s.status(now).duplicate_server_data, 1);
     s.apply(&SessionUpdate { reset_type_table: true, ..Default::default() }, now, &mut io);
     s.on_node_packet(1, game(6, 6), now, &mut io).unwrap();
-    assert_eq!(io.take(), vec![Out::Client(6), Out::Credit(1, 22)]);
+    assert_eq!(io.take(), vec![Out::Client(6), Out::Credit(1, 12 + COST)]);
 }
 
 #[test]
@@ -433,7 +436,7 @@ fn server_packets_buffer_during_a_switch_then_flush_or_discard() {
     );
     assert_eq!(
         io.take_relayed(),
-        vec![Out::Client(2), Out::Credit(2, 22), Out::Client(3), Out::Credit(2, 22), Out::Client(4), Out::Credit(2, 22)]
+        vec![Out::Client(2), Out::Credit(2, 12 + COST), Out::Client(3), Out::Credit(2, 12 + COST), Out::Client(4), Out::Credit(2, 12 + COST)]
     );
 
     s.apply(&SessionUpdate { buffer_server: Some(true), ..Default::default() }, now, &mut io);
@@ -462,14 +465,14 @@ fn a_node_packet_between_the_flush_and_the_unbuffer_is_not_stranded() {
     s.apply(&SessionUpdate { buffer_server: Some(true), ..Default::default() }, now, &mut io);
     s.on_node_packet(1, raw(1, 4), now, &mut io).unwrap();
     s.apply(&SessionUpdate { buffer_server: Some(true), flush_server: true, ..Default::default() }, now, &mut io);
-    assert_eq!(io.take(), vec![Out::Client(1), Out::Credit(1, 14)]);
+    assert_eq!(io.take(), vec![Out::Client(1), Out::Credit(1, 4 + COST)]);
     s.on_node_packet(1, raw(2, 4), now, &mut io).unwrap();
     assert_eq!(io.take(), vec![], "still buffering");
     s.apply(&SessionUpdate { buffer_server: Some(false), ..Default::default() }, now, &mut io);
     s.on_node_packet(1, raw(3, 4), now, &mut io).unwrap();
     assert_eq!(
         io.take(),
-        vec![Out::Client(2), Out::Credit(1, 14), Out::Client(3), Out::Credit(1, 14)],
+        vec![Out::Client(2), Out::Credit(1, 4 + COST), Out::Client(3), Out::Credit(1, 4 + COST)],
         "the packet between the two updates reaches the client, in order"
     );
     assert_eq!(s.status(now).server_backlog_packets, 0);
@@ -533,7 +536,7 @@ fn both_directions_discard_old_state_and_refund_node_credit() {
         s.on_node_packet(1, state(tag), at, &mut io).unwrap();
     }
     s.apply(&routed(1), now + Duration::from_millis(500), &mut io);
-    assert_eq!(io.take_relayed(), vec![Out::Credit(1, 30), Out::Client(2), Out::Credit(1, 30), Out::Node(1, 2)]);
+    assert_eq!(io.take_relayed(), vec![Out::Credit(1, 20 + COST), Out::Client(2), Out::Credit(1, 20 + COST), Out::Node(1, 2)]);
 }
 
 #[test]

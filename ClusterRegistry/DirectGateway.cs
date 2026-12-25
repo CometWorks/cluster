@@ -6103,19 +6103,24 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             if (reliableBacklog >= 4096)
             {
                 session.ReliableBacklogStarted ??= DateTimeOffset.UtcNow;
-                session.WithheldCreditBytes += packet.Payload.Length + 10;
+                session.WithheldCreditBytes += packet.Payload.Length + 10 + NodeLinkMessageCredit;
             }
             else
             {
                 if (session.ReliableBacklogStarted == null)
                 {
-                    int credit = session.WithheldCreditBytes + packet.Payload.Length + 10;
+                    int credit =
+                        session.WithheldCreditBytes
+                        + packet.Payload.Length
+                        + 10
+                        + NodeLinkMessageCredit;
                     session.WithheldCreditBytes = 0;
                     if (session.Link != null)
                         SendCredit(session.Link, session.ClientId, credit);
                 }
                 else
-                    session.WithheldCreditBytes += packet.Payload.Length + 10;
+                    session.WithheldCreditBytes +=
+                        packet.Payload.Length + 10 + NodeLinkMessageCredit;
             }
         }
     }
@@ -7567,6 +7572,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     /// <summary>The credit a node gets for a client on each attach: how much it may send before the Gateway forwards any.</summary>
     internal const int NodeLinkCreditBytes = 4 * 1024 * 1024;
+
+    /// <summary>What a packet costs of it on top of its size (NodeLinkCodec.MessageCredit, SE-3133).</summary>
+    internal const int NodeLinkMessageCredit = 1500;
 
     /// <summary>What a switch may buffer for a client from its nodes; see ClientSession.ServerBacklog.</summary>
     internal const int ServerBacklogBytes = 3 * NodeLinkCreditBytes;

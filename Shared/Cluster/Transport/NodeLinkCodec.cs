@@ -51,6 +51,10 @@ internal static class NodeLinkCodec
     /// <summary>v3: either side may send <see cref="NodeLinkMessage.Packed"/>.</summary>
     public const string ProtocolKey = "SE-ClusterNodeLink-v3";
 
+    /// <summary>What a packet costs of a client's credit on top of its size, so that many small ones don't overflow the
+    /// client's channel at the Gateway (8,192 packets, SE-3133). CREDIT_OVERHEAD in gateway-rs.</summary>
+    public const int MessageCredit = 1500;
+
     /// <summary>The packets of a message: one, or [9]([length u16][packet])+ when several waited for the link
     /// (SE-3133).</summary>
     public static List<byte[]> Split(byte[] message)
@@ -485,9 +489,9 @@ internal sealed class NodeLinkState<TPeer>
             int credit = m_credits.GetValueOrDefault(clientId);
             if (!m_pending.TryGetValue(clientId, out Queue<PendingRelay> queue))
             {
-                if (credit >= relay.Data.Length)
+                if (credit >= Cost(relay))
                 {
-                    m_credits[clientId] = credit - relay.Data.Length;
+                    m_credits[clientId] = credit - Cost(relay);
                     immediate = relay;
                     return true;
                 }
@@ -545,11 +549,11 @@ internal sealed class NodeLinkState<TPeer>
                 return Array.Empty<PendingRelay>();
             }
             List<PendingRelay> ready = new List<PendingRelay>();
-            while (queue.Count != 0 && queue.Peek().Data.Length <= credit)
+            while (queue.Count != 0 && Cost(queue.Peek()) <= credit)
             {
                 PendingRelay relay = queue.Dequeue();
                 m_pendingBytes[clientId] -= relay.Data.Length;
-                credit -= relay.Data.Length;
+                credit -= Cost(relay);
                 ready.Add(relay);
             }
             if (queue.Count == 0)
@@ -561,6 +565,8 @@ internal sealed class NodeLinkState<TPeer>
             return ready.ToArray();
         }
     }
+
+    private static int Cost(PendingRelay relay) => relay.Data.Length + NodeLinkCodec.MessageCredit;
 
     public bool Contains(ulong clientId)
     {

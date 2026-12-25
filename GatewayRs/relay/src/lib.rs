@@ -143,8 +143,10 @@ impl Default for Limits {
     }
 }
 
-/// Credit per relayed packet on top of its payload (`SendToClient`).
-pub const CREDIT_OVERHEAD: i64 = 10;
+/// Credit per relayed packet on top of its payload (`SendToClient`): the envelope, and 1500 so that the window of 4 MiB is
+/// at most 2,800 packets. The client's channel takes 8,192 and credit is withheld from 4,096 on. Counted by size alone,
+/// 48 new grids in small messages reached 8,192 and cost the client the connection (SE-3133). `MessageCredit` in C#.
+pub const CREDIT_OVERHEAD: i64 = 10 + 1500;
 
 /// `SessionUpdate`: present fields are applied in one step, then the flushes run.
 /// `link`/`validation_link` are `Some(None)` for an explicit null.

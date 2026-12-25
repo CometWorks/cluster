@@ -152,9 +152,10 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
 - Admission is serialised in C#: gateway-rs's `JoinRequest`s and `SteamEvent`s are decided one at
   a time, as the in-process relay's poll thread does, so the member limit holds under a burst.
 - It captures the client's CLIENT_CONNECTED packet for `replayConnect`.
-- It sends node credit exactly as `SendToClient` and `ReplenishClientCredit` do: payload + 10 per
+- It sends node credit exactly as `SendToClient` and `ReplenishClientCredit` do: payload + 10 + 1500 per
   forwarded packet, withheld while the client's reliable queue is at 4096 or more, released below
-  3072.
+  3072. The 1500 keep a full window of 4 MiB to 2,800 packets: many small ones would overflow the client's
+  channel (8,192) before credit is withheld.
 
 ## Messages
 

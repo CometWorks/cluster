@@ -299,7 +299,7 @@ byte[] Stream(uint group, bool statistics, byte part = 0, byte parts = 1, bool s
         got.Clear();
         state.TryConnect(peer);
         state.Attach(1, peer);
-        state.GrantCredit(1, frames[0].Frame.Length, peer);
+        state.GrantCredit(1, frames[0].Frame.Length + NodeLinkCodec.MessageCredit, peer);
         NodeLinkQueue.Released(1, [1, Gone, GoneGroup]);
         int queued = 0;
         foreach ((byte[] frame, _, bool isState) in frames)
@@ -382,7 +382,7 @@ byte[] Stream(uint group, bool statistics, byte part = 0, byte parts = 1, bool s
             && state.SendOrQueue(1, small, out PendingRelay passed)
             && passed.Data == null
             && state
-                .GrantCredit(1, Megabyte, peer)
+                .GrantCredit(1, Megabyte + 10 + 2 * NodeLinkCodec.MessageCredit, peer)
                 .Select(x => x.Data)
                 .SequenceEqual([big.Data, small.Data]),
         "a small message with credit doesn't pass a large one that waits"
@@ -408,7 +408,7 @@ byte[] Stream(uint group, bool statistics, byte part = 0, byte parts = 1, bool s
     );
     state.Detach(1, peer, out PendingRelay[] left);
     state.Attach(1, peer);
-    state.GrantCredit(1, 100, peer);
+    state.GrantCredit(1, 2000, peer);
     Check(
         left.Length == 0
             && !state.Use(1).Lost

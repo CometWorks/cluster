@@ -887,7 +887,7 @@ fn downlink_credit_belongs_to_the_attachment_that_sent_the_packet() {
     let enqueue = || shared.downlink.enqueue(&shared, USER, 1, Packet { delivery: Delivery::Unreliable, channel: 2, payload: vec![1; 32] }, Server).unwrap();
     let expire = |queued| shared.downlink.take(&shared, queued, Server, Instant::now() + Duration::from_millis(501));
     assert!(expire(enqueue()).is_none());
-    assert!(matches!(inbox.rx.try_recv(), Ok(NodeCmd::Credit { link: 1, client_id: USER, credit: 42 })));
+    assert!(matches!(inbox.rx.try_recv(), Ok(NodeCmd::Credit { link: 1, client_id: USER, credit }) if credit as i64 == 32 + relay::CREDIT_OVERHEAD));
     let old = enqueue();
     owner(2);
     assert!(expire(old).is_none());
