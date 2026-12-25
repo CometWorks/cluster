@@ -74,6 +74,8 @@ from rotation_aboard_scenario import node_at
 N1, N2 = "node-1", "node-2"
 # In a leg whose name starts so, grids may leave the client's scene as long as they come back.
 RELOADS = "reloads: "
+# How long a client may take to work through the removals of the node it leaves. Up to 1.1 s seen, for 607 of them.
+REMOVALS_MS = 1500
 A, B, C, D = (CLIENT_ID + n for n in range(4))
 PROBE = Path(__file__).parent / "KeepViewProbe/KeepViewProbe.xml"
 LEGS = (
@@ -2141,8 +2143,9 @@ class Rig:
                 continue
             back = back or at
             rows = [each for each in gone[client] if at - 50 < each[0] < back + 5000]
-            # The removals come together; the old copy of the body goes a little later.
-            got = sum(count for t, count in rows if t < rows[0][0] + 100)
+            # A client that stands still or loads takes them in several frames. Removals of the next node can count here too:
+            # one that got lost for good shows in strays().
+            got = sum(count for t, count in rows if t < rows[0][0] + REMOVALS_MS)
             if got < int(row["sent"]):
                 lost.append([row["node"], row["at"], row["sent"], got])
         return len(left), lost

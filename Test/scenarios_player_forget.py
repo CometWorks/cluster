@@ -91,15 +91,13 @@ def p2_player_forget(bench) -> None:
     bench.record("identities", ids)
     bench.cluster.node("wa-1", f"/banking-test-create?ownerId={forget}&balance=4242", "POST")
     bench.record("faction", bench.cluster.node("node-1", f"/faction-test-create?founderId={forget}&tag={tag}&name=Forget-{tag}", "POST"))
-    # Rig copy fix (overnight P2 pass, 2026-12-22): right after the start the WA answers promotion_not_ready
-    # ("promotions are still loading"); ask again until it takes the promotion.
-    import time as _time
+    # Right after the start the WA answers promotion_not_ready ("promotions are still loading"): ask until it takes it.
     for attempt in range(30):
         promoted = _admin(bench, "PUT", f"/players/{STEAM['forget']}/promotion", key=f"se1487-promote-{tag}-{attempt}",
                           body={"level": "Scripter", "expectedRevision": 0})
         if ((promoted or {}).get("error") or {}).get("code") != "promotion_not_ready":
             break
-        _time.sleep(2)
+        time.sleep(2)
     bench.record("promotion", promoted)
     before = {}
     _require(bench, "setup: identity, bank account, faction membership and promotion reached every role", _poll(

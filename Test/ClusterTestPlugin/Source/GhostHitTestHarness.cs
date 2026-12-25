@@ -334,13 +334,7 @@ internal static class GhostHitTestHarness
         return new { grid = grid.EntityId, blocks = grid.BlocksCount };
     }
 
-    private static object Gun(
-        Vector3D at,
-        long owner,
-        string kind,
-        bool neutrals,
-        int lateStart
-    )
+    private static object Gun(Vector3D at, long owner, string kind, bool neutrals, int lateStart)
     {
         MyObjectBuilder_CubeGrid builder;
         if (kind is "turret" or "interior")
@@ -579,7 +573,11 @@ internal static class GhostHitTestHarness
 
     private static string StatusOf(MyUserControllableGun weapon)
     {
-        weapon.CanShoot(MyShootActionEnum.PrimaryAction, weapon.OwnerId, out MyGunStatusEnum status);
+        weapon.CanShoot(
+            MyShootActionEnum.PrimaryAction,
+            weapon.OwnerId,
+            out MyGunStatusEnum status
+        );
         return status.ToString();
     }
 

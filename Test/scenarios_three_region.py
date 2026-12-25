@@ -156,7 +156,7 @@ def p2_three_region(bench) -> None:
     # 3. Affinity: the remote clients' partitions swapped, then the balancer runs.
     move(2, "node-3")
     move(3, "node-2")
-    # Rig copy fix (overnight P2 pass, 2026-12-22): move() pins the unit; give both back to placement, or the pin
+    # move() pins the unit; give both back to placement, or the pin
     # takes them back right after the region move.
     for client_id in (2, 3):
         unit = (character(client_id) or ("", 0))[1]

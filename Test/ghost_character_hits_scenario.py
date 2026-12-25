@@ -55,6 +55,8 @@ HEIGHTS = (1.0, 1.4, 1.55, 1.7)
 # What the game calls them in hand (HandItems.sbc).
 IN_HAND = {RIFLE: "/RifleGun", GRINDER: "/AngleGrinder"}
 RELAY = "/ghost-character-hits"
+# Between the feet of the two: the grinder hit in every run up to 2.77 m, and in none from 3.19 m on.
+GRINDER_REACH_M = 2.9
 
 
 def relay(bench, name: str, reset: bool = False) -> dict:
@@ -416,17 +418,33 @@ def run(bench) -> None:
     def by_hand(name: str, tool: str, distance: float, heights, seconds) -> list[dict]:
         """B's hand weapon at A standing in front of it, one result per height aimed at."""
         equip(bench, name, api_b, B, tool)
-        spot = site.at(0, -distance, 0.5)
-        for _ in range(3):
+        for attempt in range(4):
+            # Nearer each time: A may slide away from B while it lands on the slope.
+            spot = site.at(0, -distance + 0.3 * attempt, 0.5)
             land(bench, api_a, spot)
             time.sleep(1.5)
             place = source_row(bench).get("position")
-            if place and gap(place, spot) < 6:
+            shooter = api_b.get_character()["position"]
+            if (
+                place
+                and gap(place, spot) < 6
+                and (tool != GRINDER or gap(place, shooter) < GRINDER_REACH_M)
+            ):
                 break
             # Seen after the weaving row: A fell through the terrain, and B's tool had nothing in reach.
-            falls.append({"node": name, "tool": tool, "spot": spot, "body": place})
+            falls.append(
+                {
+                    "node": name,
+                    "tool": tool,
+                    "spot": spot,
+                    "body": place,
+                    "shooter": shooter,
+                }
+            )
             bench.record("falls", falls)
-            print(f"  A fell: {falls[-1]}", flush=True)
+            print(f"  A not in place: {falls[-1]}", flush=True)
+        else:
+            bench.check(f"setup: A stands in reach of B's {tool} on {name}", False)
         victim, results = api_a.get_character()["entityId"], []
         for height in heights:
             arm(bench)

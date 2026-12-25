@@ -614,7 +614,7 @@ def p2_wreck_cleanup(bench) -> None:
         return {name for name, grid in grids.items() if grid in members}
 
     # A: normal regime. Only the far wreckage goes, after WRECK_SECONDS with nobody within the sync distance.
-    # Rig copy fix (overnight P2 pass, 2026-12-22): the probes are listed only after the node's next unit pass;
+    # The probes are listed only after the node's next unit pass;
     # without this wait the first poll below sees none of them and takes that for "removed".
     wait_until(lambda: present() >= set(grids) or None, 30, "every probe listed in a unit of node-1")
     due_a = {n for n, p in phase.items() if p == "A"}

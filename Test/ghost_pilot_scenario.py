@@ -510,7 +510,8 @@ def gun_lines(bench) -> None:
 def guns_home(bench) -> None:
     """The "one node" half of the row with ten new pairs of guns before and ten after what the row does ahead of its
     own shots there (seats, a taken seat, leaving, a death in the seat). Station, ship, pilot and guns are on node-1,
-    so nothing is relayed. Per burst: rounds fired, what the gun has ahead, ghost or not, the damage of the seat."""
+    so nothing is relayed. Per burst: rounds fired, what the gun has ahead, ghost or not, the damage of the seat.
+    """
     rig = setup(bench)
     rig.name = rig.api_a.get_character().get("displayName") or f"Bench-{A % 10000}"
     rig.arm = "guns at home"
