@@ -12,8 +12,9 @@ namespace LoginAgainProbe;
 /// <summary>
 /// SE-3167 bench: a player whose leave never reached the server. Over Steam the server's side of the P2P session stays open
 /// then, and the player's next login arrives on it. Direct Transport closes its connection on leaving, so from the first of
-/// these leaves this keeps it open and sends no goodbye, and joins use it, until the server closes it. Two files in the client's TMPDIR start the steps and are
-/// deleted: leave-unseen (to the main menu) and login-again (join).
+/// these leaves this keeps it open and sends no goodbye, and joins use it, until the server closes it. Files in the
+/// client's TMPDIR start the steps and are deleted: leave-unseen and leave (to the main menu, the second one as usual) and
+/// login-again (join).
 /// </summary>
 public class Plugin : IPlugin
 {
@@ -25,13 +26,17 @@ public class Plugin : IPlugin
 
     public void Update()
     {
-        if (Asked("leave-unseen"))
+        bool unseen = Asked("leave-unseen");
+        if (unseen || Asked("leave"))
         {
             if (client == null)
                 Patch();
-            keepOpen = true;
+            keepOpen = unseen;
             MySessionLoader.UnloadAndExitToMenu();
-            Console.WriteLine("[LoginAgainProbe] left, the connection stays open");
+            Console.WriteLine(
+                "[LoginAgainProbe] left, "
+                    + (unseen ? "the connection stays open" : "and the server knows")
+            );
         }
         if (client != null && MySession.Static == null && Asked("login-again"))
         {

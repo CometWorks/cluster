@@ -21,7 +21,9 @@
   150 s, in the same body, seat and ship, and there is no second body. In the second one its ship is changing its node
   when the login comes. Before the fix the node answered "Already joined"; over Steam that went on until the Gateway ended
   the silent session after 180 s. The clients here use Direct Transport, where the Gateway ends the connection and the
-  client joins again by itself. Over Steam it opens the new session with that login: GatewayRs/gateway-rs/src/steam/tests.rs.
+  client joins again by itself. In ``P2-REJOIN-HANDOVER`` the cluster hears of the leave, which comes during the change
+  of the node. The Gateway's follow of the old session must not have the target adopt the new one: the target would
+  take the ship and the body as sent already, and the player would stay without a character. Over Steam it opens the new session with that login: GatewayRs/gateway-rs/src/steam/tests.rs.
 
 No timers: the legs wait only for the Gateway to time out the killed client (Direct Transport, 120 s).
 """
@@ -180,7 +182,7 @@ def _place(bench) -> dict:
     return {key: row.get(key) for key in ("Character", "Carrier", "Dead")}
 
 
-def _login_again(bench, handover: bool) -> None:
+def _login_again(bench, handover: bool, seen: bool = False) -> None:
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
     api = bench.start_client(CLIENT_ID, dev_plugins=(PROBE,))
     bench.wait_spawned(CLIENT_ID)
@@ -193,17 +195,22 @@ def _login_again(bench, handover: bool) -> None:
     target = "node-2" if source == "node-1" else "node-1"
     session = _session(bench)
     files = bench.clients[CLIENT_ID].data / "tmp"
-    (files / "leave-unseen").touch()
-    at_menu = _poll(lambda: _lines(bench, f"client-{CLIENT_ID}", "LoginAgainProbe. left") or None, 60, 0.5)
-    _require(bench, "SETUP: the client left", bool(at_menu))
-    _poll(lambda: None if _character_now(bench) else True, 30, 0.5)
-    still = _session(bench) or {}
-    _require(
-        bench,
-        "SETUP: its session is still open",
-        still.get("connectedAt") == session["connectedAt"],
-        json.dumps(still)[:300],
-    )
+
+    def leave() -> None:
+        (files / ("leave" if seen else "leave-unseen")).touch()
+        at_menu = _poll(lambda: _lines(bench, f"client-{CLIENT_ID}", "LoginAgainProbe. left") or None, 60, 0.2)
+        _require(bench, "SETUP: the client left", bool(at_menu))
+        _poll(lambda: None if _character_now(bench) else True, 30, 0.2)
+
+    if not seen:
+        leave()
+        still = _session(bench) or {}
+        _require(
+            bench,
+            "SETUP: its session is still open",
+            still.get("connectedAt") == session["connectedAt"],
+            json.dumps(still)[:300],
+        )
     if handover:
         bench.cluster.node(target, "/debug/hold-adopt?on=true", "POST")
         bench.cluster.post(f"/registry/units/pin?unit={seated['Carrier']}&node={target}")
@@ -214,15 +221,16 @@ def _login_again(bench, handover: bool) -> None:
             "SETUP: the client's node is changing",
             bool(_poll(lambda: _lines(bench, "gateway", moving), 60, 0.2)),
         )
+    if seen:
+        leave()
 
     asked = time.time()
     (files / "login-again").touch()
-    sent = _poll(lambda: _lines(bench, f"client-{CLIENT_ID}", "LoginAgainProbe. the next login") or None, 60, 0.2)
-    _require(bench, "SETUP: the login went through the open connection", bool(sent))
+    how = "logging in again" if seen else "the next login goes through the open connection"
+    sent = _poll(lambda: _lines(bench, f"client-{CLIENT_ID}", f"LoginAgainProbe. {how}") or None, 60, 0.2)
+    _require(bench, f"SETUP: the client joins again ({how})", bool(sent))
     if handover:
         time.sleep(2)
-        during = _session(bench) or {}
-        bench.record("during", during)
         bench.cluster.node(target, "/debug/hold-adopt?on=false", "POST")
     back = seconds = None
     while time.time() - asked < AGAIN_SECONDS:
@@ -253,7 +261,10 @@ def _login_again(bench, handover: bool) -> None:
             "accepted": accepted,
         },
     )
-    print(f"LOGIN-AGAIN handover={handover} seconds={seconds} refused={sum(map(len, refused.values()))}", flush=True)
+    print(
+        f"LOGIN-AGAIN handover={handover} seen={seen} seconds={seconds} refused={sum(map(len, refused.values()))}",
+        flush=True,
+    )
     bench.check(
         f"the client plays again within {AGAIN_SECONDS} s of its second login", seconds is not None, str(seconds)
     )
@@ -269,7 +280,7 @@ def _login_again(bench, handover: bool) -> None:
     bench.check("the Gateway opened one more session, not a series", len(accepted) == 2, "\n".join(accepted)[:400])
     if handover:
         bench.check("the client is on the node its ship went to", _node_of(bench) == target, _node_of(bench))
-    bench.exercised(route=f"{source}: leave unseen -> second login on the open connection, handover={handover}")
+    bench.exercised(route=f"{source}: leave, seen={seen} -> login, handover={handover}")
 
 
 def p2_login_again(bench) -> None:
@@ -282,9 +293,15 @@ def p2_login_again_handover(bench) -> None:
     _login_again(bench, handover=True)
 
 
+def p2_rejoin_handover(bench) -> None:
+    """SE-3167: a player leaves as usual while the ship changes its node, and joins again at once."""
+    _login_again(bench, handover=True, seen=True)
+
+
 SCENARIOS_STALE_MEMBER = {
     "P2-LOGIN-AGAIN": (p2_login_again, "SE-3167: a second login on an open session starts a new one", "3"),
     "P2-LOGIN-AGAIN-HANDOVER": (p2_login_again_handover, "SE-3167: the same while the ship changes its node", "3"),
+    "P2-REJOIN-HANDOVER": (p2_rejoin_handover, "SE-3167: a usual leave and rejoin while the ship changes its node", "3"),
     "P2-STALE-MEMBER": (
         p2_stale_member,
         "SE-1156: a member left with no session clears itself, and the leave-before-login race leaves none",
