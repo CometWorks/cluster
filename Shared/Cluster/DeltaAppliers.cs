@@ -8,6 +8,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
@@ -501,6 +502,17 @@ internal static class DeltaAppliers
                 return;
             case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "CustomName"):
                 terminal.SetCustomName(tb.CustomName ?? string.Empty);
+                return;
+            // The clients of this node have the block already.
+            case ({ IDModule: not null }, _, "Owner" or "ShareMode"):
+                block.ChangeOwner(builder.Owner, builder.ShareMode);
+                MyMultiplayer.RaiseEvent(
+                    block.CubeGrid,
+                    x => x.OnChangeOwner,
+                    block.EntityId,
+                    builder.Owner,
+                    builder.ShareMode
+                );
                 return;
             case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "ShowOnHUD"):
                 terminal.ShowOnHUD = tb.ShowOnHUD;

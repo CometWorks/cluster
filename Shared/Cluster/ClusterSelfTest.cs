@@ -99,6 +99,7 @@ internal static partial class ClusterSelfTest
         ("inventory-held", InventoryHeldItems),
         ("physical-groups", PhysicalGroupRules),
         ("residual-shape", ResidualShapeRules),
+        ("whole-numbers", WholeNumbers),
         ("admin-safezone-retry", AdminSafeZoneRetry),
         ("lobby-entry", LobbyEntry),
         ("lobby-respawn-departure", LobbyRespawnDeparture),
