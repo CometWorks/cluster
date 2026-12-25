@@ -648,7 +648,7 @@ blocks that came with the client. Right before the part's data goes out, it take
 station, 5,000 with each message (`kept_view_patch` in the log, `movedBlocks` in `GET /cluster/keep-view`). Without
 that the client refuses the whole part but reports it as loaded, and the player never sees it, not even after the next
 change of node. The station itself stays on the screen. The parts also prove that the target's copy is the newer one: 5 s
-after the last part it takes the other blocks that are gone, those that are in no part, off the client's copy.
+after the last part the client gets the other differences too, such as the blocks that are gone and in no part.
 
 The part needs no pause after the removal, even if the client handles both in one frame. They come in this order, on one
 ordered channel. The client builds a streamed grid on a thread of its own with a list of ids of its own, and compares

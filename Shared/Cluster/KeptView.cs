@@ -901,10 +901,7 @@ internal static partial class KeptView
                     {
                         PatchBlocks(clientId, changes);
                         if (view.Blocks.TryGetValue(grid.EntityId, out GridBlocks open))
-                        {
-                            open.Show(grid, changes.Remove.Concat(changes.Change));
-                            open.Show(grid, changes.Build, built: true);
-                        }
+                            Patched(open, changes);
                     }
                 }
                 foreach (
@@ -1126,8 +1123,14 @@ internal static partial class KeptView
         had.Show(grid, cells);
     }
 
-    /// <summary>Blocks of the old grid that are gone and in no piece go once no more pieces come: one that comes later
-    /// still finds its place free, and its blocks are off the screen until then.</summary>
+    private static void Patched(GridBlocks had, GridBlocks.Changes changes)
+    {
+        had.Show(changes.Grid, changes.Remove.Concat(changes.Change));
+        had.Show(changes.Grid, changes.Build, built: true);
+    }
+
+    /// <summary>The rest of the old grid is compared once no more pieces come. One that comes later still finds its
+    /// place free, but its blocks are off the screen until then.</summary>
     private const int PiecesQuietMs = 5000;
 
     /// <summary>In one message, as a node sends them when a grid it has splits (<c>GhostGrids.MaxDamageCells</c>).</summary>
@@ -1822,6 +1825,12 @@ internal static partial class KeptView
                 {
                     had.SplitMs = 0;
                     Take(clientId, had, grid, had.Gone(at => grid.GetCubeBlock(at) != null));
+                    // The texts wait for the owner's state.
+                    if (GridBlocks.Differences(had, grid, names: false) is { } newer)
+                    {
+                        PatchBlocks(clientId, newer);
+                        Patched(had, newer);
+                    }
                 }
                 continue;
             }
