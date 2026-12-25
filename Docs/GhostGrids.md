@@ -657,6 +657,10 @@ everything it removed. Only blocks that are built into a grid the client already
 tell the node about a part it refused: it reports the part and its blocks as loaded either way, so nothing could be sent
 again on demand.
 
+The game sends what hangs under a grid, such as its terminal blocks, while it is still preparing the grid's data. For a
+part these wait until the data is out. The client looks up such a block by its entity id, so before the removal it would
+take the old station's block for it, and no later change of the part's own block would show.
+
 While the target has nothing of the station yet, the part waits (`waitedForOldGrid`): the client still shows it in the
 unsplit station. After three times `flip.keepViewSeconds`, or at once if the player sits in the part, the target has the
 client drop the station and sends the part (`kept_view_drop ... reason=its piece waited too long`). Not covered: a

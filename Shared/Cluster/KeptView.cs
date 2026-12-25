@@ -805,6 +805,10 @@ internal static partial class KeptView
         if (
             WaitsForMoved(server, clientId, view, replicable)
             || WaitsForIds(clientId, view, replicable)
+            // The client would take the old grid's block for it. They come right after the piece's data.
+            || view.Moving.Count != 0
+                && replicable.GetParent() != null
+                && view.Moving.Contains(RootOf(replicable))
         )
             return true;
         ulong key = StableNetworkIds.KeyOf(replicable);
@@ -1233,12 +1237,15 @@ internal static partial class KeptView
         IMyReplicable replicable
     ) => server.m_replicableGroups[replicable].OfType<MyPropertySyncStateGroup>();
 
-    private static ulong RootKeyOf(IMyReplicable replicable)
+    private static ulong RootKeyOf(IMyReplicable replicable) =>
+        StableNetworkIds.KeyOf(RootOf(replicable));
+
+    private static IMyReplicable RootOf(IMyReplicable replicable)
     {
         IMyReplicable root = replicable;
         while (root.GetParent() is { } parent)
             root = parent;
-        return StableNetworkIds.KeyOf(root);
+        return root;
     }
 
     /// <summary>A stamp the client takes for newer than <paramref name="ms"/>, the last one it got.</summary>
