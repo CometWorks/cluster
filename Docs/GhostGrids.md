@@ -647,7 +647,8 @@ tell (SE-3117). A part keeps the places and the entity ids of its blocks, so the
 blocks that came with the client. Right before the part's data goes out, it takes the part's blocks off the client's
 station, 5,000 with each message (`kept_view_patch` in the log, `movedBlocks` in `GET /cluster/keep-view`). Without
 that the client refuses the whole part but reports it as loaded, and the player never sees it, not even after the next
-change of node. The station itself stays on the screen.
+change of node. The station itself stays on the screen. The parts also prove that the target's copy is the newer one: 5 s
+after the last part it takes the other blocks that are gone, those that are in no part, off the client's copy.
 
 The part needs no pause after the removal, even if the client handles both in one frame. They come in this order, on one
 ordered channel. The client builds a streamed grid on a thread of its own with a list of ids of its own, and compares
@@ -659,8 +660,7 @@ again on demand.
 While the target has nothing of the station yet, the part waits (`waitedForOldGrid`): the client still shows it in the
 unsplit station. After three times `flip.keepViewSeconds`, or at once if the player sits in the part, the target has the
 client drop the station and sends the part (`kept_view_drop ... reason=its piece waited too long`). Not covered: a
-station whose list had no room in the handover state, and a block that is gone and in no part, which stays on the
-client's screen until the owner's state is there.
+station whose list had no room in the handover state.
 
 A grid that stays loses the parts the client hasn't confirmed yet, one message each, and right after a large area has
 appeared these can be thousands. The Gateway holds 4,096 messages for a client during a change and reconnects it above

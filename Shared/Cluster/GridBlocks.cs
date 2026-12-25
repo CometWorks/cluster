@@ -53,6 +53,10 @@ internal sealed class GridBlocks
     /// <summary>Per cell of a terminal block the hash of its texts (SE-3107). Null when they are not known.</summary>
     internal Dictionary<Vector3I, uint> Names;
 
+    /// <summary>SE-3117: when a piece last took blocks out of this copy. This node's grid is newer than the copy then,
+    /// also as a ghost. 0: no piece did, or what else is gone went from the client too.</summary>
+    internal long SplitMs;
+
     /// <summary>What the client has where, for <see cref="Has"/>: made when first asked for.</summary>
     private Dictionary<Vector3I, uint> m_byCell;
 
@@ -208,6 +212,10 @@ internal sealed class GridBlocks
         }
         return m_byCell.TryGetValue(at, out uint had) && had >> 16 == hash >> 16;
     }
+
+    /// <summary>The cells of the client's blocks where <paramref name="there"/> says that there is none.</summary>
+    internal List<Vector3I> Gone(Func<Vector3I, bool> there) =>
+        (Current().Blocks ?? []).Select(block => block.Item1).Where(cell => !there(cell)).ToList();
 
     internal static uint HashOf(MySlimBlock block)
     {

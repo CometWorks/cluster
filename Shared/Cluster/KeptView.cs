@@ -1109,16 +1109,26 @@ internal static partial class KeptView
                 view.Blocks.Remove(id); // The client was told of its end meanwhile.
                 continue;
             }
-            foreach (Vector3I[] cells in moved.Chunk(MaxMoved))
-            {
-                GridBlocks.Changes changes = new() { Grid = grid };
-                changes.Remove.AddRange(cells);
-                PatchBlocks(clientId, changes);
-            }
-            had.Show(grid, moved);
+            Take(clientId, had, grid, moved);
+            had.SplitMs = Environment.TickCount64;
             Count("movedBlocks", moved.Count);
         }
     }
+
+    private static void Take(ulong clientId, GridBlocks had, MyCubeGrid grid, List<Vector3I> cells)
+    {
+        foreach (Vector3I[] some in cells.Chunk(MaxMoved))
+        {
+            GridBlocks.Changes changes = new() { Grid = grid };
+            changes.Remove.AddRange(some);
+            PatchBlocks(clientId, changes);
+        }
+        had.Show(grid, cells);
+    }
+
+    /// <summary>Blocks of the old grid that are gone and in no piece go once no more pieces come: one that comes later
+    /// still finds its place free, and its blocks are off the screen until then.</summary>
+    private const int PiecesQuietMs = 5000;
 
     /// <summary>In one message, as a node sends them when a grid it has splits (<c>GhostGrids.MaxDamageCells</c>).</summary>
     private const int MaxMoved = 5000;
@@ -1796,13 +1806,26 @@ internal static partial class KeptView
                 !MyEntities.TryGetEntityById(id, out MyEntity entity)
                 || entity is not MyCubeGrid { MarkedForClose: false } grid
                 || GhostGrids.IsShell(grid)
-                || GhostGrids.DamagedLately(grid) != null
                 || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root
                 || !TryClient(server, clientId, out MyClient client)
                 || !client.Replicables.ContainsKey(root)
             )
                 continue;
-            GridBlocks.Changes changes = GridBlocks.Differences(view.Blocks[id], grid);
+            GridBlocks had = view.Blocks[id];
+            if (GhostGrids.DamagedLately(grid) != null)
+            {
+                if (
+                    had.SplitMs != 0
+                    && !view.Moving.Any(client.Replicables.ContainsKey)
+                    && Environment.TickCount64 - had.SplitMs > PiecesQuietMs
+                )
+                {
+                    had.SplitMs = 0;
+                    Take(clientId, had, grid, had.Gone(at => grid.GetCubeBlock(at) != null));
+                }
+                continue;
+            }
+            GridBlocks.Changes changes = GridBlocks.Differences(had, grid);
             view.Blocks.Remove(id);
             if (changes != null)
             {

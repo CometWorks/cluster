@@ -1138,6 +1138,13 @@ internal static partial class ClusterSelfTest
             "with what the client was sent since: a block goes from its copy once"
         );
         Assert(
+            broken
+                .Gone(at => at.X == 0)
+                .Order(Comparer<Vector3I>.Create((a, b) => a.X - b.X))
+                .SequenceEqual([new Vector3I(2, 0, 0), new Vector3I(3, 0, 0)]),
+            "what is in no piece, once"
+        );
+        Assert(
             !new GridBlocks { Grid = 1, Blocks = null }.Has(new Vector3I(0, 0, 0), 0x10001),
             "a copy without a list says nothing"
         );
