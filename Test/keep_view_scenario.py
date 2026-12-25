@@ -413,7 +413,10 @@ class Rig:
 
         def put() -> bool:
             # The row follows the body with the node's next report, some 2 s after a switch.
+            # Until then the old node still has the body for some frames: a position set there is lost with it.
             row = self.body(client)
+            if row.get("Node") != self.session(client):
+                return False
             path = f"/test-position?entity={row['Character']}&relativeTo={grid}&x={x}&y=1.4&z={z}"
             try:
                 self.node(row["Node"], path, "POST")
