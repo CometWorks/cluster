@@ -1331,6 +1331,7 @@ def detail_approach(bench, case: Case) -> dict:
             {"ghost.testViewerAt": f"{case.x},{meters},{aside}"}
         )
 
+    bench.cluster.handover_config({"ghost.shellAfterSeconds": "3"})
     try:
         view(1.3 * full)
         time.sleep(4)  # the detail pass runs once a second
@@ -1375,7 +1376,9 @@ def detail_approach(bench, case: Case) -> dict:
             "rebuildsAfter": node(bench, N2, "/ghosts")["rebuilds"] - rebuilds,
         }
     finally:
-        bench.cluster.handover_config({"ghost.testViewerAt": None})
+        bench.cluster.handover_config(
+            {"ghost.testViewerAt": None, "ghost.shellAfterSeconds": None}
+        )
         node(bench, N2, f"/ghost-watch?grid={case.grid}", "DELETE")
 
 

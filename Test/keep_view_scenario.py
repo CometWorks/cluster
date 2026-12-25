@@ -314,7 +314,12 @@ class Rig:
         if any(n.node_id == name for n in cluster.config.nodes):
             return cluster.node(name, path, method)
         # Started by node control: only the registry knows it.
-        return cluster._request(method, f"/cluster{path}", cluster.node_endpoint(name))
+        return cluster._request(
+            method,
+            f"/cluster{path}",
+            cluster.node_endpoint(name),
+            token=cluster.config.admin_token(),
+        )
 
     def owner(self, grid: int) -> str:
         return unit_owner(self.bench, grid)

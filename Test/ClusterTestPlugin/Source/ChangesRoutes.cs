@@ -163,6 +163,11 @@ internal static class ChangesRoutes
         if (periodicEpoch != 0 || File.Exists(file + ".json"))
             return;
         File.WriteAllBytes(file + ".state", PartitionSaveFile.SerializeEntities(builders));
+        foreach (MyObjectBuilder_CubeGrid grid in builders)
+            File.WriteAllBytes(
+                $"{file}-{grid.EntityId}.owner-header",
+                GhostGrids.Encode(grid).Header
+            );
         var hashes = builders.ToDictionary(
             grid => grid.EntityId,
             grid => Hashes(GhostGrids.Encode(grid))
@@ -207,6 +212,11 @@ internal static class ChangesRoutes
                     continue;
                 }
                 Dictionary<long, string> mine = Hashes(state);
+                if (theirs.GetValueOrDefault(0) != mine[0])
+                    File.WriteAllBytes(
+                        FileOf(shadow.Unit, shadow.Stamp) + $"-{grid}.target-header",
+                        state.Header
+                    );
                 wire.AddRange(
                     theirs
                         .Keys.Union(mine.Keys)
@@ -258,6 +268,16 @@ internal static class ChangesRoutes
                 .ToArray();
             grids = mine.Length;
             blocks = mine.OfType<MyObjectBuilder_CubeGrid>().Sum(grid => grid.CubeBlocks.Count);
+            // The order of a grid's blocks says nothing.
+            foreach (
+                MyObjectBuilder_CubeGrid grid in owner.Concat(mine).Cast<MyObjectBuilder_CubeGrid>()
+            )
+                grid.CubeBlocks.Sort(
+                    (a, b) =>
+                        (a.Min.X, a.Min.Y, a.Min.Z, a.EntityId).CompareTo(
+                            (b.Min.X, b.Min.Y, b.Min.Z, b.EntityId)
+                        )
+                );
             differs = ImportRoundTrip.Residuals(owner, mine);
             if (mine.Length != owner.Length)
                 differs.Add($"{mine.Length} grids of {owner.Length}");
@@ -294,6 +314,15 @@ internal static class ChangesRoutes
         for (int x = 0; x < Wide; x++)
         for (int z = 0; z < Wide && made < Math.Max(armor, Wide * Wide); z++, made++)
             ship.Armor(x, y, z);
+        // The panel and the light hold on to one of their neighbors.
+        for (int x = 12; x <= 16; x++)
+        {
+            ship.Armor(x, 2, 1);
+            ship.Armor(x, 1, 0);
+            ship.Armor(x, 1, 2);
+            if (x % 2 == 0)
+                ship.Armor(x, 1, 1);
+        }
         ship.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 1, 1, 1);
         ship.Add<MyObjectBuilder_BatteryBlock>(
             "LargeBlockBatteryBlock",
@@ -354,7 +383,25 @@ internal static class ChangesRoutes
             Action<MyCubeGrid, Random> kind = kinds[run.Random.Next(kinds.Length)];
             if (structural)
                 run.Structural++;
-            kind(grid, run.Random);
+            try
+            {
+                kind(grid, run.Random);
+            }
+            catch (InvalidOperationException exception)
+            {
+                Results.Add(
+                    new
+                    {
+                        unit = id,
+                        how = "change",
+                        kind = kind.Method.Name,
+                    }
+                );
+                Plugin.Log(
+                    $"changes: {kind.Method.Name} of {id} fails, {exception.Message}: {string.Join(", ", grid.GetFatBlocks().Select(block => block.GetType().Name + block.Position))}"
+                );
+                continue;
+            }
             run.Made[kind.Method.Name] = run.Made.GetValueOrDefault(kind.Method.Name) + 1;
         }
     }

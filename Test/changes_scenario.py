@@ -57,6 +57,8 @@ class Ship:
 
     def results(self, name: str) -> list[dict]:
         found = node(self.bench, name, "/changes-results")
+        broken = [r for r in found if r["how"] == "change"]
+        assert not broken, f"changes without their block: {broken[:5]}"
         return [r for r in found if r["unit"] == self.grid]
 
     def flip(self, mode: str, seed: int) -> tuple[dict, dict]:
@@ -85,9 +87,16 @@ class Ship:
             now = row(self.bench, self.grid)
             if now["Owner"]["Node"] == target and now["Grant"] is None:
                 return self.role(target) == "sim"
-            if now["Owner"]["Node"] == source and time.time() - asked > 20:
-                asked = time.time()
-                node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
+            if now["Owner"]["Node"] == source and now["Grant"] is None:
+                shadow()  # a change of blocks gives the grant back when the unit pass has to look at the groups
+                asked = 0.0
+            elif now["Owner"]["Node"] == source and time.time() - asked > 20:
+                try:
+                    node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
+                    asked = time.time()
+                except Exception as exception:  # noqa: BLE001
+                    if "no grant" not in str(exception):
+                        raise
             return False
 
         wait_until(done, 120, f"{self.name}: {target} simulates the ship")
@@ -131,7 +140,8 @@ def show(result: dict) -> str:
 
 def scenario(bench, count: int) -> None:
     bench.start_cluster()
-    bench.cluster.handover_config(CONFIG)
+    # What a parked ship would have produced and charged is another test's (offline_reference.py).
+    bench.cluster.handover_config({**CONFIG, "offline.compensate": "false"})
     for name in (N1, N2):
         node(bench, name, f"/changes-watch?dir={bench.run_root / 'changes'}", "POST")
     time.sleep(10)
