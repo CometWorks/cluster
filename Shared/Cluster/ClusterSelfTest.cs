@@ -99,6 +99,7 @@ internal static partial class ClusterSelfTest
         ("leftover-components", LeftoverComponents), // SE-3137
         ("sliced-build", SlicedBuildRules), // SE-3161
         ("event-controllers", EventControllerRules), // SE-3256
+        ("ghost-settings", () => OnGameThread(GhostSettingsRules)), // SE-3228
         ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("state-packet-size", StatePacketSize), // SE-3226
@@ -3953,6 +3954,14 @@ internal static partial class ClusterSelfTest
             "full message accepted as a delta"
         );
     }
+
+    /// <summary>For a section that builds or closes grids: the sections run on the thread of the request.</summary>
+    private static void OnGameThread(Action section) =>
+        ClusterControlServer.Invoke(() =>
+        {
+            section();
+            return true;
+        });
 
     private static void Assert(bool condition, string message)
     {

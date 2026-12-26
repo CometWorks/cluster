@@ -1285,8 +1285,28 @@ which could be hours.
 out. `feedMs` and `feedMaxMs` are the game thread time of the owner's side, in all and in the longest frame,
 `feedShowMs` and `feedShowMaxMs` that of the receiver's, the latter per message.
 
-Not carried: the bending of armor, switches (lights, doors), inventories and texts. A ghost gets those when it is built
-again.
+**Settings** (`Shared/Cluster/GhostGrids.Settings.cs`, SE-3228): what a player or a script sets on a block goes to the
+ghosts too. That is every synced value of the terminal (on/off, a light's color, a door), the name and the custom data.
+The owner notes which values changed and sends them in the feed's messages, each as the bytes the game's own sync uses.
+The receiver sets them on its ghost, and the game sends them to its clients. Before, a ghost had the settings of its
+snapshot until it was built again, also for a player who was on its node all the time.
+
+- `SettingsQueue` bounds the cost. A value goes once a second at most, as it is then, and each flush has room for 2,000
+  bytes for all grids together, 20 kB a second. The value that has waited longest goes first, so with more changes than
+  that all get their turn, only later. A text larger than the room goes whole, and the next values wait until it is
+  paid off. A light that blinks faster than once a second is shown as it is at the moment of sending.
+- As with new blocks, a node that built a ghost gets the changes of the last 60 s again, and what could not be
+  delivered is sent again as it is then. A message that arrives after a newer one changes nothing.
+- A shadow gets the settings from its unit's state, unless it can't follow that. The first state is applied as the
+  difference to the snapshot, so the fed values are put back before it. Otherwise a light that was switched off and on
+  would stay off, also once its grid starts on this node.
+- An old node ignores the settings in a message and sends none.
+
+`settingsSent` and `settingsBytes` count the values and bytes on the owner's node, before they are sent to each node that
+shows the grid. `settingsShown` counts those that changed a ghost here.
+
+Not carried: the bending of armor, inventories, the texts on screens, the switches of the whole grid (power, dampeners,
+handbrake) and the recharge mode of a jump drive. A ghost gets those when it is built again.
 
 **What a hit looks like on the shooter's side.** On one node a client draws three things: its own copy of the missile
 with its trail, until the server tells it the missile ended; the hit effect and sound, which are the explosion the
@@ -3193,7 +3213,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `explosion.relayMeters` | 3000 | a node gets the copy when one of its grids, shown here as a ghost, is within this distance of the explosion |
 | `explosion.ghostShield` | true | a ghost's blocks shield what is behind them from a blast (see "Explosions"); `false`: a blast passes through ghosts |
 | `explosion.nearestGridFirst` | false | `true`: an explosion takes the grids in its sphere nearest first, on every node alike, which changes the stock game's results for a blast at more than one grid (see "Explosions", the order of the grids); `false`: the order of the node's pruning tree, as in the stock game, with which a grid taken before the one in front of it lowers that one's damage |
-| `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage, are gone, new, welded, painted or have another owner (see "Damage on a ghost"); `false`: a ghost stays as it was built |
+| `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage, are gone, new, welded, painted or have another owner, and which settings changed (see "Damage on a ghost"); `false`: a ghost stays as it was built |
 | `ghost.inertBlocks` | true | a ghost's blocks never explode, take no damage as entities and are not removed as destroyed on the node that only shows them (see "Explosions"); `false`: an armed ghost warhead inside any blast on that node explodes there as well |
 
 ## Routes

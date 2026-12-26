@@ -54,6 +54,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              Then the same while A watches the station's copy, and with B's edit within a second of A's change (SE-3107)
   own_edit   A stands on the station and edits its texts while the station changes its node: how many edits are lost, and
              what A sees then (ask for it; it only counts)
+  settings   blocks of node-1's station are switched and set: B, on node-2 all the time, sees it soon after, and nothing
+             jumps back when A changes its node. Then 200 lights blink: what that costs (SE-3228, ask for it)
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
   outdated   A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks, there and back with nothing changed, with a value
              that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
@@ -194,6 +196,7 @@ ON_REQUEST = (
     "frames",
     "frames_crew",
     "own_edit",
+    "settings",
     "many_texts",
     "streamed",
     "outdated",
@@ -1252,16 +1255,18 @@ class Rig:
             json.dumps({at: [ours.get(at), theirs.get(at)] for at in hurt + gone}),
         )
 
-    def shown(self, client: int, tag: str = "", grid: int = 0) -> dict:
+    def shown(
+        self, client: int, tag: str = "", grid: int = 0, what: str = "texts"
+    ) -> dict:
         """The station's texts as the client has them; with a tag it then adds that to each, as its player would."""
         probe, asked = self.probes[client], time.time() * 1000 - 5
-        ask = Path(f"{probe.path}.texts")
+        ask = Path(f"{probe.path}.{what}")
         draft = Path(f"{ask}.new")
         draft.write_text(f"{grid or self.station['grid']} {tag}".strip())
         draft.rename(ask)
 
         def answer() -> dict | None:
-            rows = [r for r in probe.events() if r["e"] == "texts" and r["t"] >= asked]
+            rows = [r for r in probe.events() if r["e"] == what and r["t"] >= asked]
             return rows[-1]["texts"] if rows else None
 
         return wait_until(answer, 15, f"{client} lists the texts") or answer()
@@ -1661,7 +1666,7 @@ class Rig:
 
     def unlike(self, grid: int, client: int, seconds: float) -> dict:
         """The blocks the client shows otherwise than the grid's node, and those whose owner its own node has otherwise.
-        Without the switches, inventories and texts: a copy gets those only when it is built again (SE-3185).
+        Without the switches (leg settings), inventories and texts: a copy gets the last two only when it is built again.
         """
         off: dict = {}
 
@@ -3110,6 +3115,126 @@ class Rig:
                 not again,
                 json.dumps(again),
             )
+
+    def settings(self) -> None:
+        """SE-3228: settings of the station's blocks change on node-1. B, on node-2 all the time, sees them soon after on
+        its ghost, and A sees nothing jump back when it changes to node-2. At the end the station goes to node-2 itself: it
+        has them there. Then 200 lights of it are switched each second for 30 s: what the feed costs, and how long the
+        last switch takes.
+        """
+        grid, ship = self.station["grid"], self.ship["grid"]
+        route = f"/keep-view-settings?grid={grid}"
+        self.sit()
+        for each in (ship, grid):
+            if self.owner(each) != N1:
+                self.pin(each, N1)
+        self.follow(A, N1)
+        self.node(N1, f"{route}&what=build", "POST")
+        for where in (A, B):
+            wait_until(
+                lambda: any(
+                    key.startswith("m_open@")
+                    for key in self.shown(where, grid=grid, what="settings")
+                ),
+                60,
+                f"{where % 10} sees the new blocks",
+            )
+
+        def wrong(want: dict, seconds: float) -> dict:
+            """What the ghost and the players have otherwise, after so long at most."""
+            off: dict = {}
+
+            def right() -> bool:
+                has = {
+                    "node-2": self.node(N2, route),
+                    "A": self.shown(A, grid=grid, what="settings"),
+                    "B": self.shown(B, grid=grid, what="settings"),
+                }
+                off.clear()
+                for name, all_of in has.items():
+                    for key, value in want.items():
+                        if all_of.get(key) != value:
+                            off.setdefault(name, {})[key] = [value, all_of.get(key)]
+                return not off
+
+            _poll(right, seconds, interval=0.5)
+            return dict(off)
+
+        rows = []
+        for step in range(1, 5):
+            want = self.node(N1, f"{route}&what={step}", "POST")
+            start = time.time()
+            off = wrong(want, 15)
+            row = {"step": step, "seconds": round(time.time() - start, 1), "off": off}
+            row["changed"] = len(want)
+            self.pin(ship, N2)
+            self.follow(A, N2)
+            time.sleep(5)
+            row["there"] = wrong(want, 1)
+            if step == 4:
+                self.pin(grid, N2)
+                row["station moved"] = wrong(want, 15)
+                self.pin(grid, N1)
+            self.pin(ship, N1)
+            self.follow(A, N1)
+            time.sleep(3)
+            row["back"] = wrong(want, 1)
+            print("SETTINGS " + json.dumps(row), flush=True)
+            rows.append(row)
+        self.bench.record("settings", rows)
+        for row in rows:
+            step = f"settings {row['step']}"
+            self.bench.check(
+                f"{step}: name, data, light, door and battery are among what changed",
+                row["changed"] >= 8,
+                json.dumps(row),
+            )
+            self.bench.check(
+                f"{step}: node-2 and both players have them", not row["off"], str(row)
+            )
+            for when in ("there", "station moved", "back"):
+                if when in row:
+                    self.bench.check(
+                        f"{step}, {when}: they stay as they are",
+                        not row[when],
+                        str(row),
+                    )
+
+        self.node(N1, f"{route}&what=lights", "POST")
+        time.sleep(20)
+        # The counters are of both nodes: the owner sends, the ghost's node shows.
+        for node in (N1, N2):
+            self.node(node, "/ghost-missiles?reset=true")
+        self.node(N1, f"{route}&what=blink&ms=30000", "POST")
+        time.sleep(33)
+        lights = {
+            key: value
+            for key, value in self.node(N1, route).items()
+            if key.startswith("m_enabled@")
+        }
+        start = time.time()
+        off = wrong(lights, 15)
+        cost = {
+            node: {
+                key: value
+                for key, value in self.node(node, "/ghost-missiles")["counters"].items()
+                if key.startswith(("settings", "feed"))
+            }
+            for node in (N1, N2)
+        }
+        cost |= {"lights": len(lights), "seconds": round(time.time() - start, 1)}
+        print("SETTINGS-COST " + json.dumps(cost), flush=True)
+        self.bench.record("settings-cost", cost)
+        self.bench.check(
+            "settings: all lights are right after the blinking",
+            not off and len(lights) >= 200,
+            f"{cost} {str(off)[:400]}",
+        )
+        self.bench.check(
+            "settings: 200 blinking lights send less than 5 kB a second",
+            0 < cost[N1].get("settingsBytes", 0) < 30 * 5000,
+            str(cost),
+        )
 
     def shrunk(self) -> None:
         """SE-3201: both players are on node-1 and see a station of node-2. node-1 fetches its ghost anew, and the station

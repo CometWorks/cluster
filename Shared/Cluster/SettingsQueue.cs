@@ -1,0 +1,72 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>SE-3228: which changed settings go to the ghosts next. A value that changed several times goes once, as it is
+/// then, and again after <see cref="ValueMs"/> at the earliest. The one that has waited longest goes first, as long as
+/// there is room. <see cref="Note"/> from any thread, the rest from the game thread.</summary>
+internal sealed class SettingsQueue
+{
+    internal const int ValueMs = 1000;
+
+    /// <summary>Bytes per flush, 20 kB a second. One value may be larger: the next ones wait until it is paid off.</summary>
+    internal const int RoomPerFlush = 2000;
+
+    internal readonly record struct Key(long Grid, Vector3I Cell, byte Id);
+
+    private readonly ConcurrentDictionary<Key, long> m_due = new();
+    private readonly Dictionary<Key, long> m_sent = new();
+    private long m_order;
+    private int m_room;
+
+    internal void Note(Key key)
+    {
+        if (!m_due.ContainsKey(key))
+            m_due.TryAdd(key, System.Threading.Interlocked.Increment(ref m_order));
+    }
+
+    /// <param name="now">In ms.</param>
+    /// <param name="send">Sends the value as it is now and returns its size.</param>
+    internal void Flush(long now, Func<Key, int> send)
+    {
+        m_room = Math.Min(m_room + RoomPerFlush, RoomPerFlush);
+        if (m_due.IsEmpty)
+            return;
+        foreach (Key key in m_due.ToArray().OrderBy(due => due.Value).Select(due => due.Key))
+        {
+            if (m_room <= 0)
+                return;
+            if (m_sent.TryGetValue(key, out long last) && now - last < ValueMs)
+                continue;
+            // First, so that a change during the send counts as a new one.
+            m_due.TryRemove(key, out _);
+            m_sent[key] = now;
+            m_room -= send(key);
+        }
+    }
+
+    /// <summary>What the grid sent since <paramref name="since"/> goes out once more.</summary>
+    internal void Again(long grid, long since)
+    {
+        foreach ((Key key, long ms) in m_sent)
+            if (key.Grid == grid && ms >= since)
+                Note(key);
+    }
+
+    internal void Forget(long before)
+    {
+        foreach ((Key key, long ms) in m_sent)
+            if (ms < before)
+                m_sent.Remove(key);
+    }
+
+    internal void Clear()
+    {
+        m_due.Clear();
+        m_sent.Clear();
+    }
+}

@@ -1083,6 +1083,38 @@ internal static class KeepViewRoutes
                 );
             }
         );
+        // GET /keep-view-settings?grid= -> {FIELD@CELL: VALUE}, as the client's probe lists them. POST with &what=build adds a
+        // light and a door, lights adds 200 lights, a number changes settings of the light, the door and a battery and
+        // gives {FIELD@CELL: VALUE} of what differs then. blink&ms= switches all lights each second for so long.
+        foreach (string verb in new[] { "GET", "POST" })
+            TestRoutes.Add(
+                verb,
+                "/keep-view-settings",
+                context =>
+                {
+                    long grid = TestRoutes.Long(context, "grid");
+                    string what = TestRoutes.Query(context, "what", "");
+                    if (what == "blink")
+                    {
+                        long until = Environment.TickCount64 + TestRoutes.Long(context, "ms");
+                        System.Threading.Tasks.Task.Run(() =>
+                        {
+                            for (bool on = false; Environment.TickCount64 < until; on = !on)
+                            {
+                                TestRoutes.OnGameThread(() => Blink(grid, on));
+                                System.Threading.Thread.Sleep(1000);
+                            }
+                        });
+                        TestRoutes.Json(context, 200, new { blinks = true });
+                        return;
+                    }
+                    TestRoutes.Json(
+                        context,
+                        200,
+                        TestRoutes.OnGameThread(() => ChangeSettings(grid, what))
+                    );
+                }
+            );
         // GET /keep-view-texts?grid= -> {KEY: TEXT}, as the client's probe lists them.
         TestRoutes.Add(
             "GET",
@@ -1902,6 +1934,67 @@ internal static class KeepViewRoutes
             if (named.Contains(panel.EntityId.ToString()))
                 panel.Enabled = on;
         return new { on };
+    }
+
+    /// <summary>Beside the row that <see cref="Change"/> works on and the wing of <see cref="AddTexts"/>.</summary>
+    private static readonly Vector3I SettingsLight = new(-3, -1, 0),
+        SettingsDoor = new(1, 1, 3);
+
+    private static object Blink(long id, bool on)
+    {
+        foreach (
+            MyInteriorLight light in (
+                (MyCubeGrid)MyEntities.GetEntityById(id)
+            ).GetFatBlocks<MyInteriorLight>()
+        )
+            light.Enabled = on;
+        return null;
+    }
+
+    private static Dictionary<string, string> ChangeSettings(long id, string what)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        if (what == "build")
+        {
+            Build(grid, SettingsLight, new(typeof(MyObjectBuilder_InteriorLight), "SmallLight"));
+            Build(grid, SettingsDoor, new(typeof(MyObjectBuilder_Door), ""), Vector3.Up);
+        }
+        else if (what == "lights")
+            // Each hangs on the block beside it.
+            foreach (
+                Vector3I at in from x in Enumerable.Range(4, 29)
+                from z in Enumerable.Range(-3, 7)
+                select new Vector3I(x, 0, z)
+            )
+            {
+                Build(grid, at);
+                Build(
+                    grid,
+                    at + Vector3I.Down,
+                    new(typeof(MyObjectBuilder_InteriorLight), "SmallLight")
+                );
+            }
+        Dictionary<string, string> was = KeepViewProbe.Settings.Read(grid);
+        if (!int.TryParse(what, out int step))
+            return was;
+        var light = (MyInteriorLight)grid.GetCubeBlock(SettingsLight).FatBlock;
+        var door = (MyDoorBase)grid.GetCubeBlock(SettingsDoor).FatBlock;
+        MyBatteryBlock battery = grid.GetFatBlocks<MyBatteryBlock>().First();
+        light.Enabled = step % 2 == 0;
+        light.Color = new Color(20 * step % 256, 200, 30);
+        light.Radius = 3 + step % 5;
+        light.SetCustomName("light " + step);
+        light.CustomData = "data " + step;
+        light.ShowOnHUD = step % 2 == 1;
+        door.Open = step % 2 == 1;
+        battery.ChargeMode =
+            step % 2 == 1
+                ? Sandbox.ModAPI.Ingame.ChargeMode.Discharge
+                : Sandbox.ModAPI.Ingame.ChargeMode.Auto;
+        return KeepViewProbe
+            .Settings.Read(grid)
+            .Where(one => was[one.Key] != one.Value)
+            .ToDictionary(one => one.Key, one => one.Value);
     }
 
     private static object AddTexts(long id, string what)

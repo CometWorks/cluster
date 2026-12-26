@@ -493,6 +493,7 @@ internal static partial class GhostGrids
                 !Ghosts.TryGetValue(builder.EntityId, out Ghost ghost)
                 || ghost.Unit != 0
                 || ghost.Rebuilding
+                || ghost.Settings.Count > 0
                 || ghost.Entity is not { MarkedForClose: false } grid
                 || !stopped.Kept.Exists(kept =>
                     ReferenceEquals(kept.Grid, grid) && kept.Revision == ghost.Revision

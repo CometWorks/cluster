@@ -131,6 +131,11 @@ internal static partial class GhostGrids
         /// null when unknown. The first state of a shadow is applied to the ghost as a delta on it.</summary>
         public GridState State;
 
+        /// <summary>SE-3228: the settings that the feed changed since <see cref="State"/>, by cell and number, and the node
+        /// that sent them.</summary>
+        public readonly Dictionary<(Vector3I Cell, byte Id), FedSetting> Settings = new();
+        public string SettingsFrom;
+
         /// <summary>SE-3168: why this shadow shows less than the unit's state, null when it shows all of it. It shows
         /// <see cref="State"/> then, or something nobody knows.</summary>
         public string Stale;
@@ -918,6 +923,7 @@ internal static partial class GhostGrids
             : keep && unit == 0 && detail == Detail.Full && KeepEntity ? Encode(builder)
             : null;
         ghost.Stale = null;
+        ghost.Settings.Clear();
         ghost.Revision++;
         if (sliced == null)
             Prepare(builder, keepIds: keep);
