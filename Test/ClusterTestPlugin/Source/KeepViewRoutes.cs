@@ -1115,6 +1115,27 @@ internal static class KeepViewRoutes
                     );
                 }
             );
+        // POST /keep-view-slab?grid=&blocks=N: armor blocks beside the floor, 7 in a row, N in all.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-slab",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                int count = (int)TestRoutes.Long(context, "blocks");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        for (int i = 0; i < count; i++)
+                            Build(grid, new Vector3I(4 + i / 7, 0, i % 7 - 3));
+                        return new { blocks = grid.BlocksCount };
+                    })
+                );
+            }
+        );
         // GET /keep-view-texts?grid= -> {KEY: TEXT}, as the client's probe lists them.
         TestRoutes.Add(
             "GET",

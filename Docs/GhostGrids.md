@@ -918,7 +918,11 @@ seat any more. It would take control of the empty seat as soon as it gets the pi
 node repeats that message for the empty seats of every grid it sends a client that came from another node
 (`releasedSeats` in `GET /cluster/keep-view`), also after the next change: a node can still have a ghost of the piece.
 
-**Fallbacks** are for one grid each: more than 500 new or changed blocks, another number of state groups, a taken id, a copy
+A ghost that this node builds again while its clients stay can have more than 500 new blocks as well. They get those in
+parts of 500, two a second, and keep the grid on the screen (SE-3202, `claimedInParts`). Before, they kept the old
+picture for as long as the grid stayed a ghost here.
+
+**Fallbacks** are for one grid each: more than 500 new or changed blocks after a change of node, another number of state groups, a taken id, a copy
 the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
 /cluster/keep-view` counts them, and the node logs `kept_view_drop ... reason=`. Not covered: the deformation of blocks.
 

@@ -506,7 +506,7 @@ internal static partial class KeptView
     private static GridBlocks HadOf(View view, MyCubeGrid grid, List<IMyReplicable> whole)
     {
         GridBlocks unmatched = view?.Blocks.GetValueOrDefault(grid.EntityId);
-        if (unmatched is { Rest: null })
+        if (unmatched is { Rest: null } or { PartMs: not 0 })
             return unmatched.Current();
         if (unmatched != null)
         {
@@ -899,13 +899,15 @@ internal static partial class KeptView
                     Count("claimedShell");
                 else if (view.Blocks.TryGetValue(grid.EntityId, out GridBlocks blocks))
                 {
-                    changes = GridBlocks.Differences(blocks, grid);
+                    // SE-3202: a ghost that was built again has all the client had and what came since.
+                    changes = GridBlocks.Differences(blocks, grid, parts: blocks.OfGhost);
                     HashSet<Vector3I> damaged = GhostGrids.DamagedLately(grid);
                     // A ghost shows what its grid was when it was built, plus damage. The client may come from the
                     // grid's owner and know better: it gets the damage of the last seconds, the rest is compared once
                     // the owner's state is here. A copy of the ghost before this one is older in every block.
-                    if (damaged == null && changes == null)
+                    if ((damaged == null || blocks.OfGhost) && changes == null)
                         refused = "blocks";
+                    blocks.PartMs = changes?.More == true ? Environment.TickCount64 : 0;
                     if (damaged != null && !blocks.OfGhost)
                     {
                         // Not where it has another block: which one is newer isn't known.
@@ -923,6 +925,8 @@ internal static partial class KeptView
                         blocks.LeaveRest(changes);
                         Count("claimedSplit");
                     }
+                    else if (blocks.PartMs != 0)
+                        Count("claimedInParts");
                     else if (damaged == null || changes != null && (changes.Same || blocks.OfGhost))
                         view.Blocks.Remove(grid.EntityId);
                     else
@@ -2043,6 +2047,24 @@ internal static partial class KeptView
         Patched(had, changes);
     }
 
+    /// <summary>SE-3202: the pause between two parts. The client builds each in one frame.</summary>
+    private const int PartsMs = 500;
+
+    /// <summary>The next blocks of a ghost that was built again with many more than the client has. Streaming it anew
+    /// would take it off the screen.</summary>
+    private static void SendPart(ulong clientId, GridBlocks had, MyCubeGrid grid)
+    {
+        GridBlocks.Changes part = GridBlocks.Differences(had, grid, names: false, parts: true);
+        had.PartMs = part?.More == true ? Environment.TickCount64 : 0;
+        if (part == null)
+            return;
+        // The pieces take these, or they go after the last one.
+        if (had.Rest != null)
+            part.Remove.RemoveAll(at => had.Rest.Contains(at) && !part.Build.Contains(at));
+        PatchBlocks(clientId, part);
+        Patched(had, part);
+    }
+
     /// <summary>A grid the client kept over an old ghost or a shell, and the same entity now has its owner's state.</summary>
     private static void Match(MyReplicationServer server, ulong clientId, View view)
     {
@@ -2058,6 +2080,19 @@ internal static partial class KeptView
             )
                 continue;
             GridBlocks had = view.Blocks[id];
+            if (had.PartMs != 0)
+            {
+                if (Environment.TickCount64 - had.PartMs < PartsMs)
+                    continue;
+                SendPart(clientId, had, grid);
+                if (had.PartMs != 0)
+                    continue;
+                if (had.Rest == null && GhostGrids.DamagedLately(grid) != null)
+                {
+                    view.Blocks.Remove(id);
+                    continue;
+                }
+            }
             if (GhostGrids.DamagedLately(grid) != null || had.Rest != null)
             {
                 SendLacking(clientId, had, grid);

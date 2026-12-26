@@ -1354,6 +1354,30 @@ internal static partial class ClusterSelfTest
             ),
             "too many blocks to build"
         );
+        // SE-3202: then they come in parts, until the client has them all.
+        GridBlocks behind = Blocks((new Vector3I(0, 0, 0), 0x20001), (new Vector3I(-1, 0, 0), 0x1));
+        int parts = 0,
+            largest = 0;
+        for (bool more = true; more && parts < 100; parts++)
+        {
+            GridBlocks.Changes part = new();
+            GridBlocks.Compare(behind.Current(), whole, part.Remove, part.Build, part.Change);
+            part.Limit(GridBlocks.MaxPatches);
+            more = part.More;
+            largest = Math.Max(largest, part.Build.Count + part.Change.Count);
+            Assert(
+                part.Remove.Count == (parts == 0 ? 2 : 0),
+                "a replaced block and one that is gone go once, and with the first part"
+            );
+            foreach (Vector3I cell in part.Remove)
+                behind.Show(cell, null);
+            foreach (Vector3I cell in part.Build)
+                behind.Show(cell, 0x10001);
+        }
+        Assert(
+            parts == 40 && largest == 500 && behind.Current().Sum == whole.Sum,
+            $"20,000 blocks come in {parts} parts of up to {largest}"
+        );
         // What is gone stays on the client until the pieces took theirs, what was replaced goes at once.
         GridBlocks split = had.Own();
         GridBlocks.Changes changes = new GridBlocks.Changes();

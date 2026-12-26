@@ -56,6 +56,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              what A sees then (ask for it; it only counts)
   settings   blocks of node-1's station are switched and set: B, on node-2 all the time, sees it soon after, and nothing
              jumps back when A changes its node. Then 200 lights blink: what that costs (SE-3228, ask for it)
+  behind     node-1 builds its ghost of a station again, which got 400 and then 1,200 blocks meanwhile that nobody told
+             node-1 of. The players there see them, and the station stays on the screen (SE-3202, ask for it)
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
   outdated   A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks, there and back with nothing changed, with a value
              that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
@@ -197,6 +199,7 @@ ON_REQUEST = (
     "frames_crew",
     "own_edit",
     "settings",
+    "behind",
     "many_texts",
     "streamed",
     "outdated",
@@ -3235,6 +3238,59 @@ class Rig:
             0 < cost[N1].get("settingsBytes", 0) < 30 * 5000,
             str(cost),
         )
+
+    def behind(self) -> None:
+        """SE-3202: ghost.damageFeed is off while the blocks are built, so only the next build of the ghost has them."""
+        self.sit()
+        self.pin(self.ship["grid"], N1)
+        self.follow(A, N1)
+        x, y, z = self.ship["at"]
+        feed = self.bench.cluster.handover_config
+        for blocks in (400, 1200):
+            grid = self.node(
+                N2,
+                f"/keep-view-spawn?x={x}&y={y + 90 + blocks / 10}&z={z}&name=behind&static=true",
+                "POST",
+            )["grid"]
+            self.pin(grid, N2)
+            for client in (A, B):
+                wait_until(
+                    lambda: grid in self.probes[client].grids(), 60, "it is shown"
+                )
+            before = self.alike(grid)
+            feed({"ghost.damageFeed": "false"})
+            time.sleep(1)
+            has = self.node(N2, f"/keep-view-slab?grid={grid}&blocks={blocks}", "POST")[
+                "blocks"
+            ]
+            # What was noted for the ghosts in the last 60 s would come with the feed.
+            time.sleep(65)
+            self.node(N1, f"/keep-view-refresh?grid={grid}", "POST")
+            time.sleep(8)
+            feed({"ghost.damageFeed": "true"})
+            off = self.alike(grid)
+            gone = {
+                "AB"[client == B]: self.probes[client].unseen(grid, set())[grid]
+                for client in (A, B)
+            }
+            row = {
+                "blocks": has,
+                "before": len(before),
+                "off": {name: len(cells) for name, cells in off.items()},
+                "unseen": gone,
+            }
+            print("BEHIND " + json.dumps(row), flush=True)
+            self.bench.record(f"behind-{blocks}", row)
+            self.bench.check(
+                f"behind {blocks}: node-1 and its players have all blocks",
+                not before and has >= blocks and not off,
+                json.dumps(row),
+            )
+            self.bench.check(
+                f"behind {blocks}: it stays on the screen",
+                not any(gone.values()),
+                json.dumps(row),
+            )
 
     def shrunk(self) -> None:
         """SE-3201: both players are on node-1 and see a station of node-2. node-1 fetches its ghost anew, and the station
