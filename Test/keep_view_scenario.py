@@ -224,6 +224,43 @@ class Probe:
             {},
         )
 
+    def unseen(self, whole: int, parts: set[int]) -> dict[int, list[float] | None]:
+        """How long, in seconds, a station that fell apart and each of its parts were off the screen: one number for each
+        time. A part is on the screen as long as its blocks are still in the station. None: the client never lost a part's
+        blocks and never showed the part, or it built the part itself."""
+        rows = self.events()
+        cells = {
+            row["id"]: row["cellsSum"]
+            for row in reversed(rows)
+            if row["e"] == "grid+" and row["id"] in parts
+        }
+        off: dict[int, float] = {}
+        times: dict[int, list[float]] = {}
+        shown: set[int] = set()
+        for row in rows:
+            grid, at, kind = row.get("id"), row["t"], row["e"]
+            if kind == "raze" and grid == whole:
+                for part in parts - shown:
+                    if cells.get(part) == row["cellsSum"]:
+                        off.setdefault(part, at)
+            elif kind == "grid-" and grid == whole:
+                off[whole] = at
+                for part in parts - shown:
+                    off.setdefault(part, at)
+            elif kind == "grid-" and grid in parts:
+                off[grid] = at
+            elif kind == "grid+" and (grid == whole or grid in parts):
+                shown.add(grid)
+                if grid in off:
+                    times.setdefault(grid, []).append(
+                        round((at - off.pop(grid)) / 1000, 2)
+                    )
+                elif grid == whole:
+                    times[whole] = []
+        for grid, at in off.items():  # never came back
+            times.setdefault(grid, []).append(round((rows[-1]["t"] - at) / 1000, 2))
+        return {grid: times.get(grid) for grid in {whole} | parts}
+
     def leg(self, begin: float, end: float, watched: dict[int, str]) -> dict:
         """What happened between two times (Unix ms) to the watched grids {id: name}."""
         there: dict[int, dict] = {}
@@ -2039,9 +2076,12 @@ class Rig:
         """SE-3117: A has a big station on its screen and leaves the station's node. So many seconds later
         (CLUSTER_TEST_KEEP_SPLIT_AFTER, one for each round) the station falls apart there. A shows the station and each
         part as its node has them, on the new node and back on the old one. A freeze of the client from the change on
-        (CLUSTER_TEST_KEEP_FREEZE) has it take the loss of the blocks and the parts in one frame.
+        (CLUSTER_TEST_KEEP_FREEZE) has it take the loss of the blocks and the parts in one frame. With
+        CLUSTER_TEST_KEEP_SPLIT_STAY=1 A turns back so many seconds after its arrival, while the parts are still on their
+        way. The station and the parts are to stay on the screen, but for the moment in which a part replaces its blocks.
         """
         bench, rows, ship = self.bench, [], self.ship["grid"]
+        stay = os.environ.get("CLUSTER_TEST_KEEP_SPLIT_STAY")
         self.sit()
         x, y, z = self.ship["at"]
         delays = os.environ.get("CLUSTER_TEST_KEEP_SPLIT_AFTER") or "0.5,0.2,0.8,0.5"
@@ -2088,6 +2128,9 @@ class Rig:
             self.follow(A, N1)
             row: dict = {"after": after, "whole": whole, "parts": len(owned) - 1}
             for node in (N1, N2):
+                if node == N1 and stay:
+                    time.sleep(float(stay))
+                    continue
                 if node == N2:
                     self.pin(ship, N2)
                     self.follow(A, N2)
@@ -2108,11 +2151,14 @@ class Rig:
                 _poll(right, 40, interval=1)
                 row[node] = {"seconds": round(time.time() - start, 1), "off": dict(off)}
             row["deaf"] = self.deaf(owned)
+            row["unseen"] = self.probes[A].unseen(whole, owned - {whole})
             rows.append(row)
             print("BEHIND " + json.dumps(row), flush=True)
         bench.record("split-behind", rows)
         for number, row in enumerate(rows):
             for node in (N1, N2):
+                if node not in row:
+                    continue
                 bench.check(
                     f"split_behind {number + 1}: on {node} A shows the station and its {row['parts']} parts",
                     not row[node]["off"],
@@ -2122,6 +2168,24 @@ class Rig:
                 f"split_behind {number + 1}: back on node-2 A sees a block of each part switched",
                 not row["deaf"],
                 json.dumps(row["deaf"]),
+            )
+            unseen, whole = row["unseen"], row["whole"]
+            late = {
+                g: times[0]
+                for g, times in unseen.items()
+                if times and (g == whole or times[0] > 1)
+            }
+            bench.check(
+                f"split_behind {number + 1}: the station stays on the screen, and each part takes its place within 1 s",
+                not late,
+                f"{late}, all: {json.dumps(unseen)}",
+            )
+            # A part that the client hasn't confirmed at the next change, or whose network id is taken, is sent again.
+            again = {g: t[1:] for g, t in unseen.items() if g != whole and t and t[1:]}
+            bench.check(
+                f"KNOWN (SE-3199, SE-3200): split_behind {number + 1}: no part is sent again",
+                not again,
+                json.dumps(again),
             )
 
     def deaf(self, grids: set[int]) -> list[int]:

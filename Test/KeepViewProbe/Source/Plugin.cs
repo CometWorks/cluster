@@ -286,7 +286,7 @@ public class Plugin : IPlugin
             grid.OnBlockRemoved += Removed;
             Write(
                 "grid+",
-                $",\"id\":{grid.EntityId},\"obj\":{RuntimeHelpers.GetHashCode(grid)},\"blocks\":{grid.CubeBlocks.Count},\"name\":\"{grid.DisplayName}\""
+                $",\"id\":{grid.EntityId},\"obj\":{RuntimeHelpers.GetHashCode(grid)},\"blocks\":{grid.CubeBlocks.Count},\"cellsSum\":{RazePatch.SumOf(grid.CubeBlocks.Select(block => block.Position))},\"name\":\"{grid.DisplayName}\""
             );
         }
         foreach (long gone in grids.Keys.Where(id => !seen.Contains(id)).ToArray())
@@ -425,10 +425,14 @@ internal static class SyncPatch
 [HarmonyPatch(typeof(MyCubeGrid), nameof(MyCubeGrid.RazeBlocksClient))]
 internal static class RazePatch
 {
+    /// <summary>The same for the same cells in any order: tells which part the blocks of a station went to.</summary>
+    internal static long SumOf(IEnumerable<Vector3I> cells) =>
+        cells.Sum(at => (long)((at.X * 73856093) ^ (at.Y * 19349663) ^ (at.Z * 83492791)));
+
     private static void Prefix(MyCubeGrid __instance, List<Vector3I> locations) =>
         Plugin.Write(
             "raze",
-            $",\"id\":{__instance.EntityId},\"cells\":{locations.Count},\"frame\":{MySandboxGame.Static.SimulationFrameCounter}"
+            $",\"id\":{__instance.EntityId},\"cells\":{locations.Count},\"cellsSum\":{SumOf(locations)},\"frame\":{MySandboxGame.Static.SimulationFrameCounter}"
         );
 }
 
