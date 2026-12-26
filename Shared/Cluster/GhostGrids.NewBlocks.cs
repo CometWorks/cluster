@@ -355,7 +355,9 @@ internal static class GhostPaintPatch
 {
     private static void Postfix(MySlimBlock block, bool __result)
     {
-        if (__result)
-            GhostGrids.Painted(block);
+        if (!__result)
+            return;
+        GhostGrids.Painted(block);
+        LateIntegrity.Changed(block);
     }
 }

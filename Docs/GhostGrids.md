@@ -641,7 +641,9 @@ block's integrity again when it changed between 5 s before and 5 s after the cli
 stopped simulating it: once it has been left alone for 3 s, and every 10 s while it isn't. At most 50 blocks go to a
 client every 10 updates. The source changes the hash of such blocks in the handover state, up to 300 a grid, so the
 target takes them for changed and sends its own. Loading a grid without a change of node is covered as well.
-`integrityAgain` in `GET /cluster/keep-view` counts the blocks. Not covered: a client that falls behind at any other
+`integrityAgain` in `GET /cluster/keep-view` counts the blocks. The block's paint and owner go along, and a new coat of
+paint counts as a change too. Otherwise a client that got a new block from the node it leaves kept it unpainted: it
+ignores the painted one of its new node, because it has a block there. Not covered: a client that falls behind at any other
 time, and the bending of armor.
 
 A client frees the entity ids of a removed grid's blocks at the end of the frame, and refuses the same blocks in another

@@ -732,6 +732,29 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Wound(grid, what)));
             }
         );
+        // POST /keep-view-paint?grid=&hue=N: paints one block and tells no client, as when the message is lost in the moment of
+        // a change of node.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-paint",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                float hue = TestRoutes.Long(context, "hue") % 10 / 10f;
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        MySlimBlock block = grid.GetCubeBlock(new Vector3I(-3, 0, 3));
+                        bool painted = grid.ChangeColorAndSkin(block, new Vector3(hue, 0.5f, 0.2f));
+                        Vector3I at = block.Position;
+                        return new { painted, at = $"{at.X},{at.Y},{at.Z}" };
+                    })
+                );
+            }
+        );
         // POST /keep-view-panel?grid=&tag=&by=player|script: adds the tag to the text panel's text, as a player does who sees
         // the screen, or as a script with GetText and WriteText.
         TestRoutes.Add(

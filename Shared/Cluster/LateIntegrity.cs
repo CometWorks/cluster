@@ -26,6 +26,9 @@ namespace ClusterPlugin;
 /// <see cref="LongestMs"/> while it isn't. The node the client leaves marks such blocks in the handover state
 /// (<see cref="Unsure"/>).
 /// </para>
+/// <para>
+/// The paint goes with it: a client that got a new block from the node it leaves ignores the painted one of its new node.
+/// </para>
 /// </summary>
 internal static class LateIntegrity
 {
@@ -264,34 +267,15 @@ internal static class LateIntegrity
             return 0;
         }
         List<Vector3I> cells = watch.Take(now, most);
-        List<MySlimBlock> blocks = cells
-            .Select(grid.GetCubeBlock)
-            .Where(block => block != null)
-            .ToList();
-        if (blocks.Count == 0)
+        // A client that has a new block ignores it, and has its paint and owner from the change.
+        GridBlocks.Changes changes = new() { Grid = grid };
+        changes.Build.AddRange(cells.Where(cell => New.ContainsKey((gridId, cell))));
+        changes.Change.AddRange(cells.Where(cell => grid.GetCubeBlock(cell) != null));
+        if (changes.Change.Count == 0)
             return 0;
-        // A client that has the block ignores it.
-        GridBlocks.Changes built = new() { Grid = grid };
-        built.Build.AddRange(cells.Where(cell => New.ContainsKey((gridId, cell))));
-        GridBlocks.Send(id, built);
-        GridBlocks.Only(
-            id,
-            () =>
-            {
-                foreach (MySlimBlock block in blocks)
-                    MyMultiplayer.RaiseEvent(
-                        grid,
-                        x => x.BlockIntegrityChanged,
-                        block.Position,
-                        block.BuildIntegrity,
-                        block.Integrity,
-                        MyIntegrityChangeEnum.Repair,
-                        0L
-                    );
-            }
-        );
-        KeptView.Count("integrityAgain", blocks.Count);
-        return blocks.Count;
+        GridBlocks.Send(id, changes);
+        KeptView.Count("integrityAgain", changes.Change.Count);
+        return changes.Change.Count;
     }
 }
 

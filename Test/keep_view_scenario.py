@@ -57,6 +57,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   panels     a player and a script add to a text panel's text between the changes of its grid's node (SE-3107)
   beside     the station changes its node while its blocks are repaired and hit all the time. The players stay on their
              nodes, and 15 s later the blocks have the integrity their node knows (SE-3106)
+  paint      a block of the ship is painted just before or after the ship's change of node, and the message is lost: A gets
+             the paint all the same
   last_hits  the ship changes its node, CLUSTER_TEST_KEEP_ROUNDS times, while its blocks are repaired and hit. That ends
              with the change or shortly after, so nothing corrects a hit that counts twice for a player beside it (SE-3126)
   growing    B stays on node-2 while blocks are built, welded, painted and replaced on node-1's station: B sees them, also
@@ -123,6 +125,7 @@ LEGS = (
     "pace",
     "repairs",
     "beside",
+    "paint",
     "last_hits",
     "texts",
     "panels",
@@ -1258,6 +1261,50 @@ class Rig:
             "beside: the blocks' integrity is what the client's node knows",
             not any(wrong),
             f"{sum(map(bool, wrong))} of {rounds} rounds: {json.dumps(wrong)[:600]}",
+        )
+
+    def paint(self) -> None:
+        self.sit()
+        ship = self.ship["grid"]
+
+        def lost(hue: int) -> str:
+            path = f"/keep-view-paint?grid={ship}&hue={hue}"
+            return self.node(self.owner(ship), path, "POST")["at"]
+
+        state = f"/keep-view-state?grid={ship}"
+        owners = self.node(self.owner(ship), state)["owners"]
+
+        def differs(at: str) -> list:
+            pair = [
+                (look.get(at) or "none").split("|")[:3]
+                for look in (
+                    self.node(self.owner(ship), state)["blocks"],
+                    self.probes[A].state(ship),
+                )
+            ]
+            return pair if pair[0] != pair[1] else []
+
+        for number, when in enumerate(("before", "after", "before", "after")):
+            if when == "before":
+                # A unit stays 10 s before it moves again, and only a change of the last 5 s counts.
+                time.sleep(11)
+                at = lost(number + 1)
+            node = N1 if self.owner(ship) == N2 else N2
+            self.pin(ship, node)
+            self.follow(A, node)
+            if when == "after":
+                at = lost(number + 1)
+            _poll(lambda: not differs(at), 25, interval=1)
+            self.bench.check(
+                f"paint: A gets the paint of just {when} the change to {node}",
+                not (off := differs(at)),
+                f"{at}: {off}",
+            )
+        now = self.node(self.owner(ship), state)["owners"]
+        self.bench.check(
+            "paint: no block of the ship has another owner than before",
+            owners and now == owners,
+            f"{len(owners)} blocks",
         )
 
     def last_hits(self) -> None:
