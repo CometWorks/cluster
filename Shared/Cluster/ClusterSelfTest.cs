@@ -1386,6 +1386,10 @@ internal static partial class ClusterSelfTest
             "a message that the old node has handled can be about an earlier copy"
         );
         Assert(
+            KeptView.DoubtEnds(),
+            "an object is in doubt until the client confirms something sent after the removal"
+        );
+        Assert(
             KeptView.TakesConfirmed(),
             "a grid with its confirmed part, no other; nothing for a while: never loaded"
         );

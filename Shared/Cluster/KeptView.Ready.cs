@@ -28,9 +28,6 @@ internal static partial class KeptView
 {
     private const long QuietMs = 10_000;
 
-    /// <summary>For so long a message about a copy that was taken away can still be on its way.</summary>
-    private const long DoubtMs = 120_000;
-
     /// <summary>On this channel the relay sends the messages from before an attach.</summary>
     internal const byte ReadyLogChannel = 255;
 
@@ -44,9 +41,17 @@ internal static partial class KeptView
 
     private static readonly ConcurrentDictionary<ulong, ReadyLog> ReadyLogs = new();
 
-    /// <summary>The objects that were taken from a client before it had confirmed them. If the same id is given to it again,
-    /// the next message about it may still be about the earlier copy.</summary>
+    /// <summary>The objects that were taken from a client before it had confirmed them, and when. If the same id is given to
+    /// it again, the next message about it may still be about the earlier copy. Not any more once the client has confirmed
+    /// something that was sent after the removal: it handles both in that order, and sends nothing about a copy that is
+    /// gone. However long it takes.</summary>
     private static readonly Dictionary<(ulong Client, uint Id), long> Doubtful = new();
+
+    /// <summary>What a client was sent since it has something in <see cref="Doubtful"/>, and when.</summary>
+    private static readonly Dictionary<(ulong Client, uint Id), long> SentSince = new();
+
+    /// <summary>The order of removals and new objects.</summary>
+    private static long m_order;
 
     // ================================================================== the node the client leaves
 
@@ -61,8 +66,28 @@ internal static partial class KeptView
     internal static void Doubt(MyReplicationServer server, MyClient client, IMyReplicable one)
     {
         if (client.Replicables.TryGetValue(one, out var data) && data.IsPending)
-            Doubtful[(client.State.EndpointId.Id.Value, server.GetNetworkIdByObject(one).Value)] =
-                Environment.TickCount64;
+            Doubt(client.State.EndpointId.Id.Value, server.GetNetworkIdByObject(one).Value);
+    }
+
+    private static void Doubt(ulong client, uint id)
+    {
+        Doubtful[(client, id)] = ++m_order;
+        SentSince.Remove((client, id));
+    }
+
+    /// <summary>The client is told of a new object.</summary>
+    internal static void Sent(ulong client, uint id)
+    {
+        if (!Doubtful.ContainsKey((client, id)) && Doubtful.Keys.Any(one => one.Client == client))
+            SentSince[(client, id)] = ++m_order;
+    }
+
+    private static void Forget(ulong client, long until = long.MaxValue)
+    {
+        foreach (var kept in new[] { Doubtful, SentSince })
+        foreach ((var one, long at) in kept)
+            if (one.Client == client && at < until)
+                kept.Remove(one);
     }
 
     /// <summary>With the view of a client that leaves.</summary>
@@ -73,7 +98,6 @@ internal static partial class KeptView
         state.Doubtful = Doubtful
             .Keys.Where(one => one.Client == client)
             .Select(one => one.Id)
-            .Take(4096)
             .ToList();
     }
 
@@ -99,10 +123,9 @@ internal static partial class KeptView
     /// <summary>The client has arrived with its view. Its own messages come only after that.</summary>
     internal static void TakeReady(ulong client, ClientHandoverState state)
     {
-        foreach (var one in Doubtful.Keys.Where(one => one.Client == client).ToArray())
-            Doubtful.Remove(one);
+        Forget(client);
         foreach (uint id in state.Doubtful)
-            Doubtful[(client, id)] = Environment.TickCount64;
+            Doubt(client, id);
         ReadyLogs.TryGetValue(client, out ReadyLog log);
         uint[] latest = log?.Latest;
         int open = state.Replicables.Count(one => one.IsOpen);
@@ -121,14 +144,19 @@ internal static partial class KeptView
     {
         if (ReadyLogs.TryGetValue(client, out ReadyLog log))
             log.At++;
+        if (SentSince.TryGetValue((client, id), out long sent))
+            Forget(client, sent + 1);
         return loaded && Views.TryGetValue(client, out View view) && view.Confirm(id);
     }
 
-    private static void TickDoubtful(long now)
+    private static void TickDoubtful()
     {
-        foreach ((var one, long ms) in Doubtful)
-            if (now - ms > DoubtMs)
-                Doubtful.Remove(one);
+        if (Doubtful.Count == 0)
+            return;
+        MyReplicationServer server = Server();
+        foreach (ulong client in Doubtful.Keys.Select(one => one.Client).Distinct().ToArray())
+            if (!TryClient(server, client, out _))
+                Forget(client);
     }
 
     private sealed partial class View
@@ -186,6 +214,28 @@ internal static partial class KeptView
             }
             return never;
         }
+    }
+
+    /// <summary>Node self-test: when a message about an object can no longer be about a copy that was taken away.</summary>
+    internal static bool DoubtEnds()
+    {
+        const ulong client = 1,
+            other = 2;
+        bool Is(uint id) => Doubtful.ContainsKey((client, id));
+        Sent(client, 5);
+        Doubt(client, 7);
+        Doubt(other, 7);
+        Sent(client, 7); // the new copy
+        Sent(client, 8);
+        Doubt(client, 9);
+        Sent(client, 10);
+        bool waits = !Ready(client, 5, true) && Is(7) && !Ready(client, 7, true) && Is(7) && Is(9);
+        Ready(client, 8, false);
+        bool first = !Is(7) && Is(9);
+        Ready(client, 10, true);
+        bool ends = !Is(9) && Doubtful.ContainsKey((other, 7));
+        Forget(other);
+        return waits && first && ends && SentSince.Keys.All(one => one.Client > other);
     }
 
     /// <summary>Node self-test.</summary>
@@ -289,4 +339,15 @@ internal static class KeptDoubtPatch
         if (KeptView.Enabled)
             KeptView.Doubt(__instance, client, replicable);
     }
+}
+
+[HarmonyPatch(typeof(MyReplicationServer), "SendReplicationCreate")]
+internal static class KeptSentPatch
+{
+    [HarmonyPrefix]
+    private static void Prefix(
+        MyReplicationServer __instance,
+        IMyReplicable obj,
+        Endpoint clientEndpoint
+    ) => KeptView.Sent(clientEndpoint.Id.Value, __instance.GetNetworkIdByObject(obj).Value);
 }

@@ -266,10 +266,10 @@ impl ReadyLog {
 
     pub fn add(&mut self, object: u32, now: std::time::Instant) {
         self.last += 1;
-        self.latest.push_back((now, object));
-        if self.latest.len() > Self::LIMIT {
+        if self.latest.len() == Self::LIMIT {
             self.latest.pop_front();
         }
+        self.latest.push_back((now, object));
     }
 
     /// `overtaken`: how many of the last ones never left for the node. What did leave just before them had waited as long.
@@ -352,6 +352,11 @@ mod tests {
         for (object, seconds) in [(15, 70), (16, 79), (17, 80), (18, 200)] {
             log.add(object, at(seconds));
         }
+        let mut all = ReadyLog::new(8);
+        (0..15_000 + ReadyLog::LIMIT as u32).for_each(|object| all.add(object, start));
+        assert!(all.latest.capacity() * size_of_val(&all.latest[0]) <= 384 * 1024, "in memory");
+        let (last, objects) = read(all.attach(start));
+        assert_eq!((last, objects.len(), objects[0]), (31_384, 16_384, 15_000), "64 KB at most on the way");
         log.detach(2, at(300));
         assert_eq!(read(log.attach(at(300))), (8, vec![15, 16, 17, 18]), "they waited for a slow link");
     }

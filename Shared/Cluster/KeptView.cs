@@ -1517,7 +1517,7 @@ internal static partial class KeptView
         if (view.Forget(key) is not { } state)
             return;
         if (state.IsOpen)
-            Doubtful[(clientId, state.NetworkId)] = Environment.TickCount64;
+            Doubt(clientId, state.NetworkId);
         bool root = state.Key == state.RootKey;
         if (root)
         {
@@ -1741,7 +1741,7 @@ internal static partial class KeptView
         long stood = StoodStill(ref m_ticked, Environment.TickCount64);
         BlockTexts.Tick();
         LateIntegrity.Tick();
-        TickDoubtful(Environment.TickCount64);
+        TickDoubtful();
         if (Views.Count == 0)
             return;
         if (MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server)
