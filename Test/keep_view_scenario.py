@@ -1417,12 +1417,12 @@ class Rig:
         station = self.station["grid"]
         seconds = int(os.environ.get("CLUSTER_TEST_KEEP_WELD_SECONDS", 60))
         rows = {}
-        # The last is a paste: 2,000 blocks at once.
+        # The last is a paste: 200 blocks as often as the game thread takes them in 5 s, 1,000 at least.
         for name, welds, builds, run in (
             ("idle", 0, 0, seconds),
             ("welds", 50, 0, seconds),
             ("both", 50, 5, seconds),
-            ("paste", 1, 200, 1),
+            ("paste", 1, 200, 5),
         ):
             for node in (N1, N2):
                 self.node(node, "/ghost-missiles?reset=true")
