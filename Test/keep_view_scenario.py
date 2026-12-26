@@ -78,8 +78,8 @@ import json
 import math
 import os
 import re
-import signal
 import shutil
+import signal
 import threading
 import time
 from collections.abc import Callable
@@ -2539,11 +2539,12 @@ class Rig:
           seat  A takes the seat of the new grid, and changes the node with it
           hold  A gets nothing of the grid before the change
           mute  A loads it and never says so: the node sends it again, once
+          relay  gateway-rs is killed while A changes its node (main relay only): A joins again, and nothing is left of the change
         """
         bench, rows, ship = self.bench, [], self.ship["grid"]
         x, y, z = self.ship["at"]
         rounds = os.environ.get("CLUSTER_TEST_KEEP_FRESH") or (
-            "0.3,0.45,0.6,back0.3,back0.6,seat0.3,hold0.3,mute0.3"
+            "0.3,0.45,0.6,back0.3,back0.6,seat0.3,hold0.3,mute0.3,relay0.3"
         )
         extra = int(os.environ.get("CLUSTER_TEST_KEEP_FRESH_EXTRA") or 6000)
         probe = self.probes[A]
@@ -2577,8 +2578,20 @@ class Rig:
                 )
                 self.seat(A, made["blocks"]["seat"])
             time.sleep(max(0, start + float(after) - time.time()))
+            follow = (bench.run_root / "gateway.log", f"character_follow client={A} ")
+            begun = follow[0].read_text(errors="replace").count(follow[1])
             bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N2}")
-            wait_until(lambda: self.session(A) == N2, 60, "A is on node-2", 0.05)
+            if how == "relay":
+                wait_until(
+                    lambda: follow[0].read_text(errors="replace").count(follow[1])
+                    > begun,
+                    30,
+                    "A begins to change its node",
+                    0.02,
+                )
+                self.relay_restart()
+            else:
+                wait_until(lambda: self.session(A) == N2, 60, "A is on node-2", 0.05)
             if how == "back":
                 bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N1}")
                 wait_until(lambda: self.session(A) == N1, 60, "A is on node-1", 0.05)
@@ -2587,7 +2600,7 @@ class Rig:
             if how == "mute":
                 time.sleep(3)
                 self.tell(A, "mute", "0")
-            node = N1 if how == "back" else N2
+            node = N1 if how == "back" else self.session(A) if how == "relay" else N2
             counts: dict = {}
 
             def right() -> bool:
@@ -2640,7 +2653,7 @@ class Rig:
                 row["right"] and not row.get("deaf"),
                 json.dumps(row),
             )
-            if not text.startswith("hold"):
+            if not text.startswith(("hold", "relay")):
                 bench.check(
                     f"fresh {text}: A had not confirmed the grid when it left",
                     row["open"],
@@ -2659,6 +2672,26 @@ class Rig:
                     row["sits"] == "sitting",
                     json.dumps(row),
                 )
+
+    def relay_restart(self) -> None:
+        """Kills gateway-rs (its loop starts it again) and has A join anew, with an empty probe file."""
+        bench = self.bench
+        old = [
+            pid
+            for pid in bench.cluster.gateway_rs_pids()
+            if Path(f"/proc/{pid}/comm").read_text().strip() == "gateway-rs"
+        ]
+        bench.check("gateway-rs is found", len(old) == 1, str(old))
+        for pid in old:
+            os.kill(pid, signal.SIGKILL)
+        bench.kill_client(A)
+        wait_until(
+            lambda: not _session_of(bench, A), 60, "A's session ends with the relay"
+        )
+        self.probes[A].path.unlink(missing_ok=True)
+        bench.start_client(A, 24158 + self.clients.index(A), dev_plugins=(PROBE,))
+        bench.wait_spawned(A)
+        wait_until(lambda: self.session(A), 60, "A is back")
 
     def deaf(self, grids: set[int]) -> list[int]:
         """The grids of node-2 on which A doesn't see a block switched: its copy of the block can hang on nothing."""
