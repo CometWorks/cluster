@@ -7,7 +7,7 @@ namespace ClusterRegistry;
 internal static class DirectTransportCodec
 {
     public const ulong NodeLinkId = ulong.MaxValue;
-    private const string NodeLinkKey = "SE-ClusterNodeLink-v3";
+    private const string NodeLinkKey = "SE-ClusterNodeLink-v4";
 
     public static bool TryDecodeHandshake(NetDataReader reader, out ulong clientId) =>
         TryDecodeHandshake(reader, out clientId, out _);

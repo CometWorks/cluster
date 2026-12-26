@@ -8,6 +8,14 @@ public sealed class ClientHandoverState
     public byte StreamingPacketId;
     public byte LastReceivedAckId;
     public byte LastClientStreamingAck;
+
+    /// <summary>SE-3200: the relay's list of what the client has loaded, and the last message in it that the node handled.</summary>
+    public ulong ReadyLog;
+    public uint ReadyAt;
+
+    /// <summary>SE-3200: a message about these can be about a copy that was taken away.</summary>
+    public List<uint> Doubtful = new();
+
     public byte LastProcessedClientPacketId;
     public double ClientTimestampMilliseconds;
     public float PriorityMultiplier;
@@ -79,6 +87,9 @@ public sealed class ClientReplicableState
     internal const byte NotConfirmed = byte.MaxValue;
 
     public bool IsUnconfirmed => Key != 0 && Groups == NotConfirmed;
+
+    /// <summary>SE-3200: the client was sent all of it and has not confirmed it (KeptView.Ready.cs).</summary>
+    public bool IsOpen;
 
     /// <summary>The newest time (ms) of its synced properties. The client ignores a value with an older one.</summary>
     public double Stamp;

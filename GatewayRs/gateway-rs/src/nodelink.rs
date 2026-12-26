@@ -4,7 +4,7 @@
 
 pub const PROTOCOL_KEY: &str = "SE-DirectTransport-v1";
 /// v3: either side may send several envelopes in one message, see [`envelopes`].
-pub const NODE_LINK_KEY: &str = "SE-ClusterNodeLink-v3";
+pub const NODE_LINK_KEY: &str = "SE-ClusterNodeLink-v4";
 pub const NODE_LINK_ID: u64 = u64::MAX;
 pub const ATTACH_LIMIT: usize = 4096;
 pub const PLUGIN_LIMIT: usize = 128 * 1024;
@@ -226,10 +226,79 @@ pub fn channel_of(client_id: u64, channels: u8) -> u8 {
     (client_id % channels.max(1) as u64) as u8
 }
 
+/// On this channel, none of the game's, a [`ReadyLog`] goes to a node just before the client's Attach.
+pub const READY_LOG_CHANNEL: u8 = 255;
+
+/// The object of a client's `REPLICATION_READY`: `[game frame header, 10 bytes][id, 7 bits per byte][loaded, 1 bit]`. 0 when
+/// it failed to load it.
+pub fn ready_id(channel: u8, payload: &[u8]) -> Option<u32> {
+    use relay::frame::{GAME_CHANNEL, message, parse_game_frame};
+    if channel != GAME_CHANNEL
+        || payload.get(8) != Some(&message::REPLICATION_READY)
+        || !parse_game_frame(payload).is_ok_and(|game| game.part_count == 1)
+    {
+        return None;
+    }
+    let id = &payload[10..];
+    let length = id.iter().take(5).position(|byte| byte & 0x80 == 0)? + 1;
+    let value = id[..length].iter().rev().fold(0u32, |value, byte| value << 7 | (byte & 0x7F) as u32);
+    Some(if id.get(length)? & 1 != 0 { value } else { 0 })
+}
+
+/// SE-3200: what a client says it has loaded, whichever node it is on. The node that it leaves writes its view of the client
+/// before the client is detached; the messages from between, and those the detach overtakes, are news to the next node.
+/// They are numbered: the view says which one it knows.
+pub struct ReadyLog {
+    id: u64,
+    last: u32,
+    latest: std::collections::VecDeque<(std::time::Instant, u32)>,
+    detached: bool,
+}
+
+impl ReadyLog {
+    const LIMIT: usize = 16_384;
+    /// How long before the detach the old node may have written its view.
+    const AGE: std::time::Duration = std::time::Duration::from_secs(10);
+
+    pub fn new(id: u64) -> Self {
+        Self { id, last: 0, latest: Default::default(), detached: false }
+    }
+
+    pub fn add(&mut self, object: u32, now: std::time::Instant) {
+        self.last += 1;
+        self.latest.push_back((now, object));
+        if self.latest.len() > Self::LIMIT {
+            self.latest.pop_front();
+        }
+    }
+
+    /// `overtaken`: how many of the last ones never left for the node. What did leave just before them had waited as long.
+    pub fn detach(&mut self, overtaken: usize, now: std::time::Instant) {
+        let first = self.latest.len().saturating_sub(overtaken);
+        let left = self.latest.get(first).map_or(now, |(at, _)| *at);
+        while self.latest.front().is_some_and(|(at, _)| left.saturating_duration_since(*at) > Self::AGE) {
+            self.latest.pop_front();
+        }
+        self.detached = true;
+    }
+
+    /// For the node that the client is attached to next: `[id u64][number of the last u32][object u32]*`.
+    pub fn attach(&mut self, now: std::time::Instant) -> Vec<u8> {
+        if !std::mem::take(&mut self.detached) {
+            self.detach(0, now);
+            self.detached = false;
+        }
+        let mut out = [&self.id.to_le_bytes()[..], &self.last.to_le_bytes()].concat();
+        out.extend(self.latest.iter().flat_map(|(_, object)| object.to_le_bytes()));
+        out
+    }
+}
+
 /// Whether a frame that waits for a node link has no use any more once `client_id` leaves the node (SE-3103). Behind a
 /// large grid there are tens of thousands of these, and the Detach would wait for all of them. They are about
 /// the view this node keeps of the client, which ends with the detach at the latest; the next node has its own:
-/// - `REPLICATION_READY`: the client has built an object of this node's view, or failed to.
+/// - `REPLICATION_READY`: the client has built an object of this node's view, or failed to. The next node gets it from the
+///   [`ReadyLog`].
 /// - `CLIENT_ACKS`: the client got this node's state packets.
 /// - `Credit`: how much this node may send to the client. A detach clears it and an attach grants a new window.
 ///
@@ -251,6 +320,40 @@ mod tests {
 
     fn game(client_id: u64, message: u8, parts: u8) -> Vec<u8> {
         encode(&Envelope::Relay { client_id, channel: 2, payload: &[0xCE, 0, 0, 0, 0, 0, 0, parts, message, 0, 1, 2] }).unwrap()
+    }
+
+    #[test]
+    fn the_object_of_a_confirmation() {
+        let ready = |rest: &[u8]| ready_id(2, &[&[0xCE, 0, 0, 0, 0, 0, 0, 1, 10, 0], rest].concat());
+        assert_eq!(ready(&[5, 1]), Some(5));
+        assert_eq!(ready(&[5, 0]), Some(0), "failed to load");
+        assert_eq!(ready(&[0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 1]), Some(u32::MAX));
+        assert_eq!(ready(&[0x80; 6]), None);
+        assert_eq!(ready(&[5]), None);
+        assert_eq!(ready_id(2, &[0xCE, 0, 0, 0, 0, 0, 0, 1, 17, 0, 5, 1]), None, "acknowledged states");
+    }
+
+    #[test]
+    fn a_node_gets_what_the_one_before_may_have_missed() {
+        let start = std::time::Instant::now();
+        let at = |seconds| start + std::time::Duration::from_secs(seconds);
+        let read = |frame: Vec<u8>| -> (u32, Vec<u32>) {
+            let numbers: Vec<u32> = frame[8..].chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+            (numbers[0], numbers[1..].to_vec())
+        };
+        let mut log = ReadyLog::new(7);
+        assert_eq!(read(log.attach(at(0))), (0, vec![]));
+        for (object, seconds) in [(11, 1), (12, 50), (13, 55), (14, 58)] {
+            log.add(object, at(seconds));
+        }
+        log.detach(0, at(61));
+        assert_eq!(read(log.attach(at(90))), (4, vec![13, 14]), "by the time of the detach");
+        assert_eq!(read(log.attach(at(66))), (4, vec![14]), "the node was lost without a detach");
+        for (object, seconds) in [(15, 70), (16, 79), (17, 80), (18, 200)] {
+            log.add(object, at(seconds));
+        }
+        log.detach(2, at(300));
+        assert_eq!(read(log.attach(at(300))), (8, vec![15, 16, 17, 18]), "they waited for a slow link");
     }
 
     #[test]

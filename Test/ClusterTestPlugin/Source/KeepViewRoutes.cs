@@ -936,7 +936,7 @@ internal static class KeepViewRoutes
             .Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", -3, 1, -3)
             .CurrentStoredPower = 3f;
         floor.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", -2, 1, -3);
-        floor.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", 0, 1, -2);
+        Named(floor.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", 0, 1, -2), "seat");
         // Another seat on the far side for a passenger, and an antenna, so that its pilot reaches other grids.
         if (name == "crew")
         {

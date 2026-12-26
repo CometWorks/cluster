@@ -15,7 +15,7 @@ use relay::{Delivery, LinkId, Packet};
 use serde_json::json;
 
 use crate::ipc::{LinkState, NodeControl, tunnel_body, types};
-use crate::nodelink::{self, Envelope};
+use crate::nodelink::{self, Envelope, ReadyLog};
 use crate::shared::{Coalesce, Inbox, Mailbox, Shared};
 use crate::worker::WorkerCmd;
 
@@ -125,6 +125,7 @@ pub struct NodeThread {
     /// Credit to give since the last poll. A client gets some hundred packets a second, and each gives back a little.
     credits: HashMap<(LinkId, u64), i64>,
     coalesce: Coalesce,
+    ready: HashMap<u64, ReadyLog>,
 }
 
 fn bind(addr: SocketAddr) -> io::Result<UdpSocket> {
@@ -180,6 +181,7 @@ impl NodeThread {
                 unowned_frames: 0,
                 credits: HashMap::new(),
                 coalesce: Coalesce::new(TICK, Instant::now()),
+                ready: HashMap::new(),
             },
             mailbox,
         ))
@@ -351,6 +353,9 @@ impl NodeThread {
             }
             NodeCmd::Relay(queued) => {
                 let Some((client_id, link, packet)) = self.shared.uplink.take(&self.shared, queued, relay::Which::Client, now) else { return };
+                if let Some(object) = nodelink::ready_id(packet.channel, &packet.payload) {
+                    self.ready_log(client_id).add(object, now);
+                }
                 let envelope = Envelope::Relay { client_id, channel: packet.channel, payload: &packet.payload };
                 self.send(link, client_id, &envelope, method_of(packet.delivery as u8));
             }
@@ -361,13 +366,19 @@ impl NodeThread {
                 if let Some(link) = self.shared.links.id(&endpoint) {
                     // It belongs to the attachment before, and a new one gets a full window.
                     self.credits.remove(&(link, client_id));
+                    let shared = self.shared.clone();
+                    self.ready.retain(|client, _| *client == client_id || shared.route_owner(*client).is_some());
+                    let ready = self.ready_log(client_id).attach(now);
+                    let ready = Envelope::Relay { client_id, channel: nodelink::READY_LOG_CHANNEL, payload: &ready };
+                    self.send(link, client_id, &ready, DeliveryMethod::ReliableOrdered);
                     self.send(link, client_id, &Envelope::Attach { client_id, body: &body }, DeliveryMethod::ReliableOrdered);
                 }
             }
             NodeCmd::Detach { endpoint, client_id } => {
                 if let Some(link) = self.shared.links.id(&endpoint) {
                     self.credits.remove(&(link, client_id));
-                    self.drop_useless(link, client_id);
+                    let overtaken = self.drop_useless(link, client_id);
+                    self.ready_log(client_id).detach(overtaken, now);
                     self.send(link, client_id, &Envelope::Detach { client_id }, DeliveryMethod::ReliableOrdered);
                 }
             }
@@ -429,15 +440,30 @@ impl NodeThread {
         }
     }
 
-    /// Clears the way for a client's Detach: see [`nodelink::useless_after_detach`].
-    fn drop_useless(&mut self, link: LinkId, client_id: u64) {
-        let Some(peer) = self.links.get(&link).filter(|l| l.connected).and_then(|l| l.peer) else { return };
+    fn ready_log(&mut self, client_id: u64) -> &mut ReadyLog {
+        self.ready.entry(client_id).or_insert_with(|| {
+            // Not that of an earlier relay or session.
+            let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            ReadyLog::new(since.as_nanos() as u64)
+        })
+    }
+
+    /// Clears the way for a client's Detach: see [`nodelink::useless_after_detach`]. How many of the dropped frames said
+    /// what the client has loaded.
+    fn drop_useless(&mut self, link: LinkId, client_id: u64) -> usize {
+        let Some(peer) = self.links.get(&link).filter(|l| l.connected).and_then(|l| l.peer) else { return 0 };
         let (channel, method) = (nodelink::channel_of(client_id, self.channels), DeliveryMethod::ReliableOrdered);
-        let dropped = self.endpoint.drop_waiting(peer, channel, method, |frame| nodelink::useless_after_detach(frame, client_id));
+        let mut ready = 0;
+        let dropped = self.endpoint.drop_waiting(peer, channel, method, |frame| {
+            let useless = nodelink::useless_after_detach(frame, client_id);
+            ready += (useless && matches!(nodelink::decode(frame), Ok(Envelope::Relay { channel, payload, .. }) if nodelink::ready_id(channel, payload).is_some())) as usize;
+            useless
+        });
         if dropped > 0 {
             let left = self.endpoint.reliable_queue_len(peer, channel, true);
             eprintln!("Node link {}: dropped {dropped} waiting confirmations of client {client_id} at its detach, {left} frames left", self.shared.links.name(link));
         }
+        ready
     }
 
     /// `SendNodeLink`: on the client's channel; an Unreliable frame over the MTU goes ReliableUnordered.

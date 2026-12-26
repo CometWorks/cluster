@@ -109,6 +109,9 @@ public class Plugin : IPlugin
             Write("freeze", $",\"ms\":{freeze[0]}");
             System.Threading.Thread.Sleep((int)freeze[0]);
         }
+        // PATH.mute, "1": the client no longer says what it has loaded, as when loading fails. "0": it does again.
+        if (Numbers(".mute") is { } mutes)
+            Muted = mutes[0] != 0;
         if (Numbers(".slow") is { } slower)
             slow = (int)slower[0];
         if (slow > 0)
@@ -243,6 +246,8 @@ public class Plugin : IPlugin
         if (words.Length > 1)
             Texts.Append(grid, words[1]);
     }
+
+    internal static volatile bool Muted;
 
     private double[] Numbers(string suffix)
     {
@@ -486,6 +491,20 @@ internal static class CreatePatch
     {
         System.Threading.Interlocked.Increment(ref Plugin.Created);
         System.Threading.Interlocked.Add(ref Plugin.Received, packet.BitStream.ByteLength);
+    }
+}
+
+[HarmonyPatch(
+    typeof(Sandbox.Engine.Multiplayer.MyMultiplayerClientBase),
+    "VRage.Replication.IReplicationClientCallback.SendReplicableReady"
+)]
+internal static class MutePatch
+{
+    private static bool Prefix(IPacketData data)
+    {
+        if (Plugin.Muted)
+            data.Return();
+        return !Plugin.Muted;
     }
 }
 

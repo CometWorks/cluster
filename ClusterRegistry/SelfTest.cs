@@ -648,7 +648,7 @@ internal static partial class SelfTest
         var untokenedNodeHandshake = new NetDataWriter();
         untokenedNodeHandshake.Put(DirectTransportConstants.ProtocolKey);
         untokenedNodeHandshake.Put(DirectTransportCodec.NodeLinkId);
-        untokenedNodeHandshake.Put("SE-ClusterNodeLink-v3");
+        untokenedNodeHandshake.Put("SE-ClusterNodeLink-v4");
         var untokenedReader = new NetDataReader(untokenedNodeHandshake.CopyData());
         Assert(
             DirectTransportCodec.TryDecodeHandshake(untokenedReader, out _)

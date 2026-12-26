@@ -18,9 +18,10 @@ use crossbeam_channel::Sender;
 use serde::{Deserialize, Deserializer, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
 
+/// 4: the relay writes a `ReadyLog` to the nodes (SE-3200); the IPC is that of 3.
 /// 3: Hello names the relay (gateway id, region, token), `SessionsSnapshot`, and TCP framing for
 /// a region relay (SE-2194). 2: `Fragment` (T-0229, 2026-09-24). Version 1 dropped every frame above 256 KiB.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const MAXIMUM_MESSAGE: usize = 256 * 1024;
 const HEADER: usize = 6;
 /// `Fragment` body header: `[u32 id][u32 total][u32 offset]`.

@@ -114,6 +114,7 @@ public static class ReplicationServerPatch
         LeftoverComponentPatch.Arrived(clientState); // SE-3137
         int adopted = ReplicationClientViewPatch.Adopt(replication, endpoint, clientState, state);
         KeptView.Arrive(clientId, kept, state.Grids, state.LeftGrid);
+        KeptView.TakeReady(clientId, state);
         return adopted + kept.Count;
     }
 

@@ -1366,6 +1366,29 @@ internal static partial class ClusterSelfTest
                 == 10,
             "a grid that the client may have only in part is marked, and no other"
         );
+        // SE-3200
+        state.Replicables[1].IsOpen = true;
+        (state.ReadyLog, state.ReadyAt, state.Doubtful) = (ulong.MaxValue, 5, [3, 4]);
+        read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
+        Assert(
+            read is { ReadyLog: ulong.MaxValue, ReadyAt: 5 }
+                && read.Doubtful.SequenceEqual([3u, 4u])
+                && read.Replicables.Select(one => one.IsOpen)
+                    .SequenceEqual(state.Replicables.Select(one => one.IsOpen)),
+            "what the client has not confirmed, and the last message the node handled"
+        );
+        uint[] latest = [11, 12, 13];
+        Assert(
+            KeptView.Later(latest, last: 9, handled: 7).SequenceEqual([12u, 13u])
+                && KeptView.Later(latest, last: 9, handled: 9).Length == 0
+                && KeptView.Later(latest, last: 9, handled: 10).Length == 0
+                && KeptView.Later(latest, last: 9, handled: 1).SequenceEqual(latest),
+            "a message that the old node has handled can be about an earlier copy"
+        );
+        Assert(
+            KeptView.TakesConfirmed(),
+            "a grid with its confirmed part, no other; nothing for a while: never loaded"
+        );
         Assert(
             KeptView.WaitsForFetches(),
             "what hangs under a grid that is still to be fetched is held longer, up to a limit, nothing else"

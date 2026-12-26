@@ -3543,6 +3543,7 @@ internal sealed partial class ClusterControlServer
         int destroyed = ReplicationServerPatch.Prune(client, snapshot, unconfirmed.Keys);
         long pruned = watch.ElapsedMilliseconds;
         KeptView.Release(client, snapshot, trees, unconfirmed);
+        KeptView.WriteReady(client, snapshot);
         foreach (IMyReplicable voxel in voxels)
             ReplicationServerPatch.LetGo(client, voxel);
         ReplicationServerPatch.Finish(client);

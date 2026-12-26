@@ -34,6 +34,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   split_behind  a big station falls apart just after A has left its node: A shows all parts (SE-3117, ask for it)
   shrunk     a station loses one block while node-1 is building its ghost. Nobody changes the node, and the players there
              see the station all the time (SE-3201)
+  fresh      a grid of 6,000 blocks appears just before A changes its node: it stays on the screen (SE-3200, ask for it)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
              (ask for it)
   refused    node-1's end marker never arrives and it takes the ship back, A seated in it: at once, and after the client
@@ -154,6 +155,7 @@ ON_REQUEST = (
     "split",
     "split_behind",
     "shrunk",
+    "fresh",
     "taken",
     "armor",
     "leaving",
@@ -2243,12 +2245,14 @@ class Rig:
     def hamper(self, client: int, how: str) -> None:
         """The client stands still once ("freeze") or in every frame from now on ("slow"), for the milliseconds that
         CLUSTER_TEST_KEEP_FREEZE and CLUSTER_TEST_KEEP_SLOW give."""
-        ms = os.environ.get(f"CLUSTER_TEST_KEEP_{how.upper()}")
-        if ms:
-            path = self.probes[client].path
-            new = path.with_name(f"{path.name}.{how}.new")
-            new.write_text(ms)
-            new.rename(path.with_name(f"{path.name}.{how}"))
+        if ms := os.environ.get(f"CLUSTER_TEST_KEEP_{how.upper()}"):
+            self.tell(client, how, ms)
+
+    def tell(self, client: int, what: str, value: str) -> None:
+        path = self.probes[client].path
+        new = path.with_name(f"{path.name}.{what}.new")
+        new.write_text(value)
+        new.rename(path.with_name(f"{path.name}.{what}"))
 
     def build_on(self, grid: int) -> Callable[[], bool]:
         """CLUSTER_TEST_KEEP_BUILD=1: from now on the grid's node builds, welds, paints, replaces and takes off blocks,
@@ -2526,6 +2530,135 @@ class Rig:
                 ),
             ):
                 self.bench.check(f"shrunk {number + 1}: {name}", right, json.dumps(row))
+
+    def fresh(self) -> None:
+        """SE-3200: a grid of 6,000 blocks appears so many seconds before A changes its node, and A hasn't said yet that it
+        has loaded it. It stays on A's screen, is right on the new node, and A sees a block of it switched there.
+        CLUSTER_TEST_KEEP_FRESH lists the rounds: seconds, and in front of them
+          back  A goes back at once
+          seat  A takes the seat of the new grid, and changes the node with it
+          hold  A gets nothing of the grid before the change
+          mute  A loads it and never says so: the node sends it again, once
+        """
+        bench, rows, ship = self.bench, [], self.ship["grid"]
+        x, y, z = self.ship["at"]
+        rounds = os.environ.get("CLUSTER_TEST_KEEP_FRESH") or (
+            "0.3,0.45,0.6,back0.3,back0.6,seat0.3,hold0.3,mute0.3"
+        )
+        extra = int(os.environ.get("CLUSTER_TEST_KEEP_FRESH_EXTRA") or 6000)
+        probe = self.probes[A]
+        for number, text in enumerate(rounds.split(",")):
+            how, after = re.fullmatch(r"([a-z]*)([\d.]+)", text).groups()
+            self.sit()
+            if self.owner(ship) != N1:
+                self.pin(ship, N1)
+            self.follow(A, N1)
+            self.hamper(A, "slow")
+            time.sleep(5)
+            opened = r"kept_view_ready client=%d open=[1-9]|unconfirmed=[1-9]" % A
+            known = {node: len(_lines(bench, node, opened)) for node in (N1, N2)}
+            if how == "mute":
+                self.tell(A, "mute", "1")
+                time.sleep(0.5)
+            made = self.node(
+                N1,
+                f"/keep-view-spawn?x={x}&y={y + 90 + 60 * number}&z={z}&name=fresh{number}"
+                f"&static={str(how != 'seat').lower()}&extra={extra}",
+                "POST",
+            )
+            grid, start = made["grid"], time.time()
+            unit = ship
+            if how == "hold":
+                self.node(N1, f"/stream-test-hold?client={A}&entity={grid}", "POST")
+            if how == "seat":
+                unit = grid
+                wait_until(
+                    lambda: _try(self.owner, grid) == N1, 30, "it is a unit", 0.05
+                )
+                self.seat(A, made["blocks"]["seat"])
+            time.sleep(max(0, start + float(after) - time.time()))
+            bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N2}")
+            wait_until(lambda: self.session(A) == N2, 60, "A is on node-2", 0.05)
+            if how == "back":
+                bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N1}")
+                wait_until(lambda: self.session(A) == N1, 60, "A is on node-1", 0.05)
+            if how == "hold":
+                self.node(N1, "/stream-test-release", "POST")
+            if how == "mute":
+                time.sleep(3)
+                self.tell(A, "mute", "0")
+            node = N1 if how == "back" else N2
+            counts: dict = {}
+
+            def right() -> bool:
+                has = self.grids(node).get(grid, {}).get("blocks", "no grid")
+                sees = len(probe.state(grid)) if grid in probe.grids() else "no grid"
+                counts.update({"node": has, "client": sees})
+                return has == sees != "no grid"
+
+            if how == "mute":
+                time.sleep(15)  # it is on the screen until the node gives up
+            _poll(right, 60, interval=1)
+            time.sleep(12)
+            seen = [
+                (row["e"], row["t"])
+                for row in probe.events()
+                if row.get("id") == grid and row["e"] in ("grid+", "grid-")
+            ]
+            off = [
+                round(back - gone)
+                for (kind, gone), (_, back) in zip(seen, seen[1:])
+                if kind == "grid-"
+            ]
+            row = {
+                "round": text,
+                "grid": grid,
+                # A had it open at the change: without that the round shows nothing.
+                "open": any(
+                    len(_lines(bench, node, opened)) > count
+                    for node, count in known.items()
+                ),
+                "right": right(),
+                **counts,
+                "shown": sum(kind == "grid+" for kind, _ in seen),
+                "offMs": off,
+                "gone": bool(seen) and seen[-1][0] == "grid-",
+                "firstAfterMs": round(seen[0][1] - start * 1000) if seen else None,
+            }
+            if how == "seat":
+                row["sits"] = self.state(A)
+            else:
+                self.pin(grid, N2)
+                row["deaf"] = self.deaf({grid})
+            rows.append(row)
+            print("FRESH " + json.dumps(row), flush=True)
+        bench.record("fresh", rows)
+        for row in rows:
+            text = row["round"]
+            bench.check(
+                f"fresh {text}: A shows the grid as its node has it, and sees a block switched",
+                row["right"] and not row.get("deaf"),
+                json.dumps(row),
+            )
+            if not text.startswith("hold"):
+                bench.check(
+                    f"fresh {text}: A had not confirmed the grid when it left",
+                    row["open"],
+                    json.dumps(row),
+                )
+            again = 1 if text.startswith("mute") else 0
+            bench.check(
+                f"fresh {text}: the grid "
+                + ("comes once more" if again else "stays on the screen"),
+                row["shown"] == 1 + again and len(row["offMs"]) == again,
+                json.dumps(row),
+            )
+            if "sits" in row:
+                bench.check(
+                    f"fresh {text}: A sits in it",
+                    row["sits"] == "sitting",
+                    json.dumps(row),
+                )
 
     def deaf(self, grids: set[int]) -> list[int]:
         """The grids of node-2 on which A doesn't see a block switched: its copy of the block can hang on nothing."""

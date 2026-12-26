@@ -73,9 +73,13 @@ internal static partial class KeptView
 
         /// <summary>This node's copy, which the client gets when its turn comes (<see cref="View.TakesTurn"/>).</summary>
         public IMyReplicable InLine;
+
+        /// <summary>This node has its copy, and waits for the client to say that it has loaded the old one
+        /// (<see cref="ClientReplicableState.IsOpen"/>).</summary>
+        public bool Asked;
     }
 
-    private sealed class View
+    private sealed partial class View
     {
         public readonly Dictionary<ulong, Held> ByKey = new();
 
@@ -237,13 +241,15 @@ internal static partial class KeptView
 
     /// <summary>The replicables below and with <paramref name="root"/> that the client has whole, the root first; null when
     /// the root is not one of them. One it only has in part is left out with all below it; <paramref name="open"/> says how
-    /// many, each a removal of its own when the root is kept.</summary>
+    /// many, each a removal of its own when the root is kept. <paramref name="unconfirmed"/>: also what it will have once
+    /// all that was sent is there (<see cref="MayHave"/>).</summary>
     private static List<IMyReplicable> Whole(
         MyReplicationServer server,
         MyClient client,
         IMyReplicable root,
         Func<IMyReplicable, bool> takes,
-        out int open
+        out int open,
+        bool unconfirmed = false
     )
     {
         open = 0;
@@ -260,8 +266,7 @@ internal static partial class KeptView
 
         bool Takes(IMyReplicable one) =>
             client.Replicables.TryGetValue(one, out MyReplicableClientData data)
-            && !data.IsPending
-            && !data.IsStreaming
+            && (!data.IsPending && !data.IsStreaming || unconfirmed && MayHave(server, client, one))
             && !ReplicationNetworkIdPatch.IsDetachedProxy(one)
             && StableNetworkIds.Has(server, one, StableNetworkIds.KeyOf(one))
             && takes(one);
@@ -362,7 +367,8 @@ internal static partial class KeptView
                         one =>
                             one is not MyCharacterReplicable { Instance: var each }
                             || !each.IsDead && (each != standing || body),
-                        out open
+                        out open,
+                        unconfirmed: root is MyCubeGridReplicable
                     );
             had += tree?.Count ?? 0;
             found.Add((root, tree, open));
@@ -455,6 +461,7 @@ internal static partial class KeptView
                 entry.Key = StableNetworkIds.KeyOf(one);
                 entry.RootKey = root;
                 entry.Groups = (byte)server.m_replicableGroups[one].Count;
+                entry.IsOpen = entry.IsPending;
                 entry.Stamp = Properties(server, one)
                     .SelectMany(group => group.m_propertyTimestamps)
                     .Select(time => time.Milliseconds)
@@ -830,6 +837,11 @@ internal static partial class KeptView
         ulong key = StableNetworkIds.KeyOf(replicable);
         if (key != 0 && view.ByKey.TryGetValue(key, out Held held))
         {
+            if (held.State.IsOpen)
+            {
+                held.Asked = true;
+                return true;
+            }
             if (
                 held.State.IsUnconfirmed
                 && !(
@@ -1504,6 +1516,8 @@ internal static partial class KeptView
     {
         if (view.Forget(key) is not { } state)
             return;
+        if (state.IsOpen)
+            Doubtful[(clientId, state.NetworkId)] = Environment.TickCount64;
         bool root = state.Key == state.RootKey;
         if (root)
         {
@@ -1727,6 +1741,7 @@ internal static partial class KeptView
         long stood = StoodStill(ref m_ticked, Environment.TickCount64);
         BlockTexts.Tick();
         LateIntegrity.Tick();
+        TickDoubtful(Environment.TickCount64);
         if (Views.Count == 0)
             return;
         if (MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server)
@@ -1749,6 +1764,7 @@ internal static partial class KeptView
                     held.Deadline += stood;
                     held.Latest += stood;
                 }
+            TickLoaded(server, clientId, client, view, now);
             TickLine(server, client, view, now);
             TickPieces(server, client, view, now);
             foreach (Held held in view.ByKey.Values.Where(x => now >= x.Deadline).ToArray())
@@ -2044,6 +2060,11 @@ internal static class KeptReadyPatch
         NetworkId id = stream.ReadNetworkId();
         bool loaded = stream.ReadBool();
         stream.SetBitPositionRead(position);
+        if (KeptView.Ready(packet.Sender.Id.Value, id.Value, loaded))
+        {
+            packet.Return();
+            return false;
+        }
         if (
             !loaded
             || !__instance.m_clientStates.TryGetValue(packet.Sender, out MyClient client)
