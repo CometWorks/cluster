@@ -2436,10 +2436,10 @@ class Rig:
                 not late,
                 f"{late}, all: {json.dumps(unseen)}",
             )
-            # A part that the client hasn't confirmed at the next change, or whose network id is taken, is sent again.
+            # A part whose network id is taken is sent again.
             again = {g: t[1:] for g, t in unseen.items() if g != whole and t and t[1:]}
             bench.check(
-                f"KNOWN (SE-3199, SE-3200): split_behind {number + 1}: no part is sent again",
+                f"KNOWN (SE-3199): split_behind {number + 1}: no part is sent again",
                 not again,
                 json.dumps(again),
             )
