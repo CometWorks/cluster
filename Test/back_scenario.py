@@ -63,10 +63,12 @@ def main() -> int:
     if len(sys.argv) > 1:
         return 0 if half(sys.argv[1]) else 1
     old = {**os.environ, "CLUSTER_PACKAGE": os.environ["OLD_PACKAGE"]}
-    passed = all(
-        subprocess.run([sys.executable, "-u", __file__, name], env=env).returncode == 0
+    # Both halves run: the first one is red when CLUSTER_PACKAGE lacks a self-test, and its state is good all the same.
+    codes = [
+        subprocess.run([sys.executable, "-u", __file__, name], env=env).returncode
         for name, env in (("first", dict(os.environ)), ("second", old))
-    )
+    ]
+    passed = not any(codes)
     print("PASS" if passed else "FAIL")
     return 0 if passed else 1
 

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Xml.Linq;
 using ClusterPlugin;
 using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
@@ -41,6 +42,29 @@ internal static class ChangesRoutes
     /// <summary>The last frames of each ship's rotor top, for a comparison that finds it elsewhere.</summary>
     private static readonly Dictionary<long, Queue<string>> Tops = new();
     private static string s_dir;
+
+    /// <summary>As ImportRoundTrip.ResidualsOfXml, which stops after 32 differences: a client's copy of a ship can have
+    /// more than that from what the game never sends, and a real one would stay hidden behind them.</summary>
+    private static List<string> Differs(string mine, string theirs)
+    {
+        XDocument a = XDocument.Parse(mine),
+            b = XDocument.Parse(theirs);
+        var found = new List<string>();
+        Rule("NormalizeDocument", a);
+        Rule("NormalizeDocument", b);
+        Rule("MatchRaisedOreDetectorRanges", a, b);
+        Rule("Collect", a.Root, b.Root, a.Root.Name.LocalName, found, int.MaxValue);
+        return found;
+    }
+
+    private static void Rule(string name, params object[] arguments) =>
+        AccessTools
+            .Method(
+                typeof(ImportRoundTrip),
+                name,
+                arguments.Select(each => each.GetType()).ToArray()
+            )
+            .Invoke(null, arguments);
 
     private sealed class Run
     {
@@ -157,7 +181,7 @@ internal static class ChangesRoutes
                 );
             }
         );
-        // GET /changes-items?grid=&client= -> "x,y,z items0": what this node takes for the client's items. It sends the
+        // GET /changes-items?grid=&client=[&ids=true] -> "x,y,z items0": what this node takes for the client's items. It sends the
         // difference to its own ones once the client opens the inventory, so a client that has other items shows wrong ones.
         TestRoutes.Add(
             "GET",
@@ -169,7 +193,71 @@ internal static class ChangesRoutes
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Items(Grid(id), new Endpoint(client, 0)))
+                    TestRoutes.OnGameThread(() =>
+                        Items(
+                            Grid(id),
+                            new Endpoint(client, 0),
+                            TestRoutes.Query(context, "ids", "") == "true"
+                        )
+                    )
+                );
+            }
+        );
+        // POST /changes-stacks?grid=&what=[&body=] -> {block, at, items, ids, suit}: one container of the ship. one: 40 iron
+        // ingots in one stack and nothing else; split: half of the first stack becomes a second one; merge: back into one;
+        // iron: 10 iron on top; more: that and 7 nickel as a new stack; else: as it is, {} without the grid.
+        // suit: the body's items.
+        TestRoutes.Add(
+            "POST",
+            "/changes-stacks",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                string what = TestRoutes.Query(context, "what");
+                long body = long.Parse(TestRoutes.Query(context, "body", "0"));
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        what == "" && !MyEntities.EntityExists(id)
+                            ? new { }
+                            : Stacks(Grid(id), what, body)
+                    )
+                );
+            }
+        );
+        // POST /changes-wrong?grid=&client=&what=amount|stack&on=true|false: on purpose, and without telling anybody. amount:
+        // 3 more in what this node takes for the client's first item of the ship's first container; stack: one more in there.
+        TestRoutes.Add(
+            "POST",
+            "/changes-wrong",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                var client = new EndpointId((ulong)TestRoutes.Long(context, "client"));
+                string what = TestRoutes.Query(context, "what");
+                bool on = TestRoutes.Query(context, "on") == "true";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Wrong(Grid(id), new(client, 0), what, on))
+                );
+            }
+        );
+        // POST /changes-feed?grid=&on=true|false[&every=FRAMES] -> {fed, still, added}: 1 iron ingot more in every frame, or
+        // in every so many, in the ship's first container, until off; its second one keeps the 40 it gets.
+        TestRoutes.Add(
+            "POST",
+            "/changes-feed",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                bool on = TestRoutes.Query(context, "on") == "true";
+                int every = int.Parse(TestRoutes.Query(context, "every", "1"));
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Feed(Grid(id), on, every))
                 );
             }
         );
@@ -186,7 +274,7 @@ internal static class ChangesRoutes
                 );
                 using var mine = new MemoryStream();
                 MyObjectBuilderSerializerKeen.SerializeXML(mine, builder);
-                List<string> differs = ImportRoundTrip.ResidualsOfXml(
+                List<string> differs = Differs(
                     System.Text.Encoding.UTF8.GetString(mine.ToArray()).TrimStart('\uFEFF'),
                     theirs.TrimStart('\uFEFF')
                 );
@@ -342,7 +430,7 @@ internal static class ChangesRoutes
     private static MyCockpit Seat(MyCockpit[] seats, string subtype) =>
         seats.First(seat => seat.BlockDefinition.Id.SubtypeName == subtype);
 
-    private static Dictionary<string, string> Items(MyCubeGrid grid, Endpoint client)
+    private static Dictionary<string, string> Items(MyCubeGrid grid, Endpoint client, bool ids)
     {
         var server = (MyReplicationServer)MyMultiplayer.ReplicationLayer;
         var found = new Dictionary<string, string>();
@@ -363,12 +451,104 @@ internal static class ChangesRoutes
                         ] = string.Join(
                             " ",
                             data.ClientItems.Select(item =>
-                                item.Item.Content.SubtypeName
+                                (ids ? item.Item.ItemId + "/" : "")
+                                + item.Item.Content.SubtypeName
                                 + ":"
                                 + KeepViewProbe.GridView.N((double)item.Amount)
                             )
                         );
         return found;
+    }
+
+    private static object Wrong(MyCubeGrid grid, Endpoint client, string what, bool on)
+    {
+        const uint id = 4000000;
+        MyInventory box = Cargo(grid)[0];
+        if (what == "stack" && on)
+            box.m_items.Add(
+                new MyPhysicalInventoryItem(1, new MyObjectBuilder_Ingot { SubtypeName = "Gold" })
+                {
+                    ItemId = id,
+                }
+            );
+        else if (what == "stack")
+            box.m_items.RemoveAll(item => item.ItemId == id);
+        else
+        {
+            var server = (MyReplicationServer)MyMultiplayer.ReplicationLayer;
+            List<MyEntityInventoryStateGroup.ClientInvetoryData> has = server
+                .m_replicableGroups.Where(pair =>
+                    pair.Key is MyInventoryReplicable items && items.Instance == box
+                )
+                .SelectMany(pair => pair.Value)
+                .OfType<MyEntityInventoryStateGroup>()
+                .Single()
+                .m_clientInventoryUpdate[client]
+                .ClientItems;
+            MyEntityInventoryStateGroup.ClientInvetoryData first = has[0];
+            first.Amount += on ? 3 : -3;
+            has[0] = first;
+        }
+        return new { on };
+    }
+
+    private static readonly Dictionary<long, (int Every, int Frames, int Added)> Feeds = new();
+
+    private static object Feed(MyCubeGrid grid, bool on, int every)
+    {
+        Feeds.Remove(grid.EntityId, out var was);
+        MyInventory[] boxes = Cargo(grid).Take(2).ToArray();
+        if (on)
+        {
+            Feeds[grid.EntityId] = (every, 0, 0);
+            foreach (MyInventory box in boxes)
+            {
+                box.ClearItems();
+                box.AddItems(40, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
+            }
+        }
+        string[] at = boxes
+            .Select(box => ((MyCubeBlock)box.Owner).Position)
+            .Select(at => $"{at.X},{at.Y},{at.Z}")
+            .ToArray();
+        return new
+        {
+            fed = at[0],
+            still = at[1],
+            block = ((MyCubeBlock)boxes[0].Owner).EntityId,
+            added = was.Added,
+        };
+    }
+
+    private static object Stacks(MyCubeGrid grid, string what, long body)
+    {
+        MyInventory box = Cargo(grid)[0];
+        if (what == "one")
+        {
+            box.ClearItems();
+            box.AddItems(40, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
+        }
+        else if (what == "split")
+            MyInventory.Transfer(box, box, box.GetItemAt(0).Value.ItemId, box.GetItemsCount(), 20);
+        else if (what == "merge")
+            MyInventory.Transfer(box, box, box.GetItemAt(1).Value.ItemId, 0);
+        else if (what is "iron" or "more")
+        {
+            box.AddItems(10, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
+            if (what == "more")
+                box.AddItems(7, new MyObjectBuilder_Ingot { SubtypeName = "Nickel" });
+        }
+        var block = (MyCubeBlock)box.Owner;
+        return new
+        {
+            block = block.EntityId,
+            at = $"{block.Position.X},{block.Position.Y},{block.Position.Z}",
+            items = KeepViewProbe.GridView.Items(box),
+            ids = KeepViewProbe.GridView.Items(box, ids: true),
+            suit = MyEntities.TryGetEntityById(body, out MyEntity wearer)
+                ? KeepViewProbe.GridView.Items(MyEntityExtensions.GetInventory(wearer))
+                : null,
+        };
     }
 
     private static object DockAct(MyCubeGrid grid, string action)
@@ -736,6 +916,18 @@ internal static class ChangesRoutes
                 lines.Enqueue(TopLine(ship));
                 if (lines.Count > 400)
                     lines.Dequeue();
+            }
+        foreach (long id in Feeds.Keys.ToArray())
+            if (
+                MyEntities.GetEntityById(id) is MyCubeGrid { MarkedForClose: false } fed
+                && !GhostGrids.IsGhost(fed)
+            )
+            {
+                (int every, int frames, int added) = Feeds[id];
+                bool now = ++frames % every == 0;
+                if (now)
+                    Cargo(fed)[0].AddItems(1, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
+                Feeds[id] = (every, frames, added + (now ? 1 : 0));
             }
         foreach ((long id, Run run) in Runs)
         {

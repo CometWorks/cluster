@@ -327,8 +327,22 @@ checks at the end must find. The round `early0` seats the player before its clie
 `python Test/changes_view_scenario.py [--rounds 3]` (P2-CHANGES-VIEW, SE-3168) puts three clients with KeepViewProbe near
 such ships: a passenger, one player on the node the ships fly to and one on the node they leave. After every start, and
 after one change of each kind, each client's copies are compared with the nodes'. Kinds of fields that a client shows
-differently before any flip are left out, and the run prints them. An inventory's items reach a client once it opens the
-inventory, as the difference to what the node takes for the client's items, so those two are compared.
+differently before any flip are left out, and the run prints them. An inventory's items reach a client as the difference to
+what the node takes for the client's items, so those two are compared. `--late` moves the docked floor 3 s after its
+passenger at the first change. `--stacks N` only changes the stacks of a container that the player closed, N rounds long.
+`--ghosts N` changes the items of containers while the next node has an older ghost of them. The player then sees items
+that aren't there (SE-3245), which counts as known. The node's items, a container without changes, taking every stack and
+a new login have to be right. `--moves N` adds items to a container while a player and then its ship change the node: the
+player may miss some of them (SE-3245, known). `--logins N` adds them while the player logs in, which has to be right.
+What is wrong with a client's items before any flip stays known while the gap is the same. Each full run also makes an
+amount and a number of stacks wrong on purpose, and the comparison has to report both.
+
+`python Test/keep_view_scenario.py --legs loading,leftovers` lets a large station fall apart while a client is still being sent it, and
+then writes a new text to all its panels. A panel whose component lost its block doesn't show the text (SE-3244): that is
+counted as known, and every other panel has to show it. A dead panel's lines from `/replication-trace` are printed.
+`CLUSTER_TEST_KEEP_KNOWN=0` is for a build with a fix: every panel has to show its text then, and no object at the client may
+belong to a block that is gone. The panels are also switched off and on, and `WAITS` lines tell how long after a piece its
+blocks were there.
 
 `python Test/dock_time_scenario.py [--flips 8]` (P2-DOCK-TIME, SE-3168) needs no client. Ships of 1,000, 3,000 and 8,000
 blocks, docked and free, fly there and back. It prints how long each start takes and checks that the connectors hold, pass

@@ -8,10 +8,13 @@ using System.Text;
 using HarmonyLib;
 using Sandbox;
 using Sandbox.Engine.Multiplayer;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.Gui;
+using Sandbox.Game.Replication;
 using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
@@ -145,6 +148,45 @@ public class Plugin : IPlugin
             File.Delete(path + ".view");
             GridView.Write(ids, path);
         }
+        // PATH.open, a block's id: the player opens its inventory; empty: closes the terminal.
+        if (File.Exists(path + ".open"))
+        {
+            string block = File.ReadAllText(path + ".open").Trim();
+            File.Delete(path + ".open");
+            if (block.Length == 0)
+                MyGuiScreenTerminal.Hide();
+            else if (MyEntities.TryGetEntityById(long.Parse(block), out MyEntity box))
+                MyGuiScreenTerminal.Show(
+                    MyTerminalPageEnum.Inventory,
+                    MySession.Static.LocalCharacter,
+                    box
+                );
+        }
+        // PATH.box, "BLOCK [INDEX]": writes the items of the block's inventory; with an index the player first takes that stack.
+        if (File.Exists(path + ".box"))
+        {
+            string[] ask = File.ReadAllText(path + ".box").Split(' ');
+            File.Delete(path + ".box");
+            MyInventory items = MyEntities.TryGetEntityById(long.Parse(ask[0]), out MyEntity box)
+                ? MyEntityExtensions.GetInventory(box)
+                : null;
+            if (ask.Length > 1 && items?.GetItemAt(int.Parse(ask[1])) is { } item)
+                MyInventory.TransferByUser(
+                    items,
+                    MyEntityExtensions.GetInventory(MySession.Static.LocalCharacter),
+                    item.ItemId,
+                    -1,
+                    item.Amount
+                );
+            Write(
+                "box",
+                $",\"block\":{ask[0]},\"items\":\"{(items == null ? "" : GridView.Items(items, ids: true))}\""
+                    + $",\"suit\":\"{GridView.Items(MyEntityExtensions.GetInventory(MySession.Static.LocalCharacter))}\""
+            );
+        }
+        // It fades out for a moment.
+        if (terminal != (terminal = MyGuiScreenTerminal.IsOpen))
+            Write("terminal", $",\"open\":{(terminal ? "true" : "false")}");
         // PATH.hold, "type subtype": the player at the controls selects these tools and holds the button; empty: lets go.
         if (
             File.Exists(path + ".hold") && MySession.Static?.ControlledEntity is MyShipController at
@@ -204,7 +246,11 @@ public class Plugin : IPlugin
                 Near("near", self, V(to, 0));
             // PATH.ids: what the client has of its server's objects, as {network id: type}.
             if (Numbers(".ids") != null)
+            {
                 Write("ids", $",\"objects\":{{{string.Join(',', Objects())}}}");
+                Write("parts", $",\"rows\":[{string.Join(',', LooseParts())}]");
+                Write("stale", $",\"blocks\":[{string.Join(',', StaleBlocks())}]");
+            }
         }
         if (now < nextFlush)
             return;
@@ -227,6 +273,65 @@ public class Plugin : IPlugin
             .Where(each => each.Value is IMyReplicable)
             .Select(each => $"\"{each.Key}\":\"{each.Value.GetType().Name}\"");
 
+    /// <summary>The components of blocks whose object hangs under none that the client has: [network id, block, grid,
+    /// whether the block is closed, whether the block under this id is a new one, and of each object of a block with this
+    /// id "network id / whether its block is closed / whether it is the component's parent"].</summary>
+    private static Dictionary<NetworkId, IMyNetObject> NetworkObjects() =>
+        (Dictionary<NetworkId, IMyNetObject>)
+            AccessTools
+                .Field(typeof(MyReplicationLayer), "m_networkIDToObject")
+                .GetValue(MyMultiplayer.Static.ReplicationLayer);
+
+    /// <summary>The ids of blocks whose network object belongs to a closed copy: updates don't reach the new one.</summary>
+    private static IEnumerable<long> StaleBlocks() =>
+        NetworkObjects()
+            .Values.OfType<MyExternalReplicable<MySyncedBlock>>()
+            .Where(one => one.Instance is { Closed: true })
+            .Select(one => one.Instance.EntityId);
+
+    private static IEnumerable<string> LooseParts()
+    {
+        var all = NetworkObjects();
+        var known = new HashSet<IMyNetObject>(all.Values);
+        foreach ((NetworkId id, IMyNetObject one) in all)
+        {
+            if (one is not MyEventProxyEntityComponentReplicable part)
+                continue;
+            var block = part.Instance?.Entity as MyEntity;
+            // The game's GetParent() throws for a component that has left its block.
+            if (
+                block is { Closed: false }
+                && part.GetParent() is { } parent
+                && known.Contains(parent)
+            )
+                continue;
+            long asked = (long)AskedBlock.GetValue(part);
+            long grid = (block as MyCubeBlock)?.CubeGrid?.EntityId ?? 0;
+            bool again = MyEntities.TryGetEntityById(asked, out MyEntity now) && now != block;
+            IMyReplicable hangsUnder = null;
+            if (block is { Closed: false })
+                hangsUnder = part.GetParent();
+            string objects = string.Join(
+                ' ',
+                all.Where(each =>
+                        each.Value is MyExternalReplicable<MySyncedBlock> { Instance: { } owner }
+                        && owner.EntityId == asked
+                    )
+                    .Select(each =>
+                        $"{each.Key}/{((MyExternalReplicable<MySyncedBlock>)each.Value).Instance.Closed}/{each.Value == hangsUnder}"
+                    )
+            );
+            yield return $"[{id},{asked},{grid},{(block?.Closed != false ? "true" : "false")},{(again ? "true" : "false")},\"{objects} parent {(hangsUnder == null ? "none" : hangsUnder.IsValid)}\"]";
+        }
+    }
+
+    /// <summary>The block that the server named with the component.</summary>
+    private static readonly FieldInfo AskedBlock = AccessTools.Field(
+        typeof(MyComponentReplicableBase<Sandbox.Game.EntityComponents.MyEventProxyEntityComponent>),
+        "m_entityId"
+    );
+
+    private bool terminal;
     private double[] held;
     private long heldUntil;
     private int slow;

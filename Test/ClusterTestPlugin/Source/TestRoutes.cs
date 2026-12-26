@@ -155,6 +155,7 @@ internal static class TestRoutes
         PrunedRemovals.Register(); // SE-3200 what a client that leaves is told to remove
         KeepViewRoutes.Register(); // SE-3007 grids a client keeps over a change of its node
         ChangesRoutes.Register();
+        ReplicationTraceRoutes.Register();
         DockHandoverRoutes.Register(); // SE-2432 docked, gear-locked and resting grids in a planet pit across a handover
         AntennaStationRoutes.Register(); // SE-2849 stations with powered antennas, many on one node
         PlacementHullRoutes.Register(); // SE-2906 / SE-3027 an empty armor hull in a block placement check

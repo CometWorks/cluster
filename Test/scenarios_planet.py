@@ -1707,12 +1707,27 @@ def p2_vox_01(bench) -> None:
                 break
             # Alternate proof - the pre-drill pose ray finds no near surface.
             target = _try(lambda: api.get_character_target(6))
+            if ((target or {}).get("entity") or {}).get("type") == "MyFloatingObject":
+                # Ore the drill left in the cut hides the ground behind it. There are several pieces.
+                for node_id in ("node-1", "node-2"):
+                    near = [each["id"] for each in _node(bench, node_id, "/loose-state")["objects"]
+                            if _norm(_sub(each["at"], stance)) < 8]
+                    print(f"  ({len(near)} pieces of loose ore at the site of client {index} on {node_id} removed)")
+                    for ore in near:
+                        _try(lambda: _node(bench, node_id, f"/loose-change?id={ore}&op=close", "POST"))
+                time.sleep(3)
+                target = _try(lambda: api.get_character_target(6))
             if target is not None and (target.get("hit") is False or target.get("distance", 0) >= 2.9):
                 seen = True
                 break
             # Fallback proof: descend into the cut itself.
             enter = _fly_leg(api, mouth, 2, 80)
-            if enter.get("reached") is True:
+            # The client moves its own character: one that is deeper under the stance than it is beside it, is in the cut.
+            offset = _sub(enter.get("position") or stance, stance)
+            depth = -sum(a * b for a, b in zip(offset, _unit(_sub(stance, center))))
+            aside = max(0.0, _norm(offset) ** 2 - depth ** 2) ** 0.5
+            enter["underStance"], enter["aside"] = round(depth, 2), round(aside, 2)
+            if enter.get("reached") is True or depth >= max(aside, 0.4):
                 seen = True
                 break
         bench.record(f"p2-vox-travel-observe-client{index}", {"mouth": mouth, "enter": enter, "target": target})

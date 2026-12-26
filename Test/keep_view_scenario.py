@@ -36,6 +36,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              see the station all the time (SE-3201)
   loading    a station of node-2 falls apart while node-1 still sends A its old copy: A shows all parts, and the station too.
              And one that keeps falling apart: A doesn't start over without end (ask for it)
+  leftovers  after `loading`: what A's client still has although its node hasn't given it, then after each of two changes of
+             A's node (ask for it; it only counts)
   fresh      a grid of 6,000 blocks appears just before A changes its node: it stays on the screen (SE-3200, ask for it)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
              (ask for it)
@@ -86,6 +88,7 @@ import shutil
 import signal
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -148,6 +151,7 @@ ON_REQUEST = (
     "broken_left",
     "broken_lost",
     "broken_crew",
+    "broken_early",
     "broken_hop",
     "remote",
     "passes",
@@ -161,6 +165,7 @@ ON_REQUEST = (
     "split_behind",
     "shrunk",
     "loading",
+    "leftovers",
     "fresh",
     "taken",
     "armor",
@@ -175,6 +180,11 @@ ON_REQUEST = (
     "many_texts",
     "streamed",
 )
+# What a check leaves out, with its ticket.
+DEAD_PANELS = "SE-3244, a panel whose component has lost its block shows no new text"
+# 0: nothing is known, for a build that has the fixes.
+KNOWN = os.environ.get("CLUSTER_TEST_KEEP_KNOWN") != "0"
+
 PANEL_SCRIPT = """
 public void Main(string argument) {
   var panels = new List<IMyTextPanel>();
@@ -603,6 +613,10 @@ class Rig:
         self.node(N1, f"/shadow-test-push?grids={self.drift['grid']}&mps=1", "POST")
         for made in (self.ship, self.station):
             self.node(N1, f"/keep-view-sound?grid={made['grid']}&play=true", "POST")
+        self.loose_rows: list[list] = []
+        self.stale: list[int] = []  # blocks whose object at A belongs to a closed copy
+        self.pieces: set[int] = set()  # what broke off the stations of loading()
+        self.loose: dict[int, dict] = {}  # what strays() found of components
         self.probes = {
             client: Probe(bench.clients[client].data / "keep-view-probe.jsonl")
             for client in self.clients
@@ -2430,7 +2444,10 @@ class Rig:
                 owned.update(
                     grid
                     for grid, row in self.grids(N2).items()
-                    if grid not in known and not row["ghost"]
+                    # The game spawns NPC ships in between.
+                    if grid not in known
+                    and not row["ghost"]
+                    and row["name"].startswith(("Static Grid", "Large Grid"))
                 )
                 # The station and 5 parts; a cut through a bigger one leaves 2.
                 return len(owned) >= (6 if extra <= 6000 else 3)
@@ -2604,6 +2621,170 @@ class Rig:
             ):
                 self.bench.check(f"shrunk {number + 1}: {name}", right, json.dumps(row))
 
+    def new_texts(self, label: str) -> None:
+        """New text on up to three text panels of every grid of A's node: A has to show it. Another node's grid gets its
+        texts later. First the panels whose component A has without the block: these can stay as they are, a known fault
+        (DEAD_PANELS), and are only counted."""
+        loose = [row[1] for row in self.loose_rows if row[1]]
+        blocks, asked, node = "_".join(map(str, loose)), {}, self.session(A)
+        there = {id: row["ghost"] for id, row in self.grids(node).items()}
+        for grid in (g for g in self.probes[A].grids() if there.get(g) is False):
+            found = _try(
+                self.node,
+                node,
+                f"/keep-view-texts?grid={grid}&what=panels&blocks={blocks}&text={label}",
+                "POST",
+            )
+            if found:
+                asked[grid] = found
+        written = {int(block) for found in asked.values() for block in found}
+        bad: dict[str, str | None] = {}
+
+        def right() -> bool:
+            bad.clear()
+            for grid, found in asked.items():
+                theirs = self.shown(A, grid=grid) or {}
+                for block, at in found.items():
+                    if (text := theirs.get(f"drawn@{at}")) != label:
+                        bad[block] = text
+            return not bad
+
+        known, begun = set(map(str, loose)) if KNOWN else set(), time.time()
+        # Up to a minute: right after a node change a big station's updates are still on their way. Not for the known ones.
+        _poll(lambda: right() or not (set(bad) - known), 60, interval=1)
+        seconds = time.time() - begun
+        time.sleep(max(0, 20 - seconds) if bad else 0)
+        right()
+        row = {
+            "after": label,
+            "grids": len(asked),
+            "panels": len(written),
+            "without their component": len(written & set(loose)),
+            "after seconds": round(seconds),
+            "dead": len(dead := sorted(set(bad) & known)),
+            "such as": dead[:3],
+            "bad": {block: text for block, text in bad.items() if block not in known},
+        }
+        print("PANELS " + json.dumps(row), flush=True)
+        for block in [*row["such as"], *row["bad"]][:1]:
+            print(
+                "DEAD " + json.dumps([r for r in self.loose_rows if str(r[1]) == block])
+            )
+            self.trace(block)
+        self.bench.check(
+            f"leftovers, {label}: A shows the new text of the panels",
+            bool(written) and not row["bad"],
+            json.dumps(row) + (f" known: {DEAD_PANELS}" if row["dead"] else ""),
+        )
+        # The switch is the block's own, the text its component's.
+        for on in (False, True):
+            for grid, found in asked.items():
+                path = f"/keep-view-texts?grid={grid}&what=switch&blocks={'_'.join(found)}&text={on}"
+                _try(self.node, node, path, "POST")
+            wrong: list[str] = []
+
+            def switched() -> bool:
+                theirs = {grid: self.probes[A].state(grid) for grid in asked}
+                wrong[:] = [
+                    block
+                    for grid, found in asked.items()
+                    for block, at in found.items()
+                    if block not in known
+                    and (theirs[grid].get(at) or "|" * 6).split("|")[3] != str(on)
+                ]
+                return not wrong
+
+            _poll(switched, 30, interval=1)
+            off = self.pieces & set(asked)
+            row = {
+                "panels": len(written - set(map(int, known))),
+                "on pieces": sum(len(asked[grid]) for grid in off),
+                "wrong": wrong,
+            }
+            print(f"SWITCH {label} {on} {json.dumps(row)}", flush=True)
+            self.bench.check(
+                f"leftovers, {label}: A sees the panels switched {'on' if on else 'off'}",
+                not wrong,
+                json.dumps(row),
+            )
+
+    def trace(self, block: str | int) -> None:
+        """What the nodes sent of this panel or cockpit and its grids, and what the clients confirmed (UTC)."""
+        for name in (N1, N2):
+            for line in (
+                _try(self.node, name, f"/replication-trace?block={block}") or []
+            ):
+                print(f"TRACE {name} {line}", flush=True)
+
+    def block_waits(self, label: str) -> None:
+        """How long after a piece that broke off A had its blocks' objects, by the confirmations at A's nodes: until the
+        block's create went out, from then until A confirmed it, and both together."""
+        for name in (N1, N2):
+            waits = _try(self.node, name, f"/replication-waits?client={A}") or {}
+            pairs = [
+                one
+                for grid, found in waits.items()
+                if int(grid) in self.pieces
+                for one in found
+            ]
+            if pairs:
+                row = {"after": label, "node": name, "blocks": len(pairs)}
+                for what, ms in (
+                    ("piece ready to create sent", sorted(a for a, _ in pairs)),
+                    ("create sent to block ready", sorted(b for _, b in pairs)),
+                    ("piece ready to block ready", sorted(a + b for a, b in pairs)),
+                ):
+                    row[what] = {
+                        "median": ms[len(ms) // 2],
+                        "max": ms[-1],
+                        "min": ms[0],
+                    }
+                print("WAITS " + json.dumps(row), flush=True)
+
+    def leftovers(self) -> None:
+        """Do components without a block go when A changes its node, does a new copy get their ids (both only counted), and
+        does A show what a text panel gets then?"""
+        ship = self.ship["grid"]
+        for step in (None, N2, N1):
+            if step:
+                # The ship drifts, and no node takes it over inside one of the stations above it.
+                x, y, z = self.ship["at"]
+                path = f"/keep-view-level?grid={ship}&x={x}&y={y}&z={z}"
+                self.node(self.owner(ship), path, "POST")
+                time.sleep(3)
+                self.leg("leftovers", ship, step)
+            time.sleep(10)
+            left = self.strays(A) or {}
+            text = "".join(
+                p.read_text(errors="replace")
+                for p in self.bench.clients[A].game_logs()
+                if p.stat().st_mtime > self.begun
+            )
+            row = {
+                "after": step or "loading",
+                "left": len(left),
+                "types": Counter(left.values()),
+                **self.loose.get(A, {}),
+                "ids refused": text.count("Replicated object already exists"),
+                "components waited": sum(
+                    (
+                        (_try(self.node, name, "/keep-view") or {}).get("counters")
+                        or {}
+                    ).get(counter, 0)
+                    for name in (N1, N2)
+                    for counter in ("componentsWaited", "partsWaited")
+                ),
+            }
+            print("LEFTOVERS " + json.dumps(row), flush=True)
+            if not KNOWN:
+                self.bench.check(
+                    f"leftovers, {step or 'loading'}: every block and component at A belongs to what is there",
+                    not self.loose_rows and not self.stale,
+                    json.dumps(row),
+                )
+            self.block_waits(step or "loading")
+            self.new_texts(step or "loading")
+
     def loading(self) -> None:
         """A is on node-1 and is still being sent that node's ghost of a big station when the station falls apart on
         node-2. The test holds the data back until A has the parts. The game refuses a grid whole when one entity id
@@ -2683,6 +2864,7 @@ class Rig:
             finally:
                 self.node(N1, "/stream-test-release", "POST")
             owned = pieces(known)
+            self.pieces |= set(owned) - {whole}
             _poll(lambda: not shows(owned), 60, interval=1)
             row = {
                 "station": whole,
@@ -2726,6 +2908,7 @@ class Rig:
             return len(last["owned"]) > 1 and not last["wrong"]
 
         _poll(shown, 60, interval=1)
+        self.pieces |= set(last["owned"]) - {whole}
         seen = [
             round(r["t"] / 1000 - start, 1)
             for r in probe.events()
@@ -2766,6 +2949,7 @@ class Rig:
           mute  A never confirms it: the node sends it again, once
           freeze  node-1 stands still for 16 s from the change on, and A confirms at its start
           relay  gateway-rs is killed while A changes its node (main relay only): A joins again, and nothing is left of the change
+          free  nothing is held back: A starts to change its node so long after the grid appeared, while it is still loading it
         """
         bench, rows, ship = self.bench, [], self.ship["grid"]
         x, y, z = self.ship["at"]
@@ -2798,7 +2982,7 @@ class Rig:
             known = {node: len(_lines(bench, node, opened)) for node in (N1, N2)}
             if how == "late":
                 self.node(N1, "/keep-view-ready?handled=false", "POST")
-            elif how != "hold":
+            elif how not in ("hold", "free"):
                 self.tell(A, "mute", "1")
                 time.sleep(0.5)
             made = self.node(
@@ -2811,6 +2995,8 @@ class Rig:
             unit = ship
             if how == "hold":
                 self.node(N1, f"/stream-test-hold?client={A}&entity={grid}", "POST")
+            elif how == "free":
+                time.sleep(float(after))
             elif how != "early":
                 wait_until(lambda: grid in probe.grids(), 60, "A shows the grid", 0.1)
                 time.sleep(2)  # its blocks
@@ -2846,7 +3032,7 @@ class Rig:
             if how == "back":
                 pin(N1)  # that takes some seconds as well
                 leave(N2)
-            if how not in ("hold", "late", "freeze", "relay") and not mute:
+            if how not in ("hold", "late", "freeze", "relay", "free") and not mute:
                 time.sleep(float(after))
                 self.tell(A, "mute", "0")
             if mute:
@@ -2904,11 +3090,17 @@ class Rig:
                 row["deaf"] = self.deaf({grid}, node, 120)
                 row["switchSeconds"] = round(time.time() - switched, 1)
             print("FRESH " + json.dumps(row), flush=True)
+            if (
+                how == "free"
+            ):  # The next grid comes later the more of them the client has.
+                self.node(N1, f"/test-close-entity?entity={grid}", "POST")
             # A's node changes back when it likes. If that takes over 10 s, the node has given up on the confirmation that
             # the test holds back, and sends the grid again as in the round "mute".
             if how == "back" and row["offMs"] and gave_up() > before:
                 if rounds.count(text) < 8:
                     rounds.append(text)
+                # A client keeps up to 60,000 objects at a node change (KeptView.MaxReplicables), about 16 of these grids.
+                self.node(N1, f"/test-close-entity?entity={grid}", "POST")
                 continue
             rows.append(row)
         bench.record("fresh", rows)
@@ -2924,13 +3116,17 @@ class Rig:
                 row["right"] and not row.get("deaf"),
                 json.dumps(row),
             )
-            if not text.startswith(("hold", "freeze", "relay")):
+            if not text.startswith(("hold", "freeze", "relay", "free")):
                 bench.check(
                     f"fresh {text}: A had not confirmed the grid when it left",
                     row["open"],
                     json.dumps(row),
                 )
             again = 1 if "mute" in text else 0
+            if text.startswith(
+                "free"
+            ):  # A may leave before it has all of it: then it comes again.
+                continue
             bench.check(
                 f"fresh {text}: the grid "
                 + ("comes once more" if again else "stays on the screen"),
@@ -3546,6 +3742,24 @@ class Rig:
         given = _try(self.node, self.session(client), f"/keep-view-ids?client={client}")
         if not rows or given is None:
             return None
+        parts = [
+            r["rows"] for r in probe.events() if r["e"] == "parts" and r["t"] >= asked
+        ]
+        loose, given = (parts or [[]])[-1], set(given)
+        self.loose_rows = loose
+        stale = [
+            r["blocks"] for r in probe.events() if r["e"] == "stale" and r["t"] >= asked
+        ]
+        self.stale = (stale or [[]])[-1]
+        self.loose[client] = {
+            "loose": len(loose),
+            "objects of closed blocks": len(self.stale),
+            "not given": sum(p[0] not in given for p in loose),
+            "its block is closed": sum(p[3] for p in loose),
+            "the block is there again": sum(p[4] for p in loose),
+            "by grid": Counter(p[2] for p in loose).most_common(5),
+            "grids it has": sorted({p[2] for p in loose} & set(probe.grids())),
+        }
         return {k: v for k, v in rows[-1].items() if int(k) not in given}
 
     def scripts(self) -> None:
@@ -3791,6 +4005,134 @@ class Rig:
     def broken_hop(self) -> None:
         self.broken("unseat", hop=True)
 
+    def cut_at_start(self, ship: int) -> None:
+        """The ship goes to node-2, and its cockpit breaks off as soon as node-2 simulates it (CLUSTER_TEST_KEEP_CUT=owner:
+        as soon as the registry has it on node-2). That is before node-1 has written down what the client has, mostly, so
+        that node's ghost may have put the pilot out of the seat by then."""
+        started = f"unit {ship} shadow -> sim"
+        before = len(_lines(self.bench, N2, started))
+        self.bench.cluster.post(f"/registry/units/pin?unit={ship}&node={N2}")
+        if os.environ.get("CLUSTER_TEST_KEEP_CUT") == "owner":
+            wait_until(lambda: self.owner(ship) == N2, 60, "node-2 has the ship", 0.01)
+        else:
+            wait_until(
+                lambda: len(_lines(self.bench, N2, started)) > before,
+                60,
+                "node-2 simulates the ship",
+                0.02,
+            )
+        self.node(N2, f"/keep-view-cut-seat?grid={ship}", "POST")
+
+    def back_to_node_1(self) -> None:
+        if self.session(A) != N1:
+            self.pin(self.ship["grid"], N2)
+            self.sit()
+            self.pin(self.ship["grid"], N1)
+        self.follow(A, N1)
+
+    def owner_seat(self, body: int) -> dict:
+        """Where the body is by its own node: {"grid", "seat"}, 0 for on its feet."""
+        rows = self.node(N2, "/keep-view-bodies")
+        return next((r for r in rows if r["id"] == body), {"grid": 0, "seat": 0})
+
+    def broken_early(self) -> None:
+        """A plain change to node-2 with A in the cockpit, which breaks off before A's client has left node-1."""
+        bench = self.bench
+        x, y, z = self.ship["at"]
+        rows = []
+
+        def cells(state: dict) -> set:
+            return set(state.get("blocks") or {})
+
+        def wrong_grids(found: list, *shown: int) -> list:
+            """The ship and the piece have the node's blocks on A's screen, and no grid is there that the node hasn't."""
+            on_screen = self.probes[A].grids()
+            state = {
+                g: self.node(N2, f"/keep-view-state?grid={g}")
+                for g in {*shown, *on_screen}
+            }
+            found[:] = [g for g in on_screen if not state[g]["found"]] + [
+                g
+                for g in shown
+                if g not in on_screen or cells(state[g]) != set(self.probes[A].state(g))
+            ]
+            return found
+
+        for _ in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS", 3))):
+            self.back_to_node_1()
+            self.follow(A, N1)
+            self.broken_ships = getattr(self, "broken_ships", 0) + 1
+            ship = self.spawn("early", (x, y + 150 * self.broken_ships, z))["grid"]
+            self.stand(A, ship, x=0, z=0)
+            _enter_nearest_cockpit(bench, bench.apis[A])
+            time.sleep(3)
+            body = self.body(A)["Character"]
+            begun = (_session_of(bench, A) or {}).get("connectedAt")
+            refused = len(_lines(bench, N2, "binding does not match source"))
+            self.cut_at_start(ship)
+
+            def followed() -> str:
+                log = (bench.run_root / "gateway.log").read_text(errors="replace")
+                found = re.findall(
+                    rf"character_follow client={A} unit={ship} (.*)", log
+                )
+                return found[-1] if found else ""
+
+            line = _poll(followed, 60, 0.2) or ""
+            if "outcome=switched" not in line:
+                # The Gateway connects it again, and its body still is where it was.
+                _poll(
+                    lambda: (_session_of(bench, A) or {}).get("connectedAt")
+                    not in (None, begun)
+                    and (_try(lambda: _character(bench.apis[A])) or {}).get("entityId"),
+                    90,
+                    0.5,
+                )
+                time.sleep(5)
+            piece = self.owner_seat(body)
+            wrong: list = []
+            _poll(lambda: not wrong_grids(wrong, ship, piece["grid"]), 15, 1)
+            time.sleep(3)
+            me = _try(lambda: _character(bench.apis[A])) or {}
+            row = {
+                "outcome": (re.findall(r"outcome=(\S+)", line) or [None])[0],
+                "ms": int((re.findall(r"totalMs=(\d+)", line) or [-1])[0]),
+                "refused": len(_lines(bench, N2, "binding does not match source"))
+                - refused,
+                "reconnected": (_session_of(bench, A) or {}).get("connectedAt")
+                != begun,
+                "body": me.get("entityId") == body,
+                "state": me.get("state"),
+                "in the piece": piece["grid"] not in (0, ship)
+                and str(piece["seat"]) in json.dumps(me.get("controlledEntity")),
+                "controls": me.get("controlledEntity"),
+                "wrong": list(wrong),
+            }
+            rows.append(row)
+            print("EARLY " + json.dumps(row), flush=True)
+            # On its feet it goes on with its body alone.
+            if me.get("state") == "sitting":
+                bench.apis[A].character_use()
+                time.sleep(3)
+        self.back_to_node_1()
+        bench.record("broken_early", rows)
+        bench.check(
+            "broken_early: A comes along without a reconnect",
+            all(r["outcome"] == "switched" and not r["reconnected"] for r in rows),
+            json.dumps(rows),
+        )
+        bench.check(
+            # Until the piece is a unit, node-2 can't say what A controls. The Gateway gives up after 20 s.
+            "broken_early: the change takes less than 12 s",
+            all(r["ms"] < 12000 for r in rows),
+            json.dumps(rows),
+        )
+        bench.check(
+            "broken_early: A sits in the piece, and has the ship and the piece once, as node-2 has them",
+            all(r["body"] and r["in the piece"] and not r["wrong"] for r in rows),
+            json.dumps(rows),
+        )
+
     def broken(self, then: str = "", crew: bool = False, hop: bool = False) -> None:
         """A sits in a ship that comes to node-2, which is not ready for A, and breaks apart there. The cockpit comes back
         to node-1 as a unit of its own. SE-3143: node-1 still marks A as gone with the ship: the drop of that switch must not close
@@ -3847,8 +4189,11 @@ class Rig:
             self.node(N1, f"/debug/respawn-fault?leaves={then}", "POST")
         start = time.time()
         try:
-            self.pin(ship, N2)
-            self.node(N2, f"/keep-view-cut-seat?grid={ship}", "POST")
+            if os.environ.get("CLUSTER_TEST_KEEP_CUT"):
+                self.cut_at_start(ship)
+            else:
+                self.pin(ship, N2)
+                self.node(N2, f"/keep-view-cut-seat?grid={ship}", "POST")
             wait_until(
                 lambda: pilot(N2).get("grid") not in (None, 0, ship),
                 10,
@@ -4133,10 +4478,17 @@ class Rig:
                 return found[-1] == {}
 
             clean = _poll(none, 15)
+            left = found[-1] or {}
+            print(
+                f"LEFT {client % 10} {len(left)} {json.dumps(Counter(left.values()))}"
+            )
+            print(
+                f"LOOSE {client % 10} {json.dumps(self.loose.get(client))}", flush=True
+            )
             bench.check(
                 f"client {client % 10} has nothing left that its node hasn't given it",
                 bool(clean),
-                json.dumps(found[-1])[:500],
+                f"{len(left)}: {json.dumps(left)}"[:500],
             )
         for name in sorted({self.session(A), self.session(B), N1, N2} - {None}):
             status: dict = {}
@@ -4239,12 +4591,17 @@ def run(bench, keep: str, legs: list[str]) -> None:
         wait_until(lambda: rig.body(client).get("Character"), 60, "the body's row")
         # Both start on node-1, where the scene is built.
         if rig.session(client) != N1:
-            row = rig.body(client)
-            bench.cluster.post(
-                f"/registry/character-units/follow?client={client}&source={N2}&target={N1}&unit=0&grant=-1"
-            )
+            # After a restart a player may still sit in its ship, and its node lets no seated body go alone.
+            if (_character(bench.apis[client]) or {}).get("state") == "sitting":
+                rig.pin(rig.body(client)["Carrier"], N1)
+            else:
+                bench.cluster.post(
+                    f"/registry/character-units/follow?client={client}&source={N2}&target={N1}&unit=0&grant=-1"
+                )
             rig.follow(client, N1)
     rig.no_trash()
+    for name in (N1, N2):
+        rig.node(name, "/replication-trace", "POST")
     rig.build()
     if legs == ["split"]:
         rig.split()  # its last rounds kill nodes
@@ -4262,6 +4619,11 @@ def run(bench, keep: str, legs: list[str]) -> None:
                 False,
                 f"{type(error).__name__}: {error}"[:400],
             )
+            seat = re.search(r"cockpit=.*?'entityId': (\d+)", str(error))
+            if seat:
+                rig.trace(seat[1])
+    if not KNOWN:
+        rig.trace(bench.last_cockpit)
     rig.sound_works()
     rig.verdict()
 

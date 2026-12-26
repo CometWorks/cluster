@@ -866,6 +866,8 @@ internal static class KeepViewRoutes
         );
         // POST /keep-view-texts?grid=&what=build|write|late|wing|fill: build adds the blocks with other texts than the grid has, write
         // gives all a first text, late adds a cockpit, wing 700 blocks, and fill gives those 2,048 characters each.
+        // what=panels&blocks=ID_ID&text= writes the text to these panels and to two others of the grid -> {ID: "x,y,z"}.
+        // what=switch&blocks=ID_ID&text=true|false switches these panels on or off.
         TestRoutes.Add(
             "POST",
             "/keep-view-texts",
@@ -873,7 +875,17 @@ internal static class KeepViewRoutes
             {
                 long grid = TestRoutes.Long(context, "grid");
                 string what = TestRoutes.Query(context, "what", "build");
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => AddTexts(grid, what)));
+                string blocks = TestRoutes.Query(context, "blocks", "");
+                string text = TestRoutes.Query(context, "text", "");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        what == "panels" ? WritePanels(grid, blocks, text)
+                        : what == "switch" ? SwitchPanels(grid, blocks, bool.Parse(text))
+                        : AddTexts(grid, what)
+                    )
+                );
             }
         );
         // GET /keep-view-texts?grid= -> {KEY: TEXT}, as the client's probe lists them.
@@ -902,7 +914,8 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(grid)));
             }
         );
-        // POST /keep-view-level?grid=: turns the ship and what hangs on it upright, and stops it. The gravity of a rolled
+        // POST /keep-view-level?grid=[&x=&y=&z=]: turns the ship and what hangs on it upright, there or where it is, and
+        // stops it. The gravity of a rolled
         // ship pulls who stands on another grid beside it off that grid.
         TestRoutes.Add(
             "POST",
@@ -910,6 +923,14 @@ internal static class KeepViewRoutes
             context =>
             {
                 long id = TestRoutes.Long(context, "grid");
+                Vector3D? to =
+                    TestRoutes.Query(context, "x", "") == ""
+                        ? null
+                        : new Vector3D(
+                            TestRoutes.Double(context, "x"),
+                            TestRoutes.Double(context, "y"),
+                            TestRoutes.Double(context, "z")
+                        );
                 TestRoutes.Json(
                     context,
                     200,
@@ -920,7 +941,7 @@ internal static class KeepViewRoutes
                         // Not Teleport: it takes only the place of the matrix.
                         MatrixD turn =
                             MatrixD.Invert(grid.WorldMatrix)
-                            * MatrixD.CreateTranslation(grid.PositionComp.GetPosition());
+                            * MatrixD.CreateTranslation(to ?? grid.PositionComp.GetPosition());
                         foreach (
                             MyCubeGrid one in MyCubeGridGroups.Static.Physical.GetGroupNodes(grid)
                         )
@@ -1598,6 +1619,31 @@ internal static class KeepViewRoutes
                 new(typeof(MyObjectBuilder_CargoContainer), "LargeBlockSmallContainer")
             );
         return null;
+    }
+
+    private static object WritePanels(long id, string blocks, string text)
+    {
+        string[] named = blocks.Split('_');
+        var grid = MyEntities.GetEntityById(id) as MyCubeGrid;
+        MyTextPanel[] all = grid?.GetFatBlocks().OfType<MyTextPanel>().ToArray() ?? [];
+        MyTextPanel[] asked = all.Where(one => named.Contains(one.EntityId.ToString())).ToArray();
+        MyTextPanel[] chosen = [.. asked, .. all.Except(asked).Take(2)];
+        foreach (MyTextPanel panel in chosen)
+            ((Sandbox.ModAPI.Ingame.IMyTextSurface)panel).WriteText(text);
+        return chosen.ToDictionary(
+            one => one.EntityId.ToString(),
+            one => $"{one.Position.X},{one.Position.Y},{one.Position.Z}"
+        );
+    }
+
+    private static object SwitchPanels(long id, string blocks, bool on)
+    {
+        string[] named = blocks.Split('_');
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        foreach (MyTextPanel panel in grid.GetFatBlocks().OfType<MyTextPanel>())
+            if (named.Contains(panel.EntityId.ToString()))
+                panel.Enabled = on;
+        return new { on };
     }
 
     private static object AddTexts(long id, string what)
