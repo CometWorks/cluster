@@ -6941,8 +6941,8 @@ internal static partial class SelfTest
                     ClusterProtocol.Compatibility.Parse("relay-ipc=0:" + reads)!;
                 Assert(RelayIpcRefusal(ClusterProtocol.Compatibility.Surfaces) == null);
                 Assert(RelayIpcRefusal([]) == null);
-                Assert(RelayIpcRefusal(Relay("3-4")) == null);
-                Assert(RelayIpcRefusal(Relay("4-4"))!.Contains("speak 3"));
+                Assert(RelayIpcRefusal(Relay("4-5")) == null);
+                Assert(RelayIpcRefusal(Relay("5-5"))!.Contains("speak 4"));
                 Assert(Bumped(2, 3) != ClusterProtocol.Compatibility.Own);
                 Assert(ClusterProtocol.Compatibility.Refusal(Bumped(2, 3)) == null);
                 Assert(

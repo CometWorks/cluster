@@ -112,6 +112,9 @@ public class Plugin : IPlugin
         // PATH.mute, "1": the client no longer says what it has loaded, as when loading fails. "0": it does again.
         if (Numbers(".mute") is { } mutes)
             Muted = mutes[0] != 0;
+        // PATH.lose, "1": the client doesn't get the removals it is sent. "0": it does again.
+        if (Numbers(".lose") is { } loses)
+            Loses = loses[0] != 0;
         if (Numbers(".slow") is { } slower)
             slow = (int)slower[0];
         if (slow > 0)
@@ -248,6 +251,7 @@ public class Plugin : IPlugin
     }
 
     internal static volatile bool Muted;
+    internal static volatile bool Loses;
 
     private double[] Numbers(string suffix)
     {
@@ -511,10 +515,16 @@ internal static class MutePatch
 [HarmonyPatch(typeof(MyReplicationClient), nameof(MyReplicationClient.ProcessReplicationDestroy))]
 internal static class DestroyPatch
 {
-    private static void Prefix(MyPacket packet)
+    private static bool Prefix(MyPacket packet)
     {
+        if (Plugin.Loses)
+        {
+            packet.Return();
+            return false;
+        }
         long position = packet.BitStream.BitPosition;
         Plugin.Destroyed.Enqueue(packet.BitStream.ReadNetworkId().Value);
         packet.BitStream.SetBitPositionRead(position);
+        return true;
     }
 }

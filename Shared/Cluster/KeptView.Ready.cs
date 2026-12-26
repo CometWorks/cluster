@@ -41,17 +41,52 @@ internal static partial class KeptView
 
     private static readonly ConcurrentDictionary<ulong, ReadyLog> ReadyLogs = new();
 
-    /// <summary>The objects that were taken from a client before it had confirmed them, and when. If the same id is given to
-    /// it again, the next message about it may still be about the earlier copy. Not any more once the client has confirmed
-    /// something that was sent after the removal: it handles both in that order, and sends nothing about a copy that is
-    /// gone. However long it takes.</summary>
-    private static readonly Dictionary<(ulong Client, uint Id), long> Doubtful = new();
+    /// <summary>The objects that were taken from a client before it had confirmed them. If the same id is given to it again,
+    /// the next message about it may still be about the earlier copy. Not any more once the client has confirmed something
+    /// that was sent after the removal: it handles both in that order, and sends nothing about a copy that is gone. However
+    /// long it takes.</summary>
+    private sealed class Doubts
+    {
+        // When each was taken away, and what the client was sent since: in one order.
+        private readonly Dictionary<(ulong Client, uint Id), long> m_taken = new(),
+            m_sent = new();
+        private long m_order;
 
-    /// <summary>What a client was sent since it has something in <see cref="Doubtful"/>, and when.</summary>
-    private static readonly Dictionary<(ulong Client, uint Id), long> SentSince = new();
+        public List<ulong> Clients => m_taken.Keys.Select(one => one.Client).Distinct().ToList();
 
-    /// <summary>The order of removals and new objects.</summary>
-    private static long m_order;
+        public List<uint> Of(ulong client) =>
+            m_taken.Keys.Where(one => one.Client == client).Select(one => one.Id).ToList();
+
+        public bool Has(ulong client, uint id) => m_taken.ContainsKey((client, id));
+
+        public void Taken(ulong client, uint id)
+        {
+            m_taken[(client, id)] = ++m_order;
+            m_sent.Remove((client, id));
+        }
+
+        public void Sent(ulong client, uint id)
+        {
+            if (!Has(client, id) && m_taken.Keys.Any(one => one.Client == client))
+                m_sent[(client, id)] = ++m_order;
+        }
+
+        public void Ready(ulong client, uint id)
+        {
+            if (m_sent.TryGetValue((client, id), out long sent))
+                Forget(client, sent);
+        }
+
+        public void Forget(ulong client, long until = long.MaxValue)
+        {
+            foreach (var kept in new[] { m_taken, m_sent })
+            foreach ((var one, long at) in kept)
+                if (one.Client == client && at <= until)
+                    kept.Remove(one);
+        }
+    }
+
+    private static readonly Doubts Doubtful = new();
 
     // ================================================================== the node the client leaves
 
@@ -59,46 +94,26 @@ internal static partial class KeptView
     private static bool MayHave(MyReplicationServer server, MyClient client, IMyReplicable one) =>
         one is not MyCharacterReplicable
         && SentWhole(server, client, client.State.EndpointId, one)
-        && !Doubtful.ContainsKey(
-            (client.State.EndpointId.Id.Value, server.GetNetworkIdByObject(one).Value)
-        );
+        && !Doubtful.Has(client.State.EndpointId.Id.Value, server.GetNetworkIdByObject(one).Value);
 
-    internal static void Doubt(MyReplicationServer server, MyClient client, IMyReplicable one)
+    internal static void Taken(MyReplicationServer server, MyClient client, IMyReplicable one)
     {
         if (client.Replicables.TryGetValue(one, out var data) && data.IsPending)
-            Doubt(client.State.EndpointId.Id.Value, server.GetNetworkIdByObject(one).Value);
-    }
-
-    private static void Doubt(ulong client, uint id)
-    {
-        Doubtful[(client, id)] = ++m_order;
-        SentSince.Remove((client, id));
+            Doubtful.Taken(
+                client.State.EndpointId.Id.Value,
+                server.GetNetworkIdByObject(one).Value
+            );
     }
 
     /// <summary>The client is told of a new object.</summary>
-    internal static void Sent(ulong client, uint id)
-    {
-        if (!Doubtful.ContainsKey((client, id)) && Doubtful.Keys.Any(one => one.Client == client))
-            SentSince[(client, id)] = ++m_order;
-    }
-
-    private static void Forget(ulong client, long until = long.MaxValue)
-    {
-        foreach (var kept in new[] { Doubtful, SentSince })
-        foreach ((var one, long at) in kept)
-            if (one.Client == client && at < until)
-                kept.Remove(one);
-    }
+    internal static void Sent(ulong client, uint id) => Doubtful.Sent(client, id);
 
     /// <summary>With the view of a client that leaves.</summary>
     internal static void WriteReady(ulong client, ClientHandoverState state)
     {
         if (ReadyLogs.TryGetValue(client, out ReadyLog log))
             (state.ReadyLog, state.ReadyAt) = (log.Id, log.At);
-        state.Doubtful = Doubtful
-            .Keys.Where(one => one.Client == client)
-            .Select(one => one.Id)
-            .ToList();
+        state.Doubtful = Doubtful.Of(client);
     }
 
     // ================================================================== the node it comes to
@@ -123,9 +138,9 @@ internal static partial class KeptView
     /// <summary>The client has arrived with its view. Its own messages come only after that.</summary>
     internal static void TakeReady(ulong client, ClientHandoverState state)
     {
-        Forget(client);
+        Doubtful.Forget(client);
         foreach (uint id in state.Doubtful)
-            Doubt(client, id);
+            Doubtful.Taken(client, id);
         ReadyLogs.TryGetValue(client, out ReadyLog log);
         uint[] latest = log?.Latest;
         int open = state.Replicables.Count(one => one.IsOpen);
@@ -144,19 +159,15 @@ internal static partial class KeptView
     {
         if (ReadyLogs.TryGetValue(client, out ReadyLog log))
             log.At++;
-        if (SentSince.TryGetValue((client, id), out long sent))
-            Forget(client, sent + 1);
+        Doubtful.Ready(client, id);
         return loaded && Views.TryGetValue(client, out View view) && view.Confirm(id);
     }
 
     private static void TickDoubtful()
     {
-        if (Doubtful.Count == 0)
-            return;
-        MyReplicationServer server = Server();
-        foreach (ulong client in Doubtful.Keys.Select(one => one.Client).Distinct().ToArray())
-            if (!TryClient(server, client, out _))
-                Forget(client);
+        foreach (ulong client in Doubtful.Clients)
+            if (!TryClient(Server(), client, out _))
+                Doubtful.Forget(client);
     }
 
     private sealed partial class View
@@ -221,21 +232,21 @@ internal static partial class KeptView
     {
         const ulong client = 1,
             other = 2;
-        bool Is(uint id) => Doubtful.ContainsKey((client, id));
-        Sent(client, 5);
-        Doubt(client, 7);
-        Doubt(other, 7);
-        Sent(client, 7); // the new copy
-        Sent(client, 8);
-        Doubt(client, 9);
-        Sent(client, 10);
-        bool waits = !Ready(client, 5, true) && Is(7) && !Ready(client, 7, true) && Is(7) && Is(9);
-        Ready(client, 8, false);
-        bool first = !Is(7) && Is(9);
-        Ready(client, 10, true);
-        bool ends = !Is(9) && Doubtful.ContainsKey((other, 7));
-        Forget(other);
-        return waits && first && ends && SentSince.Keys.All(one => one.Client > other);
+        Doubts doubts = new();
+        doubts.Sent(client, 5);
+        doubts.Taken(client, 7);
+        doubts.Taken(other, 7);
+        doubts.Sent(client, 7); // the new copy
+        doubts.Sent(client, 8);
+        doubts.Taken(client, 9);
+        doubts.Sent(client, 10);
+        doubts.Ready(client, 5);
+        doubts.Ready(client, 7);
+        bool waits = doubts.Of(client).SequenceEqual([7U, 9U]);
+        doubts.Ready(client, 8);
+        bool first = doubts.Of(client).SequenceEqual([9U]);
+        doubts.Ready(client, 10);
+        return waits && first && doubts.Of(client).Count == 0 && doubts.Has(other, 7);
     }
 
     /// <summary>Node self-test.</summary>
@@ -337,7 +348,7 @@ internal static class KeptDoubtPatch
     )
     {
         if (KeptView.Enabled)
-            KeptView.Doubt(__instance, client, replicable);
+            KeptView.Taken(__instance, client, replicable);
     }
 }
 

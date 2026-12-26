@@ -2549,6 +2549,8 @@ class Rig:
         )
         extra = int(os.environ.get("CLUSTER_TEST_KEEP_FRESH_EXTRA") or 6000)
         probe = self.probes[A]
+        if os.environ.get("CLUSTER_TEST_KEEP_LOSE") == "1":
+            self.tell(A, "lose", "1")  # the checks at the end have to find that
         for number, text in enumerate(rounds.split(",")):
             how, after = re.fullmatch(r"([a-z]*)([\d.]+)", text).groups()
             self.sit()
@@ -2686,6 +2688,7 @@ class Rig:
         bench.check("gateway-rs is found", len(old) == 1, str(old))
         for pid in old:
             os.kill(pid, signal.SIGKILL)
+        self.killed.append(time.time() * 1000)
         bench.kill_client(A)
         wait_until(
             lambda: not _session_of(bench, A), 60, "A's session ends with the relay"

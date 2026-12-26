@@ -1517,7 +1517,7 @@ internal static partial class KeptView
         if (view.Forget(key) is not { } state)
             return;
         if (state.IsOpen)
-            Doubt(clientId, state.NetworkId);
+            Doubtful.Taken(clientId, state.NetworkId);
         bool root = state.Key == state.RootKey;
         if (root)
         {
