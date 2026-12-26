@@ -41,7 +41,8 @@ namespace KeepViewProbe;
 /// ms), texts (what <see cref="Texts"/> lists, on request), body (the player's own character object), bytes (received
 /// per second), move (the server's update of a moving grid arrived) and still (a moving grid stood still on the
 /// screen for more than 60 ms; step: how far it then jumped), raze (the server took blocks off a grid) and load (a
-/// grid's data is there, and the client starts to build it), both with the frame. Safe zones, floating objects and
+/// grid's data is there, and the client starts to build it), both with the frame; hit and integrity (what the server says
+/// of a block, with the block's integrity here before it). Safe zones, floating objects and
 /// bags: <see cref="LooseObjects"/>.
 /// </summary>
 public class Plugin : IPlugin
@@ -569,6 +570,41 @@ internal static class RazePatch
         Plugin.Write(
             "raze",
             $",\"id\":{__instance.EntityId},\"cells\":{locations.Count},\"cellsSum\":{SumOf(locations)},\"frame\":{MySandboxGame.Static.SimulationFrameCounter}"
+        );
+}
+
+[HarmonyPatch(typeof(MySlimBlock), "DoDamageSlimBlock")]
+internal static class HitPatch
+{
+    private static void Prefix(MySlimBlock.DoDamageSlimBlockMsg msg)
+    {
+        MySlimBlock block =
+            MyEntities.TryGetEntityById(msg.GridEntityId, out MyEntity entity)
+            && entity is MyCubeGrid grid
+                ? grid.GetCubeBlock(msg.Position)
+                : null;
+        Write("hit", msg.GridEntityId, msg.Position, msg.Damage, block);
+    }
+
+    internal static void Write(string kind, long id, Vector3I at, float value, MySlimBlock block) =>
+        Plugin.Write(
+            kind,
+            FormattableString.Invariant(
+                $",\"id\":{id},\"at\":\"{at.X},{at.Y},{at.Z}\",\"value\":{value:0.#},\"was\":{block?.Integrity ?? -1:0.#},\"waits\":{block?.AccumulatedDamage ?? 0:0.#},\"frame\":{MySandboxGame.Static.SimulationFrameCounter}"
+            )
+        );
+}
+
+[HarmonyPatch(typeof(MyCubeGrid), "BlockIntegrityChanged")]
+internal static class IntegrityPatch
+{
+    private static void Prefix(MyCubeGrid __instance, Vector3I pos, float integrity) =>
+        HitPatch.Write(
+            "integrity",
+            __instance.EntityId,
+            pos,
+            integrity,
+            __instance.GetCubeBlock(pos)
         );
 }
 

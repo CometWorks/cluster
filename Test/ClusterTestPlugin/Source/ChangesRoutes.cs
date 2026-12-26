@@ -261,6 +261,22 @@ internal static class ChangesRoutes
                 );
             }
         );
+        // POST /changes-fill?grid= -> {containers}: ten stacks into every cargo container.
+        TestRoutes.Add(
+            "POST",
+            "/changes-fill",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Fill(Grid(id))));
+            }
+        );
+        // GET /changes-timing -> [{what, ms}]: how long each client's view took to capture and to adopt since the last call.
+        TestRoutes.Add(
+            "GET",
+            "/changes-timing",
+            context => TestRoutes.Json(context, 200, TestRoutes.OnGameThread(Timing))
+        );
         // GET /changes-compare?grid=&file= -> how the builder a client wrote differs from this node's, field by field.
         TestRoutes.Add(
             "GET",
@@ -519,6 +535,59 @@ internal static class ChangesRoutes
             added = was.Added,
         };
     }
+
+    private static object Fill(MyCubeGrid grid)
+    {
+        List<MyInventory> boxes = Cargo(grid).ToList();
+        foreach (MyInventory box in boxes)
+        {
+            box.ClearItems();
+            foreach (string name in Ingots)
+                box.AddItems(5, new MyObjectBuilder_Ingot { SubtypeName = name });
+        }
+        return new { containers = boxes.Count, stacks = boxes.Sum(box => box.GetItemsCount()) };
+    }
+
+    private static readonly string[] Ingots =
+        "Iron Nickel Cobalt Magnesium Silicon Silver Gold Platinum Uranium Stone".Split(' ');
+    private static readonly List<object> Timings = new();
+    private static bool s_timed;
+
+    private static object Timing()
+    {
+        if (!s_timed)
+            foreach (
+                string method in new[]
+                {
+                    nameof(ReplicationClientViewPatch.Export),
+                    nameof(ReplicationClientViewPatch.Adopt),
+                }
+            )
+                new Harmony("ClusterTestPlugin.timing").Patch(
+                    AccessTools.Method(typeof(ReplicationClientViewPatch), method),
+                    prefix: new HarmonyMethod(typeof(ChangesRoutes), nameof(Begins)),
+                    postfix: new HarmonyMethod(typeof(ChangesRoutes), nameof(Ends))
+                );
+        s_timed = true;
+        object[] rows = Timings.ToArray();
+        Timings.Clear();
+        return rows;
+    }
+
+    private static void Begins(out long __state) =>
+        __state = System.Diagnostics.Stopwatch.GetTimestamp();
+
+    private static void Ends(System.Reflection.MethodBase __originalMethod, long __state) =>
+        Timings.Add(
+            new
+            {
+                what = __originalMethod.Name,
+                ms = Math.Round(
+                    System.Diagnostics.Stopwatch.GetElapsedTime(__state).TotalMilliseconds,
+                    1
+                ),
+            }
+        );
 
     private static object Stacks(MyCubeGrid grid, string what, long body)
     {

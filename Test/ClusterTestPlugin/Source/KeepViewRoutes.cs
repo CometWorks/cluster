@@ -916,7 +916,8 @@ internal static class KeepViewRoutes
         );
         // POST /keep-view-level?grid=[&x=&y=&z=]: turns the ship and what hangs on it upright, there or where it is, and
         // stops it. The gravity of a rolled ship pulls who stands on another grid beside it off that grid.
-        // -> how upright it was and is, how far it went and how fast it was.
+        // -> when, how upright it was and is, how far it went, how fast it was and turned, its blocks, and the other grids
+        // around it before.
         TestRoutes.Add(
             "POST",
             "/keep-view-level",
@@ -940,12 +941,31 @@ internal static class KeepViewRoutes
                         double up = grid.WorldMatrix.Up.Y;
                         Vector3D from = grid.PositionComp.GetPosition();
                         double speed = grid.Physics?.LinearVelocity.Length() ?? 0;
+                        double turning = grid.Physics?.AngularVelocity.Length() ?? 0;
+                        var group = MyCubeGridGroups.Static.Physical.GetGroupNodes(grid);
+                        BoundingBoxD room = grid.PositionComp.WorldAABB.GetInflated(3);
+                        MyCubeGrid[] near = MyEntities
+                            .GetEntities()
+                            .OfType<MyCubeGrid>()
+                            .Where(one =>
+                                one != grid && one.PositionComp.WorldAABB.Intersects(room)
+                            )
+                            .ToArray();
+                        string[] beside = near.Select(one =>
+                                $"{one.EntityId} {one.DisplayName} {one.BlocksCount} {(group.Contains(one) ? "with it" : "apart")}"
+                            )
+                            .ToArray();
+                        // The docked ship may be loose by now: turned without it, the ship would hit it.
                         // Not Teleport: it takes only the place of the matrix.
                         MatrixD turn =
                             MatrixD.Invert(grid.WorldMatrix)
                             * MatrixD.CreateTranslation(to ?? grid.PositionComp.GetPosition());
                         foreach (
-                            MyCubeGrid one in MyCubeGridGroups.Static.Physical.GetGroupNodes(grid)
+                            MyCubeGrid one in group.Union(
+                                near.Where(one =>
+                                    !one.IsStatic && !ClusterPlugin.GhostGrids.IsGhost(one)
+                                )
+                            )
                         )
                         {
                             MatrixD matrix = one.WorldMatrix * turn;
@@ -954,10 +974,14 @@ internal static class KeepViewRoutes
                         }
                         return new
                         {
+                            at = DateTime.UtcNow.ToString("HH:mm:ss.fff"),
                             before = up,
                             after = grid.WorldMatrix.Up.Y,
                             meters = Vector3D.Distance(from, grid.PositionComp.GetPosition()),
                             speed,
+                            turning,
+                            blocks = grid.BlocksCount,
+                            beside,
                         };
                     })
                 );

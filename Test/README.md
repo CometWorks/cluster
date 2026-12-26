@@ -330,12 +330,14 @@ after one change of each kind, each client's copies are compared with the nodes'
 differently before any flip are left out, and the run prints them. An inventory's items reach a client as the difference to
 what the node takes for the client's items, so those two are compared. `--late` moves the docked floor 3 s after its
 passenger at the first change. `--stacks N` only changes the stacks of a container that the player closed, N rounds long.
-`--ghosts N` changes the items of containers while the next node has an older ghost of them. The player then sees items
-that aren't there (SE-3245), which counts as known. The node's items, a container without changes, taking every stack and
-a new login have to be right. `--moves N` adds items to a container while a player and then its ship change the node: the
-player may miss some of them (SE-3245, known). `--logins N` adds them while the player logs in, which has to be right.
-What is wrong with a client's items before any flip stays known while the gap is the same. Each full run also makes an
-amount and a number of stacks wrong on purpose, and the comparison has to report both.
+`--ghosts N` changes the items of containers while the next node has an older ghost of them (SE-3245). Two players go to that
+node, and both have to show the items as they are, before and after the containers follow. `--moves N` adds items to a
+container while two players and then its ship change the node. `--logins N` adds them while the player logs in. Each full run
+also makes an amount and a number of stacks wrong on purpose, and the comparison has to report both.
+
+`CLUSTER_TEST_KEEP_LEGS=frames CLUSTER_TEST_KEEP_EXTRA=10000 CLUSTER_TEST_KEEP_STACKS=1` with P2-KEEP-VIEW measures what a
+change of the node costs beside a station with 1,000 full containers: the size of the client's state, how long the capture and
+the adoption take, and the longest frames of both nodes.
 
 `python Test/keep_view_scenario.py --legs loading,leftovers` lets a large station fall apart while a client is still being sent it, and
 then writes a new text to all its panels. A panel whose component lost its block doesn't show the text (SE-3244): that is

@@ -181,6 +181,7 @@ ON_REQUEST = (
     "streamed",
 )
 # What a check leaves out, with its ticket.
+EARLY_ANSWER = "SE-3226, the answer to an older packet of the same number counts for this change, which got lost"
 DEAD_PANELS = "SE-3244, a panel whose component has lost its block shows no new text"
 # 0: nothing is known, for a build that has the fixes.
 KNOWN = os.environ.get("CLUSTER_TEST_KEEP_KNOWN") != "0"
@@ -1655,6 +1656,8 @@ class Rig:
     def frames(self) -> None:
         """What a change costs the other players of both nodes: the longest frame of each around it, against the seconds
         before. With a big station in view: CLUSTER_TEST_KEEP_EXTRA=50000. frames_crew: three clients leave together.
+        CLUSTER_TEST_KEEP_STACKS=1: the station's containers have ten stacks each. With the size of what goes along for a
+        client, how long that took, and how often a client had to load a grid again.
         """
         self.sit()
         self.bench.cluster.handover_config(
@@ -1671,6 +1674,15 @@ class Rig:
                     float(ms) for ms in re.findall(r" hitch ms=([\d.]+)", log.read())
                 ]
 
+        if os.environ.get("CLUSTER_TEST_KEEP_STACKS") == "1":
+            path = f"/changes-fill?grid={self.station['grid']}"
+            print("FILLED " + json.dumps(self.node(N1, path, "POST")), flush=True)
+            time.sleep(30)
+
+        def again(name: str) -> int:
+            counters = self.node(name, "/keep-view").get("counters") or {}
+            return counters.get("loadsAgain", 0)
+
         for _ in range(int(os.environ.get("CLUSTER_TEST_KEEP_CHANGES", "6"))):
             source = self.owner(ship)
             target = N2 if source == N1 else N1
@@ -1678,6 +1690,9 @@ class Rig:
             time.sleep(8)
             starts.append({n: log.stat().st_size for n, log in logs.items()})
             hashed = {n: (self.node(n, "/keep-view").get("hashed")) for n in logs}
+            loads, begin = {n: again(n) for n in logs}, time.time() * 1000
+            for name in logs:
+                self.node(name, "/changes-timing")
             self.pin(ship, target)
             for client in self.clients:
                 if client != B:
@@ -1693,7 +1708,17 @@ class Rig:
                     "change": sorted(after, reverse=True)[:4],
                     "hashed": now
                     and {key: now[key] - hashed[name][key] for key in now},
+                    "view": self.node(name, "/changes-timing"),
+                    "loads again": again(name) - loads[name],
                 }
+            with logs[source].open(errors="replace") as log:
+                log.seek(starts[1][source])
+                row["state bytes, encoded in ms"] = re.findall(
+                    r"takes a state of (\d+) bytes along, encoded in (\d+) ms",
+                    log.read(),
+                )
+            shown = self.probes[A].leg(begin, time.time() * 1000, self.watched)
+            row["built again at A"] = shown["recreated"]
             rows.append(row)
             print("FRAMES " + json.dumps(row), flush=True)
         self.bench.record("frames", rows)
@@ -2677,7 +2702,11 @@ class Rig:
             json.dumps(row) + (f" known: {DEAD_PANELS}" if row["dead"] else ""),
         )
         # The switch is the block's own, the text its component's.
-        for on in (False, True):
+        # A change that A never got is made once more: does it get the next one?
+        steps, twice = [False, True], False
+        while steps:
+            on = steps.pop(0)
+            sent = time.strftime("%H:%M:%S", time.gmtime())
             for grid, found in asked.items():
                 path = f"/keep-view-texts?grid={grid}&what=switch&blocks={'_'.join(found)}&text={on}"
                 _try(self.node, node, path, "POST")
@@ -2704,19 +2733,58 @@ class Rig:
                 "wrong": wrong,
             }
             print(f"SWITCH {label} {on} {json.dumps(row)}", flush=True)
+            if wrong and not on and not twice:
+                steps, twice = [True, False, True], True
+            if wrong:
+                # Did the change go out, and does A have the block's object?
+                self.strays(A)
+            early = {}
+            for block in wrong:
+                loose = [r for r in self.loose_rows if str(r[1]) == block]
+                print(f"UNSEEN {block} sent {sent} UTC, loose {json.dumps(loose)}")
+                early[block] = self.early_answer(self.trace(block), block, sent)
+            lost = bool(early) and all(early.values())
             self.bench.check(
                 f"leftovers, {label}: A sees the panels switched {'on' if on else 'off'}",
-                not wrong,
-                json.dumps(row),
+                not wrong or lost,
+                json.dumps(row | {"answers": early} if early else row)
+                + (f" known: {EARLY_ANSWER}" if lost else ""),
             )
 
-    def trace(self, block: str | int) -> None:
-        """What the nodes sent of this panel or cockpit and its grids, and what the clients confirmed (UTC)."""
+    def early_answer(self, trace: list[str], block: str, since: str) -> str | None:
+        """The last sending of the block's values to A since then (UTC), when it counts as arrived sooner than an answer can
+        come back over A's connection; None when nothing says so."""
+        there, jitter = (
+            int(os.environ.get(f"CLUSTER_MR_{name}_MS") or 0)
+            for name in ("DELAY", "JITTER")
+        )
+        rows = [
+            (datetime.strptime(line.split()[1], "%H:%M:%S.%f"), line)
+            for line in trace
+            if f" client={A} " in line
+            and f" entity={block} " in line
+            and " values " in line
+            and line.split()[1] >= since
+        ]
+        if len(rows) < 2 or " values sent " not in rows[-2][1]:
+            return None
+        ms = (rows[-1][0] - rows[-2][0]).total_seconds() * 1000
+        came = " values arrived " in rows[-1][1] and " True" in rows[-1][1]
+        early = came and ms < 2 * (there - jitter)
+        return f"{ms:.0f} ms, {rows[-1][1]}" if early else None
+
+    def trace(self, block: str | int) -> list[str]:
+        """What the nodes sent of this panel or cockpit and its grids, and what the clients confirmed (UTC); returns the
+        lines of A's node."""
+        lines, near = [], self.session(A)
         for name in (N1, N2):
             for line in (
                 _try(self.node, name, f"/replication-trace?block={block}") or []
             ):
                 print(f"TRACE {name} {line}", flush=True)
+                if name == near:
+                    lines.append(f"{name} {line}")
+        return lines
 
     def block_waits(self, label: str) -> None:
         """How long after a piece that broke off A had its blocks' objects, by the confirmations at A's nodes: until the
