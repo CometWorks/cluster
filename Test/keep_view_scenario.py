@@ -33,7 +33,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              back (ask for it)
   split_behind  a big station falls apart just after A has left its node: A shows all parts (SE-3117, ask for it)
   shrunk     a station loses one block while node-1 is building its ghost. Nobody changes the node, and the players there
-             see the station all the time (SE-3201)
+             see the station all the time (SE-3201), each time the same block goes (SE-3203)
   loading    a station of node-2 falls apart while node-1 still sends A its old copy: A shows all parts, and the station too.
              And one that keeps falling apart: A doesn't start over without end (ask for it)
   leftovers  after `loading`: what A's client still has although its node hasn't given it, then after each of two changes of
@@ -3250,22 +3250,22 @@ class Rig:
         self.pin(self.ship["grid"], N1)
         self.follow(A, N1)
         x, y, z = self.ship["at"]
+        # The same station and the same loss in every round (SE-3203).
+        whole = self.node(
+            N2,
+            f"/keep-view-spawn?x={x}&y={y + 90}&z={z}&name=shrunk&static=true",
+            "POST",
+        )["grid"]
+        self.pin(whole, N2)
+        for client in (A, B):
+            wait_until(
+                lambda: whole in self.probes[client].grids(),
+                60,
+                f"{client % 10} shows the station",
+            )
+        armor = f"/keep-view-armor?grid={whole}&on="
+        feed = self.bench.cluster.handover_config
         for number in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS") or 4)):
-            # One of its own per round: a ghost isn't built again twice for the same difference.
-            whole = self.node(
-                N2,
-                f"/keep-view-spawn?x={x}&y={y + 90 + 20 * number}&z={z}&name=shrunk&static=true",
-                "POST",
-            )["grid"]
-            self.pin(whole, N2)
-            for client in (A, B):
-                wait_until(
-                    lambda: whole in self.probes[client].grids(),
-                    60,
-                    f"{client % 10} shows the station",
-                )
-            armor = f"/keep-view-armor?grid={whole}&on="
-            feed = self.bench.cluster.handover_config
             self.node(N2, armor + "false", "POST")
             self.node(N2, armor + "true", "POST")
             time.sleep(2)
