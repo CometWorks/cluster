@@ -273,6 +273,9 @@ at 10 m. It checks that node-1 has one explosion each time and that the health l
 also checks the friendly fire rules, that `explosion.relay` off costs no health, who gets a kill, and that a shell
 flies on through a ghost.
 
+The same drain with players: `rotation_aboard_scenario.py --idle-ships 12` recycles the node under a player standing on
+a ship, and `SE2943_IDLE_SHIPS=12` adds idle ships to the `rotate` case of `P2-UNITS-ONLY-REGION` on the two-region rig.
+
 The SE-3064 cases of `flip_scenario.py` (suite row `P2-TAKE-BACK-BODIES`) check the blocks that have physics bodies of their own, such as
 connectors and doors: a large and a small ship refused with `overlap` and taken back three times, one with a ship
 docked, and a connector whose body is gone when its queued update runs.
