@@ -106,8 +106,8 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
   message 9). Replaying old steering after a switch would move the ship long after the pilot let go.
   The relay drains the remaining packets in order before new packets go to the node when the
   route reopens. `flushClient` is therefore implied.
-- The client backlog holds up to 4,096 packets, the server backlog 65,536, each within its configured byte limit.
-  Between workers a session may have 4,096 game packets or 16 MiB on their way to the node, and 65,536 or 48 MiB on
+- The client backlog holds up to 32,768 packets, the server backlog 65,536, each within its configured byte limit.
+  Between workers a session may have 32,768 game packets or 16 MiB on their way to the node, and 65,536 or 48 MiB on
   their way to the client. Only the newest unsent
   unreliable input for each link and receiver waits in that mailbox. A previous session's traffic
   cannot drain into its replacement.

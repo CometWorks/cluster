@@ -10,6 +10,10 @@ use crate::{LinkId, Packet};
 pub const TRANSPORT_PACKETS: usize = 8192;
 /// What a client sent and its node can't have yet.
 pub const CLIENT_PACKETS: usize = 4096;
+/// The same in a session, where all of it waits while the client changes its node: one confirmation for each object it has
+/// just loaded, so a grid of 8,000 blocks takes over 4,096 at once. They have about 20 bytes each; the limit in bytes
+/// stays the bound for memory.
+pub const HELD_CLIENT_PACKETS: usize = 32_768;
 /// What a client can't have yet, held for a switch or waiting for its transport. The nodes send it at most 2,800 packets
 /// ahead, but a node that lets it go sends all that waits there for credit at once, up to 32 MiB (SE-3131). Only a client
 /// that much behind is reconnected, and what it gets then comes under credit again.

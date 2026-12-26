@@ -629,10 +629,10 @@ fn reliable_backlogs_have_packet_limits_even_for_tiny_messages() {
     let now = Instant::now();
     let mut io = Mock::new();
     let mut s = session(now);
-    for _ in 0..=backlog::CLIENT_PACKETS {
+    for _ in 0..=backlog::HELD_CLIENT_PACKETS {
         s.on_client_packet(raw(1, 1), now, &mut io).unwrap();
     }
-    assert_eq!(s.status(now).client_backlog_packets, backlog::CLIENT_PACKETS);
+    assert_eq!(s.status(now).client_backlog_packets, backlog::HELD_CLIENT_PACKETS);
     assert_eq!(io.take(), vec![Out::Event(Event::BacklogOverflow(Which::Client))]);
     let mut s = session(now);
     s.apply(&routed(1), now, &mut io);
