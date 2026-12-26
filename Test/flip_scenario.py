@@ -283,6 +283,8 @@ def fault(bench, name: str, **values) -> None:
 
 def clear_faults(bench) -> None:
     for name in (N1, N2):
+        if node_closed(bench, name):  # by a case that removes it
+            continue
         fault(
             bench,
             name,
@@ -1911,15 +1913,21 @@ def case_drain_idle(bench, case: Case) -> None:
         "offline.observeSeconds": "180",  # as deployed
     }
     trash_removal_off(bench, case.name)
-    ships = [
-        node(
-            bench,
-            N1,
-            f"/changes-ship?x={case.x + 500 * i}&y=20000&z=0&armor=100",
-            "POST",
-        )["grid"]
-        for i in range(IDLE_SHIPS)
-    ]
+
+    def spawn(name: str, y: int) -> list[int]:
+        return [
+            node(
+                bench,
+                name,
+                f"/changes-ship?x={case.x + 500 * i}&y={y}&z=0&armor=100",
+                "POST",
+            )["grid"]
+            for i in range(IDLE_SHIPS)
+        ]
+
+    ships = spawn(N1, 20000)
+    # node-2 has as many of its own: an empty node sleeps, and its load says nothing.
+    spawn(N2, -20000)
     for grid in ships:
         wait_until(
             lambda: units(bench, N1, grid)["role"] == "sim",
@@ -1996,7 +2004,6 @@ def case_drain_idle(bench, case: Case) -> None:
         offline is not None and len(rows()) == len(ships),
         f"{offline} s",
     )
-    loads["node-2 after they unloaded"] = window(N2)
     bench.record(
         "drain-idle",
         {

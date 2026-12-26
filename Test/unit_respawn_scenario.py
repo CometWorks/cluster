@@ -420,6 +420,12 @@ def case_retiring(bench, case: Case) -> None:
     case.listed(f"unit:{case.grid}")
     started = case.request()
     case.alive_on_node2(started, RETIRING_ALIVE_SECONDS, patience=150)
+    # node-2 simulates the unit a heartbeat before its row says so.
+    wait_until(
+        lambda: row(bench, case.grid)["Owner"]["Node"] == N2,
+        10,
+        "retiring: node-2 owns the unit",
+    )
     now = row(bench, case.grid)
     granted = _lines(bench, "gateway", rf"unit {case.grid} granted to {N2} .*pinned")
     offline = _lines(bench, "gateway", rf"Unit {case.grid}: offline at epoch")
