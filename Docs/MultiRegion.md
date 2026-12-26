@@ -90,6 +90,9 @@ as Quasar writes it, means no cap. The handover and link-loss scenarios of the p
 576 its control and handover checks (P1-CTL, P1-HND-03) passed, and link loss was not run.
 Check that the VPN does not drop UDP datagrams of the size it reports before going live.
 
+The game's state packets are cut to what fits into one unreliable node-link packet (`StateSyncSizePatch`). A larger one
+would go as a reliable packet in two parts, and only 32 of those fit into a round trip.
+
 ### Bandwidth
 
 No bandwidth figure has been measured on a real link yet. What crosses it:

@@ -98,6 +98,7 @@ internal static partial class ClusterSelfTest
         ("sliced-build", SlicedBuildRules), // SE-3161
         ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
+        ("state-packet-size", StatePacketSize), // SE-3226
         ("inventory-held", InventoryHeldItems),
         ("physical-groups", PhysicalGroupRules),
         ("residual-shape", ResidualShapeRules),
@@ -849,6 +850,23 @@ internal static partial class ClusterSelfTest
     /// client lifts the hold for that client only: Resume (rolled back), Finish (released), and the client leaving the
     /// node, which is also how a client held through a link loss (SE-2197) ends when its hold window runs out.
     /// </summary>
+    /// <summary>SE-3226: a full packet of states, relayed to a client, is one unreliable packet on the node link.</summary>
+    private static void StatePacketSize()
+    {
+        const int link = 1023;
+        int payload = StateSyncSizePatch.Payload(1190, link - NodeLinkCodec.RelayHeader);
+        byte[] frame = NodeLinkCodec.Write(
+            NodeLinkMessage.Relay,
+            1,
+            2,
+            new byte[payload + StateSyncSizePatch.GameHeader],
+            payload + StateSyncSizePatch.GameHeader
+        );
+        Assert(frame.Length == link, $"the frame has {frame.Length} bytes, the link takes {link}");
+        Assert(StateSyncSizePatch.Payload(1190, 0) == 1190, "without a link the game's size stays");
+        Assert(StateSyncSizePatch.Payload(1190, 1400) == 1190, "a larger link changes nothing");
+    }
+
     private static void SuspendedClientSends()
     {
         var server = (VRage.Network.MyReplicationServer)

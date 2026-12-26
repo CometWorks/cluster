@@ -3122,6 +3122,13 @@ class Rig:
                     row["open"],
                     json.dumps(row),
                 )
+            if text.startswith("back") and "switchSeconds" in row:
+                # SE-3226: 1 to 7 s between Europe and Australia; it was 20 to 60 s once three grids were there.
+                bench.check(
+                    f"fresh {text}: the switched block changes within 15 s",
+                    row["switchSeconds"] <= 15,
+                    json.dumps(row),
+                )
             again = 1 if "mute" in text else 0
             if text.startswith(
                 "free"
