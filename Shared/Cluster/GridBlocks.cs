@@ -54,12 +54,19 @@ internal sealed class GridBlocks
     /// that is gone. Without this a block that was taken off and built again would count as one the client has.</summary>
     private readonly Dictionary<Vector3I, uint?> m_shown = new();
 
+    /// <summary>The new blocks that the client may have refused (<see cref="Sent"/>).</summary>
+    private readonly Dictionary<Vector3I, uint> m_offered = new();
+
     /// <summary>Per cell of a terminal block the hash of its texts (SE-3107). Null when they are not known.</summary>
     internal Dictionary<Vector3I, uint> Names;
 
     /// <summary>SE-3117: when a piece last took blocks out of this copy. This node's grid is newer than the copy then,
     /// also as a ghost. 0: no piece did, or what else is gone went from the client too.</summary>
     internal long SplitMs;
+
+    /// <summary>SE-3185: the blocks of a ghost that the client's own copy didn't have when the ghost took it over.</summary>
+    internal List<Vector3I> Lacks;
+    internal long LacksMs;
 
     /// <summary>SE-3117: all but these cells is matched with the owner's grid. The grid has lost them, the client still
     /// shows them until the pieces they are in have come. Null: nothing is matched yet.</summary>
@@ -128,18 +135,39 @@ internal sealed class GridBlocks
     internal void Show(MyCubeGrid grid, IEnumerable<Vector3I> cells, bool built = false)
     {
         foreach (Vector3I cell in cells)
-            Show(
+            Sent(
                 cell,
                 grid.GetCubeBlock(cell) is { } block && block.Position == cell
                     ? HashOf(block)
                     : null,
-                built && BlockTexts.At(grid, cell) != null ? BlockTexts.Unknown : null
+                built && BlockTexts.At(grid, cell) != null ? BlockTexts.Unknown : null,
+                built
             );
+    }
+
+    /// <summary>The client ignores the changes of a block that it doesn't have. While it still has blocks that are gone
+    /// here (<see cref="SplitMs"/>), it refuses a new one in their place. So neither says that it has the block, and it
+    /// gets that later (<see cref="NewSince"/>).</summary>
+    internal void Sent(Vector3I cell, uint? hash, uint? name = null, bool built = false)
+    {
+        if (hash is not { } now || built && SplitMs == 0 || Has(cell, now))
+            Show(cell, hash, name);
+        else if (built)
+            m_offered[cell] = now;
+    }
+
+    /// <summary>The blocks of <paramref name="now"/> that the client isn't known to have. It ignores one that it has.</summary>
+    internal List<Vector3I> NewSince(GridBlocks now)
+    {
+        List<Vector3I> build = new();
+        Compare(Current(), now, new(), build, new());
+        return build;
     }
 
     internal void Show(Vector3I cell, uint? hash, uint? name = null)
     {
         m_shown[cell] = hash;
+        m_offered.Remove(cell);
         if (hash == null)
             m_shownNames.Remove(cell);
         if (name is { } texts)
@@ -220,6 +248,10 @@ internal sealed class GridBlocks
         }
         return m_byCell.TryGetValue(at, out uint had) && had >> 16 == hash >> 16;
     }
+
+    /// <summary>As <see cref="Has"/>, or it may have refused it.</summary>
+    internal bool MayHave(Vector3I at, uint hash) =>
+        Has(at, hash) || m_offered.TryGetValue(at, out uint offered) && offered >> 16 == hash >> 16;
 
     /// <summary>The cells of the client's blocks where <paramref name="there"/> says that there is none.</summary>
     internal List<Vector3I> Gone(Func<Vector3I, bool> there) =>

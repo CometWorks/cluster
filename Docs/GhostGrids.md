@@ -653,7 +653,7 @@ If it lost more, the client's copy stays on the screen until the parts are there
 blocks that came with the client. Right before the part's data goes out, it takes the part's blocks off the client's
 station, 5,000 with each message (`kept_view_patch` in the log, `movedBlocks` in `GET /cluster/keep-view`). Without
 that the client refuses the whole part but reports it as loaded, and the player never sees it, not even after the next
-change of node. The station itself stays on the screen. Blocks that are gone and in no part follow 5 s after the last part. The
+change of node. The station itself stays on the screen. Blocks that are gone and in no part follow 5 s after the last part. A client that still has such a block refuses a new one in its place, so what was built meanwhile is sent once more then. The
 client changes the node again before that? Then the list that goes along still has the blocks it shows.
 
 A target that only has a ghost of the station can't tell whose copy is the older one, and compares later. A part proves
@@ -1102,6 +1102,9 @@ built on another node's station a moment later. Before, that took until the ghos
   (`anew=`), and the owner sends the changes of the last 60 s again. A block the ghost has already stays as it is.
 - A client that still loads the ghost loses a new block's event. So the client gets the blocks that were built into the
   ghost around that moment once more, as it gets their integrity (see "Integrity"). It ignores one it has.
+- A client that comes from the owner with its own copy lacks the blocks that were built between its leaving and the
+  ghost's snapshot. The ghost has them already, so 5 s later the client gets what the ghost has where it has nothing. A
+  weld or a paint job on a block doesn't count as the client having it.
 - A shadow gets its new blocks from its unit's state. If it goes back to a plain ghost, it is compared with the owner's
   block count.
 

@@ -167,7 +167,7 @@ internal static partial class GhostGrids
         if (blocks.Count == 0)
             return false;
         builder.CubeBlocks = blocks;
-        List<Vector3I> gone = MakeRoom(grid, blocks);
+        KeptView.Shown(grid, MakeRoom(grid, blocks));
         if (ghost.KeepIds)
             FreeIds(
                 "new blocks of grid " + ghost.SourceGrid,
@@ -197,7 +197,6 @@ internal static partial class GhostGrids
         ghost.Blocks = grid.BlocksCount;
         Interlocked.Add(ref m_blocksBuilt, changes.Build.Count);
         GridBlocks.Send(0, changes);
-        KeptView.Shown(grid, gone);
         KeptView.Shown(grid, changes.Build, built: true);
         LateIntegrity.Built(grid, changes.Build);
         return true;

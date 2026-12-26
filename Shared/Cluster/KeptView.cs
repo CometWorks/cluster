@@ -499,8 +499,12 @@ internal static partial class KeptView
         {
             // Matched but for the rest: what this node did since isn't noted.
             List<(Vector3I At, uint Hash)> rest = unmatched.RestLeft();
+            List<Vector3I> fresh =
+                rest.Count == 0 ? new() : unmatched.NewSince(GridBlocks.Of(grid));
             view.Blocks.Remove(grid.EntityId);
             GridBlocks both = HadOf(view, grid, whole).Own();
+            foreach (Vector3I at in fresh)
+                both.Show(at, null);
             foreach ((Vector3I at, uint hash) in rest)
                 both.Show(at, hash);
             return both.Current();
@@ -883,7 +887,12 @@ internal static partial class KeptView
                     if (damaged == null && changes == null)
                         refused = "blocks";
                     if (damaged != null && !blocks.OfGhost)
+                    {
+                        // Not where it has another block: which one is newer isn't known.
+                        blocks.Lacks = changes?.Build.Except(changes.Remove).ToList();
+                        blocks.LacksMs = Environment.TickCount64;
                         changes?.Only(damaged);
+                    }
                     if (
                         changes != null
                         && blocks.SplitMs != 0
@@ -1105,7 +1114,7 @@ internal static partial class KeptView
             MyEntities.TryGetEntityById(id, out MyEntity entity);
             // A block that the old grid still has here isn't in the piece, whatever the hashes say.
             bool Moved(Vector3I at, uint hash) =>
-                had.Has(at, hash) && (entity as MyCubeGrid)?.GetCubeBlock(at) == null;
+                had.MayHave(at, hash) && (entity as MyCubeGrid)?.GetCubeBlock(at) == null;
             if (withIds.Exists(block => Moved(block.At, block.Hash)))
                 moved.Add(
                     (
@@ -1179,7 +1188,9 @@ internal static partial class KeptView
 
     private static void Patched(GridBlocks had, GridBlocks.Changes changes)
     {
-        had.Show(changes.Grid, changes.Remove.Concat(changes.Change));
+        foreach (Vector3I cell in changes.Remove)
+            had.Show(cell, null);
+        had.Show(changes.Grid, changes.Change);
         had.Show(changes.Grid, changes.Build, built: true);
     }
 
@@ -1852,6 +1863,25 @@ internal static partial class KeptView
                 view.Texts.Remove(id);
     }
 
+    /// <summary>SE-3185: the client came from the grid's owner, and blocks were built between its leaving and the ghost's
+    /// snapshot. Nobody else tells it. By now the feed has taken off the ghost what the client knew to be gone.</summary>
+    private static void SendLacking(ulong clientId, GridBlocks had, MyCubeGrid grid)
+    {
+        if (had.Lacks == null || Environment.TickCount64 - had.LacksMs <= PiecesQuietMs)
+            return;
+        GridBlocks.Changes changes = new() { Grid = grid };
+        changes.Build.AddRange(
+            had.Lacks.Where(at =>
+                grid.GetCubeBlock(at) is { } block
+                && block.Position == at
+                && !had.Has(at, GridBlocks.HashOf(block))
+            )
+        );
+        had.Lacks = null;
+        PatchBlocks(clientId, changes);
+        Patched(had, changes);
+    }
+
     /// <summary>A grid the client kept over an old ghost or a shell, and the same entity now has its owner's state.</summary>
     private static void Match(MyReplicationServer server, ulong clientId, View view)
     {
@@ -1869,6 +1899,7 @@ internal static partial class KeptView
             GridBlocks had = view.Blocks[id];
             if (GhostGrids.DamagedLately(grid) != null || had.Rest != null)
             {
+                SendLacking(clientId, had, grid);
                 if (
                     had.SplitMs == 0
                     || view.Moving.Any(client.Replicables.ContainsKey)
@@ -1880,10 +1911,12 @@ internal static partial class KeptView
                 {
                     GridBlocks.Changes rest = new() { Grid = grid };
                     rest.Remove.AddRange(had.RestLeft().Select(one => one.At));
-                    // Built in such a place since: the client had no room for it.
-                    rest.Build.AddRange(
-                        rest.Remove.Where(at => grid.GetCubeBlock(at)?.Position == at)
-                    );
+                    // Built in such a place since: the client had no room for it. A bigger one has its position elsewhere.
+                    if (rest.Remove.Count > 0)
+                        rest.Build.AddRange(
+                            rest.Remove.Where(at => grid.GetCubeBlock(at)?.Position == at)
+                                .Union(had.NewSince(GridBlocks.Of(grid)))
+                        );
                     view.Blocks.Remove(id);
                     PatchBlocks(clientId, rest);
                     continue;

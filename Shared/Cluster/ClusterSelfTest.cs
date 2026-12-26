@@ -1156,6 +1156,31 @@ internal static partial class ClusterSelfTest
                 && split.RestLeft().Select(one => one.At).SequenceEqual([new Vector3I(0, 0, 0)]),
             "the rest of a station that broke apart"
         );
+        // A new block may need the place of a gone one that the client still has, so it doesn't count as one it got.
+        // Nor does one of which it got a change only.
+        split.SplitMs = 1;
+        split.Sent(new Vector3I(0, 1, 0), 0x60001, built: true);
+        split.Sent(new Vector3I(0, 1, 0), 0x60002);
+        split.Sent(new Vector3I(-3, 0, 0), 0x20003);
+        List<Vector3I> fresh = split.NewSince(
+            Blocks((new Vector3I(0, 1, 0), 0x60002), (new Vector3I(-3, 0, 0), 0x20003))
+        );
+        Assert(
+            fresh.SequenceEqual([new Vector3I(0, 1, 0)])
+                && split.MayHave(new Vector3I(0, 1, 0), 0x60002)
+                && !split.MayHave(new Vector3I(0, 1, 0), 0x70001)
+                && split.Current().Blocks.Contains((new Vector3I(-3, 0, 0), 0x20003)),
+            "a block that was built before the rest went is sent again"
+        );
+        split.SplitMs = 0;
+        split.Sent(new Vector3I(0, 1, 0), 0x60002);
+        Assert(!split.Has(new Vector3I(0, 1, 0), 0x60002), "a change of a block it doesn't have");
+        split.Sent(new Vector3I(0, 1, 0), 0x60001, built: true);
+        split.Sent(new Vector3I(0, 1, 0), 0x60002);
+        Assert(
+            split.Current().Blocks.Contains((new Vector3I(0, 1, 0), 0x60002)),
+            "a new block, and its change"
+        );
 
         // SE-3117: which blocks of a piece the client still has in its copy of the grid that broke apart.
         GridBlocks broken = new() { Grid = 1 };
