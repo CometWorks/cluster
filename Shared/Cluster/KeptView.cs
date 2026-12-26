@@ -1983,6 +1983,7 @@ internal static partial class KeptView
             return new
             {
                 keeps = Enabled,
+                smallViews = true, // SE-3241: ClientHandoverCodec.WriteSmall
                 stableIds = StableNetworkIds.Given,
                 takenIds = StableNetworkIds.Taken,
                 takenRoots = StableNetworkIds.TakenRoots,

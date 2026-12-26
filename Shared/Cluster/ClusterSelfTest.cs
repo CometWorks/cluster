@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.EntityComponents;
@@ -1563,6 +1564,65 @@ internal static partial class ClusterSelfTest
                 == 10,
             "a grid that the client may have only in part is marked, and no other"
         );
+        // SE-3241
+        ulong own0 = StableNetworkIds.KeyOfGrid(4711);
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = StableNetworkIds.IdOf(own0),
+                Key = own0,
+                RootKey = own0,
+            }
+        );
+        state.Replicables[^1].InventoryMessageIds.AddRange([5u, 6u]);
+        byte[] small = ClientHandoverCodec.WriteSmall(state);
+        string encoded = ClientHandoverCodec.Write(state);
+        Assert(
+            ClientHandoverCodec.Write(ClientHandoverCodec.Read(small))
+                == ClientHandoverCodec.Write(ClientHandoverCodec.Read(encoded)),
+            "the small form says the same"
+        );
+        ClientHandoverState again = ClientHandoverCodec.Read(small);
+        JsonSerializerOptions fields = new() { IncludeFields = true };
+        string[] Rows(ClientHandoverState of) =>
+            of.Replicables.Select(one => JsonSerializer.Serialize(one, fields)).ToArray();
+        Assert(
+            Rows(again).SequenceEqual(Rows(ClientHandoverCodec.Read(encoded)))
+                && again
+                    .Replicables.Select(one => one.NetworkId)
+                    .SequenceEqual(state.Replicables.Select(one => one.NetworkId))
+                && ClientHandoverCodec.IdsOf(again) == ClientHandoverCodec.IdsOf(state)
+                && again.Replicables.Count(one =>
+                    one.Key != 0 && one.NetworkId != StableNetworkIds.IdOf(one.Key)
+                ) > 1,
+            "field by field: ids that follow from the key, and those of a clash or from before"
+        );
+        // Its own id is taken by the grid above.
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = 12,
+                Key = own0,
+                RootKey = own0,
+            }
+        );
+        Assert(
+            ClientHandoverCodec
+                .Read(ClientHandoverCodec.WriteSmall(state))
+                .Replicables[^1]
+                .NetworkId == 12,
+            "an object that had to take another id keeps it"
+        );
+        state.Replicables.RemoveAt(state.Replicables.Count - 1);
+        Assert(ViewTransfers.SelfTest(), "a view is held for one change, and adopted once");
+        state.Replicables.Add(state.Replicables[^1]);
+        try
+        {
+            ClientHandoverCodec.Read(ClientHandoverCodec.WriteSmall(state));
+            Assert(false, "an id that is there twice is refused in the small form too");
+        }
+        catch (System.IO.InvalidDataException) { }
+        state.Replicables.RemoveRange(state.Replicables.Count - 2, 2);
         // SE-3200
         state.Replicables[1].IsOpen = true;
         (state.ReadyLog, state.ReadyAt, state.Doubtful) = (ulong.MaxValue, 5, [3, 4]);

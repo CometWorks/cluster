@@ -808,6 +808,16 @@ has the body), `switchedMs`; and `view=kept`, or `view=cleared why=` when the ta
 keeps. A target that stands still counts as it answered before in its epoch. One that has never answered is asked for up
 to 20 s, while the source or the start of the unit goes on; silence is no "no" (SE-3168). The target logs `adopt-ready ... readyMs= adoptedMs=` for the last step.
 
+What goes along, the state of the player's view (`viewBytes=` in the `character_follow` line), crosses the link between
+two regions once: in the answer to `character-release` or in the body of `adopt-ready` (SE-3241). A target that isn't
+ready for the client holds the view (`ViewTransfers`), and adopts the client once per change, also when its answer is lost
+and the Gateway asks again. The view can be hundreds of kilobytes among large grids, so it goes as bytes in the form CHV3
+(`ClientHandoverCodec`) if the target says `smallViews` in its answer to `/cluster/keep-view`, else in Base64 as before.
+CHV3 leaves out the network ids that follow from the object's key (`StableNetworkIds.IdOf`), and a hash over all ids tells
+the target whether it calculated the same ones. Both nodes log it (`ids= calculated= idHash=`). Such a view may take 30 s. A
+node that is gone is still noticed after 10 s: the source has to go on sending, and the target has to answer
+`character-bind` while the view is under way, or send its heartbeats.
+
 **Safe zones** (SE-3072). The copy of a block's zone on the other nodes has an entity id of its own, but clients always
 get the zone under the owner's id (`BlockZoneReplicas.ZoneId`). A zone has no synced properties, so the source sends a
 hash of its settings along and the target sends the current settings to the client if they differ. A zone that is gone

@@ -246,6 +246,10 @@ internal static partial class CharacterUnits
     /// second; a real login or logout later than this is announced as usual.</summary>
     private const long TraversalMs = 15_000;
 
+    /// <summary>SE-3241: as <see cref="TraversalMs"/>, on the source. The client leaves once the Gateway has its view, and
+    /// that may take 30 s.</summary>
+    private const long LeavingMs = 45_000;
+
     private static readonly ConcurrentDictionary<ulong, long> Leaving = new();
     private static readonly ConcurrentDictionary<ulong, long> Arriving = new();
 
@@ -317,7 +321,7 @@ internal static partial class CharacterUnits
 
     /// <summary>The client's session leaves this node with its body (a flip's follow, a hop or a send).</summary>
     internal static bool IsLeaving(ulong client) =>
-        Leaving.TryGetValue(client, out long at) && WallMs - at < TraversalMs;
+        Leaving.TryGetValue(client, out long at) && WallMs - at < LeavingMs;
 
     /// <summary>The client's session comes to this node with its body (a flip's follow, a hop or a send).</summary>
     internal static bool IsArriving(ulong client) =>
@@ -1295,6 +1299,7 @@ internal static partial class CharacterUnits
             {
                 bool online = context.Request.QueryString["online"] == "true";
                 ClientHandoverState kept = null;
+                byte[] small = null;
                 string state = null,
                     body = null,
                     death = null;
@@ -1365,7 +1370,17 @@ internal static partial class CharacterUnits
                     break;
                 }
                 if (kept != null)
-                    state = Encoded(client, kept);
+                {
+                    Stopwatch watch = Stopwatch.StartNew();
+                    // SE-3241: asked for when the target reads it.
+                    if (context.Request.QueryString["small"] == "true")
+                        small = ClientHandoverCodec.WriteSmall(kept);
+                    else
+                        state = ClientHandoverCodec.Write(kept);
+                    Log(
+                        $"client {client} takes a state of {small?.Length ?? state.Length} bytes along, encoded in {watch.ElapsedMilliseconds} ms, {ClientHandoverCodec.IdsOf(kept)}"
+                    );
+                }
                 answer = JsonSerializer.Serialize(
                     new
                     {
@@ -1379,6 +1394,11 @@ internal static partial class CharacterUnits
                     Leaving[client] = WallMs;
                     if (!WaitQueuedPacketsSent())
                         Log("client " + client + " leaves before its view's removals are out");
+                }
+                if (small != null)
+                {
+                    WriteView(context, answer, small);
+                    return true;
                 }
                 break;
             }
@@ -1653,18 +1673,29 @@ internal static partial class CharacterUnits
         return true;
     }
 
-    /// <summary>The client's view as the target adopts it. The body was closed here at T, so the view taken now names
-    /// no character and no controlled entity: the target would leave the player without its body.</summary>
-    private static string Encoded(ulong client, ClientHandoverState kept)
+    /// <summary>The JSON, a line end and the view. Between regions that takes seconds, and the thread it is called on
+    /// serves every other request.</summary>
+    private static void WriteView(HttpListenerContext context, string json, byte[] view)
     {
-        Stopwatch watch = Stopwatch.StartNew();
-        string state = ClientHandoverCodec.Write(kept);
-        Log(
-            $"client {client} takes a state of {state.Length} bytes along, encoded in {watch.ElapsedMilliseconds} ms"
-        );
-        return state;
+        byte[] head = Encoding.UTF8.GetBytes(json + "\n");
+        context.Response.ContentType = "application/octet-stream";
+        context.Response.ContentLength64 = head.Length + view.Length;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                context.Response.OutputStream.Write([.. head, .. view]);
+                context.Response.Close();
+            }
+            catch (Exception e)
+            {
+                Log("the Gateway didn't take the whole view: " + e.Message);
+            }
+        });
     }
 
+    /// <summary>The client's view as the target adopts it. The body was closed here at T, so the view taken now names
+    /// no character and no controlled entity: the target would leave the player without its body.</summary>
     private static string WithBody(string state, SentBody sent)
     {
         ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
