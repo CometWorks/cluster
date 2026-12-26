@@ -1075,6 +1075,28 @@ internal static partial class ClusterSelfTest
             ReplicationClientViewPatch.IsSuspended(server, other),
             "another client's hold is untouched by all of that"
         );
+
+        // SE-3226: its view went to another node, and it is still connected here.
+        var leaving = (VRage.Network.MyClient)
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
+                typeof(VRage.Network.MyClient)
+            );
+        server.m_clientStates[player] = leaving;
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "a joining client isn't held"
+        );
+        ReplicationClientViewPatch.SuspendForSelfTest(server, player);
+        ReplicationClientViewPatch.Finish(server, player);
+        Assert(
+            ReplicationClientViewPatch.IsSuspended(server, player),
+            "a client that left gets no packets with the next node's numbers"
+        );
+        leaving.IsReady = true;
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "a client that came back gets them again"
+        );
         ReplicationClientViewPatch.Finish(server, other);
     }
 

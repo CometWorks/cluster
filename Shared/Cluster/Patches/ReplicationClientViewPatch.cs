@@ -815,8 +815,16 @@ public static class ReplicationClientViewPatch
         client.IsReady = true;
     }
 
-    public static void Finish(MyReplicationServer server, Endpoint endpoint) =>
+    /// <summary>SE-3226: clients whose view went to another node for good. They stay connected here for a second or so.
+    /// One that is ready again was adopted back.</summary>
+    private static readonly ConditionalWeakTable<MyClient, object> Left = new();
+
+    public static void Finish(MyReplicationServer server, Endpoint endpoint)
+    {
         Suspended.GetOrCreateValue(server).Remove(endpoint);
+        if (server.m_clientStates.TryGetValue(endpoint, out MyClient client))
+            Left.AddOrUpdate(client, null);
+    }
 
     /// <summary>SE-2228 self-test: marks a client suspended as Prune does, without a view to prune.</summary>
     internal static void SuspendForSelfTest(MyReplicationServer server, Endpoint endpoint) =>
@@ -824,12 +832,16 @@ public static class ReplicationClientViewPatch
             .GetOrCreateValue(server)
             .Add(endpoint, new List<KeyValuePair<IMyReplicable, byte>>());
 
-    /// <summary>SE-2228: the client's view was exported for a handover and not yet resumed or finished.</summary>
+    /// <summary>SE-2228: the client's view was exported for a handover and not yet resumed, or it has left. Or it is on
+    /// its way here and its view, with the numbers to go on from, isn't there yet.</summary>
     public static bool IsSuspended(MyReplicationServer server, Endpoint endpoint) =>
         Suspended.TryGetValue(
             server,
             out Dictionary<Endpoint, List<KeyValuePair<IMyReplicable, byte>>> suspended
-        ) && suspended.ContainsKey(endpoint);
+        ) && suspended.ContainsKey(endpoint)
+        || server.m_clientStates.TryGetValue(endpoint, out MyClient client)
+            && !client.IsReady
+            && (Left.TryGetValue(client, out _) || CharacterUnits.IsArriving(endpoint.Id.Value));
 
     public static int Adopt(
         MyReplicationServer server,
