@@ -13,7 +13,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2945: the grids of offline units for the lists that show parked ships (the Alt-F10 Entity List, its PCU tab and
 /// cycling, <c>!grids list</c>). The owner reports the rows of a unit (<see cref="OfflineGridRows"/>) for the save it
-/// parks it with; every node reads the rows of an offline unit that has none from its save, one unit every
+/// parks it with; every node reads the rows of an offline unit that has none, or whose bags aren't known (SE-3227), from its save, one unit every
 /// <c>offline.gridBackfillSeconds</c> (an older build parked it, or the converter made it). The lists read them with
 /// <see cref="FetchAsync"/>.
 /// </summary>
@@ -27,14 +27,14 @@ internal static class OfflineUnitGrids
     private static Task m_backfill;
     private static long m_after;
 
-    /// <summary>Any thread: the owner's rows of the save it parked <paramref name="unit"/> with.</summary>
-    internal static void Report(long unit, long stamp, object[] grids)
+    /// <summary>Any thread: the owner's rows and bags of the save it parked <paramref name="unit"/> with.</summary>
+    internal static void Report(long unit, long stamp, object[] grids, double[][] bags)
     {
         if (GatewayRoot != null && grids != null)
-            Task.Run(() => Post(unit, stamp, grids, "parked"));
+            Task.Run(() => Post(unit, stamp, grids, bags, "parked"));
     }
 
-    private static void Post(long unit, long stamp, object[] grids, string how)
+    private static void Post(long unit, long stamp, object[] grids, double[][] bags, string how)
     {
         try
         {
@@ -48,6 +48,7 @@ internal static class OfflineUnitGrids
                                 unit,
                                 stamp,
                                 grids,
+                                bags,
                             }
                         ),
                         Encoding.UTF8,
@@ -112,6 +113,7 @@ internal static class OfflineUnitGrids
                         unit,
                         saved.Stamp,
                         OfflineGridRows.Rows(saved.Builders),
+                        OfflineGridRows.Bags(saved.Loose),
                         "read from its save"
                     );
             }

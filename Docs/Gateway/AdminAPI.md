@@ -449,8 +449,8 @@ keep their partition names for Quasar and the CLI.
 ```
 
 The space it searches is the voxel reset's occupancy (`VoxelResetOccupancy`): every unit at the place its owner last
-reported, or at its parked sphere while it is offline, each sphere grown by `unit.looseMeters`, plus 10 m around each
-of its far riders.
+reported, or at its parked sphere while it is offline, plus 10 m around each bag it carries outside its sphere. A
+logged-off body that stands alone counts for the voxel reset, not here.
 
 - A unit **covers** the position within the sync distance D of one of its spheres. `envelope` is that D.
 - A fast unit is left out: it joins and wakes nothing until it slows down.
