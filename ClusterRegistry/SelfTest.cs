@@ -6962,6 +6962,15 @@ internal static partial class SelfTest
                 );
                 // A surface the other side lacks, which this build writes.
                 Assert(ClusterProtocol.Compatibility.Refusal("registry-api=1:1-1") != null);
+                // SE-3199: the nodes of 0.4.45 calculate other network ids for grids.
+                Assert(
+                    ClusterProtocol.Compatibility.Refusal(
+                        ClusterProtocol.Compatibility.Own.Replace(
+                            "handover-client=2:2-2",
+                            "handover-client=1:1-1"
+                        )
+                    ) == "handover-client: the node writes 1, the Gateway reads 2-2"
+                );
                 // The contract follows the constants it describes.
                 foreach (string route in new[] { "registry-api", "node-control" })
                 {

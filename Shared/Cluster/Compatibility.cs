@@ -35,8 +35,9 @@ internal static class Compatibility
         // still declares the surface matches this one (a surface the other side writes and this build does not know is
         // a mismatch, Docs/Compatibility.md).
         new("handover-capture", 2, 2, 2),
-        // Client state inside a handover (ClientHandoverCodec, magic CHV1).
-        new("handover-client", 1, 1, 1),
+        // Client state inside a handover (ClientHandoverCodec, magic CHV1), and the network ids in it, which every node
+        // calculates (StableNetworkIds). 2: grids, bodies and safe zones have a range of their own (SE-3199).
+        new("handover-client", 2, 2, 2),
         // Plugin states carried by a partition handover (PluginHandoverService); nothing carries them since SE-2946.
         new("handover-plugins", 1, 1, 1),
         // Partition save container (PartitionSaveFile: LegacyVersion 1, ProfileVersion 2), also the handover sector.
