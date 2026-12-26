@@ -173,6 +173,10 @@ have to go on. With `--off` (`flip.scriptMemory`, `flip.autopilotState` and `fli
 script-flown ships fly off with their overrides on, as on every build before it. No client. Five flights run at a time,
 about 3 minutes each time. The script memory codec has a check without a game (a second):
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ScriptMemory`.
+`python Test/script_memory_scenario.py [--cases far,offline,handover,stop]` (P2-SCRIPT-MEMORY, SE-3232) has one client own
+a parked ship with a script, a ship flown by a script and one on an AI patrol. The owner goes 6 km away, logs off, comes
+back, the ships change nodes, and the cluster stops cleanly and starts again. Each time the script's fields, its
+`Storage` and the flight have to go on where they were.
 `python Test/flight_failures_scenario.py --case refused|rebuilt|crash|player|pilot [--off] [--set KEY=VALUE]` (SE-3050,
 SE-3064) has the same ships meet a failure in flight. `refused`: the target node finds an overlap and doesn't start the
 ship, so its node takes it back, goes on with the script's memory and docks the ship at a station; the node has to

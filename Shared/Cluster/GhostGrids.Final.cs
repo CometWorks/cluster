@@ -262,7 +262,11 @@ internal static partial class GhostGrids
             MyObjectBuilder_EntityBase[] loose = CaptureLoose(unit);
             CharacterUnits.AtFinal(unit, grids, loose);
             var gridIds = PluginHandoverService.Grids(grids);
-            string pluginStates = PluginHandoverService.Leaving(gridIds);
+            // SE-3232: with the scripts' memory, as at a flip or an unload: after the start they go on where they were.
+            string pluginStates = ScriptMemory.Leaving(
+                grids,
+                PluginHandoverService.Leaving(gridIds) ?? "{}"
+            );
             // SE-2947: the state is taken, so a close that throws (a vanilla delete fault, as in #1295 and SE-1964) costs
             // neither this unit its final save nor the units after it theirs. The node stops once they are kept.
             foreach (
