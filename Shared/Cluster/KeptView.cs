@@ -583,8 +583,9 @@ internal static partial class KeptView
     }
 
     /// <summary>The entity of a grid closes here and another one of the same grid is to come: the clients that have it keep
-    /// it. Called before the close. <paramref name="ghost"/>: it is a plain ghost with all blocks.</summary>
-    internal static void Hold(MyEntity entity, bool ghost = false)
+    /// it. Called before the close. <paramref name="ghost"/>: it is a plain ghost with all blocks.
+    /// <paramref name="shrinks"/>: the other one has fewer blocks, and the rest may be in grids that come after it.</summary>
+    internal static void Hold(MyEntity entity, bool ghost = false, bool shrinks = false)
     {
         if (
             !Enabled
@@ -622,10 +623,14 @@ internal static partial class KeptView
                 continue;
             }
             View view = ViewOf(id);
-            if (view.Blocks.GetValueOrDefault(grid.EntityId) is null or { Rest: not null })
+            GridBlocks open = view.Blocks.GetValueOrDefault(grid.EntityId);
+            if (open is null or { Rest: not null })
             {
-                view.Blocks[grid.EntityId] = HadOf(view, grid, tree).Own();
-                view.Blocks[grid.EntityId].OfGhost = ghost;
+                GridBlocks had = HadOf(view, grid, tree).Own();
+                had.OfGhost = ghost;
+                if (shrinks || open != null)
+                    had.SplitMs = Environment.TickCount64;
+                view.Blocks[grid.EntityId] = had;
             }
             view.Texts.Remove(grid.EntityId);
             HoldTree(server, client, tree, Deadline);
@@ -883,7 +888,11 @@ internal static partial class KeptView
                         refused = "blocks";
                     if (damaged != null && !blocks.OfGhost)
                         changes?.Only(damaged);
-                    if (damaged == null && changes != null && blocks.SplitMs != 0)
+                    if (
+                        changes != null
+                        && blocks.SplitMs != 0
+                        && (damaged == null || blocks.OfGhost)
+                    )
                     {
                         blocks.SplitMs = Environment.TickCount64;
                         blocks.LeaveRest(changes);

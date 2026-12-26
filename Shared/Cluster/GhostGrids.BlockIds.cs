@@ -175,6 +175,13 @@ internal static partial class GhostGrids
                     + holder.EntityId
                     + ", which is dropped"
             );
+            // Discovery brings it back with fewer blocks: the clients keep their copy until then (SE-3201).
+            if (
+                ghost is { Unit: 0 }
+                && holder is MyCubeGrid { MarkedForClose: false } grid
+                && !Occupied(grid)
+            )
+                KeptView.Hold(grid, ghost.Built == Detail.Full, shrinks: true);
         }
         // The ghost that a stop made of a grid still has its pilots. They are in the unit's final state too.
         CloseWithPilots(holders.Select(holder => holder.Key).OfType<MyCubeGrid>().ToList());

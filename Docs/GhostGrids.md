@@ -321,7 +321,8 @@ A ghost older than a split still has the blocks of the parts, so the parts start
 containers, lights and batteries, and the next save kept it that way. Now (`Shared/Cluster/GhostGrids.BlockIds.cs`):
 
 - Before a unit, a shadow or a ghost with the ids of its source is built, every ghost here that holds one of its
-  blocks' ids goes, in the same step. Discovery brings back a ghost that is still in view, as its grid is by then. A
+  blocks' ids goes, in the same step. Discovery brings back a ghost that is still in view, as its grid is by then, and
+  the players who see it keep their copy until then (SE-3201). A
   plain ghost doesn't push out the shadow of a unit on its way here, nor the entity that a stopped unit may go on in:
   it is the older one, does without these blocks and is fetched again (see "How it works", step 3).
 - A grid simulated here keeps its blocks. While it has some of an arriving unit, the target answers the announcement
@@ -668,7 +669,7 @@ client drop the station and sends the part (`kept_view_drop ... reason=its piece
 station whose list had no room in the handover state.
 
 A grid that stays loses the parts the client hasn't confirmed yet, one message each, and right after a large area has
-appeared these can be thousands. The Gateway holds 4,096 messages for a client during a change and reconnects it above
+appeared these can be thousands. The Gateway holds 65,536 messages for a client during a change and reconnects it above
 that. So the grids with the fewest such parts stay first, until 1,000 removals are used up over all grids. The others go
 with one message each and are streamed again (`releaseUnconfirmed` in `GET /cluster/keep-view`, SE-3111).
 
@@ -1153,6 +1154,8 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
    second for a big one, so a full ghost with more blocks than its grid is fetched again, until it has no more. The
    pause in between grows from 1 s to a minute, or a grid under fire would be fetched without end. When a fetch changes
    nothing, the ghost stays as it is (SE-3116). A ghost with fewer blocks lacks what was built since and is left alone.
+   The players who see the ghost keep it on the screen meanwhile. What is only gone goes from their copy 5 s later, or
+   with the part that has it now (SE-3201).
 4. **Feed.** Each frame the source measures every subscribed grid: centre of mass, rotation, linear and angular
    velocity, the linear acceleration that its thrust and gravity give (thrust over the physical group's mass), and the
    angular acceleration (measured, smoothed). It sends a 116-byte record when the viewer's prediction from the last
