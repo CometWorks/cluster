@@ -2054,8 +2054,13 @@ internal static class KeptDestroyPatch
 internal static class KeptReadyPatch
 {
     [HarmonyPrefix]
-    private static bool Prefix(MyReplicationServer __instance, MyPacket packet)
+    private static bool Prefix(
+        MyReplicationServer __instance,
+        MyPacket packet,
+        out (MyTerminalReplicable Block, Endpoint Client) __state
+    )
     {
+        __state = default;
         if (!KeptView.Enabled)
             return true;
         BitStream stream = packet.BitStream;
@@ -2074,8 +2079,26 @@ internal static class KeptReadyPatch
             || __instance.GetObjectByNetworkId(id) is not IMyReplicable obj
             || KeptView.TakesReady(__instance, client, packet.Sender, obj)
         )
+        {
+            // The game returns the packet, so the sender is noted here.
+            if (loaded)
+                __state = (
+                    __instance.GetObjectByNetworkId(id) as MyTerminalReplicable,
+                    packet.Sender
+                );
             return true;
+        }
         packet.Return();
         return false;
+    }
+
+    [HarmonyPostfix]
+    private static void Postfix(
+        MyReplicationServer __instance,
+        (MyTerminalReplicable Block, Endpoint Client) __state
+    )
+    {
+        if (__state.Block != null)
+            LeftoverComponentPatch.Confirmed(__instance, __state.Block, __state.Client);
     }
 }

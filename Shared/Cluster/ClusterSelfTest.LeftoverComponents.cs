@@ -6,6 +6,7 @@ using HarmonyLib;
 using Sandbox.Engine.Networking;
 using Sandbox.Game.Replication;
 using VRage;
+using VRage.Collections;
 using VRage.Library.Collections;
 using VRage.Network;
 using VRage.Replication;
@@ -150,6 +151,27 @@ internal static partial class ClusterSelfTest
                 && !LeftoverComponentPatch.Concerns(fromRegistry, 70001)
                 && !LeftoverComponentPatch.Concerns(block, StableNetworkIds.IdOf(777)),
             "only removals that the next node sends again are taken back"
+        );
+        // A component that the client may have had before waits until its block is confirmed.
+        bool Waits(bool pending, MyClient one, IMyReplicable component)
+        {
+            AccessTools
+                .Field(typeof(MyClient), "Replicables")
+                .SetValue(one, new MyConcurrentDictionary<IMyReplicable, MyReplicableClientData>());
+            one.Replicables.Add(block, new MyReplicableClientData { IsPending = pending });
+            return LeftoverComponentPatch.WaitsFor(server, component, block, one);
+        }
+        MyClient fresh = NewClient();
+        Assert(
+            !Waits(true, fresh, part),
+            "the first copy of a client that logged in here goes out"
+        );
+        LeftoverComponentPatch.Prefix(server, part, fresh, player);
+        Assert(Waits(true, fresh, part), "the next copy waits for its block");
+        Assert(!Waits(false, fresh, part), "and goes out once the block is confirmed");
+        Assert(
+            Waits(true, view, another) && !Waits(true, view, fromRegistry),
+            "any calculated id waits for a client that came from another node"
         );
         Assert(
             Harmony

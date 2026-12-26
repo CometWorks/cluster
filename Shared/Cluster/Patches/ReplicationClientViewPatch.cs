@@ -1823,5 +1823,6 @@ public static class WaitingVoxelAddPatch
     ) =>
         !ReplicationClientViewPatch.IsWaitedFor(replicable, client)
         // SE-3007: the client has its copy already.
-        && !KeptView.Claim(__instance, replicable, client);
+        && !KeptView.Claim(__instance, replicable, client)
+        && !LeftoverComponentPatch.WaitsForBlock(__instance, replicable, client);
 }
