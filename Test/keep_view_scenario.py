@@ -3050,6 +3050,7 @@ class Rig:
 
             if how != "relay":
                 wait_until(lambda: self.session(A) == node, 90, f"A is on {node}", 0.1)
+            self.hamper(A, "freeze")  # with all the states still under way
             if how == "late":
                 self.node(N1, "/keep-view-ready?handled=true", "POST")
             if mute:
