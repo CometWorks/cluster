@@ -199,9 +199,8 @@ Where the code differs from the model:
   already and changes neither a report nor the flip.
 - `RegUnload` is placement's and has no fairness, like `RegWithdraw`. A grant drops a pending unload, so the owner
   never meets both; the model lets both exist and has the owner refuse to park in a flip. Placement grants a
-  unit with a pending unload in one case (SE-2981): a retiring node's unit that a player, a pin or a summons of
-  another node wants, or that has a player of the retiring node near or a connected player aboard (SE-3019: to
-  the drain's receiver). That is `RegGrant` with `reg.pend # 0`; the model has no retiring node and lets it happen
+  unit with a pending unload in one case (SE-2981): a retiring node's unit, to a node that a player, a pin or a
+  summons wants it on, else to the drain's receiver (SE-3019, and SE-3231 for a unit nobody is near). That is `RegGrant` with `reg.pend # 0`; the model has no retiring node and lets it happen
   at any time.
 - `RegKeep` has no fairness either. The model lets it withdraw any pending unload. Placement withdraws only the
   unload it asked for an idle unit, and only for a player within `unit.wakeMeters`, a pin or a summons, or the
