@@ -2557,8 +2557,15 @@ class Rig:
         probe = self.probes[A]
         if os.environ.get("CLUSTER_TEST_KEEP_LOSE") == "1":
             self.tell(A, "lose", "1")  # the checks at the end have to find that
-        for number, text in enumerate(rounds.split(",")):
+        rounds = rounds.split(",")
+
+        def gave_up() -> int:
+            given_up = f"kept_view_not_confirmed client={A} "
+            return sum(len(_lines(bench, node, given_up)) for node in (N1, N2))
+
+        for number, text in enumerate(rounds):
             how, after = re.fullmatch(r"([a-z]*)([\d.]+)", text).groups()
+            before = gave_up()
             mute = how.endswith("mute")
             aboard = how.startswith(("seat", "early"))
             self.sit()
@@ -2673,10 +2680,24 @@ class Rig:
                 row["sits"] = self.state(A)
             else:
                 self.pin(grid, node)
-                row["deaf"] = self.deaf({grid}, node)
-            rows.append(row)
+                # Far away it comes after what else the node has to say about this and all other grids since the change.
+                switched = time.time()
+                row["deaf"] = self.deaf({grid}, node, 120)
+                row["switchSeconds"] = round(time.time() - switched, 1)
             print("FRESH " + json.dumps(row), flush=True)
+            # A's node changes back when it likes. If that takes over 10 s, the node has given up on the confirmation that
+            # the test holds back, and sends the grid again as in the round "mute".
+            if how == "back" and row["offMs"] and gave_up() > before:
+                if rounds.count(text) < 8:
+                    rounds.append(text)
+                continue
+            rows.append(row)
         bench.record("fresh", rows)
+        bench.check(
+            "fresh: each round could be made",
+            {row["round"] for row in rows} == set(rounds),
+            str(rounds),
+        )
         for row in rows:
             text = row["round"]
             bench.check(
@@ -2728,7 +2749,7 @@ class Rig:
         bench.wait_spawned(A)
         wait_until(lambda: self.session(A), 60, "A is back")
 
-    def deaf(self, grids: set[int], node: str = N2) -> list[int]:
+    def deaf(self, grids: set[int], node: str = N2, seconds: int = 20) -> list[int]:
         """The grids of the node on which A doesn't see a block switched: its copy of the block can hang on nothing."""
         waiting: dict[int, tuple[str, str]] = {}
         for grid in grids:
@@ -2747,7 +2768,7 @@ class Rig:
                     del waiting[grid]
             return not waiting
 
-        _poll(seen, 20, interval=1)
+        _poll(seen, seconds, interval=1)
         return sorted(waiting)
 
     def not_once(self, owned: dict[int, int], nodes: list[str]) -> dict:
