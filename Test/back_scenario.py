@@ -41,7 +41,7 @@ def first(bench) -> None:
         early = [
             line.strip()
             for line in log.read_text(errors="replace").splitlines()
-            if re.search(r"flip of unit \d+ is not committed yet", line)
+            if re.search(r"flip of unit \d+ to epoch \d+ is not committed yet", line)
         ]
         if early:
             row[log.name] = {"early saves": len(early), "last": early[-1][-300:]}

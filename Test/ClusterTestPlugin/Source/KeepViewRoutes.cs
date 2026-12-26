@@ -524,6 +524,18 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, new { waits = true });
             }
         );
+        // POST /keep-view-start-hit?grid=&step=N: in the frame that this node starts to simulate its ghost of the grid in
+        // place, the armor block N-4,-1,3 (N is 1 to 6) takes 30% damage. One hit per request.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-start-hit",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                var at = new Vector3I((int)TestRoutes.Long(context, "step") - 4, -1, 3);
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => HitAtStart(id, at)));
+            }
+        );
         // POST /keep-view-refresh?grid=: this node fetches its ghost of the grid again.
         TestRoutes.Add(
             "POST",
@@ -1536,6 +1548,35 @@ internal static class KeepViewRoutes
             );
         }
         return new { what };
+    }
+
+    private static (long Grid, Vector3I At)? s_startHit;
+    private static bool s_startPatched;
+
+    private static object HitAtStart(long id, Vector3I at)
+    {
+        if (!s_startPatched)
+            new Harmony("ClusterTestPlugin.StartHit").Patch(
+                AccessTools.Method(typeof(GhostGrids), "SimulateKept"),
+                postfix: new HarmonyMethod(typeof(KeepViewRoutes), nameof(StartedKept))
+            );
+        s_startPatched = true;
+        s_startHit = (id, at);
+        return new { waits = true };
+    }
+
+    private static void StartedKept()
+    {
+        if (
+            s_startHit is not { } hit
+            || MyEntities.GetEntityById(hit.Grid) is not MyCubeGrid grid
+            || GhostGrids.IsGhost(grid)
+        )
+            return;
+        s_startHit = null;
+        MySlimBlock block = grid.GetCubeBlock(hit.At);
+        block?.DoDamage(block.MaxIntegrity * 0.3f, MyDamageType.Bullet, true, null, 0);
+        Plugin.Log($"keep-view: hit {hit.At} of {hit.Grid} at its start, found={block != null}");
     }
 
     private static object Hits(long id, int step)

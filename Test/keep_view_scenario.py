@@ -63,6 +63,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              the paint all the same
   last_hits  the ship changes its node, CLUSTER_TEST_KEEP_ROUNDS times, while its blocks are repaired and hit. That ends
              with the change or shortly after, so nothing corrects a hit that counts twice for a player beside it (SE-3126)
+  start_hits the station comes back to node-1, where A is, and an armor block of it is hit in the frame of the start,
+             CLUSTER_TEST_KEEP_ROUNDS times (5): A sees the damage, and so does B, who has its ghost (SE-3250)
   growing    B stays on node-2 while blocks are built, welded, painted and replaced on node-1's station: B sees them, also
              those that came while node-2 built its copy (SE-3185)
   selftest   every section of the node's self-test on both nodes (ask for it)
@@ -130,6 +132,7 @@ LEGS = (
     "beside",
     "paint",
     "last_hits",
+    "start_hits",
     "texts",
     "panels",
     "growing",
@@ -1364,6 +1367,62 @@ class Rig:
             not any(wrong),
             f"{sum(map(bool, wrong))} of {rounds} rounds: {json.dumps(wrong)[:600]}",
         )
+
+    def start_hits(self) -> None:
+        """SE-3250: the station comes to A's node, and one of its blocks is hit in the frame of the start. A's game takes
+        the grid for indestructible until the setting of the ghost is synced, so it ignores the hit. B sees the station as
+        a ghost of the node it left."""
+        station, clients = self.station["grid"], {"A": A, "B": B}
+        rounds = min(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS", 5)), 6)
+        self.sit()
+        if self.session(A) != N1:
+            self.leg("start_hits-fetch", self.ship["grid"], N1)
+        if self.session(B) != N2:
+            self.pin(self.rest["grid"], self.session(B))
+            self.stand(B, self.rest["grid"], z=0.5)
+            self.pin(self.rest["grid"], N2)
+            self.follow(B, N2)
+        wrong: dict = {name: {} for name in clients}
+        for number in range(rounds):
+            at = f"{number - 3},-1,3"
+            self.pin(station, N2)
+            time.sleep(11)  # a unit stays 10 s before it moves again
+
+            def seen(client: int) -> str:
+                return (
+                    self.probes[client].state(station).get(at) or "none|none"
+                ).split("|")[1]
+
+            def node() -> str:
+                state = self.node(N1, f"/keep-view-state?grid={station}")
+                return ((state.get("blocks") or {}).get(at) or "none|none").split("|")[
+                    1
+                ]
+
+            before = {name: seen(client) for name, client in clients.items()}
+            self.node(
+                N1, f"/keep-view-start-hit?grid={station}&step={number + 1}", "POST"
+            )
+            self.pin(station, N1)
+            start = time.time()
+            wait_until(lambda: node() not in ("1.00", "none"), 20, f"{at} is hit")
+            row: dict = {"block": at, "before": before, "after s": {}}
+            while time.time() < start + 15 and len(row["after s"]) < len(clients):
+                for name, client in clients.items():
+                    if name not in row["after s"] and seen(client) == node():
+                        row["after s"][name] = round(time.time() - start, 1)
+                time.sleep(0.1)
+            row |= {"node": node()} | {n: seen(c) for n, c in clients.items()}
+            print("START_HITS " + json.dumps(row), flush=True)
+            for name in clients:
+                if row[name] != row["node"]:
+                    wrong[name][at] = [row["node"], row[name]]
+        for name, seat in (("A", "on the new node"), ("B", "on the node it left")):
+            self.bench.check(
+                f"start_hits: {name}, {seat}, sees the hit from the station's first frame",
+                not wrong[name],
+                f"wrong in {len(wrong[name])} of {rounds}: {json.dumps(wrong[name])}",
+            )
 
     def unlike(self, grid: int, client: int, seconds: float) -> dict:
         """The blocks the client shows otherwise than the grid's node, and those whose owner its own node has otherwise.
