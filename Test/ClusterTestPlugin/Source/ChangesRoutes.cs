@@ -538,7 +538,9 @@ internal static class ChangesRoutes
 
     private static object Fill(MyCubeGrid grid)
     {
-        List<MyInventory> boxes = Cargo(grid).ToList();
+        List<MyInventory> boxes = grid.GetFatBlocks<MyCargoContainer>()
+            .Select(box => (MyInventory)box.GetInventory(0))
+            .ToList();
         foreach (MyInventory box in boxes)
         {
             box.ClearItems();

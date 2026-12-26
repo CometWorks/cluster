@@ -1713,9 +1713,12 @@ class Rig:
                 }
             with logs[source].open(errors="replace") as log:
                 log.seek(starts[1][source])
+                lines = log.read()
                 row["state bytes, encoded in ms"] = re.findall(
-                    r"takes a state of (\d+) bytes along, encoded in (\d+) ms",
-                    log.read(),
+                    r"takes a state of (\d+) bytes along, encoded in (\d+) ms", lines
+                )
+                row["captured in ms"] = re.findall(
+                    r"client-view detach client=.* ms=(\d+)", lines
                 )
             shown = self.probes[A].leg(begin, time.time() * 1000, self.watched)
             row["built again at A"] = shown["recreated"]
