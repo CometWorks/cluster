@@ -96,7 +96,7 @@ from urllib.parse import quote
 
 import bench as bench_module
 import magnetar_config
-from cluster import wait_until
+from cluster import ClusterError, wait_until
 from flip_scenario import check_logs
 from scenarios_ai import _post_json
 from scenarios_core import (
@@ -2694,11 +2694,13 @@ class Rig:
                 ]
                 return not wrong
 
-            _poll(switched, 30, interval=1)
+            begun = time.time()
+            _poll(switched, 60, interval=1)
             off = self.pieces & set(asked)
             row = {
                 "panels": len(written - set(map(int, known))),
                 "on pieces": sum(len(asked[grid]) for grid in off),
+                "after seconds": round(time.time() - begun),
                 "wrong": wrong,
             }
             print(f"SWITCH {label} {on} {json.dumps(row)}", flush=True)
@@ -2747,12 +2749,21 @@ class Rig:
         ship = self.ship["grid"]
         for step in (None, N2, N1):
             if step:
-                # The ship drifts, and no node takes it over inside one of the stations above it.
+                # What is left of the stations above drifts into the ship, and no node takes it over inside them.
                 x, y, z = self.ship["at"]
-                path = f"/keep-view-level?grid={ship}&x={x}&y={y}&z={z}"
-                self.node(self.owner(ship), path, "POST")
+                path = f"/keep-view-level?grid={ship}&x={x}&y={y}&z={z + 400}"
+
+                def back() -> None:
+                    put = self.node(self.owner(ship), path, "POST")
+                    print(f"LEVEL {json.dumps(put)}", flush=True)
+
+                back()
                 time.sleep(3)
-                self.leg("leftovers", ship, step)
+                try:
+                    self.leg("leftovers", ship, step)
+                except ClusterError:
+                    back()  # says where the ship was
+                    raise
             time.sleep(10)
             left = self.strays(A) or {}
             text = "".join(
@@ -2792,8 +2803,8 @@ class Rig:
         A's client stands still, so it builds the old copy after the station fell apart. In the last round nothing is held
         back, and the station loses two more rows of its slabs again and again: A has to show it before that ends.
         CLUSTER_TEST_KEEP_SPLIT_EXTRA: how many blocks the slabs have.
-        CLUSTER_TEST_KEEP_ROUNDS: how many rounds of the first kind. CLUSTER_TEST_KEEP_BREAKS: how often it breaks in the
-        last one, up to 12, and after how many ms each time: "12:500".
+        CLUSTER_TEST_KEEP_ROUNDS: how many rounds of the first kind, -1: only the last round.
+        CLUSTER_TEST_KEEP_BREAKS: how often it breaks in the last one, up to 12, and after how many ms each time: "12:500".
         """
         bench = self.bench
         self.sit()

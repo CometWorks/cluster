@@ -915,8 +915,8 @@ internal static class KeepViewRoutes
             }
         );
         // POST /keep-view-level?grid=[&x=&y=&z=]: turns the ship and what hangs on it upright, there or where it is, and
-        // stops it. The gravity of a rolled
-        // ship pulls who stands on another grid beside it off that grid.
+        // stops it. The gravity of a rolled ship pulls who stands on another grid beside it off that grid.
+        // -> how upright it was and is, how far it went and how fast it was.
         TestRoutes.Add(
             "POST",
             "/keep-view-level",
@@ -938,6 +938,8 @@ internal static class KeepViewRoutes
                     {
                         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
                         double up = grid.WorldMatrix.Up.Y;
+                        Vector3D from = grid.PositionComp.GetPosition();
+                        double speed = grid.Physics?.LinearVelocity.Length() ?? 0;
                         // Not Teleport: it takes only the place of the matrix.
                         MatrixD turn =
                             MatrixD.Invert(grid.WorldMatrix)
@@ -950,7 +952,13 @@ internal static class KeepViewRoutes
                             one.PositionComp.SetWorldMatrix(ref matrix);
                             one.Physics?.ClearSpeed();
                         }
-                        return new { before = up, after = grid.WorldMatrix.Up.Y };
+                        return new
+                        {
+                            before = up,
+                            after = grid.WorldMatrix.Up.Y,
+                            meters = Vector3D.Distance(from, grid.PositionComp.GetPosition()),
+                            speed,
+                        };
                     })
                 );
             }
