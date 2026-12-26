@@ -70,7 +70,7 @@ public class Plugin : IPlugin
     internal static int Created;
 
     /// <summary>The network ids the client was told to remove since the last frame.</summary>
-    internal static readonly System.Collections.Concurrent.ConcurrentQueue<uint> Destroyed = new();
+    internal static readonly System.Collections.Concurrent.ConcurrentQueue<NetworkId> Destroyed = new();
 
     internal static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -312,13 +312,13 @@ public class Plugin : IPlugin
                 $",\"id\":{each.Key},\"added\":{each.Value.Added},\"removed\":{each.Value.Removed},\"what\":\"{each.Value.What}\""
             );
         blocks.Clear();
-        List<uint> gone = new();
-        while (Destroyed.TryDequeue(out uint id))
-            gone.Add(id);
-        if (Created + gone.Count > 0)
+        List<NetworkId> removed = new();
+        while (Destroyed.TryDequeue(out NetworkId id))
+            removed.Add(id);
+        if (Created + removed.Count > 0)
             Write(
                 "replicables",
-                $",\"created\":{Created},\"destroyed\":{gone.Count},\"gone\":[{string.Join(",", gone)}]"
+                $",\"created\":{Created},\"destroyed\":{removed.Count},\"gone\":[{string.Join(",", removed)}]"
             );
         Created = 0;
 
@@ -523,7 +523,7 @@ internal static class DestroyPatch
             return false;
         }
         long position = packet.BitStream.BitPosition;
-        Plugin.Destroyed.Enqueue(packet.BitStream.ReadNetworkId().Value);
+        Plugin.Destroyed.Enqueue(packet.BitStream.ReadNetworkId());
         packet.BitStream.SetBitPositionRead(position);
         return true;
     }
