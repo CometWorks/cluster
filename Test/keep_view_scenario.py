@@ -408,6 +408,7 @@ class Rig:
     def __init__(self, bench, keep: str):
         self.bench, self.keep = bench, keep
         self.legs: list[dict] = []
+        self.removed: list[dict] = []  # what A's emptied probe file told of removals
         self.killed: list[float] = []  # when the test killed the Gateway, Unix ms
         self.step = 0
         self.clients = [A, B]
@@ -2719,6 +2720,9 @@ class Rig:
         wait_until(
             lambda: not _session_of(bench, A), 60, "A's session ends with the relay"
         )
+        self.removed += [
+            row for row in self.probes[A].events() if row["e"] == "replicables"
+        ]
         self.probes[A].path.unlink(missing_ok=True)
         bench.start_client(A, 24158 + self.clients.index(A), dev_plugins=(PROBE,))
         bench.wait_spawned(A)
@@ -3251,7 +3255,7 @@ class Rig:
         gone = {
             client: [
                 (row["t"], row["gone"])
-                for row in probe.events()
+                for row in (self.removed if client == A else []) + probe.events()
                 if row["e"] == "replicables" and row["gone"]
             ]
             for client, probe in self.probes.items()
