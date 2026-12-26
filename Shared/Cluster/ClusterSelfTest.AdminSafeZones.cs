@@ -205,7 +205,9 @@ internal static partial class ClusterSelfTest
         );
         for (int i = 0; i < count; i++)
         {
-            rows[i] = new SafeZoneLedgerService.Zone(i + 1, 21, 22);
+            rows[i] = new SafeZoneLedgerService.Zone(i + 1, 21, 22).At(
+                new Vector3D(i * 1000.4, -350000.6, 0)
+            );
             images[i] = new BlockZoneReplicas.Image(i + 1, 1, i, 0, 0, 50, xml);
         }
         void Check(bool condition, string message)
@@ -255,6 +257,23 @@ internal static partial class ClusterSelfTest
         rows = rows.Skip(1).ToArray();
         Send();
         Check(Same(), "a zone switched off stays at the receiver");
+
+        // SE-3048: a zone's center reaches the receiver, a row of an older build has none, and an offline unit's row
+        // without one gets the center of the unit's largest grid.
+        var center = receiver.Zones[1].Center;
+        Check(center == new Vector3D(2001, -350001, 0), $"a zone's center arrives as {center}");
+        const string old = "[{\"i\":1,\"o\":21,\"b\":22}]";
+        double[][] spheres = { new double[] { 1, 1, 1, 5 }, new double[] { 100, 200, 300, 50 } };
+        Check(
+            OfflineUnitService.ReadZones(old, null).Single()
+                == new SafeZoneLedgerService.Zone(1, 21, 22)
+                && OfflineUnitService.ReadZones(old, spheres).Single().Center
+                    == new Vector3D(100, 200, 300)
+                && OfflineUnitService
+                    .ReadZones(JsonSerializer.Serialize(rows.Take(1)), spheres)
+                    .Single() == rows[0],
+            "an offline unit's zone center"
+        );
 
         // A lost report: the next one, also an idle one, is refused until a full report comes.
         images[9] = images[9] with

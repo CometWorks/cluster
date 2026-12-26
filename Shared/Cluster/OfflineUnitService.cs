@@ -206,11 +206,7 @@ internal static class OfflineUnitService
                         .Where(block =>
                             block.m_safeZoneManager?.SafeZoneEntityId is { } id && id != 0
                         )
-                        .Select(block => new SafeZoneLedgerService.Zone(
-                            block.EntityId,
-                            block.OwnerId,
-                            block.BuiltBy
-                        ))
+                        .Select(SafeZoneLedgerService.Zone.Of)
                 )
                 .OrderBy(zone => zone.Block)
                 .ToArray();
@@ -386,6 +382,25 @@ internal static class OfflineUnitService
         double[][] Spheres
     );
 
+    /// <summary>The unit's zones. A row from before SE-3048 has no zone centers and stays as it is until the unit loads,
+    /// so the center of the unit's largest grid stands in: a station's zone is off by the size of the station.</summary>
+    internal static SafeZoneLedgerService.Zone[] ReadZones(string json, double[][] spheres)
+    {
+        double[] largest = (spheres ?? Array.Empty<double[]>())
+            .Where(x => x is { Length: 4 })
+            .MaxBy(x => x[3]);
+        return (
+            JsonSerializer.Deserialize<SafeZoneLedgerService.Zone[]>(json)
+            ?? Array.Empty<SafeZoneLedgerService.Zone>()
+        )
+            .Select(zone =>
+                zone.Center == null && largest != null
+                    ? zone.At(new Vector3D(largest[0], largest[1], largest[2]))
+                    : zone
+            )
+            .ToArray();
+    }
+
     private static void Poll()
     {
         Interlocked.Exchange(ref m_inFlight, 1);
@@ -413,11 +428,7 @@ internal static class OfflineUnitService
                                     ?? Array.Empty<BuilderUsage>()
                             );
                         if (row.SafeZones is { Length: > 2 })
-                            zones.AddRange(
-                                JsonSerializer.Deserialize<SafeZoneLedgerService.Zone[]>(
-                                    row.SafeZones
-                                ) ?? Array.Empty<SafeZoneLedgerService.Zone>()
-                            );
+                            zones.AddRange(ReadZones(row.SafeZones, row.Spheres));
                         if (row.Antennas is { Length: > 2 })
                             foreach (
                                 AntennaGraphEntry entry in JsonSerializer.Deserialize<AntennaGraphEntry[]>(

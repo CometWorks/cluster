@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using Sandbox.Game.Entities;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks.SafeZone;
+using VRageMath;
 
 namespace ClusterPlugin;
 
@@ -64,12 +65,47 @@ public static class SafeZoneLedgerService
     private static long m_reportedGeneration;
     private static double m_lastReport;
 
-    /// <summary>A safe zone block whose zone is on: its block id, the block's owner and its builder.</summary>
+    /// <summary>A safe zone block whose zone is on: its block id, the block's owner, its builder and the zone's center,
+    /// rounded to a meter so a station that settles doesn't report again and again. The center is null in a row from a
+    /// build before SE-3048.</summary>
     public sealed record Zone(
         [property: JsonPropertyName("i")] long Block,
         [property: JsonPropertyName("o")] long Owner,
-        [property: JsonPropertyName("b")] long Builder
-    );
+        [property: JsonPropertyName("b")] long Builder,
+        [property:
+            JsonPropertyName("x"),
+            JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+        ]
+            double? X = null,
+        [property:
+            JsonPropertyName("y"),
+            JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+        ]
+            double? Y = null,
+        [property:
+            JsonPropertyName("z"),
+            JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+        ]
+            double? Z = null
+    )
+    {
+        [JsonIgnore]
+        internal Vector3D? Center => X is { } x && Y is { } y && Z is { } z ? new(x, y, z) : null;
+
+        internal Zone At(Vector3D center) =>
+            this with
+            {
+                X = Math.Round(center.X),
+                Y = Math.Round(center.Y),
+                Z = Math.Round(center.Z),
+            };
+
+        /// <summary>The row of a block whose zone is on. The game centers the zone on the block.</summary>
+        internal static Zone Of(MySafeZoneBlock block) =>
+            new Zone(block.EntityId, block.OwnerId, block.BuiltBy).At(
+                block.PositionComp.GetPosition()
+            );
+    }
 
     /// <summary>
     /// One origin's zones, from a node to the World Authority and on to every node. It holds what changed since the
@@ -278,15 +314,22 @@ public static class SafeZoneLedgerService
                 && !GhostGrids.IsGhost(block.CubeGrid)
                 && block.m_safeZoneManager?.SafeZoneEntityId == zone.EntityId
             )
-                zones.Add(new Zone(block.EntityId, block.OwnerId, block.BuiltBy));
+                zones.Add(Zone.Of(block));
         return zones.Take(MaxZonesPerReport).ToArray();
     }
 
     /// <summary>The zones that are on at the other nodes and in offline units, once per block. Any thread.</summary>
-    public static (long Block, long Owner, long Builder)[] Remote()
+    public static (long Block, long Owner, long Builder)[] Remote() =>
+        RemoteZones().Select(zone => (zone.Block, zone.Owner, zone.Builder)).ToArray();
+
+    /// <summary>SE-3048: as <see cref="Remote"/>, with each zone's center, null where it isn't known.</summary>
+    public static (long Block, long Owner, long Builder, Vector3D? Center)[] RemoteCenters() =>
+        RemoteZones().Select(zone => (zone.Block, zone.Owner, zone.Builder, zone.Center)).ToArray();
+
+    private static List<Zone> RemoteZones()
     {
         var seen = new HashSet<long>();
-        var zones = new List<(long, long, long)>();
+        var zones = new List<Zone>();
         lock (Sync)
             foreach ((string origin, OriginState state) in m_origins)
             {
@@ -294,9 +337,9 @@ public static class SafeZoneLedgerService
                     continue;
                 foreach (Zone zone in state.Zones)
                     if (seen.Add(zone.Block))
-                        zones.Add((zone.Block, zone.Owner, zone.Builder));
+                        zones.Add(zone);
             }
-        return zones.ToArray();
+        return zones;
     }
 
     public static object Status()
