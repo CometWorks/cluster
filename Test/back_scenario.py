@@ -1,0 +1,67 @@
+"""An older package goes on with the state that this one saved, after a clean stop.
+
+    OLD_PACKAGE=folder python Test/back_scenario.py   (Test/'s virtualenv, host.env; CLUSTER_PACKAGE is the new package)
+
+The seated leg of P2-KEEP-VIEW on the new package, a clean stop, then the same leg on the same run root with the old one.
+Each half is a process of its own, because the harness reads the package once.
+"""
+
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+import bench as bench_module
+import keep_view_scenario as keep_view
+
+
+def first(bench) -> None:
+    bench.keep_root = True
+    keep_view.run(bench, "default", ["seated"])
+    for client in list(bench.clients):
+        bench.kill_client(client)
+    bench.check("the cluster stopped cleanly", bench.cluster.stop(grace=180))
+
+
+def second(bench) -> None:
+    bench.keep_root = True
+    before = sorted(p.name for p in bench.run_root.iterdir())
+    bench.check(
+        "there is a state to start from", "gateway-registry" in before, str(before)
+    )
+    bench.cluster.prepare = lambda wipe=False: None
+    keep_view.run(bench, "default", ["seated"])
+
+
+def half(name: str) -> bool:
+    scenario = {"first": first, "second": second}[name]
+    scenario.regular_nodes = 2
+    label = datetime.now(timezone.utc).strftime(f"%Y%m%d-%H%M%SZ-back-{name}")
+    results = bench_module.HOST.results / label
+    results.mkdir(parents=True, exist_ok=True)
+    outcome = bench_module.run_scenario(
+        scenario, "P9-BACK", f"back to an older package, {name} half", "2", results
+    )
+    for check in outcome.checks:
+        print(
+            f"{'ok' if check.passed else 'FAILED'} {name}: {check.label} {check.detail[:300]}"
+        )
+    if outcome.error:
+        print(f"FAILED {name}: ran to the end {outcome.error[-300:]}")
+    return outcome.passed
+
+
+def main() -> int:
+    if len(sys.argv) > 1:
+        return 0 if half(sys.argv[1]) else 1
+    old = {**os.environ, "CLUSTER_PACKAGE": os.environ["OLD_PACKAGE"]}
+    passed = all(
+        subprocess.run([sys.executable, "-u", __file__, name], env=env).returncode == 0
+        for name, env in (("first", dict(os.environ)), ("second", old))
+    )
+    print("PASS" if passed else "FAIL")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1277,6 +1277,20 @@ def _prepare_drill_region(bench, api, label: str, center, coord: int, storage: s
 
 
 def _fly_leg(api, point, reach: float, timeout: float) -> dict:
+    gaps = []
+    while True:
+        leg = _fly_leg_once(api, point, reach, timeout)
+        if leg.get("reason") != "character_unavailable" or len(gaps) == 3:
+            break
+        since = time.time()
+        back = _poll(lambda: (_try(api.get_character) or {}).get("position"), 30, 0.1)
+        gaps.append(round(time.time() - since, 2) if back else "not back in 30 s")
+        if not back:
+            break
+    return {**leg, "characterGaps": gaps} if gaps else leg
+
+
+def _fly_leg_once(api, point, reach: float, timeout: float) -> dict:
     """A move-to whose HTTP timeout outlasts the flight (the client's default is shorter)."""
     body = {"x": point[0], "y": point[1], "z": point[2], "speed": "fly", "reach": reach, "timeout": timeout}
     try:
@@ -1318,7 +1332,7 @@ def _fly_route(bench, api, client_id: int, start, end, center, storage: str) -> 
     # A driller ends at the bottom of its own cut, and on a steep site that is under an overhang: the lift then
     # pushed into the roof for its whole budget (SE-2947, run 20261222-095543Z: 0.45 m of voxel overhead, 0 m in
     # 280 s). The flight is the property here, not the climb out, so the body starts 15 m above its stance.
-    x, y, z = _add(start, _scale(u, 15))
+    x, y, z = _add(center, _scale(u, max(_norm(_sub(start, center)), _surface_radius(bench, storage, center, u)) + 30))
     out = _try(lambda: _node(bench, _client_node(bench, client_id), f"/teleport?client={client_id}&x={x}&y={y}&z={z}",
                              "POST"))
     time.sleep(3)

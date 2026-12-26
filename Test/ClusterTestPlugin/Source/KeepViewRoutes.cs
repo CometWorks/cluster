@@ -222,6 +222,7 @@ internal static class KeepViewRoutes
         // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&cabin=true][&lower=true][&extra=N][&rotors=N][&tools=true][&pistons=true]
         //   -> {grid, docked, blocks:{NAME: ENTITY}}: a 7x7 floor with a seat, a container, a light, a text panel, a
         //   rotor, a jukebox and a sound block; docked: a small ship over its connector;
+        //   spare: a second gyroscope and a battery at the rear, for a ship that loses its front;
         //   cabin: a seat, a battery and a gyroscope on a floor of their own, joined by one armor block;
         //   pistons: one of each type, extended and moving, and a landing gear over a plate, close enough to lock;
         //   tools: a drill, a welder and a grinder on stalks under it, clear of everything;
@@ -260,7 +261,8 @@ internal static class KeepViewRoutes
                             Has("cabin"),
                             int.Parse(TestRoutes.Query(context, "rotors", "0")),
                             Has("tools"),
-                            Has("pistons")
+                            Has("pistons"),
+                            Has("spare")
                         )
                     )
                 );
@@ -900,6 +902,41 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(grid)));
             }
         );
+        // POST /keep-view-level?grid=: turns the ship and what hangs on it upright, and stops it. The gravity of a rolled
+        // ship pulls who stands on another grid beside it off that grid.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-level",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        double up = grid.WorldMatrix.Up.Y;
+                        grid.Teleport(MatrixD.CreateTranslation(grid.PositionComp.GetPosition()));
+                        foreach (
+                            MyCubeGrid one in MyCubeGridGroups.Static.Physical.GetGroupNodes(grid)
+                        )
+                            one.Physics?.ClearSpeed();
+                        return new { before = up, after = grid.WorldMatrix.Up.Y };
+                    })
+                );
+            }
+        );
+        // GET /keep-view-control?grid= -> what it takes to turn the ship: its gyroscopes, power and cockpits, and its spin around its own axes.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-control",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Control(grid)));
+            }
+        );
         // GET /keep-view-near?x=&y=&z=[&radius=15] -> what is solid there, as the client's probe lists it.
         TestRoutes.Add(
             "GET",
@@ -995,7 +1032,8 @@ internal static class KeepViewRoutes
         bool cabin,
         int rotors,
         bool tools,
-        bool pistons
+        bool pistons,
+        bool spare
     )
     {
         var floor = new RichTestHarness.GridBuilder(name, at, 0) { IsStatic = isStatic };
@@ -1048,6 +1086,13 @@ internal static class KeepViewRoutes
         }
         floor.Add<MyObjectBuilder_MotorAdvancedStator>("LargeAdvancedStator", -3, 1, 0);
         floor.Add<MyObjectBuilder_Gyro>("LargeBlockGyro", 3, 1, -2);
+        if (spare)
+        {
+            floor.Add<MyObjectBuilder_Gyro>("LargeBlockGyro", 3, 1, 3);
+            floor
+                .Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", 3, 1, 2)
+                .CurrentStoredPower = 3f;
+        }
         if (gravity)
         {
             MyObjectBuilder_GravityGenerator field = floor.Add<MyObjectBuilder_GravityGenerator>(
@@ -1869,6 +1914,37 @@ internal static class KeepViewRoutes
             0,
             0
         );
+    }
+
+    private static object Control(long id)
+    {
+        if (!MyEntities.TryGetEntityById(id, out MyEntity entity) || entity is not MyCubeGrid grid)
+            return new { found = false };
+        Vector3 spin = Vector3.TransformNormal(
+            grid.Physics?.AngularVelocity ?? Vector3.Zero,
+            grid.PositionComp.WorldMatrixNormalizedInv
+        );
+        return new
+        {
+            found = true,
+            spin = new[] { spin.X, spin.Y, spin.Z },
+            parts = grid.GetFatBlocks<MyTerminalBlock>()
+                .Where(block => block is MyGyro or MyCockpit or MyBatteryBlock or MyReactor)
+                .Select(block => new
+                {
+                    type = block.BlockDefinition.Id.SubtypeName,
+                    at = block.Position.ToString(),
+                    working = block.IsWorking,
+                    functional = block.IsFunctional,
+                    integrity = Math.Round(
+                        block.SlimBlock.Integrity / block.SlimBlock.MaxIntegrity,
+                        2
+                    ),
+                    pilot = (block as MyCockpit)?.Pilot?.EntityId ?? 0,
+                    controller = (block as MyCockpit)?.ControllerInfo?.ControllingIdentityId ?? 0,
+                })
+                .ToArray(),
+        };
     }
 
     internal static object State(long id)

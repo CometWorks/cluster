@@ -45,6 +45,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import doctor  # noqa: E402
 from bench import HOST, ScenarioResult, run_scenario  # noqa: E402
 from coverage import classify  # noqa: E402
+
+import cluster as _cluster  # noqa: E402
+
+_node_once = _cluster.Cluster.node
+
+
+def _node(self, node_id, path, method="GET", timeout=60):
+    end = time.time() + (30 if path.startswith("/global-save-capture") else 0)
+    while True:
+        try:
+            return _node_once(self, node_id, path, method=method, timeout=timeout)
+        except _cluster.ClusterHttpError as error:
+            if error.status != 409 or time.time() >= end:
+                raise
+            time.sleep(0.2)
+
+
+_cluster.Cluster.node = _node
 from scenarios import SCENARIOS as SCENARIOS_LIVE  # noqa: E402
 from scenarios_admin import SCENARIOS_ADMIN  # noqa: E402
 from scenarios_core import SCENARIOS_CORE  # noqa: E402

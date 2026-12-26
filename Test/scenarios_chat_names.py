@@ -138,7 +138,8 @@ def p2_chat_names(bench) -> None:
         on_node2 is not None,
     )
     name3 = _name(bench, CLIENT3_ID)
-    left = _lines(bench, "node-1", rf"User left {re.escape(name3)}\b")
+    # Rig copy fix (pre-freeze pass, 2026-12-23): node-1 writes the line some ms after the session is on node-2.
+    left = _poll(lambda: _lines(bench, "node-1", rf"User left {re.escape(name3)}\b"), 10) or []
     suppressed = _lines(bench, "node-1", rf"traversal leave toast suppressed client={CLIENT3_ID}\b")
     bench.record("client3-left-node-1", {"left": left, "suppressed": suppressed})
     _require(bench, "SETUP: node-1 broadcast client 3's disconnect (no handover)", bool(left) and not suppressed)

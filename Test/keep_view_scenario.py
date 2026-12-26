@@ -515,6 +515,13 @@ class Rig:
     def follow(self, client: int, node: str) -> None:
         wait_until(lambda: self.session(client) == node, 30, f"{client} is on {node}")
 
+    def level(self) -> None:
+        """Every check of the steering rolls the ship a bit, and the ship's gravity reaches the station. Past some 70
+        degrees it pulls who stands there off."""
+        ship = self.ship["grid"]
+        turned = self.node(self.owner(ship), f"/keep-view-level?grid={ship}", "POST")
+        print(f"LEVEL {json.dumps(turned)}", flush=True)
+
     def steers(self, client: int) -> bool:
         """The input reaches what the client controls: the ship it sits in rolls, or its body takes it."""
         api = self.bench.apis[client]
@@ -1064,6 +1071,7 @@ class Rig:
         ship, station = self.ship["grid"], self.station["grid"]
         # B's body can only be put on a grid of its own node.
         self.pin(station, N2)
+        self.level()
         self.stand(B, station, x=-1)
         for grid in (station, ship):
             self.pin(grid, N1)
@@ -1135,6 +1143,7 @@ class Rig:
         self.pin(self.ship["grid"], N1)
         # B's body can only be put on a grid of its own node.
         self.pin(self.station["grid"], self.session(B))
+        self.level()
         self.stand(B, self.station["grid"], x=-1)
         for each in (self.station["grid"], grid):
             self.pin(each, N1)
@@ -4153,7 +4162,16 @@ class Rig:
 
 
 def p2_keep_view(bench) -> None:
-    """The suite's entry; CLUSTER_TEST_KEEP_VIEW=true|false and CLUSTER_TEST_KEEP_LEGS=a,b choose as the options do."""
+    """The suite's entry; CLUSTER_TEST_KEEP_VIEW=true|false and CLUSTER_TEST_KEEP_LEGS=a,b choose as the options do.
+
+    The legs hops and hops_split and the wall leg's softer hit (CLUSTER_TEST_KEEP_SPARE) are in keep_view_hops_scenario.py.
+    """
+    if os.environ.get("CLUSTER_TEST_KEEP_LEGS", "").startswith(
+        "hops"
+    ) or os.environ.get("CLUSTER_TEST_KEEP_SPARE"):
+        import keep_view_hops_scenario
+
+        return keep_view_hops_scenario.p2_keep_view(bench)
     run(
         bench,
         os.environ.get("CLUSTER_TEST_KEEP_VIEW", "default"),
