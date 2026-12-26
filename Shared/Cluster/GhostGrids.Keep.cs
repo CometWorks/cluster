@@ -332,6 +332,7 @@ internal static partial class GhostGrids
             MyObjectBuilder_CubeGrid builder = builders[i];
             MoveTo(grid, builder);
             grid.DestructibleBlocks = builder.DestructibleBlocks;
+            LateIntegrity.Started(grid);
             grid.Editable = builder.Editable;
             grid.Save = true;
             EnableBodies(grid, ghosts[i].Disabled ?? new List<MyEntity>());
