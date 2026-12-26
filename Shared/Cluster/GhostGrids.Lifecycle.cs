@@ -738,6 +738,10 @@ internal static partial class GhostGrids
     /// logged once until it succeeds.</summary>
     private static readonly ConcurrentDictionary<long, DateTime> RidersRetry = new();
 
+    /// <summary>SE-3227: units whose riders the Registry has as they are here, so it needs no margin around the unit for
+    /// bags it doesn't know (<see cref="UnitPlace"/>.BagsTold).</summary>
+    private static readonly ConcurrentDictionary<long, bool> RidersTold = new();
+
     /// <summary>Save standing bodies with their carrier, including online players so a node kill restores body
     /// and ship from the same save. Seated pilots are in their cockpit builders. The Registry saves lone bodies.
     /// Floating objects and bags ride the nearest unit. Report far riders to the Registry.</summary>
@@ -794,7 +798,13 @@ internal static partial class GhostGrids
                 continue;
             Adopted[entity.EntityId] = nearest.Unit;
             alive.Add(entity.EntityId);
-            if (ride == UnitRegroupPlanner.LooseRide.Far)
+            if (
+                UnitRegroupPlanner.IsRider(
+                    KindOf(entity),
+                    Vector3D.Distance(nearest.Center, at),
+                    nearest.Radius
+                )
+            )
             {
                 if (!far.TryGetValue(nearest.Unit, out var list))
                     far[nearest.Unit] = list = new List<(double X, double Y, double Z)>();
@@ -834,19 +844,21 @@ internal static partial class GhostGrids
                 // No longer simulated here: its new owner or its last save speaks for it now.
                 ReportedRiders.TryRemove(unit, out _);
                 RidersRetry.TryRemove(unit, out _);
+                RidersTold.TryRemove(unit, out _);
                 continue;
             }
             double[][] riders = UnitRegroupPlanner.FarRiders(
                 far.TryGetValue(unit, out var list) ? list : []
             );
             string json = JsonSerializer.Serialize(riders);
-            string last = ReportedRiders.TryGetValue(unit, out string sent) ? sent : "[]";
+            // The first report goes out even when it is empty: it replaces a former owner's (SE-3227).
             if (
-                json == last
+                ReportedRiders.TryGetValue(unit, out string sent) && json == sent
                 || RidersRetry.TryGetValue(unit, out DateTime retry) && DateTime.UtcNow < retry
             )
                 continue;
             ReportedRiders[unit] = json;
+            RidersTold.TryRemove(unit, out _);
             // The owner check is by node epoch, like the regroup's (SE-2940 found every report refused with the
             // unit's epoch).
             long nodeEpoch = Volatile.Read(ref ClusterRuntime.RegistryNodeEpoch);
@@ -876,6 +888,9 @@ internal static partial class GhostGrids
                 .GetResult();
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException(((int)response.StatusCode).ToString());
+            // Unless newer riders wait to be sent.
+            if (ReportedRiders.TryGetValue(unit, out string sent) && sent == json)
+                RidersTold[unit] = true;
             if (RidersRetry.TryRemove(unit, out _))
                 Log("unit " + unit + ": far riders reported again");
         }

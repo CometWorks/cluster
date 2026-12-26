@@ -238,12 +238,10 @@ internal static class UnitRegroupPlanner
         /// <summary>Not saved by anyone (a meteor or missile).</summary>
         Never,
 
-        /// <summary>Rides the nearest unit and is saved with it; the unit's sphere plus <c>unit.looseMeters</c> covers
-        /// it.</summary>
+        /// <summary>Rides the nearest unit and is saved with it.</summary>
         Near,
 
-        /// <summary>Rides the nearest unit at any distance, saved with it; its own position is reported to the Registry
-        /// (the unit's far riders) so the voxel reset protects it.</summary>
+        /// <summary>Rides the nearest unit at any distance, saved with it.</summary>
         Far,
 
         /// <summary>Held by the node that has it and not saved: a restart or node loss drops it, as the game's floating
@@ -294,7 +292,12 @@ internal static class UnitRegroupPlanner
         || toUnit < toOtherUnits
             && (toPlayersStaying > reach || toPlayersGoing <= toPlayersStaying);
 
-    /// <summary>A unit's far riders as the Registry keeps them: positions rounded to a decimeter, sorted, so the node
+    /// <summary>SE-3227: whether the Registry needs the entity's own position (the unit's riders), so that the voxel reset
+    /// keeps its distance from it: a bag outside the unit's sphere. Loose ore holds no reset back (SE-2728).</summary>
+    internal static bool IsRider(LooseKind kind, double distance, double radius) =>
+        kind == LooseKind.Bag && distance > radius;
+
+    /// <summary>A unit's riders as the Registry keeps them: positions rounded to a decimeter, sorted, so the node
     /// reports again only when one appeared, went or moved.</summary>
     internal static double[][] FarRiders(IEnumerable<(double X, double Y, double Z)> positions) =>
         [

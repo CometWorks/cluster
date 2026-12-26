@@ -83,7 +83,7 @@ internal static partial class SelfTest
             using var response = http.PostAsync(
                 root + "/registry/units/offline/grids",
                 new StringContent(
-                    $$"""{"unit":{{unit}},"stamp":{{stamp}},"grids":{{grids}}}""",
+                    $$"""{"unit":{{unit}},"stamp":{{stamp}},"grids":{{grids}},"bags":[]}""",
                     Encoding.UTF8,
                     "application/json"
                 )
@@ -303,8 +303,9 @@ internal static partial class SelfTest
             );
             Check(answer.Unknown == 1, "only the unit with an unknown grid is unknown: " + seen);
             Check(
-                converted.OfflineUnitGridsMissing(0, 10) is [{ Unit: 103 }],
-                "and only it is missing for the backfill"
+                converted.OfflineUnitGridsMissing(0, 10)
+                    is [{ Unit: 101 }, { Unit: 103 }, { Unit: 300 }],
+                "the backfill reads it, and the bags of all of them (SE-3227)"
             );
         }
         finally

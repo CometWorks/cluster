@@ -54,15 +54,18 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   owners, mass, physical and mechanical group, a functional terminal block, a working power source, a registered
   station, the block-limit usage per builder and the safe zone blocks whose zone was on), without loading anything.
   The lists of parked ships read from here. The rows hold for one save of the unit: the owner posts them for the save
-  it parks the unit with (`POST /registry/units/offline/grids`, `{unit, stamp, grids}`, `{set}`; refused unless
-  `stamp` is the unit's newest save and it has no rows yet), and a newer save makes them stale. `unknown` counts the
-  offline units without rows; the nodes read them from the save, one unit per node every
+  it parks the unit with (`POST /registry/units/offline/grids`, `{unit, stamp, grids, bags}`, `{set}`; refused
+  unless `stamp` is the unit's newest save and it has no rows yet), and a newer save makes them stale. `bags` are the
+  `[x,y,z]` of the save's inventory bags, for the voxel reset (SE-3227); a node before it sends none, and a later post
+  adds them. `unknown` counts the offline units without rows; the nodes read rows and bags that are missing from the
+  save, one unit per node every
   `offline.gridBackfillSeconds`, with `GET .../grids/missing?after=&limit=` (`[{unit, stamp}]`). Rows read from a save
   have no m, g, mg, f, p or t: unknown, not false.
 - **Voxel reset occupancy** (SE-1595, SE-2941): `GET /registry/voxel-reset-occupancy` answers
   `{complete, reason, ageSeconds, spheres, remembered, memberless}`. `spheres` are the `[x,y,z,r]` spheres of every
-  unit, online where its owner last reported it and offline at its parked sphere, plus a 10 m sphere around each far
-  rider a unit carries. `complete` is false, with the first few unit ids in `reason`, while a unit has no known
+  unit, online where its owner last reported it and offline at its parked sphere, plus a 10 m sphere around each bag a
+  unit carries outside its sphere and each logged-off body that stands alone. A unit whose bags aren't known keeps
+  `unit.looseMeters` around it (SE-3227). `complete` is false, with the first few unit ids in `reason`, while a unit has no known
   position (made, and its owner has not reported yet). `ageSeconds`, `remembered` and `memberless` are always 0, kept
   for World Authorities before SE-2946. The World Authority's `VoxelResetService` polls it every
   `voxelReset.scanSeconds`, resets nothing while it is incomplete or its last answer is older than three scans and

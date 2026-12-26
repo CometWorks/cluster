@@ -575,8 +575,8 @@ internal static partial class SelfTest
         );
     }
 
-    /// <summary>Review finding 8, with no partition in the Registry at all (the bed claims none): a unit's far riders,
-    /// the bags it saves beyond its sphere plus unit.looseMeters, are kept by position from its
+    /// <summary>Review finding 8, with no partition in the Registry at all (the bed claims none): a unit's riders,
+    /// the bags it saves outside its sphere, are kept by position from its
     /// owner only, survive a restart, an empty report clears them, and they go with the row.
     /// </summary>
     private static void TestUnitRegroupFarRiders()

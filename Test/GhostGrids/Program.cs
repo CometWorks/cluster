@@ -847,6 +847,15 @@ foreach (
             && R(lone, 5000) == UnitRegroupPlanner.LooseRide.Never,
         ""
     );
+    Check(
+        "the voxel reset needs the place of every bag outside the unit's sphere, not of loose ore (SE-3227)",
+        UnitRegroupPlanner.IsRider(bag, 11, 10)
+            && UnitRegroupPlanner.IsRider(bag, 50_000, 10)
+            && !UnitRegroupPlanner.IsRider(bag, 9, 10)
+            && !UnitRegroupPlanner.IsRider(floating, 11, 10)
+            && !UnitRegroupPlanner.IsRider(carried, 11, 10),
+        ""
+    );
     double[][] far = UnitRegroupPlanner.FarRiders([(5000.04, 0, 1), (-3000, 10.06, 2.5)]);
     Check(
         "far riders are reported rounded and sorted",

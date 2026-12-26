@@ -29,7 +29,8 @@ internal static partial class GhostGrids
         bool AtRest,
         bool Static,
         string BlockedBy = null,
-        bool? StayHome = null
+        bool? StayHome = null,
+        bool BagsTold = false
     );
 
     /// <summary>SE-2943: what placement needs to keep units that rest on each other on one node: the unit's world box
@@ -176,7 +177,8 @@ internal static partial class GhostGrids
                 rest.AtRest,
                 rest.Static,
                 UnitBlocker(unit),
-                StayHomeOf(unit)
+                StayHomeOf(unit),
+                RidersTold.ContainsKey(unit)
             );
             simulated.Add(unit);
         }

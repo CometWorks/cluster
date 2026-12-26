@@ -1230,11 +1230,15 @@ The cluster services see units (SE-2941):
   shadow got, and the old owner writes its offers back into the block and lets them go.
 - Ship storage refuses to store a ghost or shadow, and its sweep of stored ships leaves copies to the unit's owner.
 - Voxel reset and `partitionAt` (the route keeps its name). Units are occupants: an online unit at its owner's newest
-  reported place, an offline one at its parked sphere, each grown by `unit.looseMeters` for the floating objects and bags the unit adopts, and
-  a 10 m sphere at each of its far riders (`/registry/units/riders`). A unit with no known place makes the occupancy
-  incomplete, so the reset waits. `partitionAt` answers a position within the sync distance of a unit with the unit and
-  its owner node; its `partition` is always null. A node removes the loose ore and items near a reset: they ride a
-  unit it simulates or are held there.
+  reported place, an offline one at its parked sphere, each at the unit's own size, and a 10 m sphere at each bag the
+  unit carries outside it. An online unit's owner reports those bags (`/registry/units/riders`), an offline unit's
+  come from its save (`/registry/units/offline/grids`). A logged-off body that stands alone is a 10 m sphere too. So
+  `voxelReset.gridMeters` is the distance the reset keeps from a grid (SE-3227). While a unit moves, or its bags
+  aren't known (a node of an older build owns it or parked it), its sphere grows by `unit.looseMeters` instead, which
+  is how far out the bags that build doesn't report can be; the nodes read the bags of such offline units from their
+  saves. A unit with no known place makes the occupancy incomplete, so the reset waits. `partitionAt` answers a
+  position within the sync distance of a unit with the unit and its owner node; its `partition` is always null. A node
+  removes the loose ore and items near a reset: they ride a unit it simulates or are held there.
 - NPC census (SE-2941). The owner's unit ledger also carries the unit's NPC census rows (every top-level grid but the
   players', with its unvisited seconds and drop deadline) and its encounters' removal deadlines.
   `/registry/npc-census` counts them: online while the unit is loaded, offline as they were at the unload. So the
@@ -2697,7 +2701,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactHeldSeconds` | 120 | a unit comes to a held ship at most once in this time (Registry, SE-3026) |
 | `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
-| `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
+| `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it too |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
