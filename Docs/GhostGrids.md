@@ -1119,6 +1119,12 @@ built on another node's station a moment later. Before, that took until the ghos
   (`anew=`), and the owner sends the changes of the last 60 s again. A block the ghost has already stays as it is.
 - A client that still loads the ghost loses a new block's event. So the client gets the blocks that were built into the
   ghost around that moment once more, as it gets their integrity (see "Integrity"). It ignores one it has.
+- A station can fall apart while a client is still being sent the ghost as it was before. If the client gets one of the
+  parts first, the game refuses the whole station for the one entity id both have, and the client reports it as loaded:
+  the player never sees it. So a message says when blocks went to another grid (`moved`), and a client that is still
+  being sent the ghost with them starts over (`loadsAgain` in `GET /cluster/keep-view`), as the game does it after a
+  split on the owner's node. A client that has all the data already is left alone: it builds the station before the
+  part. So a station that keeps falling apart isn't sent without end.
 - A client that comes from the owner with its own copy lacks the blocks that were built between its leaving and the
   ghost's snapshot. The ghost has them already, so 5 s later the client gets what the ghost has where it has nothing. A
   weld or a paint job on a block doesn't count as the client having it.

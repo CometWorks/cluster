@@ -3,10 +3,13 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.GameSystems;
+using Sandbox.Game.Replication;
 using VRage.Game.ModAPI;
+using VRage.Network;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -48,6 +51,9 @@ internal static partial class GhostGrids
 
         /// <summary>The block was welded, painted or given to another owner.</summary>
         Look = 4,
+
+        /// <summary>The block that was here is in the other grid of a split now, with its entity id.</summary>
+        Moved = 8,
     }
 
     /// <summary>Grid -> cell -> what happened there; any thread.</summary>
@@ -154,7 +160,13 @@ internal static partial class GhostGrids
                 Note(
                     id,
                     block.Position,
-                    block.IsDestroyed && !block.IsMovedBySplit ? Touch.Destroyed : Touch.None
+                    block.IsMovedBySplit
+                        ? block.FatBlock == null
+                            ? Touch.None
+                            : Touch.Moved
+                        : block.IsDestroyed
+                            ? Touch.Destroyed
+                            : Touch.None
                 );
         };
         grid.OnBlockAdded += block => Note(id, block.Position, Touch.Added | Touch.Look);
@@ -183,6 +195,7 @@ internal static partial class GhostGrids
         List<MySlimBlock> added = new List<MySlimBlock>();
         List<BlockLook> looks = new List<BlockLook>();
         int count = 0;
+        bool moved = false;
         foreach (Vector3I cell in cells.Keys)
         {
             if (count >= MaxDamageCells)
@@ -203,6 +216,7 @@ internal static partial class GhostGrids
                 continue;
             count++;
             Remember(grid.EntityId, cell, what);
+            moved |= what.HasFlag(Touch.Moved);
             List<int> list =
                 block != null ? changed
                 : what.HasFlag(Touch.Destroyed) ? destroyed
@@ -231,6 +245,7 @@ internal static partial class GhostGrids
             Integrity = integrity.ToArray(),
             Looks = looks.Count == 0 ? null : looks.ToArray(),
             Built = Built(grid, added),
+            Moved = moved,
         };
     }
 
@@ -242,7 +257,7 @@ internal static partial class GhostGrids
             foreach (Vector3I cell in Cells(message.Destroyed))
                 Note(message.Grid, cell, Touch.Destroyed);
             foreach (Vector3I cell in Cells(message.Removed))
-                Note(message.Grid, cell, Touch.None);
+                Note(message.Grid, cell, message.Moved ? Touch.Moved : Touch.None);
             // Which of them were added isn't known any more. Added again, a block the ghost has stays as it is.
             foreach (Vector3I cell in Cells(message.Changed))
                 Note(
@@ -293,6 +308,8 @@ internal static partial class GhostGrids
             foreach (int[] flat in new[] { message.Changed, message.Destroyed, message.Removed })
                 ghost.Damaged.AddRange(Cells(flat).Select(cell => (now, cell)));
         }
+        // A message that comes again finds none of them: a client that loads the ghost by now loads it without them.
+        bool moved = false;
         List<Vector3I> shown = new List<Vector3I>();
         int same = 0;
         Vector3I min = Vector3I.MaxValue;
@@ -310,6 +327,7 @@ internal static partial class GhostGrids
                 continue;
             min = Vector3I.Min(min, block.Min);
             max = Vector3I.Max(max, block.Max);
+            moved |= message.Moved && block.FatBlock != null;
             if (effect)
                 grid.EnqueueDestroyedBlock(block.Position);
             else
@@ -317,6 +335,8 @@ internal static partial class GhostGrids
             grid.RemoveBlockInternal(block, close: true, markDirtyDisconnects: false);
             shown.Add(block.Position);
         }
+        if (moved)
+            LoadAgain(grid);
         if (min != Vector3I.MaxValue)
         {
             // The grid's own send is a scheduled update, and a ghost has none.
@@ -368,6 +388,46 @@ internal static partial class GhostGrids
         return null;
     }
 
+    /// <summary>
+    /// Game thread: blocks of the ghost are in another grid now. A client that is still being sent the ghost with
+    /// them can get the other grid first. It would then refuse the whole ghost, for one entity id that is taken, and say
+    /// all the same that it has it: the player would never see it. So it starts over with the ghost as it is then, as the
+    /// game does after a split on the owner's node (MyMultiplayer.RemoveForClientIfIncomplete). Not one whose data is
+    /// out: it builds the ghost before the other grid, and the removal waits there until then.
+    /// </summary>
+    private static void LoadAgain(MyCubeGrid grid)
+    {
+        if (
+            MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || MyExternalReplicable.FindByObject(grid) is not MyCubeGridReplicable replicable
+        )
+            return;
+        int clients = 0;
+        server.RemoveForClients(
+            replicable,
+            client =>
+            {
+                // Not ready: on its way to or from another node, which looks after what is under way.
+                if (
+                    !client.IsReady
+                    || !client.IsReplicablePending(replicable)
+                    || !ReplicationClientViewPatch.StreamUnderWay(
+                        replicable.GetStreamingStateGroup(),
+                        client.State.EndpointId
+                    )
+                )
+                    return false;
+                clients++;
+                return true;
+            },
+            sendDestroyToClient: true
+        );
+        if (clients == 0)
+            return;
+        KeptView.Count("loadsAgain", clients);
+        Log($"grid {grid.EntityId} fell apart: {clients} clients load it again");
+    }
+
     /// <summary>The blocks of one grid that changed, as flat x, y, z triples of their cells.</summary>
     internal sealed class DamageMessage
     {
@@ -388,5 +448,8 @@ internal static partial class GhostGrids
 
         /// <summary>SE-3185: the builders of the changed cells that are new.</summary>
         public BuiltBlocks Built { get; set; }
+
+        /// <summary>Some of the blocks are in another grid now, with their entity ids.</summary>
+        public bool Moved { get; set; }
     }
 }

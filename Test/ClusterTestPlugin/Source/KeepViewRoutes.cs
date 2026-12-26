@@ -339,6 +339,26 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Cut(grid)));
             }
         );
+        // POST /keep-view-break?grid=&times=N&ms=N: every so many ms two more rows of its slabs break off.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-break",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                int times = (int)TestRoutes.Long(context, "times");
+                int wait = (int)TestRoutes.Long(context, "ms");
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    for (int i = 0; i < times; i++)
+                    {
+                        TestRoutes.OnGameThread(() => Break(id, 17 - 3 * i));
+                        System.Threading.Thread.Sleep(wait);
+                    }
+                });
+                TestRoutes.Json(context, 200, new { });
+            }
+        );
         // POST /keep-view-cut-cabin?grid=&ms=N: the cabin comes off that long from now.
         TestRoutes.Add(
             "POST",
@@ -1283,6 +1303,21 @@ internal static class KeepViewRoutes
         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
         grid.RazeBlock(new Vector3I(-3, -2, -3));
         return new { blocks = grid.BlocksCount };
+    }
+
+    /// <summary>All blocks with this x go, so what is beyond them is no longer held.</summary>
+    private static object Break(long id, int x)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        List<Vector3I> row = grid
+            .CubeBlocks.Select(block => block.Position)
+            .Where(at => at.X == x && at.Y <= -4)
+            .ToList();
+        grid.RazeBlocks(row);
+        MyLog.Default.WriteLineAndConsole(
+            $"keep-view-break grid={id} x={x} razed={row.Count} blocks={grid.BlocksCount}"
+        );
+        return true;
     }
 
     private static object Change(long id, int step, bool grow, bool calm = false)

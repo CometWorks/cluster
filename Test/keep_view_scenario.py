@@ -34,6 +34,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   split_behind  a big station falls apart just after A has left its node: A shows all parts (SE-3117, ask for it)
   shrunk     a station loses one block while node-1 is building its ghost. Nobody changes the node, and the players there
              see the station all the time (SE-3201)
+  loading    a station of node-2 falls apart while node-1 still sends A its old copy: A shows all parts, and the station too.
+             And one that keeps falling apart: A doesn't start over without end (ask for it)
   fresh      a grid of 6,000 blocks appears just before A changes its node: it stays on the screen (SE-3200, ask for it)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
              (ask for it)
@@ -155,6 +157,7 @@ ON_REQUEST = (
     "split",
     "split_behind",
     "shrunk",
+    "loading",
     "fresh",
     "taken",
     "armor",
@@ -2531,6 +2534,153 @@ class Rig:
                 ),
             ):
                 self.bench.check(f"shrunk {number + 1}: {name}", right, json.dumps(row))
+
+    def loading(self) -> None:
+        """A is on node-1 and is still being sent that node's ghost of a big station when the station falls apart on
+        node-2. The test holds the data back until A has the parts. The game refuses a grid whole when one entity id
+        in it is taken, and the client says all the same that it has it. In the round after these all the data is out and
+        A's client stands still, so it builds the old copy after the station fell apart. In the last round nothing is held
+        back, and the station loses two more rows of its slabs again and again: A has to show it before that ends.
+        CLUSTER_TEST_KEEP_SPLIT_EXTRA: how many blocks the slabs have.
+        CLUSTER_TEST_KEEP_ROUNDS: how many rounds of the first kind. CLUSTER_TEST_KEEP_BREAKS: how often it breaks in the
+        last one, up to 12, and after how many ms each time: "12:500".
+        """
+        bench = self.bench
+        self.sit()
+        self.pin(self.ship["grid"], N1)
+        self.follow(A, N1)
+        x, y, z = self.ship["at"]
+        extra = os.environ.get("CLUSTER_TEST_KEEP_SPLIT_EXTRA") or "6000"
+        probe = self.probes[A]
+
+        def again() -> int:
+            counters = self.node(N1, "/keep-view").get("counters") or {}
+            return counters.get("loadsAgain", 0)
+
+        def station(number: int) -> int:
+            return self.node(
+                N2,
+                f"/keep-view-spawn?x={x}&y={y + 150 + 60 * number}&z={z}&name=loading{number}&static=true"
+                f"&extra={extra}",
+                "POST",
+            )["grid"]
+
+        def change() -> None:
+            self.step += 1
+            path = f"/keep-view-change?grid={whole}&step={self.step}"
+            self.node(N2, path, "POST")
+
+        def pieces(known: set[int]) -> dict[int, int]:
+            # The game spawns NPC ships in between.
+            return {
+                grid: row["blocks"]
+                for grid, row in self.grids(N2).items()
+                if grid not in known
+                and not row["ghost"]
+                and row["name"].startswith(("loading", "Static Grid", "Large Grid"))
+            }
+
+        def shows(owned: dict[int, int]) -> dict[int, list[int]]:
+            now = probe.grids()
+            sees = {g: len(probe.state(g)) if g in now else 0 for g in owned}
+            return {g: [n, sees[g]] for g, n in owned.items() if n != sees[g]}
+
+        rounds = int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS") or 3)
+        for number in range(rounds + 1):
+            still = number == rounds
+            known, before = set(self.grids(N2)), again()
+            whole = station(number)
+            hold = f"/stream-test-hold?client={A}&entity={whole}"
+            self.node(N1, hold + "&taken=true", "POST")
+            try:
+                change()
+                waits = _poll(
+                    lambda: self.node(N1, hold)["heldSends"] > 0, 60, interval=0.2
+                )
+                # Until node-1 is told of each change, it only compares the number of blocks and builds its ghost again.
+                time.sleep(3)
+                if still:
+                    self.tell(A, "freeze", "8000")
+                    time.sleep(0.5)
+                    self.node(N1, "/stream-test-release", "POST")
+                    time.sleep(2)
+                change()
+                wait_until(lambda: len(pieces(known)) >= 2, 60, "it fell apart", 0.1)
+                time.sleep(1)  # the other parts of the same break
+                # The slabs have terminals, whose entity ids the old copy has too; the small pieces don't.
+                part = still or _poll(
+                    lambda: set(pieces(known)) - {whole} <= set(probe.grids()), 60
+                )
+            finally:
+                self.node(N1, "/stream-test-release", "POST")
+            owned = pieces(known)
+            _poll(lambda: not shows(owned), 60, interval=1)
+            row = {
+                "station": whole,
+                "held": bool(waits),
+                "parts first": bool(part),
+                "owned": owned,
+                "wrong": shows(owned),
+                "again": again() - before,
+            }
+            print("LOADING " + json.dumps(row), flush=True)
+            for name, right in (
+                (
+                    (
+                        "A had all the data when it fell apart"
+                        if still
+                        else "A got the parts before the station's old copy"
+                    ),
+                    waits and (row["again"] == 0 if still else part),
+                ),
+                ("A shows the station and its parts", not row["wrong"]),
+            ):
+                bench.check(
+                    f"loading {number + 1}: {name}", bool(right), json.dumps(row)
+                )
+
+        times, ms = map(
+            int, (os.environ.get("CLUSTER_TEST_KEEP_BREAKS") or "12:500").split(":")
+        )
+        known, before = set(self.grids(N2)), again()
+        whole = station(rounds + 1)
+        wait_until(lambda: whole in self.grids(N1), 60, "node-1 shows it", 0.05)
+        start = time.time()
+        self.node(N2, f"/keep-view-break?grid={whole}&times={times}&ms={ms}", "POST")
+        time.sleep(times * ms / 1000)
+        end = time.time()
+        last: dict = {}
+
+        def shown() -> bool:  # a torn panel can fall off later still
+            last["owned"] = pieces(known)
+            last["wrong"] = shows(last["owned"])
+            return len(last["owned"]) > 1 and not last["wrong"]
+
+        _poll(shown, 60, interval=1)
+        seen = [
+            round(r["t"] / 1000 - start, 1)
+            for r in probe.events()
+            if r["e"] == "grid+" and r["id"] == whole
+        ]
+        row = {
+            "station": whole,
+            "breaks": [times, ms],
+            "for": round(end - start, 1),
+            "shown after": seen,
+            "parts": len(last["owned"]) - 1,
+            "wrong": last["wrong"],
+            "again": again() - before,
+        }
+        print("LOADING " + json.dumps(row), flush=True)
+        for name, right in (
+            ("it fell apart", row["parts"] > 0),
+            (
+                "A shows it before it stops falling apart",
+                seen and seen[0] < end - start,
+            ),
+            ("A shows the station and its parts", not row["wrong"]),
+        ):
+            bench.check(f"loading, breaking on: {name}", bool(right), json.dumps(row))
 
     def fresh(self) -> None:
         """SE-3200: A has a new grid of 6,000 blocks on its screen and changes its node, but the node it leaves hasn't heard
