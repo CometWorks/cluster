@@ -18,7 +18,7 @@ plain ghost the withdrawn grant leaves.
   ghost-store      node-2 stores node-1's unit at a Services terminal through its ghost: refused, the unit keeps flying
                    on node-1 and no stored copy appears
   offline-safezone a unit with a safe zone that is on is unloaded: the World Authority's safe zone ledger keeps the
-                   zone under the offline origin, and node-2 still lists it
+                   zone under the offline origin, and node-2 still lists it, with its center
   cleaner-unit     an ownerless 8-block armor wreck is a unit of node-1: the wreckage cleaner removes it
                    (cleanup.wreckSeconds 10) and its log line names the unit
   remote-pull      node-1's partition-of answers the unit of a unit grid: the remote pull's summons look it up there.
@@ -557,6 +557,13 @@ def case_offline_safezone(bench, fx: Fixture, index: int) -> None:
         bool(online) and on.get("enabled") is True,
         json.dumps({"on": on, "wa": views.get(WA)}),
     )
+
+    def center():
+        """The zone's center in node-2's view of the others' zones (SE-3048)"""
+        rows = node(bench, N2, "/safe-zone-ledger")["remote"]
+        return next((z.get("center") for z in rows if z["block"] == block), None)
+
+    online_center = poll(center, SETTLE)
     fx.unload("offline-safezone", grid)
     offline = poll(lambda: under(WA, "offline:partitions"), SETTLE)
     remote = poll(
@@ -578,6 +585,12 @@ def case_offline_safezone(bench, fx: Fixture, index: int) -> None:
         "offline-safezone: node-2 still lists the zone",
         bool(remote),
         json.dumps(node(bench, N2, "/safe-zone-ledger")["remote"]),
+    )
+    offline_center = center()
+    bench.check(
+        "offline-safezone: node-2 has the zone's center, the same online and offline",
+        bool(online_center) and online_center == offline_center,
+        json.dumps({"online": online_center, "offline": offline_center}),
     )
 
 

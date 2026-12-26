@@ -1306,12 +1306,13 @@ internal static class MovedRoutes
                         {
                             local = SafeZoneLedgerService.Local(),
                             remote = SafeZoneLedgerService
-                                .Remote()
+                                .RemoteCenters()
                                 .Select(zone => new
                                 {
                                     block = zone.Block,
                                     owner = zone.Owner,
                                     builder = zone.Builder,
+                                    center = zone.Center is { } c ? new[] { c.X, c.Y, c.Z } : null,
                                 })
                                 .ToArray(),
                             status = SafeZoneLedgerService.Status(),
