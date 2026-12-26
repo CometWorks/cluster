@@ -102,6 +102,11 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    or its body has no rigid body: node-1 lives on
   touching-taken   SE-3029: the second station is one block and 3 cm beside the unit's (landing gear distance): the
                    flip goes through with no hold, and neither station loses a block
+  overlap-placed   SE-3230: placement is on and the unit rests inside a static station of node-2. node-2 refuses it, and
+                   placement orders that takeover once in two minutes; the idle unit still unloads, and node-1, removed
+                   from the cluster, closes without waiting for it. --red (unit.refusedSeconds 0): ordered again and
+                   again, no unload, and node-1 waits out its five minutes. Runs by itself, only when named:
+                   the removal needs node control, which the other cases can't have
   inside-rest      SE-3029, compiled only, not run: the second station's armor row lies 1.5 m deep in the unit's
                    upper row (battery, containers, cockpit), both at rest: no full cube is inside a full cube, and the
                    blocks' shapes decide. node-2 holds the acks, node-1 keeps the unit. Red arm: --red
@@ -200,6 +205,8 @@ CASES = [
     "wall-eject",
     "placement-idle",
 ]
+# Needs node control, under which the other cases can't restart their nodes.
+NODE_CONTROL_CASE = "overlap-placed"
 CONFIG = {
     "offline.enabled": "false",
     "shadow.intervalMs": "500",
@@ -1584,6 +1591,7 @@ RED = False
 RED_CONFIG = {
     "overlap-refused": {"flip.resumeInPlace": "false"},
     "overlap-refused-bodies": {"flip.resumeInPlace": "false"},
+    "overlap-placed": {"unit.refusedSeconds": "0"},
     "inside-rest": {"flip.overlapShapes": "false"},
     "inside-fly-out": {"flip.overlapGuard": "false"},
     "wall-stop": {"ghost.softWallMps": "0"},
@@ -1594,13 +1602,15 @@ RED_CONFIG = {
 AHEAD = 40.0 + 12.0
 
 
-def obstacle(bench, case: Case, dx: float, dy: float, dz: float) -> int:
+def obstacle(
+    bench, case: Case, dx: float, dy: float, dz: float, static: bool = False
+) -> int:
     """A second station, simulated on node-2 and moved by (dx, dy, dz) from the unit's: what the unit arrives at."""
     grid = node(
         bench,
         N2,
-        f"/shadow-test-spawn?x={case.x + dx}&y={dy}&z={dz}&owner=0&pb=0&static=0"
-        "&name=overlap-obstacle",
+        f"/shadow-test-spawn?x={case.x + dx}&y={dy}&z={dz}&owner=0&pb=0"
+        f"&static={int(static)}&name=overlap-obstacle",
         "POST",
     )["grid"]
     wait_until(
@@ -1769,6 +1779,117 @@ def overlap_held(bench, case: Case) -> None:
     check_seat(bench, case, N2, pilot, "after the flip")
     check_whole(bench, case, full, N2, other)
     case.finish(N2, before, "the state before the announcement")
+
+
+PLACED_WATCH_SECONDS = 120
+
+
+def case_overlap_placed(bench, case: Case) -> None:
+    config = {
+        "unit.placement": "true",
+        "unit.idleSeconds": "3600",
+        # Above the 20 s from which the Registry takes a grant given back for a refused one.
+        "flip.overlapWaitSeconds": "22",
+        **(RED_CONFIG[case.name] if RED else {}),
+    }
+    bench.cluster.handover_config(config)
+    try:
+        overlap_placed(bench, case)
+    finally:
+        bench.cluster.handover_config({key: CONFIG.get(key) for key in config})
+
+
+def overlap_placed(bench, case: Case) -> None:
+    def grants() -> list[str]:
+        """The Gateway's lines about grants of the unit to node-2."""
+        log = (bench.run_root / "gateway.log").read_text(errors="replace")
+        return re.findall(rf"Unit placement: unit {case.grid} granted to {N2} .*", log)
+
+    def refused_once(count: int, what: str) -> None:
+        wait_until(
+            lambda: len(grants()) > count, 60, f"overlap-placed: {what}: a grant"
+        )
+        # Before the fix the next grant comes within a second of the give-back.
+        wait_until(
+            lambda: row(bench, case.grid)["Grant"] is None or len(grants()) > count + 1,
+            60,
+            f"overlap-placed: {what}: the grant goes back",
+        )
+
+    def seconds_until(ready, timeout: float) -> float | None:
+        started = time.time()
+        while time.time() - started < timeout:
+            if ready():
+                return round(time.time() - started, 1)
+            time.sleep(0.5)
+        return None
+
+    # The game's trash removal took the idle unit after six minutes, and node-1 closed early on the red arm.
+    trash = node(bench, N1, "/admin-sync-trash")
+    node(
+        bench,
+        N1,
+        f"/admin-sync-trash-upload?enable=false&blockCount={trash['BlockCountThreshold']}"
+        f"&voxelAge={trash['VoxelAgeThreshold']}",
+        "POST",
+    )
+    wait_until(
+        lambda: not any(
+            node(bench, name, "/admin-sync-trash")["TrashRemovalEnabled"]
+            for name in (N1, N2)
+        ),
+        30,
+        "overlap-placed: the trash removal is off",
+    )
+    # Static, so the unit is the one placement moves.
+    other = obstacle(bench, case, 1.0, 0.6, 0.4, static=True)
+    refused_once(0, "at rest inside the station")
+    time.sleep(PLACED_WATCH_SECONDS)
+    ordered = grants()
+    bench.record("overlap-placed-grants", ordered)
+    case.check(
+        f"the refused takeover is not ordered again within {PLACED_WATCH_SECONDS} s",
+        len(ordered) == 1,
+        f"{len(ordered)} grants",
+    )
+    case.check(
+        "node-1 simulates the unit",
+        units(bench, N1, case.grid)["role"] == "sim",
+    )
+    bench.cluster.handover_config({"unit.idleSeconds": "5"})
+    unloaded = seconds_until(lambda: row(bench, case.grid)["Offline"], 90)
+    bench.record("overlap-placed-unload-seconds", unloaded)
+    case.check("the idle unit unloads", unloaded is not None, f"{unloaded} s")
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
+    # Both back where they were, for the drain.
+    for grid, name in ((other, N2), (case.grid, N1)):
+        wait_until(
+            lambda: not row(bench, grid)["Unload"] or row(bench, grid)["Offline"],
+            60,
+            "overlap-placed: no unload is under way",
+        )
+        if row(bench, grid)["Offline"]:
+            before = len(grants())
+            bench.cluster.post(f"/registry/units/load?unit={grid}&node={name}")
+            simulated_on(bench, case.name, name, grid)
+            if grid == case.grid:
+                refused_once(before, "loaded again")
+    bench.cluster.nodes_stop("remove", N1, reason="SE-3230")
+
+    def closed() -> bool:
+        return not any(
+            r["Node"] == N1 and r["State"] in (0, "Active")
+            for r in bench.cluster.get("/registry/nodes")
+        )
+
+    drained = seconds_until(closed, 330)
+    bench.record("overlap-placed-drain-seconds", drained)
+    bench.record("overlap-placed-grants-all", grants())
+    case.check(
+        "node-1 closes without waiting for its patience",
+        drained is not None and drained < 60,
+        f"{drained} s",
+    )
 
 
 def case_overlap_refused(bench, case: Case) -> None:
@@ -2987,7 +3108,8 @@ def main() -> int:
     global RED
     RED = args.red
     selected = [name for name in args.cases.split(",") if name]
-    unknown = [name for name in selected if name not in CASES]
+    node_control = selected == [NODE_CONTROL_CASE]
+    unknown = [name for name in selected if name not in CASES and not node_control]
     if unknown:
         parser.error(f"unknown cases {unknown}")
     os.environ.setdefault("CLUSTER_LEASE_TTL_SECONDS", LEASE_SECONDS)
@@ -2999,6 +3121,7 @@ def main() -> int:
         run(bench, selected, args.credentials)
 
     scenario.regular_nodes = 2
+    scenario.node_control = node_control
     outcome = bench_module.run_scenario(
         scenario,
         "P2-UNIT-FLIP",

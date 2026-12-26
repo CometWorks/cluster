@@ -117,7 +117,10 @@ turns placement on with no player connected and checks that the Gateway unloads 
 (`overlap-held`, `overlap-refused`, `touching-taken`) put a second station on node-2 inside the first one's blocks,
 or 3 cm beside it, and check that the takeover is held or refused in the first place and goes through in the second,
 with no block lost; the first two now also seat a body in the unit and check that it stays seated, and that held
-announcements are not counted. `inside-rest` puts the second station's armor into the unit's functional blocks (the
+announcements are not counted. `overlap-placed` (SE-3230) rests the unit inside a static station of node-2 with
+placement on: the refused takeover is ordered once in two minutes, the idle unit unloads, and node-1 closes in seconds
+when it is removed. It runs only by itself (`--cases overlap-placed`); `--red` shows the behavior before the fix.
+`inside-rest` puts the second station's armor into the unit's functional blocks (the
 shapes decide at rest), `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
 `inside-fly-out` flies the unit with its pilot into the ghost and stops it there with the soft wall off, as by default
 (held, refused, then flown out and taken over), and with `ghost.softWallMps` at 15 `wall-stop` lets the unit drift at a
