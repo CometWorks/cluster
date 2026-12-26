@@ -360,6 +360,24 @@ copy would take such a default for a change. HARMLESS in the file says why the o
 store, cash, safe zone, building, hand tools) once at a station of the player's node, where each must work, and once at
 the ghost of another node's station, where nothing may change. `--expect-old` prints what an older build loses.
 
+`OLD_PACKAGE=folder python Test/unit_back_scenario.py` stops the new package cleanly and starts an older one on its state:
+an offline station with a safe zone and two bags must load with all of them. `back_scenario.py` does the same with a client
+in a ship. `OLD_PACKAGE=folder python Test/mix_refused_scenario.py` checks that a node of another release is refused, both
+ways round.
+
+`python Test/start_stall_scenario.py` (P2-START-STALL, SE-3181) needs no client. A step of 80 s in a node's start is no
+stall; once the node has started, the Registry closes it for a step of 70 s.
+
+`python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
+antennas must keep its frames under `--limit` ms.
+
+`python Test/self_test_scenario.py` runs every section of the plugin's self-test on node-1 and the World Authority of a
+running cluster, and the Gateway's. `python Test/package_self_tests.py` runs the self-tests of the package's own programs.
+
+Helpers of the client rows: `keep_view_hops_scenario.py` runs the legs `hops` and `hops_split` of P2-KEEP-VIEW and the
+softer hit of the leg `wall`, and `lost_grids.py` lists the grids a client stopped showing, and for how long. In the test plugin,
+`ReplicationTraceRoutes.cs` (`/replication-trace`) records what a node sends a client for a block and its grids.
+
 `python Test/ghost_character_peers_scenario.py` (P2-GHOST-CHARACTER-PEERS, SE-3032) needs no client and a third node.
 It checks that a plugin's `LocateEntity` answers Local for a body and Unowned for its ghost, that node-1's control
 listener answers while 60 bodies come into view at once, and that node-1's ghosts stay on node-2 while node-3 hangs

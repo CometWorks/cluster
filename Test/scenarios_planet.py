@@ -66,7 +66,7 @@ from clients import REMOTE_PASSWORD, REMOTE_USER, Client
 from cluster import CRASH_ENV, MAGNETAR_GITHUB_CACHE, ClusterError, port_open, share_github_cache, split_endpoint, \
     wait_until
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _grid_ops, _join, _lines, _nodes, \
-    _partitions, _put_client_on, _wait_line
+    _put_client_on, _wait_line
 from scenarios_recovery import RECOVERY_TIMEOUT
 from unit_rebuild_scenario import import_unit_copies
 from se_remote import RemoteAPI

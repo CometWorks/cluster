@@ -184,7 +184,7 @@ correlation.
 
 | Type | Name | Body |
 |---|---|---|
-| 10 | `JoinRequest` (Rust→C#, corr) | `{clientId, session, service:"DirectTransport"/"Steam", name, remote}`. A Direct ConnectRequest, or a Steam P2P session: its session request, or the first packet from a user with no session (a rejoin inside the 30 s grace). See **Steam** |
+| 10 | `JoinRequest` (Rust→C#, corr) | `{clientId, session, service:"DirectTransport"/"Steam", name, remote, login?, waitedMs?}`. `login` and `waitedMs` come from Steam only: whether the login is among the packets that wait for the answer, and how long the join has waited. A login ends the player's session on another relay ([SE-3197](https://tasks.cometworks.se/tasks/SE-3197)). A Direct ConnectRequest, or a Steam P2P session: its session request, or the first packet from a user with no session (a rejoin inside the 30 s grace). See **Steam** |
 | 11 | `JoinAnswer` (answer to 10) | `{decision:"accept"/"hold"/"reject", reason?}`. On accept, C# then sets `link` with a `SessionUpdate`. On hold, gateway-rs re-asks every second while the request is held |
 | 12 | `ClientMessage` (Rust→C#) | `{clientId, session, messageId, packet:base64}` for the messages C# acts on: 14 CLIENT_CONNECTED and 8 CLIENT_READY. The packet is still relayed per the rules |
 | 15 | `ClientEvent` (Rust→C#) | `{clientId, session, event, detail?}`. Events: `disconnected{reason}`, `backlogOverflow{which}`, `backlogExpired`, `targetReady{endpoint}`, `silent`, `ackBacklog`, `duplicateServerData`, `switchPackets{counts}`, `waited{counts}` |

@@ -788,7 +788,7 @@ removal, and after 2.5 s at the latest.
 A player who left the seat during the change is on its feet, but the client missed the message that nobody controls the
 seat any more. It would take control of the empty seat as soon as it gets the piece, and the body couldn't move. So the
 node repeats that message for the empty seats of every grid it sends a client that came from another node
-(`releasedSeats` in `GET /keep-view`), also after the next change: a node can still have a ghost of the piece.
+(`releasedSeats` in `GET /cluster/keep-view`), also after the next change: a node can still have a ghost of the piece.
 
 **Fallbacks** are for one grid each: more than 500 new or changed blocks, another number of state groups, a taken id, a copy
 the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
@@ -2286,9 +2286,9 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
     pad's unit, so neither loads without the other. A unit's id is its lowest grid's id; a format 1 unit takes in the
     groups resting on it, and two format 1 units are left for the runtime pass to merge;
   - floating objects and bags ride the unit with the nearest sphere center when they are within its sphere plus
-    `unit.looseMeters` (SE-2939's `UnitRegroupPlanner.Ride`). Further out a bag still rides it, and its position goes
-    to the unit's far riders (`UnitRiders`), while a floating object is dropped, counted: at runtime its node would
-    hold it unsaved. The game saves no dead body (death clears the character's Save flag);
+    `unit.looseMeters` (SE-2939's `UnitRegroupPlanner.Ride`). Further out a bag still rides it, and the converter writes
+    its position to the unit's far riders (`UnitRiders`), while a floating object is dropped, counted: at runtime its
+    node would hold it unsaved. The game saves no dead body (death clears the character's Save flag);
   - meteors and missiles are dropped;
   - a block safe zone's entity rides the unit of its block;
   - any other type is a problem, so nothing is dropped silently.
@@ -2450,9 +2450,11 @@ Loose entities ride units (`UnitRegroupPlanner.Ride`). Each pass, the nearest un
 
 - every floating object, inventory bag and loot bag of a destroyed container within `unit.looseMeters` of the unit's
   sphere;
-- beyond that, inventory bags (a dead player's items) at any distance. These are the unit's far riders.
-  Their positions go to the Registry (`POST /registry/units/riders`, read with `GET /registry/units/riders`), so the
-  voxel reset can keep clear of them while the unit is online or offline.
+- beyond that, inventory bags (a dead player's items) at any distance.
+
+The bags outside the unit's sphere are its far riders, also those within `unit.looseMeters` (SE-3227). Their positions go
+to the Registry (`POST /registry/units/riders`, read with `GET /registry/units/riders`), so the voxel reset can keep clear
+of them while the unit is online or offline.
 
 An adopted entity is saved with the unit's grids, parked with it and built back on resume and thaw. In a flip it goes
 along (`flip.carryLoose`, see "Keeping the client's view"). A floating object beyond `unit.looseMeters`, and anything on
@@ -2812,8 +2814,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `DELETE /cluster/ghost-watch[?grid=id]` | viewer, operator | drop one ghost, or all of them |
 | `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, `stale` (SE-3033: moving ghosts held because their feed stopped for `ghost.maxExtrapolationMs`), and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `rebuiltStarts` by cause); `fullRangeMeters` and `syncMeters` are the detail range in force and the game's sync distance, and each ghost has `highPriority` (its movement goes out at the game's high priority now); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
 | `GET /cluster/ghost-snapshot?grid=&detail=` | source, peer | the grid's gzip'd builder |
-| `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
-| `GET /cluster/keep-view` | target, operator | whether this node keeps views, the calculated and taken ids, what waits per client, and the counters |
+| `POST /cluster/ghost-subscribe?node=[&anew=ids]` | source, peer | body: comma-separated grid ids this node ghosts. `anew`: those whose ghost it built since it last asked |
+| `GET /cluster/keep-view` | target, operator | whether this node keeps views, the calculated and taken ids, what waits per client, and the counters (`claimedSplit`: grids kept for a client while they were falling apart, whose other changes are left for later) |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
 | `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
 | `POST /cluster/voxel-applied` | target, peer | body `{storage: sequence}`: `true` once this node has applied the voxel journal up to there |
