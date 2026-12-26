@@ -200,7 +200,7 @@ public void Main(string argument, UpdateType source) {
 
 
 LEFT = re.compile(
-    r"(?P<at>\S+ \S+) .*client_view_prune client=(?P<client>\d+) .*destroyedRoots=(?P<sent>\d+)"
+    r"(?P<at>\S+ \S+) .*keep_view_removals client=(?P<client>\d+) ids=(?P<ids>\[.*\])"
 )
 ADOPTED = re.compile(r"(?P<at>\S+ \S+) .*client-view adopt client=(?P<client>\d+)")
 
@@ -3049,13 +3049,13 @@ class Rig:
         self.dead.add(A)
 
     def lost_removals(self) -> tuple[int, list]:
-        """How often a client left a node, and when it didn't get all that the node still removed. They can come late:
-        the Gateway keeps them until the next node is ready."""
+        """How often a client left a node, and when it didn't get each of the removals it was sent then, by network id.
+        They can come late: the Gateway keeps them until the next node is ready."""
         gone = {
             client: [
-                (row["t"], row["destroyed"])
+                (row["t"], row["gone"])
                 for row in probe.events()
-                if row["e"] == "replicables"
+                if row["e"] == "replicables" and row["gone"]
             ]
             for client, probe in self.probes.items()
         }
@@ -3081,18 +3081,13 @@ class Rig:
             # has left over in the end is checked by strays().
             if any(at < killed < (back or killed + 1) for killed in self.killed):
                 continue
-            back = back or at
-            rows = [each for each in gone[client] if at - 50 < each[0] < back + 5000]
-            # The removals come together; other objects come and go before and after that.
-            got = max(
-                (
-                    sum(count for t, count in rows if first <= t < first + 100)
-                    for first, _ in rows
-                ),
-                default=0,
-            )
-            if got < int(row["sent"]):
-                lost.append([row["node"], row["at"], row["sent"], got])
+            sent = set(json.loads(row["ids"]))
+            until = (back or at) + 15000
+            for t, ids in gone[client]:
+                if at - 50 < t < until:
+                    sent.difference_update(ids)
+            if sent:
+                lost.append([row["node"], row["at"], len(sent), sorted(sent)[:5]])
         return len(left), lost
 
     def strays(self, client: int) -> dict[str, str] | None:

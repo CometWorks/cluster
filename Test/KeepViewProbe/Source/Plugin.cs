@@ -67,8 +67,10 @@ public class Plugin : IPlugin
 
     internal static long LastSync,
         Received;
-    internal static int Created,
-        Destroyed;
+    internal static int Created;
+
+    /// <summary>The network ids the client was told to remove since the last frame.</summary>
+    internal static readonly System.Collections.Concurrent.ConcurrentQueue<uint> Destroyed = new();
 
     internal static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -301,9 +303,15 @@ public class Plugin : IPlugin
                 $",\"id\":{each.Key},\"added\":{each.Value.Added},\"removed\":{each.Value.Removed},\"what\":\"{each.Value.What}\""
             );
         blocks.Clear();
-        if (Created + Destroyed > 0)
-            Write("replicables", $",\"created\":{Created},\"destroyed\":{Destroyed}");
-        Created = Destroyed = 0;
+        List<uint> gone = new();
+        while (Destroyed.TryDequeue(out uint id))
+            gone.Add(id);
+        if (Created + gone.Count > 0)
+            Write(
+                "replicables",
+                $",\"created\":{Created},\"destroyed\":{gone.Count},\"gone\":[{string.Join(",", gone)}]"
+            );
+        Created = 0;
 
         object character = MySession.Static.LocalCharacter;
         if (!ReferenceEquals(character, body))
@@ -484,5 +492,10 @@ internal static class CreatePatch
 [HarmonyPatch(typeof(MyReplicationClient), nameof(MyReplicationClient.ProcessReplicationDestroy))]
 internal static class DestroyPatch
 {
-    private static void Prefix() => System.Threading.Interlocked.Increment(ref Plugin.Destroyed);
+    private static void Prefix(MyPacket packet)
+    {
+        long position = packet.BitStream.BitPosition;
+        Plugin.Destroyed.Enqueue(packet.BitStream.ReadNetworkId().Value);
+        packet.BitStream.SetBitPositionRead(position);
+    }
 }

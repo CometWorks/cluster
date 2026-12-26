@@ -152,6 +152,7 @@ internal static class TestRoutes
         VoxelFenceRoutes.Register(); // SE-2263 a grid in a fresh pit under a planet surface across a handover
         VoxelFlipWatch.Register(); // SE-2849 the rock under a mining ship at a flip
         ModsRoutes.Register(); // SE-3168 what the mods of the live world keep of a ship
+        PrunedRemovals.Register(); // SE-3200 what a client that leaves is told to remove
         KeepViewRoutes.Register(); // SE-3007 grids a client keeps over a change of its node
         ChangesRoutes.Register();
         DockHandoverRoutes.Register(); // SE-2432 docked, gear-locked and resting grids in a planet pit across a handover
