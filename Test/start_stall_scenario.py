@@ -24,7 +24,8 @@ FIRST_MS, LATER_MS = 80_000, 70_000
 def closed_after(bench, since: float, until: float) -> float | None:
     """Seconds from ``since`` to the first moment node-1 is no longer Active, or None up to ``until``."""
     left = _poll(
-        lambda: str(state_of(bench, "node-1")) not in ("Active", "0", "None") and time.time(),
+        lambda: str(state_of(bench, "node-1")) not in ("Active", "0", "None")
+        and time.time(),
         until - time.time(),
         0.5,
     )
@@ -62,7 +63,11 @@ def run(bench) -> None:
     bench.check(
         "the Registry leaves the starting node alone",
         closed is None,
-        f"closed after {closed} s" if closed else f"active through a step of {FIRST_MS // 1000} s",
+        (
+            f"closed after {closed} s"
+            if closed
+            else f"active through a step of {FIRST_MS // 1000} s"
+        ),
     )
     if closed:
         return
@@ -85,9 +90,17 @@ def main() -> int:
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
     outcome = bench_module.run_scenario(
-        run, "P2-START-STALL", "SE-3181: a long step in a node's start is no stall", "2", results
+        run,
+        "P2-START-STALL",
+        "SE-3181: a long step in a node's start is no stall",
+        "2",
+        results,
     )
-    print(json.dumps({"passed": outcome.passed, "error": outcome.error, "results": str(results)}))
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
     print("PASS" if outcome.passed else "FAIL")
     return 0 if outcome.passed else 1
 
