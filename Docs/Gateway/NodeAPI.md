@@ -13,7 +13,7 @@ still accepts a version 1 query parameter when there is no body.
 
 | Route | Request body |
 |---|---|
-| `adopt-ready`, `adopt` | The captured client view, including when restoring it to the source |
+| `adopt-ready`, `adopt` | The captured client view, including when restoring it to the source: Base64, or for `adopt-ready` the bytes themselves as `application/octet-stream` (SE-3241) |
 | `chat-send`, `player-chat`, `shutdown-notice` | Message text |
 | `profiles/cache/clear`, `grid-delete`, `global-state/publish` | Cache key, grid name or payload, respectively |
 | `voxel-base-file`, `voxel-journal`, `voxel-journal-entries`, `voxel-range-hash` | Storage name |
@@ -79,7 +79,8 @@ routes, under the same error handling.
 | --- | --- |
 | `GET /cluster/partitions` | the node's load report, which the Gateway's unit loop reads every pass: `simulationRatio`, `threadLoad`, `unitsLoadUs`, `syncDistance`, `margin` (`partition.margin`, the co-location envelope around the units), `encounters` (the World Authority's encounter deadlines), and `partitions`, always an empty array for Registries before SE-2946. The route keeps its name |
 | `GET /cluster/partition-of?entity=ID` | `{entity, partition, unit}`: the unit the entity is in (0: none). `partition` is always 0, kept for Registries before SE-2946 |
-| `POST /cluster/adopt`, `POST /cluster/adopt-ready` | adoption of a client view on the target or its restoration on the source (the character follow of a flip). The node adopts whichever session of the client it has, so the Gateway asks only while the captured session is open, and holds the client's next join while a request runs (SE-3167) |
+| `POST /cluster/adopt`, `POST /cluster/adopt-ready` | adoption of a client view on the target or its restoration on the source (the character follow of a flip). The node adopts whichever session of the client it has, so the Gateway asks only while the captured session is open, and holds the client's next join while a request runs (SE-3167). With `change=<id>`, one id per change of the node (SE-3241): when the client isn't ready yet (503), the node holds the view for a minute, and the same request with `&held=true` and no body asks again; 410 when the node has no view of that change. A change that was adopted already is answered with 200 and not adopted again, so the Gateway can ask again after a lost answer |
+| `POST /cluster/character-release?...&keep=true&small=true` | with `small=true` the answer is `application/octet-stream`: the JSON without `state`, a line end, and the view in the form CHV3. The Gateway asks for it when the target says `smallViews` in `GET /cluster/keep-view` (SE-3241) |
 
 ### Ghost grids
 
