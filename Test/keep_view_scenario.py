@@ -2201,22 +2201,23 @@ class Rig:
         self.pin(self.ship["grid"], N1)
         self.follow(A, N1)
         x, y, z = self.ship["at"]
-        whole = self.node(
-            N2,
-            f"/keep-view-spawn?x={x}&y={y + 90}&z={z}&name=shrunk&static=true",
-            "POST",
-        )["grid"]
-        self.pin(whole, N2)
-        for client in (A, B):
-            wait_until(
-                lambda: whole in self.probes[client].grids(),
-                60,
-                f"{client % 10} shows the station",
-            )
-        armor = f"/keep-view-armor?grid={whole}&on="
-        self.node(N2, armor + "false", "POST")
-        feed = self.bench.cluster.handover_config
         for number in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS") or 4)):
+            # One of its own per round: a ghost isn't built again twice for the same difference.
+            whole = self.node(
+                N2,
+                f"/keep-view-spawn?x={x}&y={y + 90 + 20 * number}&z={z}&name=shrunk&static=true",
+                "POST",
+            )["grid"]
+            self.pin(whole, N2)
+            for client in (A, B):
+                wait_until(
+                    lambda: whole in self.probes[client].grids(),
+                    60,
+                    f"{client % 10} shows the station",
+                )
+            armor = f"/keep-view-armor?grid={whole}&on="
+            feed = self.bench.cluster.handover_config
+            self.node(N2, armor + "false", "POST")
             self.node(N2, armor + "true", "POST")
             time.sleep(2)
             # A ghost doesn't show what was built since.
