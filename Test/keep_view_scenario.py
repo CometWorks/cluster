@@ -58,6 +58,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              with the change or shortly after, so nothing corrects a hit that counts twice for a player beside it (SE-3126)
   growing    B stays on node-2 while blocks are built, welded, painted and replaced on node-1's station: B sees them, also
              those that came while node-2 built its copy (SE-3185)
+  selftest   every section of the node's self-test on both nodes (ask for it)
   welding    the same with a station that is welded and built on for CLUSTER_TEST_KEEP_WELD_SECONDS: what it costs both
              nodes. CLUSTER_TEST_KEEP_EXTRA sets the size (ask for it)
   pace       A sits, twice there and back, while blocks, names and inventories change before, during and after the change
@@ -80,6 +81,7 @@ import signal
 import shutil
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -128,6 +130,7 @@ ON_REQUEST = (
     "pistons",
     "pistons_plate",
     "welding",
+    "selftest",
     "tools",
     "coast",
     "giveup",
@@ -597,6 +600,24 @@ class Rig:
         time.sleep(5)
 
     # -- a leg --------------------------------------------------------
+
+    def selftest(self) -> None:
+        """Every section of the node's self-test, one by one, on both nodes."""
+        for name in (N1, N2):
+            sections = self.node(name, "/self-test?section=keep-view")["sections"]
+            failed = {}
+            for section in sections:
+                try:
+                    result = self.node(name, f"/self-test?section={section}")
+                    if result.get("ok") is not True:
+                        failed[section] = json.dumps(result)[:400]
+                except Exception as fault:  # noqa: BLE001 - the others still run
+                    failed[section] = str(fault)[:400]
+            self.bench.check(
+                f"selftest: {name} passes all {len(sections)} sections",
+                bool(sections) and not failed,
+                json.dumps(failed)[:900],
+            )
 
     def leg(self, name: str, grid: int, target: str, during=None, move=None) -> dict:
         travelers = (
@@ -2229,6 +2250,59 @@ class Rig:
             new.write_text(ms)
             new.rename(path.with_name(f"{path.name}.{how}"))
 
+    def build_on(self, grid: int) -> Callable[[], bool]:
+        """CLUSTER_TEST_KEEP_BUILD=1: from now on the grid's node builds, welds, paints, replaces and takes off blocks,
+        while the players' old copies of the grid are held back. The result ends that and says whether all was built.
+        """
+        node, stop, built = self.owner(grid), threading.Event(), []
+
+        def work() -> None:
+            while not (stop.is_set() and built):
+                for what in ("frames", "weld", "paint", "swap", "raze"):
+                    path = f"/keep-view-grow?grid={grid}&what={what}"
+                    there = self.node(node, path, "POST")["there"]
+                    # 13 or 14 with all of them, by the grid.
+                    built.append(there >= (12 if what == "raze" else 13))
+                    time.sleep(0.4)
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+
+        def end() -> bool:
+            stop.set()
+            worker.join(30)
+            return bool(built) and all(built)
+
+        return end
+
+    def alike(self, grid: int, seconds: float = 40) -> dict:
+        """Where a player, or the ghost on a node, has another block, integrity or paint than the grid's node."""
+        off: dict = {}
+
+        def compare() -> bool:
+            owner = self.owner(grid)
+            looks = {
+                name: self.node(name, f"/keep-view-state?grid={grid}").get("blocks", {})
+                # A node without a player needs no ghost.
+                for name in {owner, self.session(A), self.session(B)}
+            }
+            looks |= {
+                "AB"[client == B]: self.probes[client].state(grid) for client in (A, B)
+            }
+            off.clear()
+            for name, blocks in looks.items():
+                for at in set(looks[owner]) | set(blocks):
+                    pair = [
+                        "|".join((look.get(at) or "none").split("|")[:3])
+                        for look in (looks[owner], blocks)
+                    ]
+                    if pair[0] != pair[1]:
+                        off.setdefault(name, {})[at] = pair
+            return not off
+
+        _poll(compare, seconds, interval=1)
+        return off
+
     def split_behind(self) -> None:
         """SE-3117: A has a big station on its screen and leaves the station's node. So many seconds later
         (CLUSTER_TEST_KEEP_SPLIT_AFTER, one for each round) the station falls apart there. A shows the station and each
@@ -2236,7 +2310,10 @@ class Rig:
         (CLUSTER_TEST_KEEP_FREEZE) has it take the loss of the blocks and the parts in one frame. With
         CLUSTER_TEST_KEEP_SPLIT_STAY=1 A turns back so many seconds after its arrival, while the parts are still on their
         way. The station and the parts are to stay on the screen, but for the moment in which a part replaces its blocks.
+        CLUSTER_TEST_KEEP_BUILD=1: `build_on` from the split until A is there, and again on the way back. `whole` instead
+        of the 1: the station doesn't fall apart.
         """
+        builds = os.environ.get("CLUSTER_TEST_KEEP_BUILD")
         bench, rows, ship = self.bench, [], self.ship["grid"]
         stay = os.environ.get("CLUSTER_TEST_KEEP_SPLIT_STAY")
         self.sit()
@@ -2270,8 +2347,7 @@ class Rig:
             wait_until(lambda: self.session(A) != N2, 30, "A has left node-2", 0.02)
             self.hamper(A, "freeze")
             time.sleep(float(after))
-            self.change(whole)
-            owned: set[int] = set()
+            owned: set[int] = {whole}
 
             def parts() -> bool:
                 owned.update(
@@ -2282,7 +2358,10 @@ class Rig:
                 # The station and 5 parts; a cut through a bigger one leaves 2.
                 return len(owned) >= (6 if extra <= 6000 else 3)
 
-            wait_until(parts, 30, "it fell apart", 0.1)
+            if builds != "whole":
+                self.change(whole)
+                wait_until(parts, 30, "it fell apart", 0.1)
+            built = self.build_on(whole) if builds else None
             self.follow(A, N1)
             row: dict = {"after": after, "whole": whole, "parts": len(owned) - 1}
             for node in (N1, N2):
@@ -2290,8 +2369,16 @@ class Rig:
                     time.sleep(float(stay))
                     continue
                 if node == N2:
+                    if builds and not built:
+                        built = self.build_on(whole)
                     self.pin(ship, N2)
                     self.follow(A, N2)
+                if built:
+                    time.sleep(3)
+                    row.setdefault("built", []).append(built())
+                    built = None
+                    time.sleep(8)  # What is only gone goes 5 s after the last part.
+                    row.setdefault("unlike", {})[node] = self.alike(whole)
                 off: dict = {}
 
                 def right() -> bool:
@@ -2322,6 +2409,12 @@ class Rig:
                     not row[node]["off"],
                     json.dumps(row[node]),
                 )
+            if builds:
+                bench.check(
+                    f"split_behind {number + 1}: players and ghost have the blocks built meanwhile",
+                    all(row["built"]) and not any(row["unlike"].values()),
+                    json.dumps([row["built"], row["unlike"]])[:900],
+                )
             bench.check(
                 f"split_behind {number + 1}: back on node-2 A sees a block of each part switched",
                 not row["deaf"],
@@ -2351,7 +2444,11 @@ class Rig:
         loses an armor block after node-2 has sent its snapshot, so the new ghost has one too many and is built once more.
         The players see the station all the time, and in the end without the block. Nothing falls apart and nobody changes
         the node. ghost.damageFeed is off for the loss, as a node that fetches a ghost for the first time isn't told of it.
+        CLUSTER_TEST_KEEP_BUILD=1: `build_on` as soon as the ghost was built once more, and a block in the lost one's
+        place: the same, another kind, a bigger one. The players still have the old block there. armor, gyro or tank
+        instead of the 1 is that kind each time.
         """
+        builds = os.environ.get("CLUSTER_TEST_KEEP_BUILD")
         self.sit()
         self.pin(self.ship["grid"], N1)
         self.follow(A, N1)
@@ -2391,7 +2488,17 @@ class Rig:
                     15,
                 )
             )
+            built, unlike = True, {}
+            if builds:
+                end = self.build_on(whole)
+                kinds = ("armor", "gyro", "tank")
+                kind = builds if builds in kinds else kinds[number % 3]
+                self.node(N2, f"{armor}true&kind={kind}", "POST")
+                time.sleep(3)
+                built = end()
             time.sleep(8)  # What is only gone goes 5 s after the ghost.
+            if builds:
+                unlike = self.alike(whole)
             has = self.grids(N2)[whole]["blocks"]
             sees: dict[str, int] = {}
 
@@ -2406,11 +2513,17 @@ class Rig:
                 for client in (A, B)
             }
             row = {"again": again, "node-2": has, "clients": sees, "unseen": off}
+            if builds:
+                row |= {"kind": kind, "built": built, "unlike": unlike}
             print("SHRUNK " + json.dumps(row), flush=True)
             for name, right in (
                 ("node-1 built its ghost again", again),
                 ("the players see the blocks it has", set(sees.values()) == {has}),
                 ("it stays on the screen", not any(off.values())),
+                (
+                    "players and ghost have the blocks built meanwhile",
+                    built and not unlike,
+                ),
             ):
                 self.bench.check(f"shrunk {number + 1}: {name}", right, json.dumps(row))
 

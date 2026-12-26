@@ -399,6 +399,7 @@ internal static class KeepViewRoutes
             }
         );
         // POST /keep-view-armor?grid=&on=[&served=BYTES]: takes one armor block off the floor's edge, or builds it again.
+        // kind=gyro|tank: another block in its place. The tank also fills the cell below, which is its position.
         // served: once this node has sent another node a snapshot of more than so many bytes.
         TestRoutes.Add(
             "POST",
@@ -407,6 +408,7 @@ internal static class KeepViewRoutes
             {
                 long id = TestRoutes.Long(context, "grid");
                 bool on = TestRoutes.Query(context, "on", "") == "true";
+                string kind = TestRoutes.Query(context, "kind", "");
                 string served = TestRoutes.Query(context, "served", "");
                 if (served != "")
                 {
@@ -419,10 +421,20 @@ internal static class KeepViewRoutes
                 object Armor()
                 {
                     var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
-                    if (on)
-                        Build(grid, ArmorCell);
-                    else
+                    if (!on)
                         grid.RazeBlock(ArmorCell);
+                    else if (kind == "gyro")
+                        Build(grid, ArmorCell, new(typeof(MyObjectBuilder_Gyro), "LargeBlockGyro"));
+                    else if (kind == "tank")
+                        Build(
+                            grid,
+                            ArmorCell - Vector3I.Up,
+                            new(typeof(MyObjectBuilder_OxygenTank), "LargeHydrogenTankSmall"),
+                            Vector3.Up,
+                            ArmorCell
+                        );
+                    else
+                        Build(grid, ArmorCell);
                     return new { blocks = grid.BlocksCount };
                 }
             }
@@ -1737,11 +1749,13 @@ internal static class KeepViewRoutes
     /// <summary>Adds a block, armor by default, with the game's own replicated build call.</summary>
     /// <param name="up">Upside down by default, its foot at the block above: a programmable block holds on by its foot
     /// only.</param>
+    /// <param name="to">Its last cell, for one that is bigger than <paramref name="at"/>.</param>
     internal static void Build(
         MyCubeGrid grid,
         Vector3I at,
         MyDefinitionId? type = null,
-        Vector3? up = null
+        Vector3? up = null,
+        Vector3I? to = null
     )
     {
         if (grid.GetCubeBlock(at) != null)
@@ -1757,7 +1771,7 @@ internal static class KeepViewRoutes
                 new(
                     definition.Id,
                     at,
-                    at,
+                    to ?? at,
                     at,
                     Quaternion.CreateFromForwardUp(Vector3.Forward, up ?? Vector3.Down),
                     MyEntityIdentifier.AllocateId(),
