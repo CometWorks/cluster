@@ -28,7 +28,35 @@ internal static partial class SelfTest
                 Place: new UnitPlace(5000, 0, 0, 40, false)
             )
         );
-        // SE-2939: a bag or logged-off body further out rides the unit too (a far rider), and its place is protected.
+        UnitAssert(
+            Holds(Occupancy(), 5000, 0, 0, 1040),
+            "an online unit whose owner (an older build) doesn't tell its bags keeps unit.looseMeters (1000) around it"
+        );
+        bed.Beat(
+            "one",
+            new UnitReport(
+                TestUnit,
+                UnitReport.Sim,
+                1,
+                Handled: 1,
+                Place: new UnitPlace(5000, 0, 0, 40, false, BagsTold: true)
+            )
+        );
+        UnitReport Moving(double speed) =>
+            new(
+                TestUnit,
+                UnitReport.Sim,
+                1,
+                Handled: 1,
+                Place: new UnitPlace(5000, 0, 0, 40, false, Speed: speed, BagsTold: true)
+            );
+        bed.Beat("one", Moving(20));
+        UnitAssert(
+            Holds(Occupancy(), 5000, 0, 0, 1040),
+            "a moving unit keeps the margin: it can be nearer when the reset runs"
+        );
+        bed.Beat("one", Moving(0));
+        // SE-2939: a bag further out rides the unit too, and its place is protected.
         bed.Registry.SetUnitRiders(
             TestUnit,
             "one",
@@ -48,8 +76,8 @@ internal static partial class SelfTest
             "partitionAt places a position at a far rider on the unit's owner"
         );
         UnitAssert(
-            online.Complete && Holds(online, 5000, 0, 0, 1040),
-            "an online unit blocks the reset where its owner reports it, with unit.looseMeters (1000) around it for the floating objects and bags it adopts"
+            online.Complete && Holds(online, 5000, 0, 0, 40),
+            "an online unit blocks the reset where its owner reports it, at its own size (SE-3227)"
         );
         UnitAssert(
             PartitionAt.Locate(5100, 0, 0, online, 3000, null)
@@ -69,7 +97,37 @@ internal static partial class SelfTest
         VoxelResetOccupancy offline = Occupancy();
         UnitAssert(
             offline.Complete && Holds(offline, 10, 20, 30, 1040),
-            "an offline unit blocks the reset at its parked sphere, with unit.looseMeters around it"
+            "an offline unit whose bags aren't known blocks the reset with unit.looseMeters around its parked sphere"
+        );
+        long stamp = bed.Registry.OfflineUnitGridsMissing(0, 1) is [{ Unit: TestUnit } missing]
+            ? missing.Stamp
+            : 0;
+        UnitAssert(
+            bed.Registry.SetUnitGrids(new(TestUnit, stamp, []))
+                && Holds(Occupancy(), 10, 20, 30, 1040)
+                && bed.Registry.OfflineUnitGridsMissing(0, 1).Length == 1,
+            "an older build's rows leave the bags unknown: a node still reads them from the save"
+        );
+        UnitAssert(
+            bed.Registry.SetUnitGrids(
+                new(
+                    TestUnit,
+                    stamp,
+                    [],
+                    [
+                        [9000, 0, 0],
+                        [500, 20, 30],
+                    ]
+                )
+            )
+                && bed.Registry.OfflineUnitGridsMissing(0, 1).Length == 0,
+            "a node reads the bags from the save"
+        );
+        offline = Occupancy();
+        UnitAssert(
+            Holds(offline, 10, 20, 30, 40)
+                && Holds(offline, 500, 20, 30, VoxelResetOccupancy.RiderMeters),
+            "an offline unit blocks the reset at its own size, and each of its bags does at its place (SE-3227)"
         );
         UnitAssert(
             Holds(offline, 9000, 0, 0, VoxelResetOccupancy.RiderMeters),
@@ -79,6 +137,23 @@ internal static partial class SelfTest
             PartitionAt.Locate(100, 20, 30, offline, 3000, null)
                 is { Covered: true, Node: null, Offline: true },
             "partitionAt finds an offline unit"
+        );
+
+        string body = Convert.ToBase64String(
+            System.Text.Encoding.UTF8.GetBytes(
+                "<MyObjectBuilder_Character><PositionAndOrientation><Position x=\"-1.5\" y=\"2E3\" z=\"3\" /></PositionAndOrientation></MyObjectBuilder_Character>"
+            )
+        );
+        UnitAssert(
+            GatewayRegistry.BodyPosition(body) is [-1.5, 2000, 3]
+                && Holds(
+                    VoxelResetOccupancy.Build([], [GatewayRegistry.BodyPosition(body)!]),
+                    -1.5,
+                    2000,
+                    3,
+                    VoxelResetOccupancy.RiderMeters
+                ),
+            "a logged-off body that stands alone blocks the reset at its place (SE-3227)"
         );
     }
 

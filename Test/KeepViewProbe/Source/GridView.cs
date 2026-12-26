@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
@@ -101,6 +102,19 @@ public static class GridView
         return view;
     }
 
+    internal static string Items(MyInventory inventory, bool ids = false) =>
+        string.Join(
+            " ",
+            inventory
+                .GetItems()
+                .Select(item =>
+                    (ids ? item.ItemId + "/" : "")
+                    + item.Content.SubtypeName
+                    + ":"
+                    + N((double)item.Amount)
+                )
+        );
+
     private static void Fat(Dictionary<string, string> view, string key, MyCubeBlock block)
     {
         view[key + "owner"] = block.OwnerId.ToString();
@@ -111,13 +125,7 @@ public static class GridView
         {
             view[key + "mass"] = N((double)block.GetInventory(0).CurrentMass);
             for (int i = 0; i < block.InventoryCount; i++)
-                view[key + "items" + i] = string.Join(
-                    " ",
-                    block
-                        .GetInventory(i)
-                        .GetItems()
-                        .Select(item => item.Content.SubtypeName + ":" + N((double)item.Amount))
-                );
+                view[key + "items" + i] = Items(block.GetInventory(i));
         }
         // Whatever the game syncs of it, by the property's place.
         if (block is MySyncedBlock { SyncType: { } synced })

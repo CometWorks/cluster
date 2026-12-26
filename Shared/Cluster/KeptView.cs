@@ -73,9 +73,13 @@ internal static partial class KeptView
 
         /// <summary>This node's copy, which the client gets when its turn comes (<see cref="View.TakesTurn"/>).</summary>
         public IMyReplicable InLine;
+
+        /// <summary>This node has its copy, and waits for the client to say that it has loaded the old one
+        /// (<see cref="ClientReplicableState.IsOpen"/>).</summary>
+        public bool Asked;
     }
 
-    private sealed class View
+    private sealed partial class View
     {
         public readonly Dictionary<ulong, Held> ByKey = new();
 
@@ -85,6 +89,21 @@ internal static partial class KeptView
         /// <summary>The blocks of the client's copy of a grid, while they are not known to be the owner's: the grid is
         /// held, or this node shows a shell of it, or a ghost that differs.</summary>
         public readonly Dictionary<long, GridBlocks> Blocks = new();
+
+        /// <summary>SE-3117: of <see cref="Blocks"/> the held grids whose copy has blocks of a piece that waits for it
+        /// (<see cref="WaitsForMoved"/>), and until when it does.</summary>
+        public readonly Dictionary<long, long> Awaited = new();
+
+        /// <summary>The pieces that wait, and whether they are to be asked for again now: the game's own refresh would come
+        /// to them only seconds later.</summary>
+        public readonly HashSet<IMyReplicable> Pieces = new();
+        public bool AskForPieces;
+
+        public void Arrived(long grid) => AskForPieces |= Awaited.Remove(grid);
+
+        /// <summary>The pieces on their way to the client whose blocks it still has in an old copy
+        /// (<see cref="TakeMoved"/>).</summary>
+        public readonly HashSet<IMyReplicable> Moving = new();
 
         /// <summary>SE-3107: by grid and cell the hash of the texts the client has of a block without having the block's own
         /// replicable, which it gets later (<see cref="TickTexts"/>). No text reaches it until then.</summary>
@@ -102,10 +121,6 @@ internal static partial class KeptView
         /// <summary>SE-3143: the grid the client sits in waits as well: it is a piece of a ship that went from the client
         /// just now. Until the client has confirmed something sent after that, at most.</summary>
         public bool SeatWaits;
-
-        /// <summary>SE-3143: the client sat in that ship, and may still take its seat for the player's
-        /// (<see cref="ReleaseSeats"/>).</summary>
-        public bool LeftShip;
 
         /// <summary>Pilots on their way to the client as standing bodies: each sits down once the client has it.</summary>
         public readonly List<IMyReplicable> Seating = new();
@@ -226,13 +241,15 @@ internal static partial class KeptView
 
     /// <summary>The replicables below and with <paramref name="root"/> that the client has whole, the root first; null when
     /// the root is not one of them. One it only has in part is left out with all below it; <paramref name="open"/> says how
-    /// many, each a removal of its own when the root is kept.</summary>
+    /// many, each a removal of its own when the root is kept. <paramref name="unconfirmed"/>: also what it will have once
+    /// all that was sent is there (<see cref="MayHave"/>).</summary>
     private static List<IMyReplicable> Whole(
         MyReplicationServer server,
         MyClient client,
         IMyReplicable root,
         Func<IMyReplicable, bool> takes,
-        out int open
+        out int open,
+        bool unconfirmed = false
     )
     {
         open = 0;
@@ -249,15 +266,14 @@ internal static partial class KeptView
 
         bool Takes(IMyReplicable one) =>
             client.Replicables.TryGetValue(one, out MyReplicableClientData data)
-            && !data.IsPending
-            && !data.IsStreaming
+            && (!data.IsPending && !data.IsStreaming || unconfirmed && MayHave(server, client, one))
             && !ReplicationNetworkIdPatch.IsDetachedProxy(one)
             && StableNetworkIds.Has(server, one, StableNetworkIds.KeyOf(one))
             && takes(one);
     }
 
-    /// <summary>SE-3111: the most removals of single parts for a client that leaves. The Gateway holds 4,096 messages for a
-    /// client that changes its node and reconnects it above that.</summary>
+    /// <summary>SE-3111: the most removals of single parts for a client that leaves. The Gateway holds them while the client
+    /// changes its node, 65,536 messages and 48 MiB in all, and reconnects it above that.</summary>
     internal const int MaxRemovals = 1000;
 
     /// <summary>Which grids stay with a client, by the number of parts it hasn't confirmed yet: those with the fewest first,
@@ -351,7 +367,8 @@ internal static partial class KeptView
                         one =>
                             one is not MyCharacterReplicable { Instance: var each }
                             || !each.IsDead && (each != standing || body),
-                        out open
+                        out open,
+                        unconfirmed: root is MyCubeGridReplicable
                     );
             had += tree?.Count ?? 0;
             found.Add((root, tree, open));
@@ -444,6 +461,7 @@ internal static partial class KeptView
                 entry.Key = StableNetworkIds.KeyOf(one);
                 entry.RootKey = root;
                 entry.Groups = (byte)server.m_replicableGroups[one].Count;
+                entry.IsOpen = entry.IsPending;
                 entry.Stamp = Properties(server, one)
                     .SelectMany(group => group.m_propertyTimestamps)
                     .Select(time => time.Milliseconds)
@@ -481,8 +499,23 @@ internal static partial class KeptView
     /// <paramref name="whole"/>: what the client has whole. The texts of other blocks may not have reached it.</summary>
     private static GridBlocks HadOf(View view, MyCubeGrid grid, List<IMyReplicable> whole)
     {
-        if (view != null && view.Blocks.TryGetValue(grid.EntityId, out GridBlocks unmatched))
+        GridBlocks unmatched = view?.Blocks.GetValueOrDefault(grid.EntityId);
+        if (unmatched is { Rest: null })
             return unmatched.Current();
+        if (unmatched != null)
+        {
+            // Matched but for the rest: what this node did since isn't noted.
+            List<(Vector3I At, uint Hash)> rest = unmatched.RestLeft();
+            List<Vector3I> fresh =
+                rest.Count == 0 ? new() : unmatched.NewSince(GridBlocks.Of(grid));
+            view.Blocks.Remove(grid.EntityId);
+            GridBlocks both = HadOf(view, grid, whole).Own();
+            foreach (Vector3I at in fresh)
+                both.Show(at, null);
+            foreach ((Vector3I at, uint hash) in rest)
+                both.Show(at, hash);
+            return both.Current();
+        }
         GridBlocks had = GridBlocks.Of(grid, true);
         HashSet<IMyReplicable> has = whole.ToHashSet();
         Dictionary<Vector3I, uint> late = view?.Texts.GetValueOrDefault(grid.EntityId);
@@ -557,8 +590,9 @@ internal static partial class KeptView
     }
 
     /// <summary>The entity of a grid closes here and another one of the same grid is to come: the clients that have it keep
-    /// it. Called before the close. <paramref name="ghost"/>: it is a plain ghost with all blocks.</summary>
-    internal static void Hold(MyEntity entity, bool ghost = false)
+    /// it. Called before the close. <paramref name="ghost"/>: it is a plain ghost with all blocks.
+    /// <paramref name="shrinks"/>: the other one has fewer blocks, and the rest may be in grids that come after it.</summary>
+    internal static void Hold(MyEntity entity, bool ghost = false, bool shrinks = false)
     {
         if (
             !Enabled
@@ -596,10 +630,14 @@ internal static partial class KeptView
                 continue;
             }
             View view = ViewOf(id);
-            if (!view.Blocks.ContainsKey(grid.EntityId))
+            GridBlocks open = view.Blocks.GetValueOrDefault(grid.EntityId);
+            if (open is null or { Rest: not null })
             {
-                view.Blocks[grid.EntityId] = HadOf(view, grid, tree).Own();
-                view.Blocks[grid.EntityId].OfGhost = ghost;
+                GridBlocks had = HadOf(view, grid, tree).Own();
+                had.OfGhost = ghost;
+                if (shrinks || open != null)
+                    had.SplitMs = Environment.TickCount64;
+                view.Blocks[grid.EntityId] = had;
             }
             view.Texts.Remove(grid.EntityId);
             HoldTree(server, client, tree, Deadline);
@@ -704,10 +742,10 @@ internal static partial class KeptView
             Environment.TickCount64
         );
         DropShrunk(server, clientId, view);
-        if (leftGrid != 0 && view.ByKey.ContainsKey(StableNetworkIds.KeyOfGrid(leftGrid)))
+        if (leftGrid != 0)
         {
             view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
-            view.SeatWaits = view.LeftShip = true;
+            view.SeatWaits = true;
             DestroyHeld(
                 server,
                 clientId,
@@ -724,6 +762,8 @@ internal static partial class KeptView
             if (
                 server.GetObjectByNetworkId(new NetworkId(root.NetworkId)) is not IMyReplicable here
                 || StableNetworkIds.KeyOf(here) != root.Key
+                // A body that stood there and sits here: it comes with the grid of its seat.
+                || here.GetParent() != null
             )
                 continue;
             server.AddForClient(here, client.State.EndpointId, client, true);
@@ -787,11 +827,23 @@ internal static partial class KeptView
             || !replicable.ShouldReplicate(new MyClientInfo(client))
         )
             return false;
-        if (WaitsForIds(clientId, view, replicable))
+        if (
+            WaitsForMoved(server, clientId, view, replicable)
+            || WaitsForIds(clientId, view, replicable)
+            // The client would take the old grid's block for it. They come right after the piece's data.
+            || view.Moving.Count != 0
+                && replicable.GetParent() != null
+                && view.Moving.Contains(RootOf(replicable))
+        )
             return true;
         ulong key = StableNetworkIds.KeyOf(replicable);
         if (key != 0 && view.ByKey.TryGetValue(key, out Held held))
         {
+            if (held.State.IsOpen)
+            {
+                held.Asked = true;
+                return true;
+            }
             if (
                 held.State.IsUnconfirmed
                 && !(
@@ -849,8 +901,23 @@ internal static partial class KeptView
                     if (damaged == null && changes == null)
                         refused = "blocks";
                     if (damaged != null && !blocks.OfGhost)
+                    {
+                        // Not where it has another block: which one is newer isn't known.
+                        blocks.Lacks = changes?.Build.Except(changes.Remove).ToList();
+                        blocks.LacksMs = Environment.TickCount64;
                         changes?.Only(damaged);
-                    if (damaged == null || changes != null && (changes.Same || blocks.OfGhost))
+                    }
+                    if (
+                        changes != null
+                        && blocks.SplitMs != 0
+                        && (damaged == null || blocks.OfGhost)
+                    )
+                    {
+                        blocks.SplitMs = Environment.TickCount64;
+                        blocks.LeaveRest(changes);
+                        Count("claimedSplit");
+                    }
+                    else if (damaged == null || changes != null && (changes.Same || blocks.OfGhost))
                         view.Blocks.Remove(grid.EntityId);
                     else
                         Count("claimedOldGhost");
@@ -878,14 +945,12 @@ internal static partial class KeptView
                 if (grid != null)
                 {
                     view.Kept.Add(grid.EntityId);
+                    view.Arrived(grid.EntityId);
                     if (changes != null)
                     {
                         PatchBlocks(clientId, changes);
                         if (view.Blocks.TryGetValue(grid.EntityId, out GridBlocks open))
-                        {
-                            open.Show(grid, changes.Remove.Concat(changes.Change));
-                            open.Show(grid, changes.Build, built: true);
-                        }
+                            Patched(open, changes);
                     }
                 }
                 foreach (
@@ -918,8 +983,7 @@ internal static partial class KeptView
             view.Kept.Remove(created.EntityId);
             view.Blocks.Remove(created.EntityId);
             view.Texts.Remove(created.EntityId);
-            if (view.LeftShip)
-                ReleaseSeats(clientId, created);
+            ReleaseSeats(clientId, created);
         }
         else if (replicable is MyCharacterReplicable { Instance: { } pilot })
             return SeatInKeptGrid(server, replicable, pilot, client, view);
@@ -935,7 +999,8 @@ internal static partial class KeptView
     /// <summary>Game thread: the ghost <paramref name="grid"/> now shows what happened to these cells, and so do the
     /// clients that have it. One whose copy is still to be compared with the owner's state has them noted: a block that
     /// went and was built again is missing on the client (SE-3116).</summary>
-    internal static void Shown(MyCubeGrid grid, List<Vector3I> cells)
+    /// <param name="built">As blocks the clients didn't have.</param>
+    internal static void Shown(MyCubeGrid grid, List<Vector3I> cells, bool built = false)
     {
         if (cells.Count == 0 || Views.Count == 0)
             return;
@@ -948,14 +1013,15 @@ internal static partial class KeptView
                 && TryClient(Server(), clientId, out MyClient client)
                 && client.Replicables.ContainsKey(root)
             )
-                blocks.Show(grid, cells);
+                blocks.Show(grid, cells, built);
     }
 
     /// <summary>
-    /// SE-3114: a grid that lost more blocks than are patched since the client got it, a station that split for example,
-    /// goes before anything else is sent. The client frees the ids of their blocks only at the end of the frame
-    /// in which it removes them, and until then it refuses the same blocks in another grid, for good. So after any
-    /// loss the grids that bring blocks with ids wait <see cref="IdsWaitMs"/>.
+    /// SE-3114: the client frees the ids of a grid's blocks only at the end of the frame in which it removes them, and
+    /// until then it refuses the same blocks in another grid, for good. So after a loss the grids that bring blocks with
+    /// ids wait <see cref="IdsWaitMs"/>. SE-3117: a grid that lost many, a station that split for example, stays on the
+    /// screen, and each piece takes its own blocks from it (<see cref="WaitsForMoved"/>). Only a copy that the client may
+    /// not have whole, or whose blocks are not known, goes before anything else is sent.
     /// </summary>
     private static void DropShrunk(MyReplicationServer server, ulong clientId, View view)
     {
@@ -969,17 +1035,183 @@ internal static partial class KeptView
                 || had.Count <= grid.CubeBlocks.Count
             )
                 continue;
-            view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
             ulong key = StableNetworkIds.KeyOfGrid(id);
-            if (
-                had.Count - grid.CubeBlocks.Count <= GridBlocks.MaxPatches
-                && !(view.ByKey.TryGetValue(key, out Held held) && held.State.IsUnconfirmed)
-            )
+            bool confirmed = !(
+                view.ByKey.TryGetValue(key, out Held held) && held.State.IsUnconfirmed
+            );
+            bool many = had.Count - grid.CubeBlocks.Count > GridBlocks.MaxPatches;
+            // The patch of one that the client is still loading comes later than the ids would be free.
+            if (confirmed && (many || held?.State.IsOpen == true) && had.Blocks != null)
+            {
+                had.SplitMs = Environment.TickCount64;
+                continue;
+            }
+            view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
+            if (confirmed && !many)
                 continue; // Its lost blocks go with the patch, at once.
             DestroyHeld(server, clientId, view, key, "shrunk");
             view.Blocks.Remove(id);
         }
     }
+
+    /// <summary>
+    /// SE-3117: a new grid with blocks that the client still has in its copy of another one: a station broke apart while
+    /// the client changed its node. The client would refuse the whole piece and say all the same that it has it, so the
+    /// player would never see it. The blocks go from the old copy when the piece's data goes out (<see cref="TakeMoved"/>).
+    /// As long as this node has nothing of the old grid, its copy stays on the screen as it is, and the piece waits.
+    /// </summary>
+    private static bool WaitsForMoved(
+        MyReplicationServer server,
+        ulong clientId,
+        View view,
+        IMyReplicable replicable
+    )
+    {
+        if (
+            view.Blocks.Count == 0
+            || replicable is not MyCubeGridReplicable { Instance: { } piece }
+            || view.Blocks.ContainsKey(piece.EntityId)
+        )
+            return false;
+        bool waits = false;
+        foreach ((long id, _) in MovedTo(view, piece))
+        {
+            ulong key = StableNetworkIds.KeyOfGrid(id);
+            if (!view.ByKey.ContainsKey(key))
+            {
+                view.Moving.Add(replicable);
+                continue;
+            }
+            if (WaitsForHeld(server, clientId, view, id, piece))
+            {
+                view.Pieces.Add(replicable);
+                waits = true;
+            }
+        }
+        return waits;
+    }
+
+    /// <summary>No for too long, or the player sits in the piece: then the client loses the old copy instead.</summary>
+    private static bool WaitsForHeld(
+        MyReplicationServer server,
+        ulong clientId,
+        View view,
+        long grid,
+        MyCubeGrid piece
+    )
+    {
+        long now = Environment.TickCount64;
+        bool aboard = SitsIn(clientId, piece);
+        if (!aboard && view.Awaited.TryAdd(grid, now + 3 * (Deadline - now)))
+            Count("waitedForOldGrid");
+        if (!aboard && now < view.Awaited[grid])
+            return true;
+        DestroyHeld(
+            server,
+            clientId,
+            view,
+            StableNetworkIds.KeyOfGrid(grid),
+            aboard ? "player in its piece" : "its piece waited too long"
+        );
+        return false;
+    }
+
+    /// <summary>The old copies on the client that have blocks of this piece, and the cells of these.</summary>
+    private static List<(long Grid, List<Vector3I> Cells)> MovedTo(View view, MyCubeGrid piece)
+    {
+        List<(long, List<Vector3I>)> moved = new();
+        List<(Vector3I At, uint Hash)> withIds = piece
+            .GetFatBlocks()
+            .Select(block => (block.Position, GridBlocks.HashOf(block.SlimBlock)))
+            .ToList();
+        foreach ((long id, GridBlocks had) in view.Blocks)
+        {
+            MyEntities.TryGetEntityById(id, out MyEntity entity);
+            // A block that the old grid still has here isn't in the piece, whatever the hashes say.
+            bool Moved(Vector3I at, uint hash) =>
+                had.MayHave(at, hash) && (entity as MyCubeGrid)?.GetCubeBlock(at) == null;
+            if (withIds.Exists(block => Moved(block.At, block.Hash)))
+                moved.Add(
+                    (
+                        id,
+                        piece
+                            .CubeBlocks.Where(block =>
+                                Moved(block.Position, GridBlocks.HashOf(block))
+                            )
+                            .Select(block => block.Position)
+                            .ToList()
+                    )
+                );
+        }
+        return moved;
+    }
+
+    /// <summary>
+    /// The data of <paramref name="group"/>, or the last part of it, goes to the client next: takes the blocks of a piece
+    /// off the client's old copy (<see cref="WaitsForMoved"/>). That needs no pause: both go in order, the client builds
+    /// the piece aside with a list of ids of its own, and compares it with the rest only after it has freed the ids of all
+    /// it removed (MyEntityCreationThread.ConsumeResult).
+    /// </summary>
+    /// <returns>False: not yet, this node has just replaced its ghost of the old grid. The game tries again.</returns>
+    internal static bool TakeMoved(MyReplicationServer server, MyClient client, IMyStateGroup group)
+    {
+        ulong clientId = client.State.EndpointId.Id.Value;
+        if (
+            !Views.TryGetValue(clientId, out View view)
+            || !view.Moving.Contains(group.Owner)
+            || !ReplicationClientViewPatch.StreamEnds(group, client.State.EndpointId)
+        )
+            return true;
+        if (group.Owner is not MyCubeGridReplicable { Instance: { } piece })
+            return true;
+        List<(long Grid, List<Vector3I> Cells)> all = MovedTo(view, piece);
+        if (
+            all.Any(old =>
+                view.ByKey.ContainsKey(StableNetworkIds.KeyOfGrid(old.Grid))
+                && WaitsForHeld(server, clientId, view, old.Grid, piece)
+            )
+        )
+            return false;
+        view.Moving.Remove(group.Owner);
+        foreach ((long id, List<Vector3I> moved) in all)
+        {
+            if (!view.Blocks.TryGetValue(id, out GridBlocks had))
+                continue;
+            if (
+                !MyEntities.TryGetEntityById(id, out MyCubeGrid grid)
+                || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root
+                || !client.Replicables.ContainsKey(root)
+            )
+            {
+                view.Blocks.Remove(id); // The client was told of its end meanwhile.
+                continue;
+            }
+            Take(clientId, had, grid, moved);
+            had.SplitMs = Environment.TickCount64;
+            Count("movedBlocks", moved.Count);
+        }
+        return true;
+    }
+
+    private static void Take(ulong clientId, GridBlocks had, MyCubeGrid grid, List<Vector3I> cells)
+    {
+        GridBlocks.Changes changes = new() { Grid = grid };
+        changes.Remove.AddRange(cells);
+        PatchBlocks(clientId, changes);
+        had.Show(grid, cells);
+    }
+
+    private static void Patched(GridBlocks had, GridBlocks.Changes changes)
+    {
+        foreach (Vector3I cell in changes.Remove)
+            had.Show(cell, null);
+        had.Show(changes.Grid, changes.Change);
+        had.Show(changes.Grid, changes.Build, built: true);
+    }
+
+    /// <summary>The rest of the old grid is compared once no more pieces come. One that comes later still finds its
+    /// place free, but its blocks are off the screen until then.</summary>
+    private const int PiecesQuietMs = 5000;
 
     /// <summary>Longer than the Gateway holds back what the new node sends during a change: what comes out of that at
     /// once is one frame for the client.</summary>
@@ -1034,17 +1266,35 @@ internal static partial class KeptView
             server.RefreshReplicable(grid, client.State.EndpointId, client);
     }
 
+    /// <summary>The pieces that waited for an old grid (<see cref="WaitsForMoved"/>), once it is here or late.</summary>
+    private static void TickPieces(MyReplicationServer server, MyClient client, View view, long now)
+    {
+        if (view.Pieces.Count == 0)
+            return;
+        if (!view.AskForPieces && view.Awaited.Values.All(until => now < until))
+            return;
+        view.AskForPieces = false;
+        IMyReplicable[] pieces = view.Pieces.ToArray();
+        view.Pieces.Clear();
+        foreach (IMyReplicable piece in pieces)
+            if (piece.IsValid)
+                server.RefreshReplicable(piece, client.State.EndpointId, client);
+    }
+
     private static IEnumerable<MyPropertySyncStateGroup> Properties(
         MyReplicationServer server,
         IMyReplicable replicable
     ) => server.m_replicableGroups[replicable].OfType<MyPropertySyncStateGroup>();
 
-    private static ulong RootKeyOf(IMyReplicable replicable)
+    private static ulong RootKeyOf(IMyReplicable replicable) =>
+        StableNetworkIds.KeyOf(RootOf(replicable));
+
+    private static IMyReplicable RootOf(IMyReplicable replicable)
     {
         IMyReplicable root = replicable;
         while (root.GetParent() is { } parent)
             root = parent;
-        return StableNetworkIds.KeyOf(root);
+        return root;
     }
 
     /// <summary>A stamp the client takes for newer than <paramref name="ms"/>, the last one it got.</summary>
@@ -1199,21 +1449,19 @@ internal static partial class KeptView
         }
     }
 
-    /// <summary>SE-3143: the player left the seat while the client changed its node, so the client never heard of it. It
-    /// would take control of the empty seat once it gets the piece with that seat, and the body couldn't move any more.
-    /// Sent ahead of the grid: nobody controls these.</summary>
+    /// <summary>SE-3143: a player who leaves a seat while the client changes its node: the client never hears of it, on any
+    /// node it comes to after that. It would take control of the empty seat once it gets a grid with it, a ghost of the
+    /// piece for example, and the body couldn't move any more. Sent ahead of the grid. Not for remote controls: a ghost's
+    /// may be the player's.</summary>
     private static void ReleaseSeats(ulong clientId, MyCubeGrid grid)
     {
-        int seats = 0;
-        foreach (MyShipController seat in grid.GetFatBlocks<MyShipController>())
+        foreach (MyCockpit seat in grid.GetFatBlocks<MyCockpit>())
         {
             if (seat.Pilot != null || MySession.Static.Players.GetControllingPlayer(seat) != null)
                 continue;
             MySession.Static.Players.ClusterNotifyReleased(clientId, seat.EntityId);
-            seats++;
+            Count("releasedSeats");
         }
-        if (seats != 0)
-            Log($"kept_view_seats client={clientId} grid={grid.EntityId} released={seats}");
     }
 
     /// <summary>A standing body, or the puppet of one, closes here and the same player's other one is to come: the clients
@@ -1271,12 +1519,17 @@ internal static partial class KeptView
     {
         if (view.Forget(key) is not { } state)
             return;
+        if (state.IsOpen)
+            Doubtful.Taken(clientId, state.NetworkId);
         bool root = state.Key == state.RootKey;
         if (root)
         {
             foreach (long grid in view.Blocks.Keys.ToArray())
                 if (StableNetworkIds.KeyOfGrid(grid) == key)
+                {
                     view.Blocks.Remove(grid);
+                    view.Arrived(grid);
+                }
             // The client destroys what hangs under it as well.
             foreach (
                 ulong below in view
@@ -1491,6 +1744,7 @@ internal static partial class KeptView
         long stood = StoodStill(ref m_ticked, Environment.TickCount64);
         BlockTexts.Tick();
         LateIntegrity.Tick();
+        TickDoubtful();
         if (Views.Count == 0)
             return;
         if (MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server)
@@ -1513,7 +1767,9 @@ internal static partial class KeptView
                     held.Deadline += stood;
                     held.Latest += stood;
                 }
+            TickLoaded(server, clientId, client, view, now);
             TickLine(server, client, view, now);
+            TickPieces(server, client, view, now);
             foreach (Held held in view.ByKey.Values.Where(x => now >= x.Deadline).ToArray())
                 // What this node's shell of a grid lacks waits for the full ghost.
                 if (
@@ -1626,6 +1882,25 @@ internal static partial class KeptView
                 view.Texts.Remove(id);
     }
 
+    /// <summary>SE-3185: the client came from the grid's owner, and blocks were built between its leaving and the ghost's
+    /// snapshot. Nobody else tells it. By now the feed has taken off the ghost what the client knew to be gone.</summary>
+    private static void SendLacking(ulong clientId, GridBlocks had, MyCubeGrid grid)
+    {
+        if (had.Lacks == null || Environment.TickCount64 - had.LacksMs <= PiecesQuietMs)
+            return;
+        GridBlocks.Changes changes = new() { Grid = grid };
+        changes.Build.AddRange(
+            had.Lacks.Where(at =>
+                grid.GetCubeBlock(at) is { } block
+                && block.Position == at
+                && !had.Has(at, GridBlocks.HashOf(block))
+            )
+        );
+        had.Lacks = null;
+        PatchBlocks(clientId, changes);
+        Patched(had, changes);
+    }
+
     /// <summary>A grid the client kept over an old ghost or a shell, and the same entity now has its owner's state.</summary>
     private static void Match(MyReplicationServer server, ulong clientId, View view)
     {
@@ -1635,17 +1910,54 @@ internal static partial class KeptView
                 !MyEntities.TryGetEntityById(id, out MyEntity entity)
                 || entity is not MyCubeGrid { MarkedForClose: false } grid
                 || GhostGrids.IsShell(grid)
-                || GhostGrids.DamagedLately(grid) != null
                 || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root
                 || !TryClient(server, clientId, out MyClient client)
                 || !client.Replicables.ContainsKey(root)
             )
                 continue;
-            GridBlocks.Changes changes = GridBlocks.Differences(view.Blocks[id], grid);
-            view.Blocks.Remove(id);
+            GridBlocks had = view.Blocks[id];
+            if (GhostGrids.DamagedLately(grid) != null || had.Rest != null)
+            {
+                SendLacking(clientId, had, grid);
+                if (
+                    had.SplitMs == 0
+                    || view.Moving.Any(client.Replicables.ContainsKey)
+                    || Environment.TickCount64 - had.SplitMs <= PiecesQuietMs
+                )
+                    continue;
+                had.SplitMs = 0;
+                if (had.Rest != null)
+                {
+                    GridBlocks.Changes rest = new() { Grid = grid };
+                    rest.Remove.AddRange(had.RestLeft().Select(one => one.At));
+                    // Built in such a place since: the client had no room for it. A bigger one has its position elsewhere.
+                    if (rest.Remove.Count > 0)
+                        rest.Build.AddRange(
+                            rest.Remove.Where(at => grid.GetCubeBlock(at)?.Position == at)
+                                .Union(had.NewSince(GridBlocks.Of(grid)))
+                        );
+                    view.Blocks.Remove(id);
+                    PatchBlocks(clientId, rest);
+                    continue;
+                }
+                Take(clientId, had, grid, had.Gone(at => grid.GetCubeBlock(at) != null));
+                // The texts wait for the owner's state.
+                if (GridBlocks.Differences(had, grid, names: false) is { } newer)
+                {
+                    PatchBlocks(clientId, newer);
+                    Patched(had, newer);
+                }
+                continue;
+            }
+            GridBlocks.Changes changes = GridBlocks.Differences(had, grid);
+            if (changes != null && had.SplitMs != 0)
+                had.LeaveRest(changes);
+            else
+                view.Blocks.Remove(id);
             if (changes != null)
             {
                 PatchBlocks(clientId, changes);
+                Patched(had, changes);
                 SendTexts(clientId, client, view, changes);
             }
             else
@@ -1673,6 +1985,7 @@ internal static partial class KeptView
                 keeps = Enabled,
                 stableIds = StableNetworkIds.Given,
                 takenIds = StableNetworkIds.Taken,
+                takenRoots = StableNetworkIds.TakenRoots,
                 hashed = GridBlocks.Cost,
                 waiting = Views.ToDictionary(x => x.Key.ToString(), x => x.Value.ByKey.Count),
                 shells = Views.ToDictionary(x => x.Key.ToString(), x => x.Value.Blocks.Count),
@@ -1709,6 +2022,19 @@ internal static class StandingPilotSavePatch
     }
 }
 
+/// <summary>SE-3117: what a piece took from an old grid goes from the client's copy of that right before the piece.
+/// </summary>
+[HarmonyPatch(typeof(MyReplicationServer), "SendStreamingEntry")]
+internal static class KeptViewMovedPatch
+{
+    [HarmonyPrefix]
+    private static bool Prefix(
+        MyReplicationServer __instance,
+        MyClient client,
+        MyStateDataEntry entry
+    ) => KeptView.TakeMoved(__instance, client, entry.Group);
+}
+
 [HarmonyPatch(typeof(MyReplicationServer), "SendReplicationDestroy")]
 internal static class KeptDestroyPatch
 {
@@ -1737,6 +2063,11 @@ internal static class KeptReadyPatch
         NetworkId id = stream.ReadNetworkId();
         bool loaded = stream.ReadBool();
         stream.SetBitPositionRead(position);
+        if (KeptView.Ready(packet.Sender.Id.Value, id.Value, loaded))
+        {
+            packet.Return();
+            return false;
+        }
         if (
             !loaded
             || !__instance.m_clientStates.TryGetValue(packet.Sender, out MyClient client)

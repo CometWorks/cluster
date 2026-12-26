@@ -153,6 +153,7 @@ The legs `broken`, `broken_left` and `broken_lost` of `P2-KEEP-VIEW` (`CLUSTER_T
 apart on the target while its pilot's seat comes back; in the last two the pilot leaves the seat, or loses it, right
 before the first node drops its copy. After each of them the player has to move and to sit down in another ship.
 `CLUSTER_TEST_KEEP_SURVIVAL=1` runs them in a Survival world. In `broken_lost` the pilot dies there, with the cockpit.
+In `broken_hop` the player leaves the seat and goes on to the other node at once.
 In `broken_crew` another player sits in a seat that stays with the ship and
 flies it on. In `remote` the ship stays whole, and its pilot flies another grid by remote control meanwhile. Run at most
 two of them in one run.
@@ -205,6 +206,16 @@ can't be stored in ship storage, the wreckage cleaner removes a unit wreck on it
 names the unit of a unit grid. It also checks the NPC census of a unit across a flip and an unload, the proxy scan
 throttle's unit spheres, and a voxel reset that removes loose ore. `--partitions-off` converts the fixture world to
 units first and runs every case on units alone.
+`python Test/first_login_scenario.py` (P2-FIRST-LOGIN, SE-2849) checks what a player has after a login on a node that has
+not had them since its start: three GPS markers and a faction reputation on the client, and the controls of the ship the
+player logged off in. It joins again with the ship loaded, with the ship offline, with the ship on the other node, after
+a restart of the cluster, and with a message of the day over the game. `CLUSTER_TEST_LOGIN` picks the steps
+(`rejoin,unloaded,other,restart,message`).
+`python Test/login_unloading_scenario.py` (P2-LOGIN-UNLOADING, SE-2849) logs a player in while the ship they sit in
+unloads. The player gets the respawn screen. Joining again changes nothing while the ship is offline (a NOTE line, no
+check). With the ship loaded before the join the player is back in the seat with every item. After a click on Respawn
+the old body goes once the ship loads, and one bag at the ship holds what it carried. `CLUSTER_TEST_LOGIN=bag` runs the
+last part alone.
 `python Test/convert_units_scenario.py` (P2-UNIT-CONVERT, SE-2882) stops a cluster with two such stations, one with a
 rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
 node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on
@@ -305,11 +316,33 @@ landing gear that holds a plate, a station with pistons and a bare piston, ten t
 without the Bugfixes plugin, whose guard in the game's piston code hides a start that attaches a top too early. `--legs
 pistons_plate` seats the player in the plate, which stays while the ship is built again.
 
+`python Test/keep_view_scenario.py --legs fresh` (SE-3200) builds a grid of 6,000 blocks and changes the player's node while
+the client's confirmation of it is still missing: the probe in the client holds it back. The grid has to stay on the
+screen and be right on the new node. Other rounds go back at once, change with the player in the new grid's seat, have the
+old node ignore the confirmation, withhold the grid from the client, have the client never confirm it, freeze the old node
+for 16 s and kill gateway-rs during the change. `CLUSTER_TEST_KEEP_LOSE=1` has the client lose the removals, which the
+checks at the end must find. The round `early0` seats the player before its client has the grid, which crashes the client
+(SE-3204), so it only runs when asked for.
+
 `python Test/changes_view_scenario.py [--rounds 3]` (P2-CHANGES-VIEW, SE-3168) puts three clients with KeepViewProbe near
 such ships: a passenger, one player on the node the ships fly to and one on the node they leave. After every start, and
 after one change of each kind, each client's copies are compared with the nodes'. Kinds of fields that a client shows
-differently before any flip are left out, and the run prints them. An inventory's items reach a client once it opens the
-inventory, as the difference to what the node takes for the client's items, so those two are compared.
+differently before any flip are left out, and the run prints them. An inventory's items reach a client as the difference to
+what the node takes for the client's items, so those two are compared. `--late` moves the docked floor 3 s after its
+passenger at the first change. `--stacks N` only changes the stacks of a container that the player closed, N rounds long.
+`--ghosts N` changes the items of containers while the next node has an older ghost of them. The player then sees items
+that aren't there (SE-3245), which counts as known. The node's items, a container without changes, taking every stack and
+a new login have to be right. `--moves N` adds items to a container while a player and then its ship change the node: the
+player may miss some of them (SE-3245, known). `--logins N` adds them while the player logs in, which has to be right.
+What is wrong with a client's items before any flip stays known while the gap is the same. Each full run also makes an
+amount and a number of stacks wrong on purpose, and the comparison has to report both.
+
+`python Test/keep_view_scenario.py --legs loading,leftovers` lets a large station fall apart while a client is still being sent it, and
+then writes a new text to all its panels. A panel whose component lost its block doesn't show the text (SE-3244): that is
+counted as known, and every other panel has to show it. A dead panel's lines from `/replication-trace` are printed.
+`CLUSTER_TEST_KEEP_KNOWN=0` is for a build with a fix: every panel has to show its text then, and no object at the client may
+belong to a block that is gone. The panels are also switched off and on, and `WAITS` lines tell how long after a piece its
+blocks were there.
 
 `python Test/dock_time_scenario.py [--flips 8]` (P2-DOCK-TIME, SE-3168) needs no client. Ships of 1,000, 3,000 and 8,000
 blocks, docked and free, fly there and back. It prints how long each start takes and checks that the connectors hold, pass

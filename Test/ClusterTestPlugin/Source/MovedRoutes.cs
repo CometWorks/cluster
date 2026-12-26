@@ -46,6 +46,16 @@ namespace ClusterTestPlugin;
 /// static import; keep them as they were so a diff against the product history stays readable.</summary>
 internal static class MovedRoutes
 {
+    /// <summary>The other nodes' safe zones. A package from before SE-3048 has no centers: its
+    /// comparison runs build this plugin too.</summary>
+    private static (long Block, long Owner, long Builder, Vector3D? Center)[] RemoteZones() =>
+        typeof(SafeZoneLedgerService).GetMethod("RemoteCenters") is { } centers
+            ? ((long, long, long, Vector3D?)[])centers.Invoke(null, null)
+            : SafeZoneLedgerService
+                .Remote()
+                .Select(zone => (zone.Block, zone.Owner, zone.Builder, (Vector3D?)null))
+                .ToArray();
+
     public static void Register()
     {
         // -- moved routes begin --
@@ -1305,13 +1315,13 @@ internal static class MovedRoutes
                         new
                         {
                             local = SafeZoneLedgerService.Local(),
-                            remote = SafeZoneLedgerService
-                                .Remote()
+                            remote = RemoteZones()
                                 .Select(zone => new
                                 {
                                     block = zone.Block,
                                     owner = zone.Owner,
                                     builder = zone.Builder,
+                                    center = zone.Center is { } c ? new[] { c.X, c.Y, c.Z } : null,
                                 })
                                 .ToArray(),
                             status = SafeZoneLedgerService.Status(),

@@ -1,7 +1,7 @@
 # Relay IPC: ClusterRegistry (C#) and gateway-rs (Rust)
 
-Status: **specification, v3 (region relays over TCP), primitive model** (T-0229, 2026-09-24; v3 SE-2194,
-2026-12-03). Design context:
+Status: **specification, v4 (region relays over TCP), primitive model** (T-0229, 2026-09-24; v3 SE-2194,
+2026-12-03; v4 SE-3200, the list of ready messages before an attach). Design context:
 clustering-plan `Plan/RustGateway.md`. This file is the contract both sides implement; a change here
 bumps `version` in `Hello`.
 
@@ -174,7 +174,7 @@ correlation.
 
 | Type | Name | Body |
 |---|---|---|
-| 1 | `Hello` (both, first message) | `{version:3, role:"relay"/"registry", pid, build}`; a region relay adds `gatewayId, region, token` |
+| 1 | `Hello` (both, first message) | `{version:4, role:"relay"/"registry", pid, build}`; a region relay adds `gatewayId, region, token` |
 | 2 | `Heartbeat` (both, every 1 s) | `{seq, sessions?, load?}`. Three missed means the peer is down |
 | 3 | `Config` | `{direct:{enabled,bind,port,dualStack}, steam:{enabled,bind,port,version}, backlog:{clientBytes,clientAgeMs,serverBytes}, credit:{joinWindow,withholdAbove,releaseBelow}, timeouts:{clientDisconnectMs,nodeDisconnectMs}, joinHoldSeconds, joinToken, acceptAll, nodeLinkChannels, holdSeconds, nodeLinkMtu, networkStabilizer}`. `holdSeconds` (region relays only, else 0) is how long gateway-rs keeps forwarding after losing ClusterRegistry. `nodeLinkMtu` caps the relay's node-link datagrams at that many bytes, 0 for no cap: a region relay gets `linkMtu - 48` from its relays-file entry when its `linkMtu` is below 1072, the main relay the smallest such cap over the region relays. `networkStabilizer` (SE-2677) has gateway-rs answer the Network Stabilizer Hellos of new client links ([NetworkStabilizer.md](NetworkStabilizer.md)); an older ClusterRegistry leaves it out, which is off. The browser-row settings come in `SteamPublish` |
 | 5 | `Paused` | `{paused}`. Global relay pause: `/pause`, and `PersistenceFailed` |
@@ -261,10 +261,17 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
 | 44 | `NodeFrame` | `{endpoint, kind:"attach"/"detach"/"credit", clientId, body?:base64, credit?}`. A control frame toward a node |
 
 Every relay keeps a link to every node, so a region relay's client can be routed to any node. The
-node-link handshake (`SE-DirectTransport-v1`, `u64::MAX`, `SE-ClusterNodeLink-v3`, join token) gets
+node-link handshake (`SE-DirectTransport-v1`, `u64::MAX`, `SE-ClusterNodeLink-v4`, join token) gets
 the relay id appended as one more LiteNetLib string. The main relay sends none. A node keeps one peer
 per relay id, attaches a client to the peer its attach arrived on, sends that client's frames there
 only, and ignores a detach from another peer. Global and Plugin frames use the main relay's peer.
+
+Before each attach gateway-rs sends the node one relay frame (kind 1) for the client on channel 255 (SE-3200):
+`[u64 list id][u32 number of the last message][u32 object id, ...]`, little endian. The ids are those of the client's latest
+`REPLICATION_READY` messages, oldest first, whichever node they went to, at most 16,384 (64 KB). An id of 0 stands for an
+object the client failed to load. The number counts all such messages of the session. The list id tells one relay process
+and session from another. A node takes the frame before it knows the client and answers nothing. The in-process relay
+doesn't send it.
 
 ### Tunnel
 

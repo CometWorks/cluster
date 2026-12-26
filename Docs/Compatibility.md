@@ -18,7 +18,7 @@ this build writes and the range it reads:
 | `node-link` | the Gateway to node link: its connect key and the `NodeLinkMessage` kinds |
 | `node-control` | the node control routes the Gateway and peer nodes call: unit flips, ghost feeds and shadows, adopt |
 | `handover-capture` | the partition handover capture frame; nothing writes it since SE-2946, the surface stays in the contract |
-| `handover-client` | the client state carried with a character (`ClientHandoverCodec`) |
+| `handover-client` | the client state carried with a character (`ClientHandoverCodec`), and the formula of the network ids in it (`StableNetworkIds`): both nodes calculate them, so a change of the formula is a new version |
 | `handover-plugins` | plugin states carried by a partition handover (`PluginHandoverService`); nothing carries them since SE-2946 |
 | `partition-save` | the save container (`PartitionSaveFile`): unit saves, shadow states and the World Authority's global save use it |
 | `partition-delta` | the delta body of a partition snapshot; nothing writes or reads it since SE-2946, the surface stays in the contract |

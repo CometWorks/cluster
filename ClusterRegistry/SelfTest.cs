@@ -139,6 +139,7 @@ internal static partial class SelfTest
         ("region-start-grace", TestRegionStartGrace), // SE-2663
         ("region-late-host-fenced", TestRegionLateHostFenced), // SE-2663
         ("region-relay-rejoin", TestRegionRelayRejoin),
+        ("region-relay-rejoin-steam", TestRegionRelayRejoinSteam),
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
         ("region-link-continuation", TestRegionLinkContinuation),
         ("region-relay-steam", TestRegionRelaySteam),
@@ -209,6 +210,7 @@ internal static partial class SelfTest
         ("world-authority-shutdown", TestWorldAuthorityShutdown),
         ("global-save-stands-without-authority", TestGlobalSaveStandsWithoutAuthority),
         ("simulation-stall", TestSimulationStall),
+        ("start-stall", TestStartStall), // SE-3181
         ("snapshot-expiry", TestSnapshotExpiry),
         ("lease-stall-shield", TestLeaseStallShield),
         ("lease-self-fence", TestLeaseSelfFence),
@@ -646,7 +648,7 @@ internal static partial class SelfTest
         var untokenedNodeHandshake = new NetDataWriter();
         untokenedNodeHandshake.Put(DirectTransportConstants.ProtocolKey);
         untokenedNodeHandshake.Put(DirectTransportCodec.NodeLinkId);
-        untokenedNodeHandshake.Put("SE-ClusterNodeLink-v3");
+        untokenedNodeHandshake.Put("SE-ClusterNodeLink-v4");
         var untokenedReader = new NetDataReader(untokenedNodeHandshake.CopyData());
         Assert(
             DirectTransportCodec.TryDecodeHandshake(untokenedReader, out _)
@@ -3529,7 +3531,8 @@ internal static partial class SelfTest
                 TimeSpan.FromMinutes(2)
             );
             NodeRegistration node = Register(registry, "stalled", "local", Guid.NewGuid());
-            registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1);
+            registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 0);
+            registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1); // a step since it serves: it has started
             now += TimeSpan.FromSeconds(45); // SimulationStallDrain (SE-2013)
             Assert(
                 registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1).State
@@ -6938,8 +6941,8 @@ internal static partial class SelfTest
                     ClusterProtocol.Compatibility.Parse("relay-ipc=0:" + reads)!;
                 Assert(RelayIpcRefusal(ClusterProtocol.Compatibility.Surfaces) == null);
                 Assert(RelayIpcRefusal([]) == null);
-                Assert(RelayIpcRefusal(Relay("3-4")) == null);
-                Assert(RelayIpcRefusal(Relay("4-4"))!.Contains("speak 3"));
+                Assert(RelayIpcRefusal(Relay("4-5")) == null);
+                Assert(RelayIpcRefusal(Relay("5-5"))!.Contains("speak 4"));
                 Assert(Bumped(2, 3) != ClusterProtocol.Compatibility.Own);
                 Assert(ClusterProtocol.Compatibility.Refusal(Bumped(2, 3)) == null);
                 Assert(
@@ -6959,6 +6962,15 @@ internal static partial class SelfTest
                 );
                 // A surface the other side lacks, which this build writes.
                 Assert(ClusterProtocol.Compatibility.Refusal("registry-api=1:1-1") != null);
+                // SE-3199: the nodes of 0.4.45 calculate other network ids for grids.
+                Assert(
+                    ClusterProtocol.Compatibility.Refusal(
+                        ClusterProtocol.Compatibility.Own.Replace(
+                            "handover-client=2:2-2",
+                            "handover-client=1:1-1"
+                        )
+                    ) == "handover-client: the node writes 1, the Gateway reads 2-2"
+                );
                 // The contract follows the constants it describes.
                 foreach (string route in new[] { "registry-api", "node-control" })
                 {

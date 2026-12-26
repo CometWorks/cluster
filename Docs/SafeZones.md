@@ -87,14 +87,17 @@ resolve yet stays with the zone and its builder, and joins the list when the fac
 
 `SafeZoneLedgerService` lists every safe zone block whose zone is on, for a plugin that caps them per player or
 faction (Octahedron, SE-2477). A zone is on while its block has one (`SafeZoneEntityId`), activating or waiting for
-power included; admin zones are left out. Each regular node reports its zones once a second, `{i, o, b}` = block,
-owner and builder. The World Authority adds the zones the offline units had on when they parked (their ledgers, see
+power included; admin zones are left out. Each regular node reports its zones once a second, `{i, o, b, x, y, z}` =
+block, owner, builder and the zone's center rounded to a meter. The World Authority adds the zones the offline units had on when they parked (their ledgers, see
 [GhostGrids.md, "Units in the cluster services"](GhostGrids.md#units-in-the-cluster-services)) under the origin
 `offline:partitions` (the name stays for older nodes), and replicates the merge like the PCU ledger.
 
-A plugin reads it by reflection: `Remote()` gives the zones at the other nodes and offline, once per block, and
+A plugin reads it by reflection: `Remote()` gives the zones at the other nodes and offline, once per block,
+`RemoteCenters()` the same with each zone's center (SE-3048), and
 `Known` is false on a node that has no merge yet. It counts its own node's zones live. A zone two nodes report
-during a flip, or a node and an offline unit's ledger while the unit loads, counts once. The merge can be a report
+during a flip, or a node and an offline unit's ledger while the unit loads, counts once. The ledger of a unit that
+went offline under a build without centers gets the center of the unit's largest grid until the unit loads again; a
+center is null where that is missing too. The merge can be a report
 cycle late, so a zone switched on at another node in the last second or two may be missing.
 
 ## Log lines

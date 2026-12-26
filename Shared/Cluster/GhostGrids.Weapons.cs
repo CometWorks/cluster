@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
@@ -656,7 +657,11 @@ internal static partial class GhostGrids
     private static void ShowDueDamage()
     {
         while (HeldDamage.TryTake(m_frame, out (string Source, DamageMessage Message) due))
+        {
+            long started = Stopwatch.GetTimestamp();
             Show(due.Source, due.Message);
+            AddCost(ref m_showTicks, ref m_showMaxTicks, started);
+        }
     }
 
     private static void Show(string source, DamageMessage damage)

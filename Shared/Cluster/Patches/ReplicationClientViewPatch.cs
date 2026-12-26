@@ -1298,6 +1298,21 @@ public static class ReplicationClientViewPatch
             _ => true,
         };
 
+    /// <summary>The grid's data was taken for the client, and not all of it is out.</summary>
+    internal static bool StreamUnderWay(IMyStateGroup group, Endpoint endpoint) =>
+        group is MyStreamingEntityStateGroup<MyCubeGridReplicable> { m_clientStreamData: { } all }
+        && all.TryGetValue(endpoint, out var data)
+        && (data.CreatingData || data.ObjectData != null && data.RemainingBits > 0);
+
+    /// <summary>The next packet of a grid's stream is its last one, or close to it: they have up to 1 MB each.</summary>
+    internal static bool StreamEnds(IMyStateGroup group, Endpoint endpoint) =>
+        group is MyStreamingEntityStateGroup<MyCubeGridReplicable> { m_clientStreamData: { } all }
+        && all.TryGetValue(endpoint, out var data)
+        && !data.CreatingData
+        && data.ObjectData != null
+        && data.LastSent == null
+        && data.RemainingBits <= 8 * 1024 * 1024;
+
     private static bool StreamSent<T>(MyStreamingEntityStateGroup<T> group, Endpoint endpoint)
         where T : IMyStreamableReplicable =>
         group.m_clientStreamData == null

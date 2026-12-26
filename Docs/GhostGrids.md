@@ -321,7 +321,8 @@ A ghost older than a split still has the blocks of the parts, so the parts start
 containers, lights and batteries, and the next save kept it that way. Now (`Shared/Cluster/GhostGrids.BlockIds.cs`):
 
 - Before a unit, a shadow or a ghost with the ids of its source is built, every ghost here that holds one of its
-  blocks' ids goes, in the same step. Discovery brings back a ghost that is still in view, as its grid is by then. A
+  blocks' ids goes, in the same step. Discovery brings back a ghost that is still in view, as its grid is by then, and
+  the players who see it keep their copy until then (SE-3201). A
   plain ghost doesn't push out the shadow of a unit on its way here, nor the entity that a stopped unit may go on in:
   it is the older one, does without these blocks and is fetched again (see "How it works", step 3).
 - A grid simulated here keeps its blocks. While it has some of an arriving unit, the target answers the announcement
@@ -578,6 +579,12 @@ asteroids, safe zones, floating objects and bags get an id calculated from their
 the entity, so a ghost, a shadow and the simulated grid have the same id on every node and nothing is exchanged for it.
 The ids start at 2^28, above the blocks the Registry gives out. An id that is taken already is replaced by one of the
 Registry's, and that object is streamed again. The new ids take five bytes on the wire.
+Grids, bodies and safe zones, with their state groups, have the ids from 3 * 2^30 up to themselves (SE-3199). The client
+loses all of such an object when its id is taken, at every change of the node, and a node has hundreds of thousands of
+ids for blocks. Only another grid, body or safe zone can take one: about 0.002 clashing pairs for 500 grids on a node
+and 0.07 for 3,000. The node logs a clash with both objects (`kept_view_taken`) and counts it (`takenRoots` in
+`GET /cluster/keep-view`; `takenIds` counts every taken id). Builds that calculate different ids must not run in one
+cluster ([Compatibility.md](Compatibility.md)).
 A grid that is built again while a client still loads it has the id of the copy before it, so the client's message that
 it has the first copy can reach the node when the second is on its way. The node ignores such a message until the second
 copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view_ready_ignored`).
@@ -599,7 +606,7 @@ copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view
    ahead of the client, goes out at the detach as well (SE-3131). While the client stays, the node refuses only states
    once 4 MiB wait; a client for which 32 MiB wait has to reconnect.
 3. The target takes over what it has, as simulated grid or ghost. A block that was changed, built or removed in between
-   goes to the client as the game's own event, up to 500 a grid. So do the texts
+   goes to the client as the game's own event, up to 500 a grid, not counting blocks that are only gone. So do the texts
    below, whatever their number. The state groups are sent whole.
 4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it. A grid in a list of
    nearby grids that the Registry has sent since then waits for as long again, up to 2 minutes without the time in which
@@ -628,30 +635,74 @@ offers, and a group or button name that was removed.
 
 **Integrity** (`LateIntegrity`, SE-3106). The game sends a hit as the damage and a repair as the integrity after it. A
 client that still loads the grid loses the hit. A client that gets a hit and a later repair in one frame, which happens
-when messages were held back during the change, takes the damage off after the repair, so the hit counts twice. The block
-then shows another integrity than its node has, and no comparison finds it. So the node sends that one client the
-block's integrity again when it changed between 5 s before and 5 s after the client got the grid: once it has been left
-alone for 3 s, and every 10 s while it isn't. At most 50 blocks go to a client every 10 updates. The source changes the
-hash of such blocks in the handover state, up to 300 a grid, so the target takes them for changed and sends its own.
-Loading a grid without a change of node is covered as well. `integrityAgain` in `GET /cluster/keep-view` counts the
-blocks. Not covered: a client that falls behind at any other time, and the bending of armor.
+when messages were held back during the change, takes the damage off after the repair, so the hit counts twice. The
+block then shows another integrity than its node has, and no comparison finds it. So the node sends that one client the
+block's integrity again when it changed between 5 s before and 5 s after the client got the grid, or after the node
+stopped simulating it: once it has been left alone for 3 s, and every 10 s while it isn't. At most 50 blocks go to a
+client every 10 updates. The source changes the hash of such blocks in the handover state, up to 300 a grid, so the
+target takes them for changed and sends its own. Loading a grid without a change of node is covered as well.
+`integrityAgain` in `GET /cluster/keep-view` counts the blocks. The block's paint and owner go along, and a new coat of
+paint counts as a change too. Otherwise a client that got a new block from the node it leaves kept it unpainted: it
+ignores the painted one of its new node, because it has a block there. Not covered: a client that falls behind at any other
+time, and the bending of armor.
 
 A client frees the entity ids of a removed grid's blocks at the end of the frame, and refuses the same blocks in another
 grid before that, for good (SE-3114). After a split its copy of the whole station would so keep blocks out of the parts.
-The target therefore removes a grid that lost more than 500 blocks before it sends anything else, and after any loss it
-gives the client the grids that bring blocks with ids only 2.5 s later: by then the Gateway has passed on what it held back during the
-change, and the two can't meet in one frame. Until then the parts look as the client had them. Not covered: a target
-that only has a ghost of the station, as it can't tell whose copy is the older one.
+If a grid lost up to 500 blocks, they go at once, and the client gets the grids that bring blocks with ids only 2.5 s
+later: by then the Gateway has passed on what it held back during the change, and the two can't meet in one frame.
+
+If it lost more, the client's copy stays on the screen until the parts are there (SE-3117). A part keeps the places and the entity ids of its blocks, so the target finds them in the list of the
+blocks that came with the client. Right before the part's data goes out, it takes the part's blocks off the client's
+station, 5,000 with each message (`kept_view_patch` in the log, `movedBlocks` in `GET /cluster/keep-view`). Without
+that the client refuses the whole part but reports it as loaded, and the player never sees it, not even after the next
+change of node. The station itself stays on the screen. Blocks that are gone and in no part follow 5 s after the last part. A client that still has such a block refuses a new one in its place, so what was built meanwhile is sent once more then. The
+client changes the node again before that? Then the list that goes along still has the blocks it shows.
+
+A target that only has a ghost of the station can't tell whose copy is the older one, and compares later. A part proves
+that the ghost is the newer one, so 5 s after the last part the client gets the other differences too.
+
+The part needs no pause after the removal, even if the client handles both in one frame. They come in this order, on one
+ordered channel. The client builds a streamed grid on a thread of its own with a list of ids of its own, and compares
+them with the ids in use only when it adds the grid (`MyEntityCreationThread.ConsumeResult`), after it has freed those of
+everything it removed. Only blocks that are built into a grid the client already has are refused at once. A client can't
+tell the node about a part it refused: it reports the part and its blocks as loaded either way, so nothing could be sent
+again on demand.
+
+The game sends what hangs under a grid, such as its terminal blocks, while it is still preparing the grid's data. For a
+part these wait until the data is out. The client looks up such a block by its entity id, so before the removal it would
+take the old station's block for it, and no later change of the part's own block would show.
+
+While the target has nothing of the station yet, the part waits (`waitedForOldGrid`): the client still shows it in the
+unsplit station. After three times `flip.keepViewSeconds`, or at once if the player sits in the part, the target has the
+client drop the station and sends the part (`kept_view_drop ... reason=its piece waited too long`). Not covered: a
+station whose list had no room in the handover state.
 
 A grid that stays loses the parts the client hasn't confirmed yet, one message each, and right after a large area has
-appeared these can be thousands. The Gateway holds 4,096 messages for a client during a change and reconnects it above
+appeared these can be thousands. The Gateway holds 65,536 messages for a client during a change and reconnects it above
 that. So the grids with the fewest such parts stay first, until 1,000 removals are used up over all grids. The others go
 with one message each and are streamed again (`releaseUnconfirmed` in `GET /cluster/keep-view`, SE-3111).
 
 A grid that was sent whole, but isn't confirmed or has too many unconfirmed parts for that, stays on the client's screen
-all the same (SE-3139, `releasedUnconfirmed`). The target can't take over its copy, so it has the client destroy it and
-sends the grid again. It does that for one grid at a time, the nearest first: the next one goes when the data of the
-last is out, or after 10 s. The grid the client sits in doesn't wait.
+all the same (SE-3139, `releasedUnconfirmed`). The target takes it and its parts over as the client confirms them
+(SE-3200): the ids are the same on both nodes, and the client's message about a grid it was still loading at the change
+goes to the target. A message about a part confirms its grid as well. Until then the grid stands on the screen as it is.
+The one the player sits in waits in the same way.
+
+Messages the client sent around the change may have missed the node it left. gateway-rs numbers these messages for each
+client, over all nodes, and gives the target the latest 16,384 just before the attach
+([RelayIpc.md](Gateway/RelayIpc.md), "Node links"). The state says which number the source had handled last, so the target
+applies only later ones. An object the source took away before the client had confirmed it is in doubt if it comes again:
+the next message about it may be about the first copy. That ends once the client confirms something it was sent after the
+removal. The ids in doubt go along in the state, and such a grid is destroyed and sent again as described below. The node
+logs what it got in `kept_view_ready`: `open` objects that weren't confirmed, `confirmed` by the list, `messages` after the
+source's number, `listBytes`, `known=False` when the list isn't the one the source counted, and `missed` messages the list
+no longer had.
+
+The client doesn't say that it failed to load something. Once it has confirmed nothing for 10 s, not counting the time in
+which it sends nothing at all, the target gives up (`kept_view_not_confirmed`, `neverLoaded` in the counters). It then has
+the client destroy the grid and sends it again, one grid at a time, the nearest first: the next one goes when the data of
+the last is out, or after 10 s. The same happens when gateway-rs didn't run (`--relay internal`) and a message was lost in
+the change.
 
 Each change writes one line on each node. `kept_view_leave` on the one being left: `grids` the client had there, `kept`,
 `unconfirmed` (see above), `waiting` (kept from the change before, this node doesn't have them yet) and `lost`, with
@@ -672,9 +723,9 @@ grid with any changed text is streamed again. The node logs the times and the si
 Between regions the state's way adds to the player's pause: with a station of 100,000 blocks (19,642 objects, 527 KB
 packed) in view and a round trip of 138 ms the pilot waited 1.5 to 2.1 s instead of 0.3 to 0.4 s.
 
-A ghost shows the grid as it was when the ghost was built, plus damage. If the client comes from the grid's owner it
-knows better, so it gets only the damage of the last 30 s from the ghost and is compared again once the owner's state
-is there. What the ghost shows it meanwhile is noted in the list of its blocks (`GridBlocks.Show`): otherwise a block that
+A ghost shows the grid as it was when the ghost was built, plus damage and new, welded or painted blocks. If the client
+comes from the grid's owner it knows better, so it gets only the changes of the last 30 s from the ghost and is compared
+again once the owner's state is there. What the ghost shows it meanwhile is noted in the list of its blocks (`GridBlocks.Show`): otherwise a block that
 was taken off and built again would count as one it has, and stay missing on its screen. A client that has seen the
 ghost all along gets everything a newer ghost has.
 
@@ -727,16 +778,19 @@ reported it for 10 s; the body went with it`.
 
 That client's view was taken when the ship left, and names the old ship as what the client controls. The node takes the
 grid of the pilot's seat instead, or the body when it is on its feet (`is no longer in the ship`). It does so only for a
-body that sat in the ship the view names, so a pilot who flies another ship by remote control, or a passenger whose seat
-stayed with the ship, keeps the view. The client's copy of the old ship goes first, as the client refuses the same blocks
+body that sat in the ship the view names. The node the client comes from says so in the state (`Seated`), because its own
+copy can't: when the cockpit breaks off right after the ship's start on the next node, the first node's ghost loses it
+before the view is taken, and the body stands in that view or is missing. A passenger whose seat stayed with the ship
+keeps the view. The client's copy of the old ship goes first, as the client refuses the same blocks
 in another grid until it has removed them. The piece is sent once the client has confirmed something sent after the
 removal, and after 2.5 s at the latest.
 
 A player who left the seat during the change is on its feet, but the client missed the message that nobody controls the
 seat any more. It would take control of the empty seat as soon as it gets the piece, and the body couldn't move. So the
-node repeats that message for the empty seats of every grid it sends this client (`kept_view_seats`).
+node repeats that message for the empty seats of every grid it sends a client that came from another node
+(`releasedSeats` in `GET /keep-view`), also after the next change: a node can still have a ghost of the piece.
 
-**Fallbacks** are for one grid each: more than 500 changed blocks, another number of state groups, a taken id, a copy
+**Fallbacks** are for one grid each: more than 500 new or changed blocks, another number of state groups, a taken id, a copy
 the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
 /cluster/keep-view` counts them, and the node logs `kept_view_drop ... reason=`. Not covered: the deformation of blocks.
 
@@ -1052,7 +1106,41 @@ same frames, and the blast's rays have to find the ghost's blocks as the sender'
 waits for the explosions that came before it, about a second at most; the ones that follow don't hold it back. Batches
 that arrive in different frames in the wrong order are not covered.
 
-Not carried: the bending of armor, and blocks that are added or welded. A ghost gets those when it is built again.
+**New and changed blocks** (`Shared/Cluster/GhostGrids.NewBlocks.cs`, SE-3185) take the same way. The owner also notes
+the cells where a block is added, welded, ground down or painted. For these the message has the paint and the owner as
+well, and for a new block its builder, as a snapshot has it. The receiver builds the block into its ghost, without a
+body in the physics world, and its clients get the game's own events. A player who stays on one node so sees what is
+built on another node's station a moment later. Before, that took until the ghost was built again, which could be hours.
+
+- At most 20 new blocks per grid and flush, about 200 a second: building one takes the receiver's game thread 0.6 to
+  0.8 ms. A paste of 5,000 blocks shows up over 25 s. Welding costs little: on a station of 5,000 blocks, 430 changed
+  blocks a second took 0.7 ms per second on the owner's node and 1.7 ms on the receiver's.
+- A block in the way of a new one is older and goes first. A ghost that holds the new block's id is dropped, as for a
+  whole ghost. If something simulated here holds it, the block is left out and the ghost is compared with its owner's
+  block count and built again.
+- A change between a ghost's snapshot and its first feed isn't lost: the owner notes the changes of a grid from its
+  snapshot on, and from its start on a node, for 60 s. A node that built a ghost says so with its next subscription
+  (`anew=`), and the owner sends the changes of the last 60 s again. A block the ghost has already stays as it is.
+- A client that still loads the ghost loses a new block's event. So the client gets the blocks that were built into the
+  ghost around that moment once more, as it gets their integrity (see "Integrity"). It ignores one it has.
+- A station can fall apart while a client is still being sent the ghost as it was before. If the client gets one of the
+  parts first, the game refuses the whole station for the one entity id both have, and the client reports it as loaded:
+  the player never sees it. So a message says when blocks went to another grid (`moved`), and a client that is still
+  being sent the ghost with them starts over (`loadsAgain` in `GET /cluster/keep-view`), as the game does it after a
+  split on the owner's node. A client that has all the data already is left alone: it builds the station before the
+  part. So a station that keeps falling apart isn't sent without end.
+- A client that comes from the owner with its own copy lacks the blocks that were built between its leaving and the
+  ghost's snapshot. The ghost has them already, so 5 s later the client gets what the ghost has where it has nothing. A
+  weld or a paint job on a block doesn't count as the client having it.
+- A shadow gets its new blocks from its unit's state. If it goes back to a plain ghost, it is compared with the owner's
+  block count.
+
+`blocksSent` counts the builders sent, `blocksBuilt` the blocks built into ghosts here and `blocksRefused` those left
+out. `feedMs` and `feedMaxMs` are the game thread time of the owner's side, in all and in the longest frame,
+`feedShowMs` and `feedShowMaxMs` that of the receiver's, the latter per message.
+
+Not carried: the bending of armor, switches (lights, doors), inventories and texts. A ghost gets those when it is built
+again.
 
 **What a hit looks like on the shooter's side.** On one node a client draws three things: its own copy of the missile
 with its trail, until the server tells it the missile ended; the hit effect and sound, which are the explosion the
@@ -1125,10 +1213,12 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
    the same pivot (centre of mass) a real grid has.
 3. **Subscribe.** Every 3 s the viewer posts the grids it ghosts to each source (`POST /cluster/ghost-subscribe`). A
    subscription lapses after `ghost.leaseSeconds`. The answer has the block counts of the grids whose removed blocks
-   are fed by then. What a grid lost between the snapshot and that moment never reaches the ghost, which can be over a
-   second for a big one, so a full ghost with more blocks than its grid is fetched again, until it has no more. The
+   are fed by then. The owner also sends again what changed since the snapshot (see "Damage on a ghost"). A full ghost
+   that still has more blocks than its grid is fetched again, until it has no more. The
    pause in between grows from 1 s to a minute, or a grid under fire would be fetched without end. When a fetch changes
-   nothing, the ghost stays as it is (SE-3116). A ghost with fewer blocks lacks what was built since and is left alone.
+   nothing, the ghost stays as it is (SE-3116). A ghost with fewer blocks is left alone, unless one of its blocks
+   couldn't be built. The players who see the ghost keep it on the screen meanwhile. What is only gone goes from their
+   copy 5 s later, or with the part that has it now (SE-3201).
 4. **Feed.** Each frame the source measures every subscribed grid: centre of mass, rotation, linear and angular
    velocity, the linear acceleration that its thrust and gravity give (thrust over the physical group's mass), and the
    angular acceleration (measured, smoothed). It sends a 116-byte record when the viewer's prediction from the last
@@ -1230,11 +1320,15 @@ The cluster services see units (SE-2941):
   shadow got, and the old owner writes its offers back into the block and lets them go.
 - Ship storage refuses to store a ghost or shadow, and its sweep of stored ships leaves copies to the unit's owner.
 - Voxel reset and `partitionAt` (the route keeps its name). Units are occupants: an online unit at its owner's newest
-  reported place, an offline one at its parked sphere, each grown by `unit.looseMeters` for the floating objects and bags the unit adopts, and
-  a 10 m sphere at each of its far riders (`/registry/units/riders`). A unit with no known place makes the occupancy
-  incomplete, so the reset waits. `partitionAt` answers a position within the sync distance of a unit with the unit and
-  its owner node; its `partition` is always null. A node removes the loose ore and items near a reset: they ride a
-  unit it simulates or are held there.
+  reported place, an offline one at its parked sphere, each at the unit's own size, and a 10 m sphere at each bag the
+  unit carries outside it. An online unit's owner reports those bags (`/registry/units/riders`), an offline unit's
+  come from its save (`/registry/units/offline/grids`). A logged-off body that stands alone is a 10 m sphere too. So
+  `voxelReset.gridMeters` is the distance the reset keeps from a grid (SE-3227). While a unit moves, or its bags
+  aren't known (a node of an older build owns it or parked it), its sphere grows by `unit.looseMeters` instead, which
+  is how far out the bags that build doesn't report can be; the nodes read the bags of such offline units from their
+  saves. A unit with no known place makes the occupancy incomplete, so the reset waits. `partitionAt` answers a
+  position within the sync distance of a unit with the unit and its owner node; its `partition` is always null. A node
+  removes the loose ore and items near a reset: they ride a unit it simulates or are held there.
 - NPC census (SE-2941). The owner's unit ledger also carries the unit's NPC census rows (every top-level grid but the
   players', with its unvisited seconds and drop deadline) and its encounters' removal deadlines.
   `/registry/npc-census` counts them: online while the unit is loaded, offline as they were at the unload. So the
@@ -2697,7 +2791,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactHeldSeconds` | 120 | a unit comes to a held ship at most once in this time (Registry, SE-3026) |
 | `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
-| `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
+| `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it too |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
@@ -2707,7 +2801,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `explosion.relayMeters` | 3000 | a node gets the copy when one of its grids, shown here as a ghost, is within this distance of the explosion |
 | `explosion.ghostShield` | true | a ghost's blocks shield what is behind them from a blast (see "Explosions"); `false`: a blast passes through ghosts |
 | `explosion.nearestGridFirst` | false | `true`: an explosion takes the grids in its sphere nearest first, on every node alike, which changes the stock game's results for a blast at more than one grid (see "Explosions", the order of the grids); `false`: the order of the node's pruning tree, as in the stock game, with which a grid taken before the one in front of it lowers that one's damage |
-| `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage or are gone (see "Damage on a ghost"); `false`: a ghost stays as it was built |
+| `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage, are gone, new, welded or painted (see "Damage on a ghost"); `false`: a ghost stays as it was built |
 | `ghost.inertBlocks` | true | a ghost's blocks never explode, take no damage as entities and are not removed as destroyed on the node that only shows them (see "Explosions"); `false`: an armed ghost warhead inside any blast on that node explodes there as well |
 
 ## Routes
@@ -2739,7 +2833,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
 | `POST /cluster/ghost-weapons` | peer | one frame's batch from another node (JSON: source, sequence number, `Missiles` handed over, `Explosions` to apply, `Courses` of missiles that turned, `Ends` of missiles this node's clients fly, `Damage` of grids for this node's ghosts): `{Refused: [{Id, Reason}], Explosions}` |
-| `GET /cluster/ghost-missiles[?reset=true]` | both, operator | `enabled`, `explosions`, `damage` (the three switches), the missiles in the scene here (`flying`) and the crossed ones among them (`crossed`), `counters` (`sent`, `accepted`, `refused`, `failed`, `putBack`, `endsApplied`, `turnsApplied` on the sending side, `arrived`, `turnedAway`, `endsSent` on the receiving side, `explosionsSent`, `explosionsLost`, `explosionsApplied`, `explosionsRefused`, `damageCellsSent`, `damageCellsReceived`, `damageCellsApplied`, `damageCellsSame`, `damageRefused`) and the last 50 handovers with the placement (`as seen` or `true pose`, `errorMeters`, `shiftMeters`, `shown`) and ends of crossed missiles (`ended`, `flownMeters` from where it was fired, `exploded`, `healthPool`); the node logs the counters every 10 s while missiles cross |
+| `GET /cluster/ghost-missiles[?reset=true]` | both, operator | `enabled`, `explosions`, `damage` (the three switches), the missiles in the scene here (`flying`) and the crossed ones among them (`crossed`), `counters` (`sent`, `accepted`, `refused`, `failed`, `putBack`, `endsApplied`, `turnsApplied` on the sending side, `arrived`, `turnedAway`, `endsSent` on the receiving side, `explosionsSent`, `explosionsLost`, `explosionsApplied`, `explosionsRefused`, `damageCellsSent`, `damageCellsReceived`, `damageCellsApplied`, `damageCellsSame`, `damageRefused`, `blocksSent`, `blocksBuilt`, `blocksRefused`, `feedMs`, `feedMaxMs`, `feedShowMs`, `feedShowMaxMs`) and the last 50 handovers with the placement (`as seen` or `true pose`, `errorMeters`, `shiftMeters`, `shown`) and ends of crossed missiles (`ended`, `flownMeters` from where it was fired, `exploded`, `healthPool`); the node logs the counters every 10 s while missiles cross |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=`, `/restore?unit=` (SE-2994: an ended unit back from the save kept at its end) | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
@@ -2820,9 +2914,9 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to
   its node, and a blast next to it damages the real grid there (see "Hits on ghosts"). Placement puts two units on a
   contact course on one node first (see "Placement"), a pair of two regions included.
-- Damage and removed blocks on the source reach a ghost within a few frames (see "Damage on a ghost"). Other block
-  changes after the snapshot (blocks added or welded, bent armor, settings) don't reach a plain ghost until a detail
-  switch rebuilds it; only a shadow follows them.
+- Damage and removed, new, welded and painted blocks on the source reach a ghost within a few frames (see "Damage on a
+  ghost"). Other block changes after the snapshot (bent armor, switches, doors, inventories, texts) don't reach a plain
+  ghost until a detail switch rebuilds it; only a shadow follows them.
 - A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).
   Large units will need the apply spread over frames.
 - A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player

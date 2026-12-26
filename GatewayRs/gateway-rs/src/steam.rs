@@ -1033,6 +1033,8 @@ impl<A: SteamApi> SteamWorker<A> {
             service: "Steam",
             name: None,
             remote: format!("steam:{}", pending.client_id),
+            login: Some(pending.packets.iter().any(|(_, packet)| packet.is_login())),
+            waited_ms: Some(pending.last_asked.duration_since(pending.first_asked).as_millis() as u64),
         };
         self.shared.set_pending(pending.client_id, Owner { worker: self.index, session: pending.session });
         self.shared.ipc.send_json(types::JOIN_REQUEST, correlation, &request);

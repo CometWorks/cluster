@@ -740,6 +740,7 @@ public static class DirectTransportNodeLinkPatch
         }
         else if (packet.Kind == NodeLinkMessage.Detach)
         {
+            KeptView.Detached(packet.ClientId);
             bool wasHeld = nodeLink.IsHeld(packet.ClientId);
             bool detached;
             PendingRelay[] waiting;
@@ -822,6 +823,8 @@ public static class DirectTransportNodeLinkPatch
             PluginMessageReceived?.Invoke(packet.Payload);
         else if (packet.Kind == NodeLinkMessage.Global)
             TestLinkDelay.Defer(() => GlobalMessageReceived?.Invoke(packet.Payload)); // SE-2193
+        else if (packet.Channel == KeptView.ReadyLogChannel)
+            KeptView.OnReadyLog(packet.ClientId, packet.Payload);
         else if (nodeLink.Contains(packet.ClientId, peer))
             enqueue(packet.Channel, packet.ClientId, packet.Payload);
         else

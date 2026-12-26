@@ -51,6 +51,7 @@ public static class ClientHandoverCodec
         writer.Write(state.CharacterReplicableId);
         writer.Write(state.ControlledEntityId);
         writer.Write(state.CharacterEntityId);
+        writer.Write(state.Seated);
         WriteCount(writer, state.Replicables.Count, MaxReplicables);
         foreach (ClientReplicableState replicable in state.Replicables)
         {
@@ -238,6 +239,11 @@ public static class ClientHandoverCodec
 
     private static void WriteKept(BinaryWriter writer, ClientHandoverState state)
     {
+        writer.Write(state.ReadyLog);
+        writer.Write(state.ReadyAt);
+        writer.Write(state.Doubtful.Count);
+        foreach (uint id in state.Doubtful)
+            writer.Write(id);
         // A root stands before what hangs under it, so its key is not repeated.
         foreach (ClientReplicableState item in state.Replicables)
         {
@@ -251,6 +257,7 @@ public static class ClientHandoverCodec
                     | (item.IsBody ? 2 : 0)
                     | (item.IsLoose ? 4 : 0)
                     | (item.IsZone ? 8 : 0)
+                    | (item.IsOpen ? 16 : 0)
                 )
             );
             writer.Write(item.Groups);
@@ -304,6 +311,10 @@ public static class ClientHandoverCodec
 
     private static void ReadKept(BinaryReader reader, ClientHandoverState state)
     {
+        state.ReadyLog = reader.ReadUInt64();
+        state.ReadyAt = reader.ReadUInt32();
+        for (int left = reader.ReadInt32(); left > 0; left--)
+            state.Doubtful.Add(reader.ReadUInt32());
         ulong root = 0;
         foreach (ClientReplicableState item in state.Replicables)
         {
@@ -323,6 +334,7 @@ public static class ClientHandoverCodec
             item.Stamp = reader.ReadDouble();
             if (item.IsBody)
                 item.Identity = reader.ReadInt64();
+            item.IsOpen = (flags & 16) != 0;
         }
         for (int i = ReadCount(reader, MaxReplicables); i > 0; i--)
         {
@@ -446,6 +458,7 @@ public static class ClientHandoverCodec
             state.CharacterReplicableId = reader.ReadUInt32();
             state.ControlledEntityId = reader.ReadInt64();
             state.CharacterEntityId = reader.ReadInt64();
+            state.Seated = reader.ReadBoolean();
             HashSet<uint> ids = new HashSet<uint>();
             for (int i = ReadCount(reader, MaxReplicables); i > 0; i--)
             {

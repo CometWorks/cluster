@@ -21,26 +21,53 @@ namespace ClusterPlugin;
 /// The ids start above the blocks the Registry gives out (64k ids each, from 1 up). 0 is the only id the game reserves.
 /// When a calculated id is taken, the object gets one of the Registry's ids and a client doesn't keep it.
 /// </para>
+/// <para>
+/// SE-3199: grids, bodies and safe zones share the top quarter of the numbers, and everything else stays below it. A
+/// client loses all of such an object when its id is taken, at every change of the node, and a node has hundreds of
+/// thousands of ids for blocks and what is in them.
+/// </para>
+/// <para>
+/// Every node has to calculate the same ids: builds with different formulas must not run in one cluster
+/// (Compatibility.cs).
+/// </para>
 /// </summary>
 internal static class StableNetworkIds
 {
     private const uint First = 1u << 28;
 
+    /// <summary>The first id of grids, bodies and safe zones.</summary>
+    private const uint FirstRoot = 3u << 30;
+
+    /// <summary>Set in the keys of grids, bodies and safe zones and of their state groups, clear in all others.</summary>
+    private const ulong RootBit = 1UL << 63;
+
     private static long m_given,
-        m_taken;
+        m_taken,
+        m_takenRoots;
 
     internal static long Given => Interlocked.Read(ref m_given);
     internal static long Taken => Interlocked.Read(ref m_taken);
 
+    /// <summary>Grids, bodies and safe zones that lack one of their ids. Each is in the log (kept_view_taken).</summary>
+    internal static long TakenRoots => Interlocked.Read(ref m_takenRoots);
+
     internal static bool Enabled => ClusterConfig.GetBool("flip.keepView");
 
     /// <summary>The network id of a key: at least <see cref="First"/>, never 0.</summary>
-    internal static uint IdOf(ulong key) => First + (uint)(key % (uint.MaxValue - First));
+    internal static uint IdOf(ulong key) =>
+        IsRoot(key)
+            ? FirstRoot + (uint)(key % (uint.MaxValue - FirstRoot))
+            : First + (uint)(key % (FirstRoot - First));
+
+    private static bool IsRoot(ulong key) => (key & RootBit) != 0;
+
+    private static ulong Mark(ulong key, bool root) => root ? key | RootBit : key & ~RootBit;
 
     internal static bool IsStable(uint id) => id >= First;
 
     /// <summary>The key of the replicable's state group at <paramref name="index"/>.</summary>
-    internal static ulong GroupKey(ulong key, int index) => Mix(key + (ulong)index + 1);
+    internal static ulong GroupKey(ulong key, int index) =>
+        Mark(Mix(key + (ulong)index + 1), IsRoot(key));
 
     /// <summary>What a replicable is, as 64 bits; 0 for one that has no copy on other nodes.</summary>
     internal static ulong KeyOf(IMyReplicable replicable) =>
@@ -73,7 +100,14 @@ internal static class StableNetworkIds
         Key(replicable.GetType(), entity, part);
 
     private static ulong Key(Type type, long entity, ulong part = 0) =>
-        entity == 0 ? 0 : Mix(Mix(HashOf(type) ^ (ulong)entity) + part);
+        entity == 0
+            ? 0
+            : Mark(
+                Mix(Mix(HashOf(type) ^ (ulong)entity) + part),
+                type == typeof(MyCubeGridReplicable)
+                    || type == typeof(MyCharacterReplicable)
+                    || type == typeof(MySafeZoneReplicable)
+            );
 
     private static int IndexOf(VRage.Game.Entity.MyEntity owner, MyInventory inventory)
     {
@@ -138,6 +172,9 @@ internal static class StableNetworkIds
     [ThreadStatic]
     private static int m_nextGroup;
 
+    [ThreadStatic]
+    private static bool m_told;
+
     /// <summary>Registers the object under its calculated id. False: it has none, or the id is taken.</summary>
     internal static bool Register(MyReplicationServer server, IMyNetObject obj)
     {
@@ -147,6 +184,7 @@ internal static class StableNetworkIds
             (m_owner ??= new WeakReference(null)).Target = replicable;
             m_ownerKey = key = KeyOf(replicable);
             m_nextGroup = 0;
+            m_told = false;
         }
         else if (
             obj is IMyStateGroup { Owner: { } owner }
@@ -162,7 +200,31 @@ internal static class StableNetworkIds
             server.AddNetworkObject(id, obj);
         bool given = server.GetNetworkIdByObject(obj).Equals(id);
         Interlocked.Increment(ref given ? ref m_given : ref m_taken);
+        if (!given && IsRoot(key) && !m_told)
+        {
+            m_told = true;
+            Interlocked.Increment(ref m_takenRoots);
+            GhostGrids.Log(
+                $"kept_view_taken networkId={id.Value} wantedBy={NameOf(obj)} heldBy={NameOf(server.GetObjectByNetworkId(id))}"
+            );
+        }
         return given;
+    }
+
+    /// <summary>The type and entity id, for a state group those of its owner.</summary>
+    private static string NameOf(IMyNetObject obj)
+    {
+        if (obj is IMyStateGroup group)
+            return NameOf(group.Owner) + "/" + group.GetType().Name;
+        long? entity = obj switch
+        {
+            IMyEntityReplicable one => one.EntityId,
+            MyTerminalReplicable block => block.Instance?.EntityId,
+            MyInventoryReplicable items => items.Instance?.Owner?.EntityId,
+            MyEventProxyEntityComponentReplicable part => part.Instance?.Entity?.EntityId,
+            _ => null,
+        };
+        return $"{obj?.GetType().Name ?? "nothing"}:{entity ?? 0}";
     }
 }
 

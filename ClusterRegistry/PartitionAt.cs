@@ -87,7 +87,7 @@ internal sealed partial class DirectGateway
 
     /// <summary>The voxel reset occupancy now (GET /registry/voxel-reset-occupancy, partitionAt).</summary>
     private VoxelResetOccupancy VoxelResetOccupancyNow() =>
-        VoxelResetOccupancy.Build(_registry!.UnitOccupants());
+        VoxelResetOccupancy.Build(_registry!.UnitOccupants(), _registry!.LoneBodies());
 
     /// <summary><c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>: query scope, coordinates in meters.</summary>
     private void AdminPartitionAt(HttpListenerContext context)

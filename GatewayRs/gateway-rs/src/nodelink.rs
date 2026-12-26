@@ -4,7 +4,7 @@
 
 pub const PROTOCOL_KEY: &str = "SE-DirectTransport-v1";
 /// v3: either side may send several envelopes in one message, see [`envelopes`].
-pub const NODE_LINK_KEY: &str = "SE-ClusterNodeLink-v3";
+pub const NODE_LINK_KEY: &str = "SE-ClusterNodeLink-v4";
 pub const NODE_LINK_ID: u64 = u64::MAX;
 pub const ATTACH_LIMIT: usize = 4096;
 pub const PLUGIN_LIMIT: usize = 128 * 1024;
@@ -226,10 +226,63 @@ pub fn channel_of(client_id: u64, channels: u8) -> u8 {
     (client_id % channels.max(1) as u64) as u8
 }
 
+/// On this channel, none of the game's, a [`ReadyLog`] goes to a node just before the client's Attach.
+pub const READY_LOG_CHANNEL: u8 = 255;
+
+/// The object of a client's `REPLICATION_READY`: `[game frame header, 10 bytes][id, 7 bits per byte][loaded, 1 bit]`. 0 when
+/// it failed to load it.
+pub fn ready_id(channel: u8, payload: &[u8]) -> Option<u32> {
+    use relay::frame::{GAME_CHANNEL, message, parse_game_frame};
+    if channel != GAME_CHANNEL
+        || payload.get(8) != Some(&message::REPLICATION_READY)
+        || !parse_game_frame(payload).is_ok_and(|game| game.part_count == 1)
+    {
+        return None;
+    }
+    let id = &payload[10..];
+    let length = id.iter().take(5).position(|byte| byte & 0x80 == 0)? + 1;
+    let value = id[..length].iter().rev().fold(0u32, |value, byte| value << 7 | (byte & 0x7F) as u32);
+    Some(if id.get(length)? & 1 != 0 { value } else { 0 })
+}
+
+/// SE-3200: what a client says it has loaded, whichever node it is on. The node that it leaves writes its view of the client
+/// before the client is detached; the messages from between, and those the detach overtakes, are news to the next node.
+/// They are numbered: the view says which one it knows.
+pub struct ReadyLog {
+    id: u64,
+    last: u32,
+    latest: std::collections::VecDeque<u32>,
+}
+
+impl ReadyLog {
+    /// 64 KB. The next node logs it when it needs an older one.
+    const LIMIT: usize = 16_384;
+
+    pub fn new(id: u64) -> Self {
+        Self { id, last: 0, latest: Default::default() }
+    }
+
+    pub fn add(&mut self, object: u32) {
+        self.last += 1;
+        if self.latest.len() == Self::LIMIT {
+            self.latest.pop_front();
+        }
+        self.latest.push_back(object);
+    }
+
+    /// For the node that the client is attached to next: `[id u64][number of the last u32][object u32]*`.
+    pub fn attach(&self) -> Vec<u8> {
+        let mut out = [&self.id.to_le_bytes()[..], &self.last.to_le_bytes()].concat();
+        out.extend(self.latest.iter().flat_map(|object| object.to_le_bytes()));
+        out
+    }
+}
+
 /// Whether a frame that waits for a node link has no use any more once `client_id` leaves the node (SE-3103). Behind a
 /// large grid there are tens of thousands of these, and the Detach would wait for all of them. They are about
 /// the view this node keeps of the client, which ends with the detach at the latest; the next node has its own:
-/// - `REPLICATION_READY`: the client has built an object of this node's view, or failed to.
+/// - `REPLICATION_READY`: the client has built an object of this node's view, or failed to. The next node gets it from the
+///   [`ReadyLog`].
 /// - `CLIENT_ACKS`: the client got this node's state packets.
 /// - `Credit`: how much this node may send to the client. A detach clears it and an attach grants a new window.
 ///
@@ -251,6 +304,29 @@ mod tests {
 
     fn game(client_id: u64, message: u8, parts: u8) -> Vec<u8> {
         encode(&Envelope::Relay { client_id, channel: 2, payload: &[0xCE, 0, 0, 0, 0, 0, 0, parts, message, 0, 1, 2] }).unwrap()
+    }
+
+    #[test]
+    fn the_object_of_a_confirmation() {
+        let ready = |rest: &[u8]| ready_id(2, &[&[0xCE, 0, 0, 0, 0, 0, 0, 1, 10, 0], rest].concat());
+        assert_eq!(ready(&[5, 1]), Some(5));
+        assert_eq!(ready(&[5, 0]), Some(0), "failed to load");
+        assert_eq!(ready(&[0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 1]), Some(u32::MAX));
+        assert_eq!(ready(&[0x80; 6]), None);
+        assert_eq!(ready(&[5]), None);
+        assert_eq!(ready_id(2, &[0xCE, 0, 0, 0, 0, 0, 0, 1, 17, 0, 5, 1]), None, "acknowledged states");
+    }
+
+    #[test]
+    fn a_node_gets_what_the_one_before_may_have_missed() {
+        let mut log = ReadyLog::new(7);
+        assert_eq!(log.attach(), [7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        log.add(5);
+        log.add(258);
+        assert_eq!(log.attach(), [7, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0, 2, 1, 0, 0]);
+        (0..15_000 + ReadyLog::LIMIT as u32).for_each(|object| log.add(object));
+        assert_eq!((log.last, log.latest.len(), log.latest[0]), (31_386, 16_384, 15_000), "the newest ones");
+        assert_eq!((log.attach().len(), log.latest.capacity()), (12 + 65_536, 16_384), "64 KB on the way and in memory");
     }
 
     #[test]

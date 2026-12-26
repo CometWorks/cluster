@@ -175,6 +175,13 @@ internal static partial class GhostGrids
                     + holder.EntityId
                     + ", which is dropped"
             );
+            // Discovery brings it back with fewer blocks: the clients keep their copy until then (SE-3201).
+            if (
+                ghost is { Unit: 0 }
+                && holder is MyCubeGrid { MarkedForClose: false } grid
+                && !Occupied(grid)
+            )
+                KeptView.Hold(grid, ghost.Built == Detail.Full, shrinks: true);
         }
         // The ghost that a stop made of a grid still has its pilots. They are in the unit's final state too.
         CloseWithPilots(holders.Select(holder => holder.Key).OfType<MyCubeGrid>().ToList());
@@ -316,13 +323,13 @@ internal static partial class GhostGrids
             : null;
     }
 
-    /// <summary>Game thread: blocks that a grid lost between the snapshot of its ghost and the first feed never reach
-    /// the ghost. A full ghost with more blocks than the owner's grid once it is fed is built again. What the grid loses
-    /// while that is fetched is missing once more, so the counts are compared until the ghost has no more than the grid,
-    /// after 1 s, 2 s, 4 s and up to a minute: a grid under fire isn't built again without end. The same difference twice
-    /// ends it as well. A ghost with fewer blocks lacks what was built since, as every ghost does until it is built again
-    /// for another reason: it holds no ids that another grid needs. Only one that couldn't be built whole is fetched
-    /// again then. A shell has fewer blocks than its grid anyway.</summary>
+    /// <summary>Game thread: blocks that a grid lost between the snapshot of its ghost and the first feed can stay in
+    /// the ghost, although the owner sends these changes again (<see cref="SendRecentAgain"/>). A full ghost with more
+    /// blocks than the owner's grid once it is fed is built again. What the grid loses while that is fetched is missing
+    /// once more, so the counts are compared until the ghost has no more than the grid, after 1 s, 2 s, 4 s and up to a
+    /// minute: a grid under fire isn't built again without end. The same difference twice ends it as well. A ghost with
+    /// fewer blocks gets the new ones with the feed, and it holds no ids that another grid needs. Only one that couldn't
+    /// be built whole is fetched again then. A shell has fewer blocks than its grid anyway.</summary>
     private static void CompareCounts(string source, Dictionary<long, int> counts)
     {
         bool open = false;

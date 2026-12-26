@@ -6,34 +6,43 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using HarmonyLib;
+using Sandbox;
 using Sandbox.Engine.Multiplayer;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.Gui;
+using Sandbox.Game.Replication;
 using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
 using VRage.Game;
+using VRage.Game.Entity;
 using VRage.Game.ModAPI;
 using VRage.Library.Collections;
 using VRage.Network;
+using VRage.ObjectBuilders;
 using VRage.Plugins;
+using VRage.Replication;
 using VRageMath;
 
 namespace KeepViewProbe;
 
 /// <summary>
 /// SE-3007 bench: writes what happens to the client's grids, blocks and sounds as JSON lines to the file named by
-/// CLUSTER_KEEP_VIEW_PROBE, once per event, with the time in Unix milliseconds:
-/// grid+ / grid- (a grid entered or left the scene; obj is the entity object), block+ / block- (counts per frame),
-/// sound (an emitter started or stopped), sync (more than 60 ms between two state updates from the server), create /
-/// destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250 ms),
-/// texts (what <see cref="Texts"/> lists, on request), body (the player's own character object), bytes (received per second), move (the server's update of a moving grid
-/// arrived) and still (a moving grid stood still on the screen for more than 60 ms; step: how far it then jumped). Safe
-/// zones, floating objects and bags: <see cref="LooseObjects"/>.
+/// CLUSTER_KEEP_VIEW_PROBE, once per event, with the time in Unix milliseconds: grid+ / grid- (a grid entered or left
+/// the scene; obj is the entity object), block+ / block- (counts per frame), long (more than 50 ms between two of its
+/// frames), sound (an emitter started or stopped), sync (more than 60 ms between two state updates from the server),
+/// create / destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250
+/// ms), texts (what <see cref="Texts"/> lists, on request), body (the player's own character object), bytes (received
+/// per second), move (the server's update of a moving grid arrived) and still (a moving grid stood still on the
+/// screen for more than 60 ms; step: how far it then jumped), raze (the server took blocks off a grid) and load (a
+/// grid's data is there, and the client starts to build it), both with the frame. Safe zones, floating objects and
+/// bags: <see cref="LooseObjects"/>.
 /// </summary>
 public class Plugin : IPlugin
 {
@@ -62,8 +71,11 @@ public class Plugin : IPlugin
 
     internal static long LastSync,
         Received;
-    internal static int Created,
-        Destroyed;
+    internal static int Created;
+
+    /// <summary>The network ids the client was told to remove since the last frame.</summary>
+    internal static readonly System.Collections.Concurrent.ConcurrentQueue<NetworkId> Destroyed =
+        new();
 
     internal static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -92,6 +104,34 @@ public class Plugin : IPlugin
         if (path == null)
             return;
         long now = Now;
+        if (lastUpdate != 0 && now - lastUpdate > 50)
+            Write("long", $",\"ms\":{now - lastUpdate}");
+        lastUpdate = now;
+        // PATH.freeze, "MS": the client stands still that long, once. PATH.slow, "MS": from now on every frame takes that
+        // much longer.
+        if (Numbers(".freeze") is { } freeze)
+        {
+            Write("freeze", $",\"ms\":{freeze[0]}");
+            System.Threading.Thread.Sleep((int)freeze[0]);
+        }
+        // PATH.mute, "1": the client no longer says what it has loaded. "0": it says all of it now. "2": it never says it, as
+        // when loading fails, but does so again for what comes from now on.
+        if (Numbers(".mute") is { } mutes)
+        {
+            Muted = mutes[0] == 1;
+            while (!Muted && Unsaid.TryDequeue(out var unsaid))
+                if (mutes[0] == 0)
+                    unsaid.Callback.SendReplicableReady(unsaid.Data);
+                else
+                    unsaid.Data.Return();
+        }
+        // PATH.lose, "1": the client doesn't get the removals it is sent. "0": it does again.
+        if (Numbers(".lose") is { } loses)
+            Loses = loses[0] != 0;
+        if (Numbers(".slow") is { } slower)
+            slow = (int)slower[0];
+        if (slow > 0)
+            System.Threading.Thread.Sleep(slow);
         Control.Sample();
         if (MySession.Static != null && MySession.Static.Ready)
         {
@@ -108,6 +148,45 @@ public class Plugin : IPlugin
             File.Delete(path + ".view");
             GridView.Write(ids, path);
         }
+        // PATH.open, a block's id: the player opens its inventory; empty: closes the terminal.
+        if (File.Exists(path + ".open"))
+        {
+            string block = File.ReadAllText(path + ".open").Trim();
+            File.Delete(path + ".open");
+            if (block.Length == 0)
+                MyGuiScreenTerminal.Hide();
+            else if (MyEntities.TryGetEntityById(long.Parse(block), out MyEntity box))
+                MyGuiScreenTerminal.Show(
+                    MyTerminalPageEnum.Inventory,
+                    MySession.Static.LocalCharacter,
+                    box
+                );
+        }
+        // PATH.box, "BLOCK [INDEX]": writes the items of the block's inventory; with an index the player first takes that stack.
+        if (File.Exists(path + ".box"))
+        {
+            string[] ask = File.ReadAllText(path + ".box").Split(' ');
+            File.Delete(path + ".box");
+            MyInventory items = MyEntities.TryGetEntityById(long.Parse(ask[0]), out MyEntity box)
+                ? MyEntityExtensions.GetInventory(box)
+                : null;
+            if (ask.Length > 1 && items?.GetItemAt(int.Parse(ask[1])) is { } item)
+                MyInventory.TransferByUser(
+                    items,
+                    MyEntityExtensions.GetInventory(MySession.Static.LocalCharacter),
+                    item.ItemId,
+                    -1,
+                    item.Amount
+                );
+            Write(
+                "box",
+                $",\"block\":{ask[0]},\"items\":\"{(items == null ? "" : GridView.Items(items, ids: true))}\""
+                    + $",\"suit\":\"{GridView.Items(MyEntityExtensions.GetInventory(MySession.Static.LocalCharacter))}\""
+            );
+        }
+        // It fades out for a moment.
+        if (terminal != (terminal = MyGuiScreenTerminal.IsOpen))
+            Write("terminal", $",\"open\":{(terminal ? "true" : "false")}");
         // PATH.hold, "type subtype": the player at the controls selects these tools and holds the button; empty: lets go.
         if (
             File.Exists(path + ".hold") && MySession.Static?.ControlledEntity is MyShipController at
@@ -167,7 +246,11 @@ public class Plugin : IPlugin
                 Near("near", self, V(to, 0));
             // PATH.ids: what the client has of its server's objects, as {network id: type}.
             if (Numbers(".ids") != null)
+            {
                 Write("ids", $",\"objects\":{{{string.Join(',', Objects())}}}");
+                Write("parts", $",\"rows\":[{string.Join(',', LooseParts())}]");
+                Write("stale", $",\"blocks\":[{string.Join(',', StaleBlocks())}]");
+            }
         }
         if (now < nextFlush)
             return;
@@ -190,8 +273,69 @@ public class Plugin : IPlugin
             .Where(each => each.Value is IMyReplicable)
             .Select(each => $"\"{each.Key}\":\"{each.Value.GetType().Name}\"");
 
+    /// <summary>The components of blocks whose object hangs under none that the client has: [network id, block, grid,
+    /// whether the block is closed, whether the block under this id is a new one, and of each object of a block with this
+    /// id "network id / whether its block is closed / whether it is the component's parent"].</summary>
+    private static Dictionary<NetworkId, IMyNetObject> NetworkObjects() =>
+        (Dictionary<NetworkId, IMyNetObject>)
+            AccessTools
+                .Field(typeof(MyReplicationLayer), "m_networkIDToObject")
+                .GetValue(MyMultiplayer.Static.ReplicationLayer);
+
+    /// <summary>The ids of blocks whose network object belongs to a closed copy: updates don't reach the new one.</summary>
+    private static IEnumerable<long> StaleBlocks() =>
+        NetworkObjects()
+            .Values.OfType<MyExternalReplicable<MySyncedBlock>>()
+            .Where(one => one.Instance is { Closed: true })
+            .Select(one => one.Instance.EntityId);
+
+    private static IEnumerable<string> LooseParts()
+    {
+        var all = NetworkObjects();
+        var known = new HashSet<IMyNetObject>(all.Values);
+        foreach ((NetworkId id, IMyNetObject one) in all)
+        {
+            if (one is not MyEventProxyEntityComponentReplicable part)
+                continue;
+            var block = part.Instance?.Entity as MyEntity;
+            // The game's GetParent() throws for a component that has left its block.
+            if (
+                block is { Closed: false }
+                && part.GetParent() is { } parent
+                && known.Contains(parent)
+            )
+                continue;
+            long asked = (long)AskedBlock.GetValue(part);
+            long grid = (block as MyCubeBlock)?.CubeGrid?.EntityId ?? 0;
+            bool again = MyEntities.TryGetEntityById(asked, out MyEntity now) && now != block;
+            IMyReplicable hangsUnder = null;
+            if (block is { Closed: false })
+                hangsUnder = part.GetParent();
+            string objects = string.Join(
+                ' ',
+                all.Where(each =>
+                        each.Value is MyExternalReplicable<MySyncedBlock> { Instance: { } owner }
+                        && owner.EntityId == asked
+                    )
+                    .Select(each =>
+                        $"{each.Key}/{((MyExternalReplicable<MySyncedBlock>)each.Value).Instance.Closed}/{each.Value == hangsUnder}"
+                    )
+            );
+            yield return $"[{id},{asked},{grid},{(block?.Closed != false ? "true" : "false")},{(again ? "true" : "false")},\"{objects} parent {(hangsUnder == null ? "none" : hangsUnder.IsValid)}\"]";
+        }
+    }
+
+    /// <summary>The block that the server named with the component.</summary>
+    private static readonly FieldInfo AskedBlock = AccessTools.Field(
+        typeof(MyComponentReplicableBase<Sandbox.Game.EntityComponents.MyEventProxyEntityComponent>),
+        "m_entityId"
+    );
+
+    private bool terminal;
     private double[] held;
     private long heldUntil;
+    private int slow;
+    private long lastUpdate;
 
     private static Vector3D V(double[] numbers, int at) =>
         new(numbers[at], numbers[at + 1], numbers[at + 2]);
@@ -220,6 +364,13 @@ public class Plugin : IPlugin
         if (words.Length > 1)
             Texts.Append(grid, words[1]);
     }
+
+    internal static volatile bool Muted;
+    internal static readonly System.Collections.Concurrent.ConcurrentQueue<(
+        IReplicationClientCallback Callback,
+        IPacketData Data
+    )> Unsaid = new();
+    internal static volatile bool Loses;
 
     private double[] Numbers(string suffix)
     {
@@ -265,7 +416,7 @@ public class Plugin : IPlugin
             grid.OnBlockRemoved += Removed;
             Write(
                 "grid+",
-                $",\"id\":{grid.EntityId},\"obj\":{RuntimeHelpers.GetHashCode(grid)},\"blocks\":{grid.CubeBlocks.Count},\"name\":\"{grid.DisplayName}\""
+                $",\"id\":{grid.EntityId},\"obj\":{RuntimeHelpers.GetHashCode(grid)},\"blocks\":{grid.CubeBlocks.Count},\"cellsSum\":{RazePatch.SumOf(grid.CubeBlocks.Select(block => block.Position))},\"name\":\"{grid.DisplayName}\""
             );
         }
         foreach (long gone in grids.Keys.Where(id => !seen.Contains(id)).ToArray())
@@ -280,9 +431,15 @@ public class Plugin : IPlugin
                 $",\"id\":{each.Key},\"added\":{each.Value.Added},\"removed\":{each.Value.Removed},\"what\":\"{each.Value.What}\""
             );
         blocks.Clear();
-        if (Created + Destroyed > 0)
-            Write("replicables", $",\"created\":{Created},\"destroyed\":{Destroyed}");
-        Created = Destroyed = 0;
+        List<NetworkId> removed = new();
+        while (Destroyed.TryDequeue(out NetworkId id))
+            removed.Add(id);
+        if (Created + removed.Count > 0)
+            Write(
+                "replicables",
+                $",\"created\":{Created},\"destroyed\":{removed.Count},\"gone\":[{string.Join(",", removed)}]"
+            );
+        Created = 0;
 
         object character = MySession.Static.LocalCharacter;
         if (!ReferenceEquals(character, body))
@@ -401,6 +558,42 @@ internal static class SyncPatch
     }
 }
 
+[HarmonyPatch(typeof(MyCubeGrid), nameof(MyCubeGrid.RazeBlocksClient))]
+internal static class RazePatch
+{
+    /// <summary>The same for the same cells in any order: tells which part the blocks of a station went to.</summary>
+    internal static long SumOf(IEnumerable<Vector3I> cells) =>
+        cells.Sum(at => (long)((at.X * 73856093) ^ (at.Y * 19349663) ^ (at.Z * 83492791)));
+
+    private static void Prefix(MyCubeGrid __instance, List<Vector3I> locations) =>
+        Plugin.Write(
+            "raze",
+            $",\"id\":{__instance.EntityId},\"cells\":{locations.Count},\"cellsSum\":{SumOf(locations)},\"frame\":{MySandboxGame.Static.SimulationFrameCounter}"
+        );
+}
+
+[HarmonyPatch(
+    typeof(MyEntities),
+    nameof(MyEntities.InitAsync),
+    typeof(MyEntity),
+    typeof(MyObjectBuilder_EntityBase),
+    typeof(bool),
+    typeof(Action<MyEntity>),
+    typeof(double),
+    typeof(bool)
+)]
+internal static class LoadPatch
+{
+    private static void Prefix(MyObjectBuilder_EntityBase objectBuilder)
+    {
+        if (objectBuilder is MyObjectBuilder_CubeGrid)
+            Plugin.Write(
+                "load",
+                $",\"id\":{objectBuilder.EntityId},\"frame\":{MySandboxGame.Static.SimulationFrameCounter}"
+            );
+    }
+}
+
 [HarmonyPatch(typeof(MyEntityPhysicsStateGroup), nameof(MyEntityPhysicsStateGroup.Serialize))]
 internal static class MovePatch
 {
@@ -424,8 +617,33 @@ internal static class CreatePatch
     }
 }
 
+[HarmonyPatch(
+    typeof(Sandbox.Engine.Multiplayer.MyMultiplayerClientBase),
+    "VRage.Replication.IReplicationClientCallback.SendReplicableReady"
+)]
+internal static class MutePatch
+{
+    private static bool Prefix(IReplicationClientCallback __instance, IPacketData data)
+    {
+        if (Plugin.Muted)
+            Plugin.Unsaid.Enqueue((__instance, data));
+        return !Plugin.Muted;
+    }
+}
+
 [HarmonyPatch(typeof(MyReplicationClient), nameof(MyReplicationClient.ProcessReplicationDestroy))]
 internal static class DestroyPatch
 {
-    private static void Prefix() => System.Threading.Interlocked.Increment(ref Plugin.Destroyed);
+    private static bool Prefix(MyPacket packet)
+    {
+        if (Plugin.Loses)
+        {
+            packet.Return();
+            return false;
+        }
+        long position = packet.BitStream.BitPosition;
+        Plugin.Destroyed.Enqueue(packet.BitStream.ReadNetworkId());
+        packet.BitStream.SetBitPositionRead(position);
+        return true;
+    }
 }

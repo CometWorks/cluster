@@ -7,7 +7,7 @@ namespace ClusterRegistry;
 internal static class DirectTransportCodec
 {
     public const ulong NodeLinkId = ulong.MaxValue;
-    private const string NodeLinkKey = "SE-ClusterNodeLink-v3";
+    private const string NodeLinkKey = "SE-ClusterNodeLink-v4";
 
     public static bool TryDecodeHandshake(NetDataReader reader, out ulong clientId) =>
         TryDecodeHandshake(reader, out clientId, out _);
@@ -145,7 +145,9 @@ internal static class DirectTransportCodec
         listener.NetworkReceiveEvent += (peer, reader, _, delivery) =>
         {
             foreach (NodeLinkPacket packet in DecodeNodeLinks(reader.GetRemainingBytes(), delivery))
-                handle(peer, packet);
+                // gateway-rs's list before an attach (nodelink.rs, READY_LOG_CHANNEL) is for a real node.
+                if (packet is not { Kind: NodeLinkMessage.Relay, Channel: 255 })
+                    handle(peer, packet);
         };
 
     public static NodeLinkPacket DecodeNodeLink(byte[] payload, DeliveryMethod delivery)

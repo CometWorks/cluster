@@ -49,7 +49,7 @@ internal static class NodeLinkCodec
     public const ulong NodeLinkId = ulong.MaxValue;
 
     /// <summary>v3: either side may send <see cref="NodeLinkMessage.Packed"/>.</summary>
-    public const string ProtocolKey = "SE-ClusterNodeLink-v3";
+    public const string ProtocolKey = "SE-ClusterNodeLink-v4";
 
     /// <summary>What a packet costs of a client's credit on top of its size, so that many small ones don't overflow the
     /// client's channel at the Gateway (8,192 packets, SE-3133). CREDIT_OVERHEAD in gateway-rs.</summary>

@@ -429,6 +429,8 @@ internal sealed partial class PartitionPersistence
                 HitchRecorder.Hitch[] hitches = HitchRecorder.Snapshot(m_lastHitchUtc);
                 if (hitches.Length != 0)
                     m_lastHitchUtc = hitches[^1].Utc;
+                // Read once: a frame reported with "nothing pending" must be later than the step that ended the wait.
+                long frame = MySession.Static?.GameplayFrameCounter ?? -1;
                 using JsonDocument heartbeat = PostJson(
                     client,
                     "/registry/nodes/heartbeat",
@@ -452,11 +454,13 @@ internal sealed partial class PartitionPersistence
                         AuthorityMilliseconds = ClusterRuntime.IsWorldAuthority
                             ? ClusterRuntime.AuthorityClockMilliseconds
                             : (double?)null,
-                        SimulationFrame = MySession.Static?.GameplayFrameCounter ?? -1,
+                        SimulationFrame = frame,
                         // SE-2013: a journal catch-up holds the game thread, so the registry gives it a long stall
                         // budget while it runs. SE-3016: resumed units waiting for their build do not count: their
                         // frames go on, so a node that stops making frames with builds queued is hung.
-                        RecoveryLoadsPending = VoxelJournalService.Instance?.PendingApplies ?? 0,
+                        // SE-3181: the World Authority's shared state counts until it is in for the first time.
+                        RecoveryLoadsPending = (VoxelJournalService.Instance?.PendingApplies ?? 0)
+                            + (GlobalStateChannel.FirstStatePending(frame) ? 1 : 0),
                         // T-0059: registry Active is set at registration; placement must wait for Serving.
                         Serving = ClusterRuntime.IsServing,
                         // SE-2326: the region host's journal budget is split among its nodes that are behind.

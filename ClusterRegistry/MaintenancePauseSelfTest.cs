@@ -55,6 +55,10 @@ internal static partial class SelfTest
                     maintenanceId: id,
                     maintenancePulse: value
                 );
+            // Both have started (SE-3181): the short stall limit below holds only from the first step after that.
+            foreach (NodeRegistration n in new[] { wa, node })
+                for (int frame = 40; frame < 42; frame++)
+                    registry.Heartbeat(n.Node, n.Epoch, simulationFrame: frame, serving: true);
             // The World Authority is waited for. (A regular node is not, SE-2946: see AllPaused.)
             registry.SetMaintenance("first");
             Beat(node, "first", 1);

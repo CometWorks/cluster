@@ -128,36 +128,25 @@ internal static partial class CharacterUnits
             }
         }
 
-        // The client's view and what the body controls now: the old ship goes only for one that sat in it.
-        void View(
-            string name,
-            long controlled,
-            long satIn,
-            long now,
-            long expected,
-            bool kept = true
-        )
+        const long ship = 101,
+            piece = 102,
+            body = 0x7FFF_0000_0000_0B22;
+
+        // The client's view and what the body controls now: the old ship goes only for one that sat in it. The view goes
+        // through the codec, as it does between the nodes, and lists no body, as after a ship that lost its seat.
+        void View(string name, long controlled, bool seated, long now, long expected)
         {
-            const long body = 0x7FFF_0000_0000_0B22;
-            var view = new ClientHandoverState
-            {
-                CharacterEntityId = body,
-                ControlledEntityId = controlled,
-            };
-            view.Replicables.Add(
-                new ClientReplicableState
-                {
-                    IsBody = true,
-                    Key = kept ? 1ul : 0,
-                    RootKey =
-                        !kept ? 0
-                        : satIn == body ? 1ul
-                        : StableNetworkIds.KeyOfGrid(satIn),
-                }
+            ClientHandoverState view = ClientHandoverCodec.Read(
+                ClientHandoverCodec.Write(
+                    new ClientHandoverState
+                    {
+                        CharacterEntityId = body,
+                        ControlledEntityId = controlled,
+                        Seated = seated,
+                    }
+                )
             );
-            LeaveOldShip(view, 1, now == -1 ? body : now);
-            if (expected == -1)
-                expected = body;
+            LeaveOldShip(view, now);
             check(
                 view.ControlledEntityId == expected
                     && view.LeftGrid == (expected == controlled ? 0 : controlled),
@@ -165,16 +154,12 @@ internal static partial class CharacterUnits
             );
         }
 
-        const long ship = 101,
-            piece = 102,
-            remote = 103;
-        View("in a piece of the ship", ship, ship, piece, piece);
-        View("out of the seat that came back", ship, ship, -1, -1);
-        View("in the ship the piece broke from", ship, ship, ship, ship);
-        View("flies another ship by remote control", remote, ship, ship, remote);
-        View("the same, and its own ship broke apart", remote, ship, piece, remote);
-        View("in a ghost's seat", ship, ship, 0, ship);
-        View("no view kept", ship, ship, piece, ship, kept: false);
+        View("in a piece of the ship", ship, true, piece, piece);
+        View("out of the seat that came back", ship, true, body, body);
+        View("in the ship the piece broke from", ship, true, ship, ship);
+        View("in a ghost's seat", ship, true, 0, ship);
+        View("not from a seat", ship, false, piece, ship);
+        View("on its feet all along", body, false, body, body);
 
         Case("the seat stayed away", returned: false, late: false, lives: false);
         Case("the seat came back", returned: true, late: false, lives: true);

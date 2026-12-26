@@ -284,7 +284,6 @@ internal static partial class CharacterUnits
         )
             LeaveOldShip(
                 snapshot,
-                StableNetworkIds.KeyOf(MyExternalReplicable.FindByObject(body)),
                 body.Parent is not MyCockpit seat ? body.EntityId
                     : IsSimulated(seat.CubeGrid) ? seat.CubeGrid.EntityId
                     : 0
@@ -300,24 +299,14 @@ internal static partial class CharacterUnits
     /// <summary>
     /// SE-3143: the client's view was taken when its ship left. When the ship broke apart since, the body came back in a
     /// piece of it, or on its feet, and the client controls that instead. Only for a body that sat in the ship the view
-    /// names: one that flies another ship by remote control, or stands at a terminal, didn't.
+    /// names. The node it comes from says so: its copy of the ship may have lost the seat before the view was taken, and
+    /// the body then stands in that view, or is missing.
     /// </summary>
-    /// <param name="body">The stable key of the body.</param>
     /// <param name="now">What the body controls here: the grid of its seat or itself. 0: not known.</param>
-    internal static void LeaveOldShip(ClientHandoverState view, ulong body, long now)
+    internal static void LeaveOldShip(ClientHandoverState view, long now)
     {
         long ship = view.ControlledEntityId;
-        if (
-            ship == 0
-            || now == 0
-            || now == ship
-            || ship == view.CharacterEntityId
-            || !view.Replicables.Any(entry =>
-                entry.IsBody
-                && entry.Key == body
-                && entry.RootKey == StableNetworkIds.KeyOfGrid(ship)
-            )
-        )
+        if (!view.Seated || ship == 0 || now == 0 || now == ship)
             return;
         view.LeftGrid = ship;
         view.ControlledEntityId = now;
@@ -1351,6 +1340,7 @@ internal static partial class CharacterUnits
                         kept = ClusterControlServer.DetachKeeping(client, standing);
                         kept.CharacterEntityId = sent.Character;
                         kept.ControlledEntityId = sent.Controlled;
+                        kept.Seated = sent.Seated;
                     }
                     else if (switches)
                         state = WithBody(
@@ -1680,6 +1670,7 @@ internal static partial class CharacterUnits
         ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
         snapshot.CharacterEntityId = sent.Character;
         snapshot.ControlledEntityId = sent.Controlled;
+        snapshot.Seated = sent.Seated;
         return ClientHandoverCodec.Write(snapshot);
     }
 

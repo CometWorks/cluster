@@ -88,10 +88,12 @@ internal static partial class ClusterSelfTest
         ("close-attached-children", CloseAttachedChildren),
         ("network-id-prefetch", NetworkIdPrefetch),
         ("network-id-lockfree", NetworkIdLockFree),
+        ("lcd-texture-list", LcdTextureList), // SE-3182
         ("inventory-message-ids", InventoryMessageIds),
         ("carried-body-ids", CarriedBodyIds),
         ("keep-view", KeepView), // SE-3007
         ("keep-view-ready", KeepViewReady), // SE-3007
+        ("network-id-clash", NetworkIdClash), // SE-3199
         ("leftover-components", LeftoverComponents), // SE-3137
         ("sliced-build", SlicedBuildRules), // SE-3161
         ("grid-place-wire", GridPlaceWire),
@@ -1113,9 +1115,110 @@ internal static partial class ClusterSelfTest
             "what the client was shown meanwhile"
         );
         Assert(had.Current().Sum == had.Sum && had.Count == 4, "the shared list stays");
+        // SE-3117: a station that broke apart isn't sent again, however much it lost.
+        GridBlocks whole = new GridBlocks();
+        for (int x = 0; x < 20_000; x++)
+            whole.Add(new Vector3I(x, 0, 0), 0x10001);
+        remove.Clear();
+        build.Clear();
+        change.Clear();
+        Assert(
+            GridBlocks.Compare(
+                whole,
+                Blocks((new Vector3I(0, 0, 0), 0x10001)),
+                remove,
+                build,
+                change
+            )
+                && remove.Count == 19_999
+                && build.Count + change.Count == 0,
+            "blocks that are only gone don't count as too many"
+        );
+        Assert(
+            !GridBlocks.Compare(
+                Blocks((new Vector3I(0, 0, 0), 0x10001)),
+                whole,
+                new List<Vector3I>(),
+                new List<Vector3I>(),
+                new List<Vector3I>()
+            ),
+            "too many blocks to build"
+        );
+        // What is gone stays on the client until the pieces took theirs, what was replaced goes at once.
+        GridBlocks split = had.Own();
+        GridBlocks.Changes changes = new GridBlocks.Changes();
+        changes.Remove.AddRange([new(0, 0, 0), new(2, 0, 0), new(3, 0, 0)]);
+        changes.Build.Add(new Vector3I(3, 0, 0));
+        split.LeaveRest(changes);
+        split.Show(new Vector3I(2, 0, 0), null);
+        Assert(
+            changes.Remove.SequenceEqual([new Vector3I(3, 0, 0)])
+                && split.RestLeft().Select(one => one.At).SequenceEqual([new Vector3I(0, 0, 0)]),
+            "the rest of a station that broke apart"
+        );
+        // A new block may need the place of a gone one that the client still has, so it doesn't count as one it got.
+        // Nor does one of which it got a change only.
+        split.SplitMs = 1;
+        split.Sent(new Vector3I(0, 1, 0), 0x60001, built: true);
+        split.Sent(new Vector3I(0, 1, 0), 0x60002);
+        split.Sent(new Vector3I(-3, 0, 0), 0x20003);
+        List<Vector3I> fresh = split.NewSince(
+            Blocks((new Vector3I(0, 1, 0), 0x60002), (new Vector3I(-3, 0, 0), 0x20003))
+        );
+        Assert(
+            fresh.SequenceEqual([new Vector3I(0, 1, 0)])
+                && split.MayHave(new Vector3I(0, 1, 0), 0x60002)
+                && !split.MayHave(new Vector3I(0, 1, 0), 0x70001)
+                && split.Current().Blocks.Contains((new Vector3I(-3, 0, 0), 0x20003)),
+            "a block that was built before the rest went is sent again"
+        );
+        split.SplitMs = 0;
+        split.Sent(new Vector3I(0, 1, 0), 0x60002);
+        Assert(!split.Has(new Vector3I(0, 1, 0), 0x60002), "a change of a block it doesn't have");
+        split.Sent(new Vector3I(0, 1, 0), 0x60001, built: true);
+        split.Sent(new Vector3I(0, 1, 0), 0x60002);
+        Assert(
+            split.Current().Blocks.Contains((new Vector3I(0, 1, 0), 0x60002)),
+            "a new block, and its change"
+        );
+
+        // SE-3117: which blocks of a piece the client still has in its copy of the grid that broke apart.
+        GridBlocks broken = new() { Grid = 1 };
+        broken.Add(new Vector3I(0, 0, 0), 0x10001);
+        broken.Add(new Vector3I(1, 0, 0), 0x20001);
+        broken.Add(new Vector3I(2, 0, 0), 0x30001);
+        Assert(
+            broken.Has(new Vector3I(1, 0, 0), 0x20001)
+                && broken.Has(new Vector3I(1, 0, 0), 0x20777)
+                && !broken.Has(new Vector3I(1, 0, 0), 0x30001)
+                && !broken.Has(new Vector3I(3, 0, 0), 0x20001),
+            "a block of the piece by its place and id, damaged or not"
+        );
+        broken.Show(new Vector3I(1, 0, 0), null);
+        broken.Show(new Vector3I(2, 0, 0), 0x40001);
+        broken.Show(new Vector3I(3, 0, 0), 0x50001);
+        Assert(
+            broken.Has(new Vector3I(0, 0, 0), 0x10001)
+                && !broken.Has(new Vector3I(1, 0, 0), 0x20001)
+                && !broken.Has(new Vector3I(2, 0, 0), 0x30001)
+                && broken.Has(new Vector3I(2, 0, 0), 0x40001)
+                && broken.Has(new Vector3I(3, 0, 0), 0x50001),
+            "with what the client was sent since: a block goes from its copy once"
+        );
+        Assert(
+            broken
+                .Gone(at => at.X == 0)
+                .Order(Comparer<Vector3I>.Create((a, b) => a.X - b.X))
+                .SequenceEqual([new Vector3I(2, 0, 0), new Vector3I(3, 0, 0)]),
+            "what is in no piece, once"
+        );
+        Assert(
+            !new GridBlocks { Grid = 1, Blocks = null }.Has(new Vector3I(0, 0, 0), 0x10001),
+            "a copy without a list says nothing"
+        );
 
         // SE-3111: messages to a client that leaves with unconfirmed parts, over all its grids: a removal for each such part
-        // of a grid that stays, and one for a grid that goes. The Gateway holds 4,096.
+        // of a grid that stays, and one for a grid that goes.
         static (int Stay, int Messages) Leaves(params int[] open)
         {
             bool[] stays = KeptView.FewestRemovals(open);
@@ -1262,6 +1365,33 @@ internal static partial class ClusterSelfTest
             read.Replicables.Where(one => one.IsUnconfirmed).Select(one => one.NetworkId).Single()
                 == 10,
             "a grid that the client may have only in part is marked, and no other"
+        );
+        // SE-3200
+        state.Replicables[1].IsOpen = true;
+        (state.ReadyLog, state.ReadyAt, state.Doubtful) = (ulong.MaxValue, 5, [3, 4]);
+        read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
+        Assert(
+            read is { ReadyLog: ulong.MaxValue, ReadyAt: 5 }
+                && read.Doubtful.SequenceEqual([3u, 4u])
+                && read.Replicables.Select(one => one.IsOpen)
+                    .SequenceEqual(state.Replicables.Select(one => one.IsOpen)),
+            "what the client has not confirmed, and the last message the node handled"
+        );
+        uint[] latest = [11, 12, 13];
+        Assert(
+            KeptView.Later(latest, last: 9, handled: 7).SequenceEqual([12u, 13u])
+                && KeptView.Later(latest, last: 9, handled: 9).Length == 0
+                && KeptView.Later(latest, last: 9, handled: 10).Length == 0
+                && KeptView.Later(latest, last: 9, handled: 1).SequenceEqual(latest),
+            "a message that the old node has handled can be about an earlier copy"
+        );
+        Assert(
+            KeptView.DoubtEnds(),
+            "an object is in doubt until the client confirms something sent after the removal"
+        );
+        Assert(
+            KeptView.TakesConfirmed(),
+            "a grid with its confirmed part, no other; nothing for a while: never loaded"
         );
         Assert(
             KeptView.WaitsForFetches(),

@@ -21,9 +21,13 @@ namespace ClusterPlugin;
 /// same frame as a later repair is taken off after that repair, so it counts twice. Both happen around a change of node,
 /// and no comparison finds them: the node takes what it sent for what the client has.
 /// <para>
-/// So a block that changed around the moment a client got the grid has its integrity sent to that client once more, when the
-/// block has been left alone for <see cref="QuietMs"/>, and every <see cref="LongestMs"/> while it isn't. The node the
-/// client leaves marks such blocks in the handover state (<see cref="Unsure"/>).
+/// So a block that changed around the moment a client got the grid, or its node stopped simulating it, has its integrity
+/// sent to that client once more, when the block has been left alone for <see cref="QuietMs"/>, and every
+/// <see cref="LongestMs"/> while it isn't. The node the client leaves marks such blocks in the handover state
+/// (<see cref="Unsure"/>).
+/// </para>
+/// <para>
+/// The paint goes with it: a client that got a new block from the node it leaves ignores the painted one of its new node.
 /// </para>
 /// </summary>
 internal static class LateIntegrity
@@ -47,6 +51,10 @@ internal static class LateIntegrity
         long,
         ConcurrentDictionary<Vector3I, long>
     > Recent = new();
+
+    /// <summary>SE-3185, game thread: the blocks built into ghosts lately, and when. A client that still loads the grid
+    /// loses these as well.</summary>
+    private static readonly Dictionary<(long Grid, Vector3I Cell), long> New = new();
 
     /// <summary>What one client is sent again of one grid. Game thread.</summary>
     internal sealed class Watch
@@ -115,6 +123,17 @@ internal static class LateIntegrity
             Recent.GetOrAdd(grid.EntityId, _ => new())[block.Position] = Environment.TickCount64;
     }
 
+    /// <summary>Game thread: a ghost got these blocks.</summary>
+    internal static void Built(MyCubeGrid grid, List<Vector3I> cells)
+    {
+        if (!KeptView.Enabled)
+            return;
+        long now = Environment.TickCount64;
+        ConcurrentDictionary<Vector3I, long> recent = Recent.GetOrAdd(grid.EntityId, _ => new());
+        foreach (Vector3I cell in cells)
+            recent[cell] = New[(grid.EntityId, cell)] = now;
+    }
+
     /// <summary>Game thread: the client gets this grid, as a new one or by keeping its copy.</summary>
     internal static void Got(ulong client, MyCubeGrid grid)
     {
@@ -125,6 +144,24 @@ internal static class LateIntegrity
             watch.Extend(now);
         else
             grids[grid.EntityId] = new Watch(now);
+    }
+
+    /// <summary>Game thread: this node stops simulating the grid and keeps it as a ghost. The last hits sent from here and
+    /// what the new node tells about the same blocks can reach a client in one frame.</summary>
+    internal static void Stopped(MyCubeGrid grid)
+    {
+        if (
+            !KeptView.Enabled
+            || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root
+        )
+            return;
+        // Dealt, and never taken off here: a ghost isn't updated.
+        foreach (MySlimBlock block in grid.m_blocksForDamageApplication)
+            Changed(block);
+        foreach (MyClient client in server.m_clientStates.Values)
+            if (client.Replicables.ContainsKey(root))
+                Got(client.State.EndpointId.Id.Value, grid);
     }
 
     /// <summary>Game thread: the client was just sent these cells, and events from before may reach it in the same
@@ -191,6 +228,9 @@ internal static class LateIntegrity
                 if (grids.Count == 0)
                     Watches.Remove(id);
             }
+        if (New.Count > 0)
+            foreach (var old in New.Where(x => now - x.Value > 3 * LongestMs).ToArray())
+                New.Remove(old.Key);
         foreach ((long grid, ConcurrentDictionary<Vector3I, long> cells) in Recent)
         {
             foreach ((Vector3I cell, long at) in cells)
@@ -227,30 +267,15 @@ internal static class LateIntegrity
             return 0;
         }
         List<Vector3I> cells = watch.Take(now, most);
-        List<MySlimBlock> blocks = cells
-            .Select(grid.GetCubeBlock)
-            .Where(block => block != null)
-            .ToList();
-        if (blocks.Count == 0)
+        // A client that has a new block ignores it, and has its paint and owner from the change.
+        GridBlocks.Changes changes = new() { Grid = grid };
+        changes.Build.AddRange(cells.Where(cell => New.ContainsKey((gridId, cell))));
+        changes.Change.AddRange(cells.Where(cell => grid.GetCubeBlock(cell) != null));
+        if (changes.Change.Count == 0)
             return 0;
-        GridBlocks.Only(
-            id,
-            () =>
-            {
-                foreach (MySlimBlock block in blocks)
-                    MyMultiplayer.RaiseEvent(
-                        grid,
-                        x => x.BlockIntegrityChanged,
-                        block.Position,
-                        block.BuildIntegrity,
-                        block.Integrity,
-                        MyIntegrityChangeEnum.Repair,
-                        0L
-                    );
-            }
-        );
-        KeptView.Count("integrityAgain", blocks.Count);
-        return blocks.Count;
+        GridBlocks.Send(id, changes);
+        KeptView.Count("integrityAgain", changes.Change.Count);
+        return changes.Change.Count;
     }
 }
 

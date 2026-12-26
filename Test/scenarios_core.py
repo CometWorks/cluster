@@ -274,6 +274,10 @@ def _level(api) -> None:
         time.sleep(0.15)
 
 
+def _utc(at: float) -> str:
+    return time.strftime("%H:%M:%S", time.gmtime(at)) + f".{int(at * 1000) % 1000:03d}"
+
+
 def _use_seat(bench, api, seat) -> bool:
     """Sits down in a seat within reach. The look goes to a few points of the block, as arriving isn't aiming and a
     cockpit has an inventory as well: its use opens a window, and nobody moves until that is closed."""
@@ -281,14 +285,18 @@ def _use_seat(bench, api, seat) -> bool:
     for up in (0, -0.4, 0.4, -0.8):
         api.character_look_at(x, y + up, z)
         time.sleep(0.4)
+        asked = time.time()
         answer = api.character_use() or {}
         if not answer.get("used"):
             continue
         kind = str((answer.get("target") or {}).get("type"))
         try:
-            return wait_until(lambda: (_character(api) or {}).get("state") == "sitting",
+            sits = wait_until(lambda: (_character(api) or {}).get("state") == "sitting",
                               2 if "Inventory" in kind else 8, "the character to sit")
+            print(f"SEAT {kind} used at {_utc(asked)}, sits after {time.time() - asked:.1f} s", flush=True)
+            return sits
         except ClusterError:
+            print(f"SEAT {kind} used at {_utc(asked)}, doesn't sit", flush=True)
             bench.dismiss_blocking_screens(next(c for c, a in bench.apis.items() if a is api))
     return False
 
@@ -297,6 +305,7 @@ def _enter_nearest_cockpit(bench, api, speed: str = "walk") -> dict:
     cockpit = next(iter(api.find_nearby_blocks(block_type="Cockpit", max_distance=10, limit=1)), None)
     if cockpit is None:
         raise ClusterError("no cockpit within 10 m of the client")
+    bench.last_cockpit = cockpit["entityId"]
     x, y, z = cockpit["worldPosition"]
     # Within reach there is nothing to walk. A floating body flies there, which brakes, and stops short of the seat:
     # walked against it, it only drifts off.
