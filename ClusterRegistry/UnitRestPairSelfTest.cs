@@ -59,6 +59,7 @@ internal static partial class SelfTest
         TestUnitRestPairNeighbors();
         TestUnitRestPairGridBoxes();
         TestUnitRestPairPlacement();
+        TestUnitRestPairRefused();
     }
 
     private static void TestUnitRestPairRule()
@@ -488,6 +489,139 @@ internal static partial class SelfTest
                 && First(station) < First(onStation)
                 && First(onStation) < First(onTop),
             "the support loads before the unit resting on it\n" + text
+        );
+    }
+
+    /// <summary>
+    /// SE-3230: a ship standing inside a grid of another node. The takeover is refused there and its owner gives the
+    /// grant back after 30 s; the rest rule ordered it again at once, 38 times in 21 minutes on Octahedron, ahead of
+    /// the drain of the ship's own node.
+    /// </summary>
+    private static void TestUnitRestPairRefused()
+    {
+        using var bed = new UnitBed();
+        GatewayRegistry registry = bed.Registry;
+        const long ship = 7301,
+            pit = 7302;
+        void Configure(string refusedSeconds) =>
+            registry.SetHandoverConfig(
+                new Dictionary<string, string?>
+                {
+                    ["unit.placement"] = "true",
+                    ["unit.refusedSeconds"] = refusedSeconds,
+                }
+            );
+        registry.CreateUnit(ship, "one");
+        registry.CreateUnit(pit, "two");
+        var options = new GatewayOptions(
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeTcpPort()),
+            false,
+            null,
+            null,
+            null,
+            null,
+            TimeSpan.FromMinutes(10),
+            Admission,
+            null,
+            []
+        );
+        using var gateway = new DirectGateway(options);
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        typeof(DirectGateway).GetField("_registry", flags)!.SetValue(gateway, registry);
+        var asked =
+            (Dictionary<long, DateTime>)
+                typeof(DirectGateway).GetField("_unitAsked", flags)!.GetValue(gateway)!;
+        var grantedAt = (System.Collections.Concurrent.ConcurrentDictionary<long, DateTime>)
+            typeof(GatewayRegistry).GetField("_unitGrantedAt", flags)!.GetValue(registry)!;
+        object state = typeof(GatewayRegistry).GetField("_state", flags)!.GetValue(registry)!;
+        Type served = typeof(DirectGateway).GetNestedType("ServedNode", BindingFlags.NonPublic)!;
+        Type pairType = typeof(ValueTuple<,>).MakeGenericType(served, typeof(PartitionReport));
+        string[] nodes = ["one", "two", "three"];
+        Array reports = Array.CreateInstance(pairType, nodes.Length);
+        for (int i = 0; i < nodes.Length; i++)
+            reports.SetValue(
+                Activator.CreateInstance(
+                    pairType,
+                    Activator.CreateInstance(served, nodes[i], bed.Nodes[nodes[i]].Epoch, "", null),
+                    new PartitionReport(3000, 1000, 0)
+                ),
+                i
+            );
+        MethodInfo placeUnits = typeof(DirectGateway).GetMethod("PlaceUnits", flags)!;
+        double at = 0;
+        // Both units report; the spacing of two decisions about the ship is over.
+        UnitGrant? Pass(long abandoned = 0)
+        {
+            double[] hull = Box(5 + at, 1, 5, 5, 3),
+                walls = Box(0, 0, 0, 20, 10);
+            bed.Beat(
+                "one",
+                new UnitReport(
+                    ship,
+                    UnitReport.Sim,
+                    registry.UnitOwner(ship)!.Epoch,
+                    Abandoned: abandoned,
+                    Place: new(at, 0, 0, 5, false, Box: hull, AtRest: true, GridBoxes: [hull])
+                )
+            );
+            bed.Beat(
+                "two",
+                new UnitReport(
+                    pit,
+                    UnitReport.Sim,
+                    1,
+                    Place: new(
+                        0,
+                        0,
+                        0,
+                        20,
+                        false,
+                        Box: walls,
+                        AtRest: true,
+                        Static: true,
+                        GridBoxes: [walls]
+                    )
+                )
+            );
+            asked.Clear();
+            placeUnits.Invoke(gateway, [reports]);
+            return registry.UnitOwner(ship)!.Grant;
+        }
+        // The owner gives the pending grant back after this many seconds; the grant of the next pass.
+        UnitGrant? GiveBack(double seconds)
+        {
+            grantedAt[ship] = DateTime.UtcNow - TimeSpan.FromSeconds(seconds);
+            return Pass(registry.UnitOwner(ship)!.Grant!.Epoch);
+        }
+
+        Configure("0");
+        RestAssert(Pass() is { Target.Node: "two" }, "the ship is granted to the pit's node");
+        RestAssert(
+            GiveBack(34) is { Target.Node: "two" },
+            "with unit.refusedSeconds 0 the refused grant is ordered again at once"
+        );
+        Configure("300");
+        RestAssert(
+            GiveBack(2) is { Target.Node: "two" },
+            "a grant given back early, for a merge, is ordered again"
+        );
+        RestAssert(GiveBack(34) == null, "a refused grant is not ordered again");
+        RestAssert(Pass() == null, "nor in a later pass");
+
+        // The ship moves: the takeover may work now.
+        at = 1;
+        RestAssert(Pass() is { Target.Node: "two" }, "a ship that moved is granted again");
+        RestAssert(GiveBack(34) == null, "and refused again");
+
+        // Its node retires: the drain moves it, and the refused pair does not hold it back.
+        object scale = state.GetType().GetProperty("Scale")!.GetValue(state)!;
+        ((ICollection<string>)scale.GetType().GetProperty("Retiring")!.GetValue(scale)!).Add("one");
+        Pass();
+        RestAssert(
+            registry.UnitOwner(ship) is { Unload: not 0 } or { Grant.Target.Node: "three" },
+            "the drain of the ship's node takes it"
         );
     }
 }

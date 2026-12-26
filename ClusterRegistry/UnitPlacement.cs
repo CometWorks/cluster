@@ -280,6 +280,10 @@ internal sealed partial class DirectGateway
             receivers.TryGetValue(node, out string? known)
                 ? known
                 : receivers[node] = DrainReceiver(registry, node, served, retiring);
+        // SE-3230: a takeover the target refused (the unit is inside a grid there) is not ordered again at once.
+        HashSet<(long Unit, string Node)> refused = registry.RefusedGrants(
+            TimeSpan.FromSeconds(HandoverSetting("unit.refusedSeconds", 300))
+        );
         // SE-2943: units resting on each other on two nodes come together first, ahead of every rule below; until then
         // (and until a node's unit pass merged a pair on one node) the rules below move neither.
         HashSet<long> restBound = PlaceRestPairs(
@@ -291,6 +295,7 @@ internal sealed partial class DirectGateway
             pacer,
             now,
             LoadingKeepsUnit,
+            refused,
             spread
         );
         HashSet<long> contactHeld =
@@ -435,7 +440,10 @@ internal sealed partial class DirectGateway
                                 && (
                                     contactHeld.Contains(row.Unit)
                                     || decision.Node != null
-                                        && _unitLate.Contains((row.Unit, decision.Node))
+                                        && (
+                                            _unitLate.Contains((row.Unit, decision.Node))
+                                            || refused.Contains((row.Unit, decision.Node))
+                                        )
                                 )
                                 && !retiring.Contains(row.Owner.Node)
                                 && PinOf(row.Unit, now, served, retiring) == null
@@ -524,6 +532,7 @@ internal sealed partial class DirectGateway
         UnitMovePacer pacer,
         DateTime now,
         Func<UnitRow, UnitDecision, bool> loadingKeeps,
+        HashSet<(long Unit, string Node)> refused,
         UnitSpread? spread = null
     )
     {
@@ -632,6 +641,8 @@ internal sealed partial class DirectGateway
                             }
                             : pair
                     )
+                    // SE-3230: such a pair binds neither unit, so a drain or an idle unload goes ahead.
+                    .Where(pair => !refused.Contains((pair.Mover.Unit, pair.Keeper.Node)))
             )
         )
         {

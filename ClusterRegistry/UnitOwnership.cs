@@ -888,6 +888,7 @@ internal sealed partial class GatewayRegistry
         // RegOnAbandon: out of announcements, the owner keeps the unit and gives the grant back.
         if (report.Abandoned != 0 && row.Grant?.Epoch == report.Abandoned)
         {
+            NoteRefusedGrant(row);
             row.Grant = null;
             row.Probing = false;
             changed = true;
@@ -1426,6 +1427,63 @@ internal sealed partial class GatewayRegistry
                 return null;
             DateTime at = _unitGrantedAt.GetOrAdd(unit, DateTime.UtcNow);
             return DateTime.UtcNow - at;
+        }
+    }
+
+    /// <summary>SE-3230: a grant given back after this long was refused by its target, for a grid in the way as a rule
+    /// (<c>flip.overlapWaitSeconds</c>, 30 s). The owner gives a grant back sooner when the unit is about to be merged,
+    /// which says nothing about the target.</summary>
+    internal static readonly TimeSpan UnitGrantRefusedAfter = TimeSpan.FromSeconds(20);
+
+    /// <summary>SE-3230: each unit's last refused grant: the target, when it was given back and where the unit was.
+    /// </summary>
+    private readonly Dictionary<long, (string Node, DateTime At, UnitPlace? Place)> _unitRefused =
+    [];
+
+    private void NoteRefusedGrant(UnitRow row)
+    {
+        if (
+            row.Grant is { } grant
+            && _unitGrantedAt.TryGetValue(row.Unit, out DateTime since)
+            && DateTime.UtcNow - since >= UnitGrantRefusedAfter
+        )
+        {
+            _unitRefused[row.Unit] = (
+                grant.Target.Node,
+                DateTime.UtcNow,
+                _unitPlaces.TryGetValue(row.Unit, out var place) ? place.Place : null
+            );
+            Console.WriteLine(
+                $"Unit {row.Unit}: grant {grant.Epoch} given back, {grant.Target.Node} did not take it over"
+            );
+        }
+    }
+
+    /// <summary>
+    /// SE-3230: the units whose last grant was refused within <paramref name="wait"/> and that have not moved since,
+    /// with the node that refused: the same grant would be refused again.
+    /// </summary>
+    internal HashSet<(long Unit, string Node)> RefusedGrants(TimeSpan wait)
+    {
+        lock (_lock)
+        {
+            DateTime now = DateTime.UtcNow;
+            foreach ((long unit, var refused) in _unitRefused)
+                if (
+                    now - refused.At >= wait
+                    || !_state.Units.TryGetValue(unit, out UnitRow? row)
+                    || row.Offline
+                    || row.Owner.Node == refused.Node
+                    || _unitPlaces.TryGetValue(unit, out var at)
+                        && (
+                            refused.Place is not { } was
+                            || Math.Abs(at.Place.X - was.X) > 0.5
+                            || Math.Abs(at.Place.Y - was.Y) > 0.5
+                            || Math.Abs(at.Place.Z - was.Z) > 0.5
+                        )
+                )
+                    _unitRefused.Remove(unit);
+            return [.. _unitRefused.Select(x => (x.Key, x.Value.Node))];
         }
     }
 

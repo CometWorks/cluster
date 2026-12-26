@@ -250,8 +250,9 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
   owner simulates on and announces again 100 ms after the answer, so the takeover comes with the first T at which
   the unit is clear: in the first client test the give-back and the next grant took 2 to 4 s, and a ship creeping
   through a station at 3 m/s was taken over 93 m behind it. For `flip.overlapWaitSeconds` after the first such
-  answer these announcements are not counted among `flip.attempts`; after that they are, the grant goes back, and
-  placement grants again if it still wants the move (its decisions about one unit are 10 s apart). Meanwhile the
+  answer these announcements are not counted among `flip.attempts`; after that they are, and the grant goes back.
+  Placement orders the same takeover again once the unit has moved 0.5 m, or after `unit.refusedSeconds` (SE-3230). A
+  ship standing inside another node's grid was granted there every 34 s for 21 minutes before that. Meanwhile the
   unit passes through the other grid as a ghost, which is the lesser fault. The session of a player aboard stays
   with the owner all the time and moves with the unit in the flip that goes through. The owner never stops here, so
   a pilot stays in its seat.
@@ -1849,6 +1850,9 @@ grid boxes hold more volume, else the lower unit id. A pair waits while a grant,
 flight, while the keeper's node retires, and while either node is cut off in a link-loss window, and the grant is paced
 like any other. Until the pair is together, and until the node's unit pass has merged a pair on one node into one
 unit, no other rule moves either unit; the merged unit then moves as one, so the ship goes with its pad or not at all.
+A pair whose takeover the keeper's node refused (`GatewayRegistry.RefusedGrants`, SE-3230) binds neither unit: the
+drain of a retiring node and an idle unload go ahead, and only a drain or a pin may order that takeover again before
+the unit moves or `unit.refusedSeconds` are over.
 
 Units whose players would not see each other come together the same way (SE-3020, `UnitRestPlacement.MeetPairs`).
 Players aboard units of two nodes have no body on each other's node, however the units came to be split: a rotation,
@@ -2696,6 +2700,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactHeld` | true | a unit comes to a ship that a summons holds on its node (remote control, a terminal or camera used from afar, a respawn) when that ship approaches it to dock; false: such a ship passes through a unit of another node until the hold ends (Registry, SE-3026) |
 | `unit.contactHeldSeconds` | 120 | a unit comes to a held ship at most once in this time (Registry, SE-3026) |
 | `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
+| `unit.refusedSeconds` | 300 | a takeover its target refused for 20 s or longer, for a grid in the way as a rule, is not ordered again for this long unless the unit moves; 0: at once (Registry, SE-3230) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
