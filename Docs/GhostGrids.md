@@ -599,7 +599,7 @@ copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view
    ahead of the client, goes out at the detach as well (SE-3131). While the client stays, the node refuses only states
    once 4 MiB wait; a client for which 32 MiB wait has to reconnect.
 3. The target takes over what it has, as simulated grid or ghost. A block that was changed, built or removed in between
-   goes to the client as the game's own event, up to 500 a grid. So do the texts
+   goes to the client as the game's own event, up to 500 a grid, not counting blocks that are only gone. So do the texts
    below, whatever their number. The state groups are sent whole.
 4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it. A grid in a list of
    nearby grids that the Registry has sent since then waits for as long again, up to 2 minutes without the time in which
@@ -638,17 +638,18 @@ blocks. Not covered: a client that falls behind at any other time, and the bendi
 
 A client frees the entity ids of a removed grid's blocks at the end of the frame, and refuses the same blocks in another
 grid before that, for good (SE-3114). After a split its copy of the whole station would so keep blocks out of the parts.
-The target therefore removes a grid that lost more than 500 blocks before it sends anything else, and after any loss it
-gives the client the grids that bring blocks with ids only 2.5 s later: by then the Gateway has passed on what it held back during the
-change, and the two can't meet in one frame. Until then the parts look as the client had them.
+If a grid lost up to 500 blocks, they go at once, and the client gets the grids that bring blocks with ids only 2.5 s
+later: by then the Gateway has passed on what it held back during the change, and the two can't meet in one frame.
 
-A target that only has a ghost of the station can't tell whose copy is the older one, and compares later. The parts do
-tell (SE-3117). A part keeps the places and the entity ids of its blocks, so the target finds them in the list of the
+If it lost more, the client's copy stays on the screen until the parts are there (SE-3117). A part keeps the places and the entity ids of its blocks, so the target finds them in the list of the
 blocks that came with the client. Right before the part's data goes out, it takes the part's blocks off the client's
 station, 5,000 with each message (`kept_view_patch` in the log, `movedBlocks` in `GET /cluster/keep-view`). Without
 that the client refuses the whole part but reports it as loaded, and the player never sees it, not even after the next
-change of node. The station itself stays on the screen. The parts also prove that the target's copy is the newer one: 5 s
-after the last part the client gets the other differences too, such as the blocks that are gone and in no part.
+change of node. The station itself stays on the screen. Blocks that are gone and in no part follow 5 s after the last part. The
+client changes the node again before that? Then the list that goes along still has the blocks it shows.
+
+A target that only has a ghost of the station can't tell whose copy is the older one, and compares later. A part proves
+that the ghost is the newer one, so 5 s after the last part the client gets the other differences too.
 
 The part needs no pause after the removal, even if the client handles both in one frame. They come in this order, on one
 ordered channel. The client builds a streamed grid on a thread of its own with a list of ids of its own, and compares
@@ -759,7 +760,7 @@ A player who left the seat during the change is on its feet, but the client miss
 seat any more. It would take control of the empty seat as soon as it gets the piece, and the body couldn't move. So the
 node repeats that message for the empty seats of every grid it sends this client (`kept_view_seats`).
 
-**Fallbacks** are for one grid each: more than 500 changed blocks, another number of state groups, a taken id, a copy
+**Fallbacks** are for one grid each: more than 500 new or changed blocks, another number of state groups, a taken id, a copy
 the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
 /cluster/keep-view` counts them, and the node logs `kept_view_drop ... reason=`. Not covered: the deformation of blocks.
 

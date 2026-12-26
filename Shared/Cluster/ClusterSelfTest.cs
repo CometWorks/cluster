@@ -1113,6 +1113,47 @@ internal static partial class ClusterSelfTest
             "what the client was shown meanwhile"
         );
         Assert(had.Current().Sum == had.Sum && had.Count == 4, "the shared list stays");
+        // SE-3117: a station that broke apart isn't sent again, however much it lost.
+        GridBlocks whole = new GridBlocks();
+        for (int x = 0; x < 20_000; x++)
+            whole.Add(new Vector3I(x, 0, 0), 0x10001);
+        remove.Clear();
+        build.Clear();
+        change.Clear();
+        Assert(
+            GridBlocks.Compare(
+                whole,
+                Blocks((new Vector3I(0, 0, 0), 0x10001)),
+                remove,
+                build,
+                change
+            )
+                && remove.Count == 19_999
+                && build.Count + change.Count == 0,
+            "blocks that are only gone don't count as too many"
+        );
+        Assert(
+            !GridBlocks.Compare(
+                Blocks((new Vector3I(0, 0, 0), 0x10001)),
+                whole,
+                new List<Vector3I>(),
+                new List<Vector3I>(),
+                new List<Vector3I>()
+            ),
+            "too many blocks to build"
+        );
+        // What is gone stays on the client until the pieces took theirs, what was replaced goes at once.
+        GridBlocks split = had.Own();
+        GridBlocks.Changes changes = new GridBlocks.Changes();
+        changes.Remove.AddRange([new(0, 0, 0), new(2, 0, 0), new(3, 0, 0)]);
+        changes.Build.Add(new Vector3I(3, 0, 0));
+        split.LeaveRest(changes);
+        split.Show(new Vector3I(2, 0, 0), null);
+        Assert(
+            changes.Remove.SequenceEqual([new Vector3I(3, 0, 0)])
+                && split.RestLeft().Select(one => one.At).SequenceEqual([new Vector3I(0, 0, 0)]),
+            "the rest of a station that broke apart"
+        );
 
         // SE-3117: which blocks of a piece the client still has in its copy of the grid that broke apart.
         GridBlocks broken = new() { Grid = 1 };

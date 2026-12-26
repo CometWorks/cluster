@@ -23,8 +23,12 @@ namespace ClusterPlugin;
 /// </summary>
 internal sealed class GridBlocks
 {
-    /// <summary>More differences than this, and streaming the grid again is cheaper for the client.</summary>
+    /// <summary>More blocks to build or change than this, and streaming the grid again is cheaper for the client. Blocks
+    /// that are only gone don't count: one message takes off thousands.</summary>
     internal const int MaxPatches = 500;
+
+    /// <summary>In one message, as a node sends them when a grid it has splits (<c>GhostGrids.MaxDamageCells</c>).</summary>
+    private const int MaxRemoved = 5000;
 
     internal long Grid;
     internal int Count;
@@ -56,6 +60,10 @@ internal sealed class GridBlocks
     /// <summary>SE-3117: when a piece last took blocks out of this copy. This node's grid is newer than the copy then,
     /// also as a ghost. 0: no piece did, or what else is gone went from the client too.</summary>
     internal long SplitMs;
+
+    /// <summary>SE-3117: all but these cells is matched with the owner's grid. The grid has lost them, the client still
+    /// shows them until the pieces they are in have come. Null: nothing is matched yet.</summary>
+    internal HashSet<Vector3I> Rest;
 
     /// <summary>What the client has where, for <see cref="Has"/>: made when first asked for.</summary>
     private Dictionary<Vector3I, uint> m_byCell;
@@ -280,8 +288,19 @@ internal sealed class GridBlocks
             else if (before != hash)
                 change.Add(at);
         remove.AddRange(old.Keys);
-        return remove.Count + build.Count + change.Count <= MaxPatches;
+        return build.Count + change.Count <= MaxPatches;
     }
+
+    /// <summary>Takes what is only gone out of <paramref name="changes"/>: it stays as <see cref="Rest"/>.</summary>
+    internal void LeaveRest(Changes changes)
+    {
+        Rest = changes.Remove.Except(changes.Build).ToHashSet();
+        changes.Remove.RemoveAll(Rest.Contains);
+    }
+
+    /// <summary>What of <see cref="Rest"/> the client still has: no piece took it.</summary>
+    internal List<(Vector3I At, uint Hash)> RestLeft() =>
+        (Current().Blocks ?? []).Where(one => Rest.Contains(one.At)).ToList();
 
     /// <summary>The cells whose texts the client has otherwise. A block it doesn't have comes with its own.</summary>
     internal static List<Vector3I> Renamed(
@@ -352,8 +371,8 @@ internal sealed class GridBlocks
         OnlyClient = client;
         try
         {
-            if (changes.Remove.Count > 0)
-                MyMultiplayer.RaiseEvent(grid, x => x.RazeBlocksClient, changes.Remove);
+            foreach (Vector3I[] some in changes.Remove.Chunk(MaxRemoved))
+                MyMultiplayer.RaiseEvent(grid, x => x.RazeBlocksClient, some.ToList());
             foreach (
                 MySlimBlock block in changes.Build.Select(grid.GetCubeBlock).Where(b => b != null)
             )

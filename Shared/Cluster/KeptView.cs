@@ -496,8 +496,19 @@ internal static partial class KeptView
     /// <paramref name="whole"/>: what the client has whole. The texts of other blocks may not have reached it.</summary>
     private static GridBlocks HadOf(View view, MyCubeGrid grid, List<IMyReplicable> whole)
     {
-        if (view != null && view.Blocks.TryGetValue(grid.EntityId, out GridBlocks unmatched))
+        GridBlocks unmatched = view?.Blocks.GetValueOrDefault(grid.EntityId);
+        if (unmatched is { Rest: null })
             return unmatched.Current();
+        if (unmatched != null)
+        {
+            // Matched but for the rest: what this node did since isn't noted.
+            List<(Vector3I At, uint Hash)> rest = unmatched.RestLeft();
+            view.Blocks.Remove(grid.EntityId);
+            GridBlocks both = HadOf(view, grid, whole).Own();
+            foreach ((Vector3I at, uint hash) in rest)
+                both.Show(at, hash);
+            return both.Current();
+        }
         GridBlocks had = GridBlocks.Of(grid, true);
         HashSet<IMyReplicable> has = whole.ToHashSet();
         Dictionary<Vector3I, uint> late = view?.Texts.GetValueOrDefault(grid.EntityId);
@@ -611,7 +622,7 @@ internal static partial class KeptView
                 continue;
             }
             View view = ViewOf(id);
-            if (!view.Blocks.ContainsKey(grid.EntityId))
+            if (view.Blocks.GetValueOrDefault(grid.EntityId) is null or { Rest: not null })
             {
                 view.Blocks[grid.EntityId] = HadOf(view, grid, tree).Own();
                 view.Blocks[grid.EntityId].OfGhost = ghost;
@@ -872,7 +883,13 @@ internal static partial class KeptView
                         refused = "blocks";
                     if (damaged != null && !blocks.OfGhost)
                         changes?.Only(damaged);
-                    if (damaged == null || changes != null && (changes.Same || blocks.OfGhost))
+                    if (damaged == null && changes != null && blocks.SplitMs != 0)
+                    {
+                        blocks.SplitMs = Environment.TickCount64;
+                        blocks.LeaveRest(changes);
+                        Count("claimedSplit");
+                    }
+                    else if (damaged == null || changes != null && (changes.Same || blocks.OfGhost))
                         view.Blocks.Remove(grid.EntityId);
                     else
                         Count("claimedOldGhost");
@@ -972,10 +989,11 @@ internal static partial class KeptView
     }
 
     /// <summary>
-    /// SE-3114: a grid that lost more blocks than are patched since the client got it, a station that split for example,
-    /// goes before anything else is sent. The client frees the ids of their blocks only at the end of the frame
-    /// in which it removes them, and until then it refuses the same blocks in another grid, for good. So after any
-    /// loss the grids that bring blocks with ids wait <see cref="IdsWaitMs"/>.
+    /// SE-3114: the client frees the ids of a grid's blocks only at the end of the frame in which it removes them, and
+    /// until then it refuses the same blocks in another grid, for good. So after a loss the grids that bring blocks with
+    /// ids wait <see cref="IdsWaitMs"/>. SE-3117: a grid that lost many, a station that split for example, stays on the
+    /// screen, and each piece takes its own blocks from it (<see cref="WaitsForMoved"/>). Only a copy that the client may
+    /// not have whole, or whose blocks are not known, goes before anything else is sent.
     /// </summary>
     private static void DropShrunk(MyReplicationServer server, ulong clientId, View view)
     {
@@ -989,12 +1007,18 @@ internal static partial class KeptView
                 || had.Count <= grid.CubeBlocks.Count
             )
                 continue;
-            view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
             ulong key = StableNetworkIds.KeyOfGrid(id);
-            if (
-                had.Count - grid.CubeBlocks.Count <= GridBlocks.MaxPatches
-                && !(view.ByKey.TryGetValue(key, out Held held) && held.State.IsUnconfirmed)
-            )
+            bool confirmed = !(
+                view.ByKey.TryGetValue(key, out Held held) && held.State.IsUnconfirmed
+            );
+            bool many = had.Count - grid.CubeBlocks.Count > GridBlocks.MaxPatches;
+            if (confirmed && many && had.Blocks != null)
+            {
+                had.SplitMs = Environment.TickCount64;
+                continue;
+            }
+            view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
+            if (confirmed && !many)
                 continue; // Its lost blocks go with the patch, at once.
             DestroyHeld(server, clientId, view, key, "shrunk");
             view.Blocks.Remove(id);
@@ -1142,12 +1166,9 @@ internal static partial class KeptView
 
     private static void Take(ulong clientId, GridBlocks had, MyCubeGrid grid, List<Vector3I> cells)
     {
-        foreach (Vector3I[] some in cells.Chunk(MaxMoved))
-        {
-            GridBlocks.Changes changes = new() { Grid = grid };
-            changes.Remove.AddRange(some);
-            PatchBlocks(clientId, changes);
-        }
+        GridBlocks.Changes changes = new() { Grid = grid };
+        changes.Remove.AddRange(cells);
+        PatchBlocks(clientId, changes);
         had.Show(grid, cells);
     }
 
@@ -1160,9 +1181,6 @@ internal static partial class KeptView
     /// <summary>The rest of the old grid is compared once no more pieces come. One that comes later still finds its
     /// place free, but its blocks are off the screen until then.</summary>
     private const int PiecesQuietMs = 5000;
-
-    /// <summary>In one message, as a node sends them when a grid it has splits (<c>GhostGrids.MaxDamageCells</c>).</summary>
-    private const int MaxMoved = 5000;
 
     /// <summary>Longer than the Gateway holds back what the new node sends during a change: what comes out of that at
     /// once is one frame for the client.</summary>
@@ -1846,30 +1864,45 @@ internal static partial class KeptView
             )
                 continue;
             GridBlocks had = view.Blocks[id];
-            if (GhostGrids.DamagedLately(grid) != null)
+            if (GhostGrids.DamagedLately(grid) != null || had.Rest != null)
             {
                 if (
-                    had.SplitMs != 0
-                    && !view.Moving.Any(client.Replicables.ContainsKey)
-                    && Environment.TickCount64 - had.SplitMs > PiecesQuietMs
+                    had.SplitMs == 0
+                    || view.Moving.Any(client.Replicables.ContainsKey)
+                    || Environment.TickCount64 - had.SplitMs <= PiecesQuietMs
                 )
+                    continue;
+                had.SplitMs = 0;
+                if (had.Rest != null)
                 {
-                    had.SplitMs = 0;
-                    Take(clientId, had, grid, had.Gone(at => grid.GetCubeBlock(at) != null));
-                    // The texts wait for the owner's state.
-                    if (GridBlocks.Differences(had, grid, names: false) is { } newer)
-                    {
-                        PatchBlocks(clientId, newer);
-                        Patched(had, newer);
-                    }
+                    GridBlocks.Changes rest = new() { Grid = grid };
+                    rest.Remove.AddRange(had.RestLeft().Select(one => one.At));
+                    // Built in such a place since: the client had no room for it.
+                    rest.Build.AddRange(
+                        rest.Remove.Where(at => grid.GetCubeBlock(at)?.Position == at)
+                    );
+                    view.Blocks.Remove(id);
+                    PatchBlocks(clientId, rest);
+                    continue;
+                }
+                Take(clientId, had, grid, had.Gone(at => grid.GetCubeBlock(at) != null));
+                // The texts wait for the owner's state.
+                if (GridBlocks.Differences(had, grid, names: false) is { } newer)
+                {
+                    PatchBlocks(clientId, newer);
+                    Patched(had, newer);
                 }
                 continue;
             }
             GridBlocks.Changes changes = GridBlocks.Differences(had, grid);
-            view.Blocks.Remove(id);
+            if (changes != null && had.SplitMs != 0)
+                had.LeaveRest(changes);
+            else
+                view.Blocks.Remove(id);
             if (changes != null)
             {
                 PatchBlocks(clientId, changes);
+                Patched(had, changes);
                 SendTexts(clientId, client, view, changes);
             }
             else
