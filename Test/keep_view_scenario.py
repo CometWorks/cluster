@@ -2539,6 +2539,8 @@ class Rig:
         nodes, 2: on the new node), and in front of them
           back  A goes back at once, and confirms so long after it has left node-2
           seat  A sits in the new grid and changes the node with it
+          seatmute  A sits in it and never confirms it: the grid goes from under A and comes again
+          early  A sits in it before A has it, as after a respawn in a ship
           hold  A gets nothing of the grid before the change
           mute  A never confirms it: the node sends it again, once
           freeze  node-1 stands still for 16 s from the change on, and A confirms at its start
@@ -2555,6 +2557,8 @@ class Rig:
             self.tell(A, "lose", "1")  # the checks at the end have to find that
         for number, text in enumerate(rounds.split(",")):
             how, after = re.fullmatch(r"([a-z]*)([\d.]+)", text).groups()
+            mute = how.endswith("mute")
+            aboard = how.startswith(("seat", "early"))
             self.sit()
             if self.owner(ship) != N1:
                 self.pin(ship, N1)
@@ -2570,17 +2574,17 @@ class Rig:
             made = self.node(
                 N1,
                 f"/keep-view-spawn?x={x}&y={y + 90 + 60 * number}&z={z}&name=fresh{number}"
-                f"&static={str(how != 'seat').lower()}&extra={extra}",
+                f"&static={str(not aboard).lower()}&extra={extra}",
                 "POST",
             )
             grid, start = made["grid"], time.time()
             unit = ship
             if how == "hold":
                 self.node(N1, f"/stream-test-hold?client={A}&entity={grid}", "POST")
-            else:
+            elif how != "early":
                 wait_until(lambda: grid in probe.grids(), 60, "A shows the grid", 0.1)
                 time.sleep(2)  # its blocks
-            if how == "seat":
+            if aboard:
                 unit = grid
                 wait_until(
                     lambda: _try(self.owner, grid) == N1, 30, "it is a unit", 0.05
@@ -2608,10 +2612,10 @@ class Rig:
             if how == "back":
                 wait_until(lambda: self.session(A) == N2, 60, "A is on node-2", 0.05)
                 leave(N2, N1)
-            if how not in ("hold", "freeze", "relay", "mute"):
+            if how not in ("hold", "freeze", "relay") and not mute:
                 time.sleep(float(after))
                 self.tell(A, "mute", "0")
-            if how == "mute":
+            if mute:
                 self.tell(A, "mute", "2")
             if how == "hold":
                 self.node(N1, "/stream-test-release", "POST")
@@ -2626,7 +2630,7 @@ class Rig:
 
             if how != "relay":
                 wait_until(lambda: self.session(A) == node, 90, f"A is on {node}", 0.1)
-            if how == "mute":
+            if mute:
                 time.sleep(15)  # it is on the screen until the node gives up
             _poll(right, 60, interval=1)
             time.sleep(12)
@@ -2655,7 +2659,7 @@ class Rig:
                 "gone": bool(seen) and seen[-1][0] == "grid-",
                 "firstAfterMs": round(seen[0][1] - start * 1000) if seen else None,
             }
-            if how == "seat":
+            if aboard:
                 row["sits"] = self.state(A)
             else:
                 self.pin(grid, N2)
@@ -2676,7 +2680,7 @@ class Rig:
                     row["open"],
                     json.dumps(row),
                 )
-            again = 1 if text.startswith("mute") else 0
+            again = 1 if "mute" in text else 0
             bench.check(
                 f"fresh {text}: the grid "
                 + ("comes once more" if again else "stays on the screen"),
