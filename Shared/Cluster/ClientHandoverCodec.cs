@@ -51,6 +51,7 @@ public static class ClientHandoverCodec
         writer.Write(state.CharacterReplicableId);
         writer.Write(state.ControlledEntityId);
         writer.Write(state.CharacterEntityId);
+        writer.Write(state.Seated);
         WriteCount(writer, state.Replicables.Count, MaxReplicables);
         foreach (ClientReplicableState replicable in state.Replicables)
         {
@@ -457,6 +458,7 @@ public static class ClientHandoverCodec
             state.CharacterReplicableId = reader.ReadUInt32();
             state.ControlledEntityId = reader.ReadInt64();
             state.CharacterEntityId = reader.ReadInt64();
+            state.Seated = reader.ReadBoolean();
             HashSet<uint> ids = new HashSet<uint>();
             for (int i = ReadCount(reader, MaxReplicables); i > 0; i--)
             {

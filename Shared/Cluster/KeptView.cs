@@ -742,7 +742,7 @@ internal static partial class KeptView
             Environment.TickCount64
         );
         DropShrunk(server, clientId, view);
-        if (leftGrid != 0 && view.ByKey.ContainsKey(StableNetworkIds.KeyOfGrid(leftGrid)))
+        if (leftGrid != 0)
         {
             view.IdsFreeMs = Environment.TickCount64 + IdsWaitMs;
             view.SeatWaits = true;
@@ -762,6 +762,8 @@ internal static partial class KeptView
             if (
                 server.GetObjectByNetworkId(new NetworkId(root.NetworkId)) is not IMyReplicable here
                 || StableNetworkIds.KeyOf(here) != root.Key
+                // A body that stood there and sits here: it comes with the grid of its seat.
+                || here.GetParent() != null
             )
                 continue;
             server.AddForClient(here, client.State.EndpointId, client, true);

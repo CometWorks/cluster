@@ -30,6 +30,10 @@ public sealed class ClientHandoverState
     public long ControlledEntityId;
     public long CharacterEntityId;
 
+    /// <summary>The body sat in the grid <see cref="ControlledEntityId"/> when the ship left. What the client keeps doesn't
+    /// always say so: the ship may have lost the seat here since.</summary>
+    public bool Seated;
+
     /// <summary>SE-3143, on the target only, not sent: the ship the body sat in when this was taken, once it isn't in
     /// that ship any more. The client's copy of it goes at the adopt.</summary>
     public long LeftGrid;

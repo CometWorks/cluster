@@ -778,8 +778,10 @@ reported it for 10 s; the body went with it`.
 
 That client's view was taken when the ship left, and names the old ship as what the client controls. The node takes the
 grid of the pilot's seat instead, or the body when it is on its feet (`is no longer in the ship`). It does so only for a
-body that sat in the ship the view names, so a pilot who flies another ship by remote control, or a passenger whose seat
-stayed with the ship, keeps the view. The client's copy of the old ship goes first, as the client refuses the same blocks
+body that sat in the ship the view names. The node the client comes from says so in the state (`Seated`), because its own
+copy can't: when the cockpit breaks off right after the ship's start on the next node, the first node's ghost loses it
+before the view is taken, and the body stands in that view or is missing. A passenger whose seat stayed with the ship
+keeps the view. The client's copy of the old ship goes first, as the client refuses the same blocks
 in another grid until it has removed them. The piece is sent once the client has confirmed something sent after the
 removal, and after 2.5 s at the latest.
 
