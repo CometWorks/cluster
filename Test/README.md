@@ -120,6 +120,8 @@ with no block lost; the first two now also seat a body in the unit and check tha
 announcements are not counted. `overlap-placed` (SE-3230) rests the unit inside a static station of node-2 with
 placement on: the refused takeover is ordered once in two minutes, the idle unit unloads, and node-1 closes in seconds
 when it is removed. It runs only by itself (`--cases overlap-placed`); `--red` shows the behavior before the fix.
+`drain-idle` (SE-3231) runs by itself too: node-1 is removed while it simulates 12 idle ships with a refinery and an
+assembler (`--idle-ships`). They go to node-2, node-1 closes within a minute, and they unload on node-2.
 `inside-rest` puts the second station's armor into the unit's functional blocks (the
 shapes decide at rest), `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
 `inside-fly-out` flies the unit with its pilot into the ghost and stops it there with the soft wall off, as by default
@@ -166,8 +168,8 @@ the medical room of a unit: offline, simulated on the other node, switched off, 
 first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
 and shows the respawn screen again. Its `idle` case (SE-2970) requests the respawn while the unit's idle unload is
 pending: the summons withdraws the unload, the owner never parks the unit and the player is alive within 35 s.
-`--cases retiring` (SE-2981) runs alone, with node control and a hot spare: it recycles the owner node first, so
-the pending unload is a retiring node's. The summons gets the unit by a grant and the player is alive within 20 s.
+`--cases retiring` (SE-2981) runs alone, with node control and a hot spare: it recycles the owner node first, and
+placement grants the station to the hot spare. The summons gets it by a grant and the player is alive within 20 s.
 `python Test/flight_handover_scenario.py [--flights ...] [--by flip|rotation|contact] [--proxies] [--off]` (P2-FLIGHT-HANDOVER,
 SE-3050) has ships fly themselves, by a script or by AI blocks, and change nodes in mid-flight. Each flies against equal
 ships that change no node, and has to keep their points, times and path. The `restart` flight has a script whose memory
