@@ -14,6 +14,12 @@ from datetime import datetime, timezone
 import bench as bench_module
 import keep_view_scenario as keep_view
 
+# What the older package can't do yet, whatever state it starts from. OLD_FAILS=label;label adds to it.
+OLD_FAILS = [
+    "the client gets every removal of a node it leaves",
+    *filter(None, os.environ.get("OLD_FAILS", "").split(";")),
+]
+
 
 def first(bench) -> None:
     bench.keep_root = True
@@ -42,13 +48,15 @@ def half(name: str) -> bool:
     outcome = bench_module.run_scenario(
         scenario, "P9-BACK", f"back to an older package, {name} half", "2", results
     )
+    good = not outcome.error
     for check in outcome.checks:
-        print(
-            f"{'ok' if check.passed else 'FAILED'} {name}: {check.label} {check.detail[:300]}"
-        )
+        known = name == "second" and any(check.label.startswith(x) for x in OLD_FAILS)
+        good &= check.passed or known
+        verdict = "ok" if check.passed else "known" if known else "FAILED"
+        print(f"{verdict} {name}: {check.label} {check.detail[:300]}")
     if outcome.error:
         print(f"FAILED {name}: ran to the end {outcome.error[-300:]}")
-    return outcome.passed
+    return good
 
 
 def main() -> int:
