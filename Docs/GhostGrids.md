@@ -456,8 +456,9 @@ cluster. After a node crash a script starts from its storage: the periodic saves
   scripts share 1 MB of packed memory. A recompile by a player starts from the storage, as it always did.
 - A script that starts from its storage on a node doesn't know that it was flying. Its ship brakes: the thrust and gyro
   overrides of all the unit's grids go off and the dampeners on. That happens before the script's constructor runs, so
-  a script that finds its way back from its storage has the last word. It also covers a node crash. Left alone are a unit with a static grid in it (docked), a script whose text names no `Override` (a
-  display script on a ship that another script flies), one that is switched off, and a recompile by a player. The node logs `script of block ... starts again, its ship brakes`.
+  a script that finds its way back from its storage has the last word. It also covers a node crash. Left alone are a unit with a static
+  grid in it (docked), a script whose text names no `Override` (a display script on a ship that another script flies),
+  one that is switched off, and a recompile by a player. The node logs `script of block ... starts again, its ship brakes`.
 - Autopilots of AI Flight and Remote Control blocks (`Shared/Cluster/AutopilotHandover.cs`; key `cluster.autopilot`):
   the waypoint flown to while a detour is on, which vanilla saves as none; the direction of a patrol; the start of the
   leg; and a waypoint's action that is still due.
