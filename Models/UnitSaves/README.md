@@ -129,6 +129,23 @@ Models/check.sh UnitSaves --all      # with ValidatedLarge
 `Validated.cfg` reaches 63,425 distinct states, `ValidatedLarge.cfg` 1,840,694 (6 s), `GrantLost.cfg`
 9,793 (fewer than with the fence alone since SE-2943: one save per unit at a time).
 
+### A final save that arrives before the flip is committed
+
+`FinalEarly.tla` models a unit that goes back to its previous node during a stop (SE-3243). That node takes the final
+state at the new epoch, and the save can arrive before the Registry has committed the flip. The Registry also takes a
+save of the owner before the last flip, so it stored this one with the old epoch and the node never sent it again.
+
+| Config | Result | What it shows |
+| --- | --- | --- |
+| `FinalEarlyTRUE.cfg` | pass | The code: the save names its epoch and is refused until the commit, so the node sends it again |
+| `FinalEarlyFALSE.cfg` | violates `StopCompletes` | The code before SE-3243: the stop waits for a save at the new epoch until the drain's time limit |
+
+| Model | Code |
+| --- | --- |
+| `Send` | `GhostGrids.SendFinal`, `UnitOwnership.SaveUnit` with `unitEpoch` (`FinalSave.Epoch`) |
+| `Commit` | `UnitHeartbeat` on the target's `Sim` report |
+| `Empty` | `UnitsHoldingEmpty` |
+
 ### Grids removed or split off just before shutdown
 
 `FinalEnd.tla` models one unit with two grids, its root and another one, and a save at its current epoch. `Delete`

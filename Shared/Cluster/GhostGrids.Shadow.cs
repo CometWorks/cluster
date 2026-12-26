@@ -1239,7 +1239,8 @@ internal static partial class GhostGrids
     /// the offline row. SE-2893: a periodic save (<paramref name="periodicEpoch"/> set, the epoch the node simulates the
     /// unit at) is dropped once the node no longer simulates the unit at that epoch, the Registry commits it with its
     /// next flush instead of before answering, and its bytes count against <c>unit.saveBytesPerSecond</c>. The stop
-    /// and park saves, which the node acts on, stay durable on return.</summary>
+    /// and park saves, which the node acts on, stay durable on return. SE-3243: a final save names the unit's epoch
+    /// (<paramref name="finalEpoch"/>); the Registry refuses it until the flip to that epoch is committed.</summary>
     private static void WriteUnitSave(
         long unit,
         MyObjectBuilder_CubeGrid[] builders,
@@ -1252,7 +1253,8 @@ internal static partial class GhostGrids
         UnitSaveSlots.Slot slot = null,
         MyObjectBuilder_EntityBase[] loose = null,
         UnitRest? rest = null,
-        string pluginStates = null
+        string pluginStates = null,
+        long finalEpoch = 0
     )
     {
         bool periodic = periodicEpoch != 0;
@@ -1338,6 +1340,11 @@ internal static partial class GhostGrids
                         + "&bodies="
                         + string.Join(",", BodiesIn(builders, loose))
                         + (periodic ? "&durable=0" : "")
+                        + (
+                            finalEpoch != 0
+                                ? "&unitEpoch=" + finalEpoch.ToString(CultureInfo.InvariantCulture)
+                                : ""
+                        )
                         + offline,
                     body,
                     unit,

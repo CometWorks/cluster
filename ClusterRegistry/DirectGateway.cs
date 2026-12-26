@@ -5865,7 +5865,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             .Request.QueryString["bodies"]
                             ?.Split(',', StringSplitOptions.RemoveEmptyEntries)
                             .Select(id => long.Parse(id, CultureInfo.InvariantCulture))
-                            .ToArray()
+                            .ToArray(),
+                        // SE-3243: a final save's epoch of the unit; 0 (any other save, an older node) is not checked.
+                        long.TryParse(
+                            context.Request.QueryString["unitEpoch"],
+                            CultureInfo.InvariantCulture,
+                            out long unitEpoch
+                        )
+                            ? unitEpoch
+                            : 0
                     );
                 }
                 catch (UnitEndedException ended)
