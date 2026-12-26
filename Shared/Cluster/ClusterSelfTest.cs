@@ -1963,7 +1963,7 @@ internal static partial class ClusterSelfTest
         );
         var groups = new VRage.Network.IMyStateGroup[] { clean, source };
         var exported = new List<InventoryHeld>();
-        const int tight = 512 * 1024; // the part kept for inventories with a waiting change
+        const int tight = 768 * 1024; // the part kept for inventories with a waiting change
         Assert(
             ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported, tight) == 0
                 && exported.Count == 0,

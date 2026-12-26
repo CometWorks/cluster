@@ -1578,8 +1578,10 @@ public static class ReplicationClientViewPatch
     private const int HeldItemBytes = 24;
     private const int HeldInventoryBytes = 24;
 
-    /// <summary>The part of the budget that lists of unchanged inventories leave for those with a waiting change.</summary>
-    private const int HeldReserveBytes = MaxHeldBytes / 2;
+    /// <summary>The part of the budget that lists of unchanged inventories leave for those with a waiting change. What they
+    /// may take is about 10,000 stacks, 100 kB packed: a change of the node fails more often the larger the state is, when
+    /// the link loses packets (SE-3241).</summary>
+    private const int HeldReserveBytes = MaxHeldBytes * 3 / 4;
 
     /// <summary>
     /// SE-1554: an inventory's items reach a client as deltas against ClientItems, what the node knows the client
