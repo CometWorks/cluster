@@ -78,7 +78,7 @@ internal static class GameThreadLoadRoutes
             context =>
             {
                 long ms = TestRoutes.Long(context, "ms");
-                if (ms is <= 0 or > 10000)
+                if (ms is <= 0 or > 20000)
                     throw new ArgumentOutOfRangeException("ms");
                 Interlocked.Exchange(ref m_hitchMs, (int)ms);
                 Plugin.Log($"game-thread-hitch armed ms={ms} (SE-1134)");

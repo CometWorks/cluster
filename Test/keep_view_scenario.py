@@ -2539,12 +2539,13 @@ class Rig:
           seat  A takes the seat of the new grid, and changes the node with it
           hold  A gets nothing of the grid before the change
           mute  A loads it and never says so: the node sends it again, once
+          freeze  node-1 stands still for 16 s from the change on
           relay  gateway-rs is killed while A changes its node (main relay only): A joins again, and nothing is left of the change
         """
         bench, rows, ship = self.bench, [], self.ship["grid"]
         x, y, z = self.ship["at"]
         rounds = os.environ.get("CLUSTER_TEST_KEEP_FRESH") or (
-            "0.3,0.45,0.6,back0.3,back0.6,seat0.3,hold0.3,mute0.3,relay0.3"
+            "0.3,0.45,0.6,back0.3,back0.6,seat0.3,hold0.3,mute0.3,freeze0.3,relay0.3"
         )
         extra = int(os.environ.get("CLUSTER_TEST_KEEP_FRESH_EXTRA") or 6000)
         probe = self.probes[A]
@@ -2578,15 +2579,16 @@ class Rig:
                 )
                 self.seat(A, made["blocks"]["seat"])
             time.sleep(max(0, start + float(after) - time.time()))
-            follow = (bench.run_root / "gateway.log", f"character_follow client={A} ")
-            begun = follow[0].read_text(errors="replace").count(follow[1])
+            leaves = r"kept_view_leave client=%d " % A
+            left = len(_lines(bench, N1, leaves))
+            if how == "freeze":
+                self.node(N1, "/test-game-thread-hitch?ms=16000", "POST")
             bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N2}")
             if how == "relay":
                 wait_until(
-                    lambda: follow[0].read_text(errors="replace").count(follow[1])
-                    > begun,
+                    lambda: len(_lines(bench, N1, leaves)) > left,
                     30,
-                    "A begins to change its node",
+                    "node-1 has written A's view",
                     0.02,
                 )
                 self.relay_restart()
@@ -2653,7 +2655,7 @@ class Rig:
                 row["right"] and not row.get("deaf"),
                 json.dumps(row),
             )
-            if not text.startswith(("hold", "relay")):
+            if not text.startswith(("hold", "freeze", "relay")):
                 bench.check(
                     f"fresh {text}: A had not confirmed the grid when it left",
                     row["open"],

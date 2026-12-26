@@ -306,6 +306,11 @@ landing gear that holds a plate, a station with pistons and a bare piston, ten t
 without the Bugfixes plugin, whose guard in the game's piston code hides a start that attaches a top too early. `--legs
 pistons_plate` seats the player in the plate, which stays while the ship is built again.
 
+`python Test/keep_view_scenario.py --legs fresh` (SE-3200) builds a grid of 6,000 blocks 0.3 to 0.6 s before the player's
+node changes, so the client hasn't confirmed it when it leaves. The grid has to stay on the screen and be right on the
+new node. Other rounds go back at once, change with the player in the new grid's seat, withhold the grid from the client,
+have the client never confirm it, freeze the old node for 16 s and kill gateway-rs during the change.
+
 `python Test/changes_view_scenario.py [--rounds 3]` (P2-CHANGES-VIEW, SE-3168) puts three clients with KeepViewProbe near
 such ships: a passenger, one player on the node the ships fly to and one on the node they leave. After every start, and
 after one change of each kind, each client's copies are compared with the nodes'. Kinds of fields that a client shows

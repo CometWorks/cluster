@@ -681,9 +681,26 @@ that. So the grids with the fewest such parts stay first, until 1,000 removals a
 with one message each and are streamed again (`releaseUnconfirmed` in `GET /cluster/keep-view`, SE-3111).
 
 A grid that was sent whole, but isn't confirmed or has too many unconfirmed parts for that, stays on the client's screen
-all the same (SE-3139, `releasedUnconfirmed`). The target can't take over its copy, so it has the client destroy it and
-sends the grid again. It does that for one grid at a time, the nearest first: the next one goes when the data of the
-last is out, or after 10 s. The grid the client sits in doesn't wait.
+all the same (SE-3139, `releasedUnconfirmed`). The target takes it and its parts over as the client confirms them
+(SE-3200): the ids are the same on both nodes, and the client's message about a grid it was still loading at the change
+goes to the target. A message about a part confirms its grid as well. Until then the grid stands on the screen as it is.
+The one the player sits in waits in the same way.
+
+Messages the client sent around the change may have missed the node it left. gateway-rs numbers these messages for each
+client, over all nodes, and gives the target the latest 16,384 just before the attach
+([RelayIpc.md](Gateway/RelayIpc.md), "Node links"). The state says which number the source had handled last, so the target
+applies only later ones. An object the source took away before the client had confirmed it is in doubt if it comes again:
+the next message about it may be about the first copy. That ends once the client confirms something it was sent after the
+removal. The ids in doubt go along in the state, and such a grid is destroyed and sent again as described below. The node
+logs what it got in `kept_view_ready`: `open` objects that weren't confirmed, `confirmed` by the list, `messages` after the
+source's number, `listBytes`, `known=False` when the list isn't the one the source counted, and `missed` messages the list
+no longer had.
+
+The client doesn't say that it failed to load something. Once it has confirmed nothing for 10 s, not counting the time in
+which it sends nothing at all, the target gives up (`kept_view_not_confirmed`, `neverLoaded` in the counters). It then has
+the client destroy the grid and sends it again, one grid at a time, the nearest first: the next one goes when the data of
+the last is out, or after 10 s. The same happens when gateway-rs didn't run (`--relay internal`) and a message was lost in
+the change.
 
 Each change writes one line on each node. `kept_view_leave` on the one being left: `grids` the client had there, `kept`,
 `unconfirmed` (see above), `waiting` (kept from the change before, this node doesn't have them yet) and `lost`, with

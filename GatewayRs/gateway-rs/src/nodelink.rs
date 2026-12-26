@@ -251,45 +251,29 @@ pub fn ready_id(channel: u8, payload: &[u8]) -> Option<u32> {
 pub struct ReadyLog {
     id: u64,
     last: u32,
-    latest: std::collections::VecDeque<(std::time::Instant, u32)>,
-    detached: bool,
+    latest: std::collections::VecDeque<u32>,
 }
 
 impl ReadyLog {
+    /// 64 KB. The next node logs it when it needs an older one.
     const LIMIT: usize = 16_384;
-    /// How long before the detach the old node may have written its view.
-    const AGE: std::time::Duration = std::time::Duration::from_secs(10);
 
     pub fn new(id: u64) -> Self {
-        Self { id, last: 0, latest: Default::default(), detached: false }
+        Self { id, last: 0, latest: Default::default() }
     }
 
-    pub fn add(&mut self, object: u32, now: std::time::Instant) {
+    pub fn add(&mut self, object: u32) {
         self.last += 1;
         if self.latest.len() == Self::LIMIT {
             self.latest.pop_front();
         }
-        self.latest.push_back((now, object));
-    }
-
-    /// `overtaken`: how many of the last ones never left for the node. What did leave just before them had waited as long.
-    pub fn detach(&mut self, overtaken: usize, now: std::time::Instant) {
-        let first = self.latest.len().saturating_sub(overtaken);
-        let left = self.latest.get(first).map_or(now, |(at, _)| *at);
-        while self.latest.front().is_some_and(|(at, _)| left.saturating_duration_since(*at) > Self::AGE) {
-            self.latest.pop_front();
-        }
-        self.detached = true;
+        self.latest.push_back(object);
     }
 
     /// For the node that the client is attached to next: `[id u64][number of the last u32][object u32]*`.
-    pub fn attach(&mut self, now: std::time::Instant) -> Vec<u8> {
-        if !std::mem::take(&mut self.detached) {
-            self.detach(0, now);
-            self.detached = false;
-        }
+    pub fn attach(&self) -> Vec<u8> {
         let mut out = [&self.id.to_le_bytes()[..], &self.last.to_le_bytes()].concat();
-        out.extend(self.latest.iter().flat_map(|(_, object)| object.to_le_bytes()));
+        out.extend(self.latest.iter().flat_map(|object| object.to_le_bytes()));
         out
     }
 }
@@ -335,30 +319,14 @@ mod tests {
 
     #[test]
     fn a_node_gets_what_the_one_before_may_have_missed() {
-        let start = std::time::Instant::now();
-        let at = |seconds| start + std::time::Duration::from_secs(seconds);
-        let read = |frame: Vec<u8>| -> (u32, Vec<u32>) {
-            let numbers: Vec<u32> = frame[8..].chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
-            (numbers[0], numbers[1..].to_vec())
-        };
         let mut log = ReadyLog::new(7);
-        assert_eq!(read(log.attach(at(0))), (0, vec![]));
-        for (object, seconds) in [(11, 1), (12, 50), (13, 55), (14, 58)] {
-            log.add(object, at(seconds));
-        }
-        log.detach(0, at(61));
-        assert_eq!(read(log.attach(at(90))), (4, vec![13, 14]), "by the time of the detach");
-        assert_eq!(read(log.attach(at(66))), (4, vec![14]), "the node was lost without a detach");
-        for (object, seconds) in [(15, 70), (16, 79), (17, 80), (18, 200)] {
-            log.add(object, at(seconds));
-        }
-        let mut all = ReadyLog::new(8);
-        (0..15_000 + ReadyLog::LIMIT as u32).for_each(|object| all.add(object, start));
-        assert!(all.latest.capacity() * size_of_val(&all.latest[0]) <= 384 * 1024, "in memory");
-        let (last, objects) = read(all.attach(start));
-        assert_eq!((last, objects.len(), objects[0]), (31_384, 16_384, 15_000), "64 KB at most on the way");
-        log.detach(2, at(300));
-        assert_eq!(read(log.attach(at(300))), (8, vec![15, 16, 17, 18]), "they waited for a slow link");
+        assert_eq!(log.attach(), [7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        log.add(5);
+        log.add(258);
+        assert_eq!(log.attach(), [7, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0, 2, 1, 0, 0]);
+        (0..15_000 + ReadyLog::LIMIT as u32).for_each(|object| log.add(object));
+        assert_eq!((log.last, log.latest.len(), log.latest[0]), (31_386, 16_384, 15_000), "the newest ones");
+        assert_eq!((log.attach().len(), log.latest.capacity()), (12 + 65_536, 16_384), "64 KB on the way and in memory");
     }
 
     #[test]
