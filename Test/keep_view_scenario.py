@@ -2727,8 +2727,16 @@ class Rig:
         written = {int(block) for found in asked.values() for block in found}
         bad: dict[str, str | None] = {}
 
+        def forget() -> None:
+            """Forgets what no longer exists: single blocks drift among the pieces and can break."""
+            here = self.grids(node)
+            for grid in asked.keys() - self.probes[A].grids() - here.keys():
+                print(f"GONE {grid} from {node} as well", flush=True)
+                del asked[grid]
+
         def right() -> bool:
             bad.clear()
+            forget()
             for grid, found in asked.items():
                 theirs = self.shown(A, grid=grid) or {}
                 for block, at in found.items():
@@ -2775,6 +2783,7 @@ class Rig:
             wrong: list[str] = []
 
             def switched() -> bool:
+                forget()
                 theirs = {grid: self.probes[A].state(grid) for grid in asked}
                 wrong[:] = [
                     block
