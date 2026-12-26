@@ -274,23 +274,8 @@ internal static class KeepViewRoutes
                 string served = TestRoutes.Query(context, "served", "");
                 if (served != "")
                 {
-                    // Answered at once: the node answers one request at a time, the one for the snapshot included.
-                    long sent = GhostGrids.m_snapshotBytesOut;
-                    System.Threading.Tasks.Task.Run(() =>
+                    AfterSnapshot(() =>
                     {
-                        for (int i = 0; i < 15000; i++)
-                        {
-                            long now = System.Threading.Volatile.Read(
-                                ref GhostGrids.m_snapshotBytesOut
-                            );
-                            if (now - sent > 20000)
-                                break;
-                            sent = now;
-                            System.Threading.Thread.Sleep(2);
-                        }
-                        MyLog.Default.WriteLineAndConsole(
-                            $"keep-view-change: a snapshot of {GhostGrids.m_snapshotBytesOut - sent} bytes went out"
-                        );
                         System.Threading.Thread.Sleep(int.Parse(served));
                         TestRoutes.OnGameThread(() => Change(grid, step, false));
                         // again=MS: that long after it a second split, as /keep-view-cut makes it.
@@ -412,7 +397,8 @@ internal static class KeepViewRoutes
                 );
             }
         );
-        // POST /keep-view-armor?grid=&on=: takes one armor block off the floor's edge, or builds it again.
+        // POST /keep-view-armor?grid=&on=[&served=BYTES]: takes one armor block off the floor's edge, or builds it again.
+        // served: once this node has sent another node a snapshot of more than so many bytes.
         TestRoutes.Add(
             "POST",
             "/keep-view-armor",
@@ -420,19 +406,24 @@ internal static class KeepViewRoutes
             {
                 long id = TestRoutes.Long(context, "grid");
                 bool on = TestRoutes.Query(context, "on", "") == "true";
-                TestRoutes.Json(
-                    context,
-                    200,
-                    TestRoutes.OnGameThread(() =>
-                    {
-                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
-                        if (on)
-                            Build(grid, ArmorCell);
-                        else
-                            grid.RazeBlock(ArmorCell);
-                        return new { blocks = grid.BlocksCount };
-                    })
-                );
+                string served = TestRoutes.Query(context, "served", "");
+                if (served != "")
+                {
+                    AfterSnapshot(() => TestRoutes.OnGameThread(Armor), int.Parse(served));
+                    TestRoutes.Json(context, 200, new { waits = true });
+                    return;
+                }
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(Armor));
+
+                object Armor()
+                {
+                    var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                    if (on)
+                        Build(grid, ArmorCell);
+                    else
+                        grid.RazeBlock(ArmorCell);
+                    return new { blocks = grid.BlocksCount };
+                }
             }
         );
         // POST /keep-view-start-cut?grid=&step=N: once this node starts to simulate the grid, the armor block goes that
@@ -1165,6 +1156,27 @@ internal static class KeepViewRoutes
 
     /// <summary>Beside the row that <see cref="Change"/> works on: nothing hangs on it.</summary>
     private static readonly Vector3I ArmorCell = new(3, -1, 3);
+
+    /// <summary>Doesn't wait: the node answers one request at a time, the one for the snapshot included.</summary>
+    private static void AfterSnapshot(Action then, int bytes = 20000)
+    {
+        long sent = GhostGrids.m_snapshotBytesOut;
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            for (int i = 0; i < 15000; i++)
+            {
+                long now = System.Threading.Volatile.Read(ref GhostGrids.m_snapshotBytesOut);
+                if (now - sent > bytes)
+                    break;
+                sent = now;
+                System.Threading.Thread.Sleep(2);
+            }
+            MyLog.Default.WriteLineAndConsole(
+                $"keep-view: a snapshot of {GhostGrids.m_snapshotBytesOut - sent} bytes went out"
+            );
+            then();
+        });
+    }
 
     private static object Cut(long id)
     {

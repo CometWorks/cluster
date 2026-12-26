@@ -32,6 +32,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   scripts    A sits in the ship with eight running scripts that hold much memory and storage, three times there and
              back (ask for it)
   split_behind  a big station falls apart just after A has left its node: A shows all parts (SE-3117, ask for it)
+  shrunk     a station loses one block while node-1 is building its ghost. Nobody changes the node, and the players there
+             see the station all the time (SE-3201)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
              (ask for it)
   refused    node-1's end marker never arrives and it takes the ship back, A seated in it: at once, and after the client
@@ -138,6 +140,7 @@ ON_REQUEST = (
     "takebacks",
     "split",
     "split_behind",
+    "shrunk",
     "taken",
     "armor",
     "leaving",
@@ -2187,6 +2190,73 @@ class Rig:
                 not again,
                 json.dumps(again),
             )
+
+    def shrunk(self) -> None:
+        """SE-3201: both players are on node-1 and see a station of node-2. node-1 fetches its ghost anew, and the station
+        loses an armor block after node-2 has sent its snapshot, so the new ghost has one too many and is built once more.
+        The players see the station all the time, and in the end without the block. Nothing falls apart and nobody changes
+        the node. ghost.damageFeed is off for the loss, as a node that fetches a ghost for the first time isn't told of it.
+        """
+        self.sit()
+        self.pin(self.ship["grid"], N1)
+        self.follow(A, N1)
+        x, y, z = self.ship["at"]
+        whole = self.node(
+            N2,
+            f"/keep-view-spawn?x={x}&y={y + 90}&z={z}&name=shrunk&static=true",
+            "POST",
+        )["grid"]
+        self.pin(whole, N2)
+        for client in (A, B):
+            wait_until(
+                lambda: whole in self.probes[client].grids(),
+                60,
+                f"{client % 10} shows the station",
+            )
+        armor = f"/keep-view-armor?grid={whole}&on="
+        self.node(N2, armor + "false", "POST")
+        feed = self.bench.cluster.handover_config
+        for number in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS") or 4)):
+            self.node(N2, armor + "true", "POST")
+            time.sleep(2)
+            # A ghost doesn't show what was built since.
+            self.node(N1, f"/keep-view-refresh?grid={whole}", "POST")
+            time.sleep(8)
+            before = self.node(N1, "/unit-flips")["idGhostsRefreshed"]
+            feed({"ghost.damageFeed": "false"})
+            time.sleep(1)
+            self.node(N2, armor + "false&served=0", "POST")
+            self.node(N1, f"/keep-view-refresh?grid={whole}", "POST")
+            time.sleep(1)
+            feed({"ghost.damageFeed": "true"})
+            again = bool(
+                _poll(
+                    lambda: self.node(N1, "/unit-flips")["idGhostsRefreshed"] > before,
+                    15,
+                )
+            )
+            time.sleep(8)  # What is only gone goes 5 s after the ghost.
+            has = self.grids(N2)[whole]["blocks"]
+            sees: dict[str, int] = {}
+
+            def right() -> bool:
+                for client in (A, B):
+                    sees["AB"[client == B]] = len(self.probes[client].state(whole))
+                return set(sees.values()) == {has}
+
+            _poll(right, 20, interval=1)
+            off = {
+                "AB"[client == B]: self.probes[client].unseen(whole, set())[whole]
+                for client in (A, B)
+            }
+            row = {"again": again, "node-2": has, "clients": sees, "unseen": off}
+            print("SHRUNK " + json.dumps(row), flush=True)
+            for name, right in (
+                ("node-1 built its ghost again", again),
+                ("the players see the blocks it has", set(sees.values()) == {has}),
+                ("it stays on the screen", not any(off.values())),
+            ):
+                self.bench.check(f"shrunk {number + 1}: {name}", right, json.dumps(row))
 
     def deaf(self, grids: set[int]) -> list[int]:
         """The grids of node-2 on which A doesn't see a block switched: its copy of the block can hang on nothing."""
