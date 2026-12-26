@@ -22,6 +22,7 @@ using VRage.Game.Entity;
 using VRage.Game.ModAPI;
 using VRage.Library.Collections;
 using VRage.Network;
+using VRage.Replication;
 using VRage.ObjectBuilders;
 using VRage.Plugins;
 using VRageMath;
@@ -70,7 +71,8 @@ public class Plugin : IPlugin
     internal static int Created;
 
     /// <summary>The network ids the client was told to remove since the last frame.</summary>
-    internal static readonly System.Collections.Concurrent.ConcurrentQueue<NetworkId> Destroyed = new();
+    internal static readonly System.Collections.Concurrent.ConcurrentQueue<NetworkId> Destroyed =
+        new();
 
     internal static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -109,9 +111,17 @@ public class Plugin : IPlugin
             Write("freeze", $",\"ms\":{freeze[0]}");
             System.Threading.Thread.Sleep((int)freeze[0]);
         }
-        // PATH.mute, "1": the client no longer says what it has loaded, as when loading fails. "0": it does again.
+        // PATH.mute, "1": the client no longer says what it has loaded. "0": it says all of it now. "2": it never says it, as
+        // when loading fails, but does so again for what comes from now on.
         if (Numbers(".mute") is { } mutes)
-            Muted = mutes[0] != 0;
+        {
+            Muted = mutes[0] == 1;
+            while (!Muted && Unsaid.TryDequeue(out var unsaid))
+                if (mutes[0] == 0)
+                    unsaid.Callback.SendReplicableReady(unsaid.Data);
+                else
+                    unsaid.Data.Return();
+        }
         // PATH.lose, "1": the client doesn't get the removals it is sent. "0": it does again.
         if (Numbers(".lose") is { } loses)
             Loses = loses[0] != 0;
@@ -251,6 +261,10 @@ public class Plugin : IPlugin
     }
 
     internal static volatile bool Muted;
+    internal static readonly System.Collections.Concurrent.ConcurrentQueue<(
+        IReplicationClientCallback Callback,
+        IPacketData Data
+    )> Unsaid = new();
     internal static volatile bool Loses;
 
     private double[] Numbers(string suffix)
@@ -504,10 +518,10 @@ internal static class CreatePatch
 )]
 internal static class MutePatch
 {
-    private static bool Prefix(IPacketData data)
+    private static bool Prefix(IReplicationClientCallback __instance, IPacketData data)
     {
         if (Plugin.Muted)
-            data.Return();
+            Plugin.Unsaid.Enqueue((__instance, data));
         return !Plugin.Muted;
     }
 }

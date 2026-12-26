@@ -2532,20 +2532,22 @@ class Rig:
                 self.bench.check(f"shrunk {number + 1}: {name}", right, json.dumps(row))
 
     def fresh(self) -> None:
-        """SE-3200: a grid of 6,000 blocks appears so many seconds before A changes its node, and A hasn't said yet that it
-        has loaded it. It stays on A's screen, is right on the new node, and A sees a block of it switched there.
-        CLUSTER_TEST_KEEP_FRESH lists the rounds: seconds, and in front of them
-          back  A goes back at once
-          seat  A takes the seat of the new grid, and changes the node with it
+        """SE-3200: A has a new grid of 6,000 blocks on its screen and changes its node, but the node it leaves hasn't heard
+        yet that A has loaded it. It stays on A's screen, is right on the new node, and A sees a block of it switched there.
+        The probe holds A's confirmations back, so each round makes the case, whatever the delay. CLUSTER_TEST_KEEP_FRESH
+        lists the rounds: how many seconds after its node wrote A's view A confirms the grid (0: on the way between the
+        nodes, 2: on the new node), and in front of them
+          back  A goes back at once, and confirms so long after it has left node-2
+          seat  A sits in the new grid and changes the node with it
           hold  A gets nothing of the grid before the change
-          mute  A loads it and never says so: the node sends it again, once
-          freeze  node-1 stands still for 16 s from the change on
+          mute  A never confirms it: the node sends it again, once
+          freeze  node-1 stands still for 16 s from the change on, and A confirms at its start
           relay  gateway-rs is killed while A changes its node (main relay only): A joins again, and nothing is left of the change
         """
         bench, rows, ship = self.bench, [], self.ship["grid"]
         x, y, z = self.ship["at"]
         rounds = os.environ.get("CLUSTER_TEST_KEEP_FRESH") or (
-            "0.3,0.45,0.6,back0.3,back0.6,seat0.3,hold0.3,mute0.3,freeze0.3,relay0.3"
+            "0,0.3,2,back0,back0.5,seat0,seat2,hold0,mute0,freeze0,relay0"
         )
         extra = int(os.environ.get("CLUSTER_TEST_KEEP_FRESH_EXTRA") or 6000)
         probe = self.probes[A]
@@ -2560,8 +2562,9 @@ class Rig:
             self.hamper(A, "slow")
             time.sleep(5)
             opened = r"kept_view_ready client=%d open=[1-9]|unconfirmed=[1-9]" % A
+            leaves = r"kept_view_leave client=%d " % A
             known = {node: len(_lines(bench, node, opened)) for node in (N1, N2)}
-            if how == "mute":
+            if how != "hold":
                 self.tell(A, "mute", "1")
                 time.sleep(0.5)
             made = self.node(
@@ -2574,36 +2577,44 @@ class Rig:
             unit = ship
             if how == "hold":
                 self.node(N1, f"/stream-test-hold?client={A}&entity={grid}", "POST")
+            else:
+                wait_until(lambda: grid in probe.grids(), 60, "A shows the grid", 0.1)
+                time.sleep(2)  # its blocks
             if how == "seat":
                 unit = grid
                 wait_until(
                     lambda: _try(self.owner, grid) == N1, 30, "it is a unit", 0.05
                 )
                 self.seat(A, made["blocks"]["seat"])
-            time.sleep(max(0, start + float(after) - time.time()))
-            leaves = r"kept_view_leave client=%d " % A
-            left = len(_lines(bench, N1, leaves))
+                time.sleep(1)
             if how == "freeze":
                 self.node(N1, "/test-game-thread-hitch?ms=16000", "POST")
-            bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N2}")
-            if how == "relay":
+                time.sleep(0.2)
+                self.tell(A, "mute", "0")
+
+            def leave(source: str, target: str) -> None:
+                left = len(_lines(bench, source, leaves))
+                bench.cluster.post(f"/registry/units/pin?unit={unit}&node={target}")
                 wait_until(
-                    lambda: len(_lines(bench, N1, leaves)) > left,
-                    30,
-                    "node-1 has written A's view",
+                    lambda: len(_lines(bench, source, leaves)) > left,
+                    60,
+                    f"{source} has written A's view",
                     0.02,
                 )
+
+            leave(N1, N2)
+            if how == "relay":
                 self.relay_restart()
-            else:
-                wait_until(lambda: self.session(A) == N2, 60, "A is on node-2", 0.05)
             if how == "back":
-                bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N1}")
-                wait_until(lambda: self.session(A) == N1, 60, "A is on node-1", 0.05)
+                wait_until(lambda: self.session(A) == N2, 60, "A is on node-2", 0.05)
+                leave(N2, N1)
+            if how not in ("hold", "freeze", "relay", "mute"):
+                time.sleep(float(after))
+                self.tell(A, "mute", "0")
+            if how == "mute":
+                self.tell(A, "mute", "2")
             if how == "hold":
                 self.node(N1, "/stream-test-release", "POST")
-            if how == "mute":
-                time.sleep(3)
-                self.tell(A, "mute", "0")
             node = N1 if how == "back" else self.session(A) if how == "relay" else N2
             counts: dict = {}
 
@@ -2613,6 +2624,8 @@ class Rig:
                 counts.update({"node": has, "client": sees})
                 return has == sees != "no grid"
 
+            if how != "relay":
+                wait_until(lambda: self.session(A) == node, 90, f"A is on {node}", 0.1)
             if how == "mute":
                 time.sleep(15)  # it is on the screen until the node gives up
             _poll(right, 60, interval=1)
