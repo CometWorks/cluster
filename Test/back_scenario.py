@@ -13,7 +13,6 @@ what the logs say of a final save that came before its flip was committed.
 
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -21,6 +20,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 import keep_view_scenario as keep_view
+from scenarios_core import _lines
 
 # What the older package can't do yet, whatever state it starts from. OLD_FAILS=label;label adds to it.
 OLD_FAILS = [
@@ -37,14 +37,12 @@ def first(bench) -> None:
     begun = time.time()
     clean = bench.cluster.stop(grace=180)
     row = {"seconds": round(time.time() - begun, 1), "clean": clean}
-    for log in sorted(bench.run_root.glob("*.log")):
-        early = [
-            line.strip()
-            for line in log.read_text(errors="replace").splitlines()
-            if re.search(r"flip of unit \d+ to epoch \d+ is not committed yet", line)
-        ]
+    for node in ("node-1", "node-2"):
+        early = _lines(
+            bench, node, r"flip of unit \d+ to epoch \d+ is not committed yet"
+        )
         if early:
-            row[log.name] = {"early saves": len(early), "last": early[-1][-300:]}
+            row[node] = {"early saves": len(early), "last": early[-1][-300:]}
     print("STOP " + json.dumps(row), flush=True)
     bench.check("the cluster stopped cleanly", clean)
 

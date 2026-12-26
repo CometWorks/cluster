@@ -199,6 +199,21 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
+        // POST /started-report-hold?unit=&ms= (SE-3243): once this node simulates the unit after a flip, its heartbeat goes on
+        // to report what the node had of it before, for ms: the Registry commits the flip that much later. One flip per
+        // request.
+        TestRoutes.Add(
+            "POST",
+            "/started-report-hold",
+            context =>
+            {
+                StartedReportHold.Set(
+                    TestRoutes.Long(context, "unit"),
+                    TestRoutes.Long(context, "ms")
+                );
+                TestRoutes.Json(context, 200, new { held = true });
+            }
+        );
         // POST /shadow-test-toggle?grids=1,2,3 (SE-2893): turns each station's shadow-battery-0 off or back on, a setting
         // change the unit's save watch sees.
         TestRoutes.Add(

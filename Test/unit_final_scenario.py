@@ -27,11 +27,19 @@ Then two cases with the unit pass held off (unit.lifecycleMs), and a second stop
   split    a bar loses its middle block right before the stop, so the part split off is in no unit. The final pass has
            to give it one: after the restart both parts are there, each once and with their blocks.
 
+Then a stop of its own (SE-3243), which ``--only late`` runs alone:
+
+  late     a station unit goes to node-2 and back to node-1, and the stop begins as soon as node-1 simulates it again. The
+           Registry hears that LATE_MS later, so node-1's final save of the unit comes before the flip is committed. The
+           Registry has to refuse it and take it when it comes again. Before SE-3243 it took the save at the old epoch,
+           refused node-1's Empty for good, and the stop ran into its limit (LATE_LIMIT seconds).
+
 The start after each stop must be Warm. Prints a line per check and PASS or FAIL.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import re
@@ -42,7 +50,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import ClusterError, wait_until
-from scenarios_core import _lines
+from scenarios_core import _lines, _move_unit
 from unit_lifecycle_scenario import (
     CONFIG,
     N1,
@@ -56,6 +64,8 @@ from unit_lifecycle_scenario import (
 )
 
 HOLD_MS = 45000
+LATE_MS = 3000
+LATE_LIMIT = 40
 #: m/s of the coasting grid; the large grid limit is 100.
 SPEED = 50.0
 
@@ -519,14 +529,94 @@ def run_unplaced(bench) -> None:
     )
 
 
+def run_late(bench) -> None:
+    """The case late: a final save that comes before its flip is committed."""
+    case = Case(bench, "late", 7)
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{case.point()}&static=true", "POST"
+    )["token"]
+    (grid,) = result(bench, token)
+    unit = case.units_of([grid])[grid]
+
+    bench.cluster.handover_config({"unit.placement": "true"})  # for the pins
+    _move_unit(bench, unit, N2)
+    time.sleep(11)  # a unit stays 10 s before it moves again
+    node(bench, N1, f"/started-report-hold?unit={unit}&ms={LATE_MS}", "POST")
+    bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N1}")
+    wait_until(
+        lambda: bench.node_units(N1).get(unit, {}).get("role") == "sim",
+        60,
+        "late: node-1 simulates the unit again",
+        0.05,
+    )
+    row = rows(bench)[unit]
+    case.check(
+        "the stop begins before the flip back is committed",
+        row["Owner"]["Node"] == N2,
+        json.dumps({k: row.get(k) for k in ("Owner", "Epoch", "Previous", "Grant")}),
+    )
+    began = time.time()
+    stopped = bench.cluster.stop(grace=LATE_LIMIT)
+    took = time.time() - began
+    lines = _lines(
+        bench, N1, rf"unit {unit}\b.*(not committed yet|taken at epoch|saved \(stamp)"
+    )
+    # The node writes each line to two files; one of them names the thread.
+    lines = [line for line in lines if " - Thread:" in line]
+    print("LATE " + json.dumps({"seconds": round(took, 1), "clean": stopped}))
+    for line in lines[-12:]:
+        print("LATE " + line[-300:], flush=True)
+    early = [i for i, line in enumerate(lines) if "not committed yet" in line]
+    case.check(
+        "the final save before the commit is refused, and the save after it is kept",
+        bool(early) and any("saved (stamp" in line for line in lines[early[-1] :]),
+        f"{len(early)} refused",
+    )
+    case.check(
+        f"the stop is clean, before its {LATE_LIMIT} s limit",
+        bool(stopped),
+        f"graceful stop in {took:.0f} s",
+    )
+    if not stopped:
+        return
+    bench.cluster.start()
+    bench.cluster.wait_ready(serving=True)
+
+    def holders() -> list[str]:
+        return [
+            name
+            for name in (N1, N2)
+            if bench.node_units(name).get(unit, {}).get("role") == "sim"
+        ]
+
+    try:
+        wait_until(lambda: holders() or None, 120, "late: the unit is back")
+    except ClusterError:
+        pass
+    there = holders()
+    case.check(
+        "after the restart one node simulates the unit, with its grid",
+        len(there) == 1 and there[0] in present(bench, grid),
+        json.dumps(there),
+    )
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--only", choices=("late",))
+    only = parser.parse_args().only
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-unit-final")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
 
     def scenario(bench):
-        run(bench)
-        run_unplaced(bench)
+        if only != "late":
+            run(bench)
+            run_unplaced(bench)
+        else:
+            bench.start_cluster()
+        bench.cluster.handover_config(CONFIG)
+        run_late(bench)
 
     scenario.regular_nodes = 2
     outcome = bench_module.run_scenario(
