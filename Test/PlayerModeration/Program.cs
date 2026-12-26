@@ -363,7 +363,12 @@ Console.WriteLine(
 GlobalCommandLedger.Restore(null);
 const string zonesSubsystem = "admin-safezones";
 string zoneSet = JsonSerializer.Serialize(
-    new { Generation = 138, Version = 259, Zones = new[] { new string('z', 600_000) } }
+    new
+    {
+        Generation = 138,
+        Version = 259,
+        Zones = new[] { new string('z', 600_000) },
+    }
 );
 var zoneResult = new GlobalCommandResult(true, zoneSet, "");
 Guid first = Guid.NewGuid();
@@ -373,7 +378,8 @@ GlobalCommandLedger.Restore(legacy);
 Check(!GlobalCommandLedger.Snapshot().Contains("zzzz"), "Legacy zone snapshots compact on load");
 for (int i = 0; i < 29; ++i)
     Check(
-        GlobalCommandLedger.Execute(zonesSubsystem, Guid.NewGuid(), "edit", () => zoneResult) == original,
+        GlobalCommandLedger.Execute(zonesSubsystem, Guid.NewGuid(), "edit", () => zoneResult)
+            == original,
         "First response includes the zone set"
     );
 Guid refused = Guid.NewGuid();
@@ -382,8 +388,14 @@ GlobalCommandLedger.Execute(zonesSubsystem, refused, "no", () => denial);
 Guid other = Guid.NewGuid();
 GlobalCommandLedger.Execute("other", other, "read", () => zoneResult);
 Check(
-    GlobalCommandLedger.TryCapture(() => zoneSet, out string view, out string receipts, out long through)
-        && through == 32 && receipts.Length < 700_000,
+    GlobalCommandLedger.TryCapture(
+        () => zoneSet,
+        out string view,
+        out string receipts,
+        out long through
+    )
+        && through == 32
+        && receipts.Length < 700_000,
     "Receipt count and size"
 );
 var roundTrip = GlobalSaveFile.ReadBundle(
@@ -392,7 +404,13 @@ var roundTrip = GlobalSaveFile.ReadBundle(
 Check(roundTrip.AdminSafeZonesRecord == zoneSet, "Zone state persists separately");
 GlobalCommandLedger.Restore(roundTrip.CommandLedger);
 GlobalCommandResult MustNotRun() => throw new Exception("Duplicate edit");
-var hit = GlobalCommandLedger.Execute(zonesSubsystem, first, "first", MustNotRun, out long firstOrder);
+var hit = GlobalCommandLedger.Execute(
+    zonesSubsystem,
+    first,
+    "first",
+    MustNotRun,
+    out long firstOrder
+);
 Check(
     hit is { Success: true, Payload: "" }
         && GlobalCommandLedger.ZoneReply(hit, () => "newer set").Payload == "newer set"
