@@ -2725,12 +2725,23 @@ class Rig:
 
             begun = time.time()
             _poll(switched, 60, interval=1)
+            # A drifting piece can hit something: a panel that its node doesn't have either is no panel of A's to switch.
+            gone = []
+            for grid, found in asked.items():
+                if missed := {
+                    block: at for block, at in found.items() if block in wrong
+                }:
+                    here = _try(self.node, node, f"/keep-view-state?grid={grid}")
+                    left = here and here.get("blocks", {})
+                    gone += [b for b, at in missed.items() if here and at not in left]
+            wrong = [block for block in wrong if block not in gone]
             off = self.pieces & set(asked)
             row = {
                 "panels": len(written - set(map(int, known))),
                 "on pieces": sum(len(asked[grid]) for grid in off),
                 "after seconds": round(time.time() - begun),
                 "wrong": wrong,
+                "gone on the node": gone,
             }
             print(f"SWITCH {label} {on} {json.dumps(row)}", flush=True)
             if wrong and not on and not twice:
