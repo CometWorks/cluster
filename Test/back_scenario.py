@@ -4,11 +4,19 @@
 
 The seated leg of P2-KEEP-VIEW on the new package, a clean stop, then the same leg on the same run root with the old one.
 Each half is a process of its own, because the harness reads the package once.
+
+    python Test/back_scenario.py stops [10]
+
+Only the first half, that many times: no clean stop may wait for its time limit (SE-3243). Prints how long each took and
+what the logs say of a final save that came before its flip was committed.
 """
 
+import json
 import os
+import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 
 import bench as bench_module
@@ -26,7 +34,19 @@ def first(bench) -> None:
     keep_view.run(bench, "default", ["seated"])
     for client in list(bench.clients):
         bench.kill_client(client)
-    bench.check("the cluster stopped cleanly", bench.cluster.stop(grace=180))
+    begun = time.time()
+    clean = bench.cluster.stop(grace=180)
+    row = {"seconds": round(time.time() - begun, 1), "clean": clean}
+    for log in sorted(bench.run_root.glob("*.log")):
+        early = [
+            line.strip()
+            for line in log.read_text(errors="replace").splitlines()
+            if re.search(r"flip of unit \d+ is not committed yet", line)
+        ]
+        if early:
+            row[log.name] = {"early saves": len(early), "last": early[-1][-300:]}
+    print("STOP " + json.dumps(row), flush=True)
+    bench.check("the cluster stopped cleanly", clean)
 
 
 def second(bench) -> None:
@@ -60,6 +80,15 @@ def half(name: str) -> bool:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["stops"]:
+        times = int((sys.argv[2:] or ["10"])[0])
+        codes = [
+            subprocess.run([sys.executable, "-u", __file__, "first"]).returncode
+            for _ in range(times)
+        ]
+        print(f"{codes.count(0)}/{times} checks passed")
+        print("FAIL" if any(codes) else "PASS")
+        return 1 if any(codes) else 0
     if len(sys.argv) > 1:
         return 0 if half(sys.argv[1]) else 1
     old = {**os.environ, "CLUSTER_PACKAGE": os.environ["OLD_PACKAGE"]}
