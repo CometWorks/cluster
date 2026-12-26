@@ -441,8 +441,9 @@ its route and its timers, but the thrust and gyro overrides it set are still on:
 back and hit the ground seconds after a server change. Both now travel with the final state, in its plugin states,
 to a target that starts the unit in place and to one that builds it again. They also go into the save of a unit that
 unloads, as every unit does whose node retires or that is idle with no player near: loaded again, the ship flies on. A
-node that doesn't know the entries ignores them, and the script starts from its storage as before. So does every
-script after a stop of the whole cluster and after a node crash: those saves hold no script memory.
+node that doesn't know the entries ignores them, and the script starts from its storage as before. The closing save of a
+node that stops with units still loaded holds them too (SE-3232), so scripts go on after a clean stop of the whole
+cluster. After a node crash a script starts from its storage: the periodic saves hold no script memory.
 
 - Script memory (`Shared/Cluster/ScriptMemory.cs`, `ScriptMemoryCodec.cs`; key `cluster.script:<block id>`). At the
   stop, after `Save()`, the owner writes the script's fields and all they reach: numbers, texts, collections, the
@@ -455,9 +456,9 @@ script after a stop of the whole cluster and after a node crash: those saves hol
   scripts share 1 MB of packed memory. A recompile by a player starts from the storage, as it always did.
 - A script that starts from its storage on a node doesn't know that it was flying. Its ship brakes: the thrust and gyro
   overrides of all the unit's grids go off and the dampeners on. That happens before the script's constructor runs, so
-  a script that finds its way back from its storage has the last word. It also covers a stop of the whole cluster and a
-  node crash. Left alone are a unit with a static grid in it (docked), a script whose text names no `Override` (a
-  display script on a ship that another script flies), one that is switched off, and a recompile by a player. The node logs `script of block ... starts again, its ship brakes`.
+  a script that finds its way back from its storage has the last word. It also covers a node crash. Left alone are a unit with a static
+  grid in it (docked), a script whose text names no `Override` (a display script on a ship that another script flies),
+  one that is switched off, and a recompile by a player. The node logs `script of block ... starts again, its ship brakes`.
 - Autopilots of AI Flight and Remote Control blocks (`Shared/Cluster/AutopilotHandover.cs`; key `cluster.autopilot`):
   the waypoint flown to while a detour is on, which vanilla saves as none; the direction of a patrol; the start of the
   leg; and a waypoint's action that is still due.
@@ -468,7 +469,8 @@ script after a stop of the whole cluster and after a node crash: those saves hol
 - `flip.scriptMemory` = false and `flip.autopilotState` = false turn the two off and `flip.brakeRestarted` = false the
   brake, without a restart.
 - Tests: `Test/ScriptMemory` (the codec, no game), `Test/flight_handover_scenario.py` (ships that fly themselves, against
-  equal ships that change no node).
+  equal ships that change no node), `Test/script_memory_scenario.py` (memory and storage across a handover, an idle
+  unload with the owner far away or offline, and a clean stop of the cluster).
 
 **Messages and requests while stopped.** Between T and the target's start no node runs the unit's scripts, and the
 owner's stopped copy only looks like the grid (SE-2963, SE-2964).

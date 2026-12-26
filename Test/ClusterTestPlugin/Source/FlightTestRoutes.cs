@@ -32,7 +32,7 @@ internal static class FlightTestRoutes
     private const int MaxSamples = 20_000;
 
     /// <summary>Kind: script, timers, patrol, circle, recorder. Rotor adds a second grid, which a node always builds again.
-    /// Display is the program of a second programmable block, none when empty.</summary>
+    /// Display is the program of a second programmable block, none when empty. Owner is an identity, 0 for an NPC.</summary>
     private sealed record ShipSpec(
         string Kind,
         double[] At,
@@ -41,7 +41,8 @@ internal static class FlightTestRoutes
         string Display = "",
         float Speed = 20,
         bool Rotor = false,
-        bool Drill = false
+        bool Drill = false,
+        long Owner = 0
     );
 
     private sealed record StationSpec(double[] At, bool SafeZone);
@@ -253,6 +254,8 @@ internal static class FlightTestRoutes
 
     private static object Spawn(ShipSpec spec)
     {
+        if (spec.Owner != 0)
+            owner = spec.Owner;
         MyObjectBuilder_CubeGrid ship = Grid(spec.At, false, "flight-test-" + spec.Kind);
         List<MyObjectBuilder_CubeBlock> blocks = ship.CubeBlocks;
         void Armor(int x, int y, int z) =>
