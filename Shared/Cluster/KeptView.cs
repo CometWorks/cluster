@@ -1038,7 +1038,8 @@ internal static partial class KeptView
                 view.ByKey.TryGetValue(key, out Held held) && held.State.IsUnconfirmed
             );
             bool many = had.Count - grid.CubeBlocks.Count > GridBlocks.MaxPatches;
-            if (confirmed && many && had.Blocks != null)
+            // The patch of one that the client is still loading comes later than the ids would be free.
+            if (confirmed && (many || held?.State.IsOpen == true) && had.Blocks != null)
             {
                 had.SplitMs = Environment.TickCount64;
                 continue;
