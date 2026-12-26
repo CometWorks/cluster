@@ -24,12 +24,12 @@ refusal and wait timers in seconds:
               parks, goes offline and loads on node-2 only after that.
               This case needs the survival copy of the world, which the scenario then runs on: a creative world's
               offline profile is complete at once, so its owner parks a unit as soon as it is asked.
-  retiring    SE-2981: node-1 is recycled, as a rotation does, and placement asks its station to unload. The
-              respawn is requested while node-1 still prepares the park. That unload is never withdrawn, but the
-              summons gets the unit by a grant to node-2, which drops the unload: the player is alive within 20 s
-              and the unit never goes offline. Without the grant the summons waits for the park, the offer and a
-              load. Runs alone (--cases retiring): it needs node control with a hot spare, and node-1 leaves. It
-              needs the survival world like idle.
+  retiring    SE-2981, SE-3231: node-1 is recycled, as a rotation does, and placement grants its idle station to the
+              drain's receiver, the hot spare. The respawn is requested right after that. The summons gets the unit
+              by a grant to node-2: the player is alive within 20 s and the unit never goes offline. (Before
+              SE-3231 the station was asked to unload, and the summons' grant dropped that unload.) Runs alone
+              (--cases retiring): it needs node control with a hot spare, and node-1 leaves. It needs the survival
+              world like idle.
   neighbor    SE-3020: a second station stands 50 m from the first one on node-1, a unit of its own. The respawn's
               summons takes it along (unit.respawnNeighborMeters, 50 m): the Gateway's log names it, and node-2
               simulates both units within 15 s of the request. This rig has no client, so the body hovering beside
@@ -80,8 +80,8 @@ IDLE_CONFIG = {
     "respawns.unitWaitSeconds": "60",
 }
 IDLE_ALIVE_SECONDS = 35
-# The retiring case: node-1 profiles its station for 40 s before it parks it. The grant comes 10 s after the unload at
-# the earliest (placement's decision spacing), the flip and the respawn take a few seconds more.
+# The retiring case: the grant to node-2 comes 10 s after the one to the hot spare at the earliest (placement's decision
+# spacing), the flip and the respawn take a few seconds more.
 RETIRING_CONFIG = {
     "offline.observeSeconds": "40",
     "offline.unknownBlocks": "Mean",
@@ -410,29 +410,28 @@ def case_retiring(bench, case: Case) -> None:
             "recycle", N1, reason="SE-2981: a respawn at a retiring node's station"
         ),
     )
-    asked = wait_until(
-        lambda: row(bench, case.grid)["Unload"],
+    drained = rf"unit {case.grid} granted to .*: its node {N1} retires.* to the drain's receiver"
+    wait_until(
+        lambda: _lines(bench, "gateway", drained),
         60,
-        "retiring: placement asks the retiring node's unit to unload",
+        "retiring: placement grants the retiring node's unit to the drain's receiver",
         interval=0.2,
-    )
-    unloaded = _lines(
-        bench, "gateway", rf"unit {case.grid} unloaded \(unload {asked}\): .*retires"
-    )
-    case.check(
-        f"placement asked for unload {asked} because node-1 retires",
-        bool(unloaded),
-        json.dumps(unloaded[-1:]),
     )
     case.listed(f"unit:{case.grid}")
     started = case.request()
     case.alive_on_node2(started, RETIRING_ALIVE_SECONDS, patience=150)
+    # node-2 simulates the unit a heartbeat before its row says so.
+    wait_until(
+        lambda: row(bench, case.grid)["Owner"]["Node"] == N2,
+        10,
+        "retiring: node-2 owns the unit",
+    )
     now = row(bench, case.grid)
     granted = _lines(bench, "gateway", rf"unit {case.grid} granted to {N2} .*pinned")
     offline = _lines(bench, "gateway", rf"Unit {case.grid}: offline at epoch")
     case.check(
-        "the summons got the unit by a grant while the unload was pending",
-        bool(granted) and now["Unloads"] == asked,
+        "the summons got the unit by a grant, and nothing asked it to unload",
+        bool(granted) and not now["Unloads"],
         json.dumps({"granted": granted[-1:], "row": now})[:400],
     )
     case.check(

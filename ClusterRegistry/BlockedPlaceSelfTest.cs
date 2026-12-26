@@ -83,10 +83,11 @@ internal static partial class SelfTest
             "a nearby player can still pull a blocked unit onto their node"
         );
         Check(
-            Decide(blocked, [], retiring: true).Move == DirectGateway.UnitMove.Unload
+            Decide(blocked, [], retiring: true)
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" }
                 && Decide(blocked, [Player("one", 100)], retiring: true)
                     is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
-            "a drain still parks or moves a blocked unit"
+            "a drain still moves a blocked unit"
         );
 
         // The region tier asks NoteBlocked before it moves a carrier; it logs once per unit until the block clears.

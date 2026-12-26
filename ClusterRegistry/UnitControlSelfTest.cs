@@ -279,8 +279,8 @@ internal static partial class SelfTest
             "a unit whose player is on another node follows the player"
         );
         UnitControlAssert(
-            Decide([], "spare").Move == DirectGateway.UnitMove.Unload,
-            "a unit with nobody near unloads"
+            Decide([], "spare") is { Move: DirectGateway.UnitMove.Grant, Node: "spare" },
+            "a unit with nobody near goes to the receiver"
         );
     }
 

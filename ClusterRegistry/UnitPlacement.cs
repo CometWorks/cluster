@@ -86,6 +86,9 @@ internal sealed partial class DirectGateway
     private readonly System.Collections.Concurrent.ConcurrentDictionary<long, string> _unitPins =
         new();
 
+    /// <summary>SE-3231: the units of retiring nodes whose grant was withdrawn: without a player near they unload.</summary>
+    private readonly HashSet<long> _unitDrainFailed = [];
+
     /// <summary>A grant not flipped after this is withdrawn.</summary>
     private static readonly TimeSpan UnitGrantPatience = TimeSpan.FromSeconds(60);
 
@@ -214,7 +217,7 @@ internal sealed partial class DirectGateway
         // units around it to the new node in one pass: their 214 shadow streams and flips starved both nodes' thread
         // pools, the old node missed its lease and held its simulation, and the player saw the world freeze. Now each
         // node has at most unit.maxPendingMoves grants in flight and takes as many loads per pass, the units nearest
-        // to a player first. No unit goes to a retiring node; an idle unit of one unloads at once.
+        // to a player first. No unit goes to a retiring node.
         int cap = Math.Max(1, (int)HandoverSetting("unit.maxPendingMoves", 8));
         var retiring = registry.RetiringNodes().ToHashSet();
         UnitRow[] rows = registry.Units();
@@ -387,6 +390,18 @@ internal sealed partial class DirectGateway
             _clients.Keys.ToHashSet(),
             TimeSpan.FromSeconds(HandoverSetting("unit.joinHoldSeconds", 300))
         );
+        _unitDrainFailed.IntersectWith(
+            rows.Where(row => retiring.Contains(row.Owner.Node)).Select(row => row.Unit)
+        );
+        // SE-3231: the drain's receiver gave the unit back, did not take it in time or is cut off.
+        bool DrainRefused(UnitRow row) =>
+            retiring.Contains(row.Owner.Node)
+            && DrainTo(row.Owner.Node) is { } receiver
+            && (
+                _unitDrainFailed.Contains(row.Unit)
+                || refused.Contains((row.Unit, receiver))
+                || held.Contains(receiver)
+            );
         foreach (
             UnitRow row in rows.OrderBy(row => aboard.ContainsKey(row.Unit) ? 0 : 1)
                 .ThenBy(row => PlayerGap(registry, row, players))
@@ -470,7 +485,8 @@ internal sealed partial class DirectGateway
                         Load,
                         aboard,
                         sessionAboard.Contains(row.Unit),
-                        loadingAboard.Contains(row.Unit) && !DrainIsOverdue(row.Owner.Node)
+                        loadingAboard.Contains(row.Unit) && !DrainIsOverdue(row.Owner.Node),
+                        DrainRefused(row)
                     ) is
                     { } decision
                 )
@@ -1140,7 +1156,8 @@ internal sealed partial class DirectGateway
         Func<UnitRow, string, string> load,
         IReadOnlyDictionary<long, string> aboard,
         bool sessionAboard = false,
-        bool loadingWaits = false
+        bool loadingWaits = false,
+        bool drainRefused = false
     )
     {
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
@@ -1179,7 +1196,8 @@ internal sealed partial class DirectGateway
                 retiring.Contains(row.Owner.Node),
                 spread,
                 retiring.Contains(row.Owner.Node) ? drainTo(row.Owner.Node) : null,
-                idleUnload
+                idleUnload,
+                drainRefused
             );
         if (pinned == null)
             decision = GoHome(row, registry.UnitPlaceOf(row.Unit), decision);
@@ -1287,6 +1305,8 @@ internal sealed partial class DirectGateway
                 return $"granted to {decision.Node} at {epoch}: {decision.Why}";
             case UnitMove.Withdraw:
                 registry.WithdrawUnit(row.Unit);
+                if (retiring.Contains(row.Owner.Node))
+                    _unitDrainFailed.Add(row.Unit);
                 return "grant withdrawn: " + decision.Why;
             case UnitMove.Unload:
                 long unload = registry.UnloadUnit(row.Unit);
@@ -1354,6 +1374,8 @@ internal sealed partial class DirectGateway
     /// Placement's rule for one unit, without side effects. <paramref name="idleFor"/> is how long the unit has had no
     /// player near (null: it had one at the last pass); the caller keeps that time from the <see cref="UnitMove.Idle"/>
     /// answers. <paramref name="idleUnload"/>: the row's pending unload is one placement asked for idleness.
+    /// <paramref name="drainRefused"/>: <paramref name="drainTo"/> can't take the unit over now, so without a player near
+    /// it unloads.
     /// </summary>
     internal static UnitDecision DecideUnit(
         UnitRow row,
@@ -1367,7 +1389,8 @@ internal sealed partial class DirectGateway
         bool ownerRetiring = false,
         UnitSpread? spread = null,
         string? drainTo = null,
-        bool idleUnload = false
+        bool idleUnload = false,
+        bool drainRefused = false
     )
     {
         if (row.Offline)
@@ -1424,15 +1447,20 @@ internal sealed partial class DirectGateway
         );
         if (soonest != null)
             (nearest, nearestGap) = (soonest, soonGap);
-        // SE-2913: a retiring node's unit leaves it: to the node of a player within wakeMeters, else to the Registry. A
+        // SE-2913: a retiring node's unit leaves it: to the node of a player within wakeMeters, else to the receiver. A
         // unit at the edge of a player's range used to stay, and the node closed with it after the drain's patience.
         // A unit near a player of the retiring node itself waits for that player to move first.
         if (ownerRetiring)
         {
+            // SE-3231: a unit nobody is near goes to the drain's receiver, which unloads it later. An unload here
+            // profiles the unit first, for up to 240 s (offline.observeSeconds), and the drain waited for it.
+            UnitDecision Leave(string why) =>
+                drainTo != null && drainTo != row.Owner.Node && !drainRefused
+                    ? new UnitDecision(UnitMove.Grant, drainTo, $"{why}; to the drain's receiver")
+                : row.Unload != 0 ? default
+                : new UnitDecision(UnitMove.Unload, null, why);
             if (nearest is not { } near || nearestGap >= 1.5 * wake)
-                return row.Unload != 0
-                    ? default
-                    : new UnitDecision(UnitMove.Unload, null, $"its node {row.Owner.Node} retires");
+                return Leave($"its node {row.Owner.Node} retires, no player is near");
             // SE-2943: a player of the retiring node itself moves to the drain's receiver (the hot spare of a rotation):
             // a body aboard goes with the unit, a body alone is sent there (DrainBodiesAlone). Waiting for that player
             // to leave first held the unit, and a pilot aboard it, until the drain's patience ran out.
@@ -1451,17 +1479,12 @@ internal sealed partial class DirectGateway
                     ? across.Target(near.Node, at.LoadUs) ?? near.Node
                     : near.Node;
             return nearestGap < wake
-                    ? new UnitDecision(
-                        UnitMove.Grant,
-                        heir,
-                        $"its node {row.Owner.Node} retires, its player is {nearestGap:F0} m away"
-                    )
-                : row.Unload != 0 ? default
-                : new UnitDecision(
-                    UnitMove.Unload,
-                    null,
-                    $"its node {row.Owner.Node} retires, no player within {wake:F0} m"
-                );
+                ? new UnitDecision(
+                    UnitMove.Grant,
+                    heir,
+                    $"its node {row.Owner.Node} retires, its player is {nearestGap:F0} m away"
+                )
+                : Leave($"its node {row.Owner.Node} retires, no player within {wake:F0} m");
         }
         // Plugin blockers prevent idle unload, spread and region moves. Player contact still takes priority.
         if (nearest is not { } closest || nearestGap >= 1.5 * wake)

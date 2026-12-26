@@ -107,6 +107,10 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    from the cluster, closes without waiting for it. --red (unit.refusedSeconds 0): ordered again and
                    again, no unload, and node-1 waits out its five minutes. Runs by itself, only when named:
                    the removal needs node control, which the other cases can't have
+  drain-idle       SE-3231: node-1 is removed while it simulates idle ships with a refinery and an assembler
+                   (--idle-ships, 12). They go to node-2, at most unit.maxPendingMoves at a time, node-1 closes within
+                   a minute, and they unload on node-2. Before the fix each was profiled for up to four minutes on
+                   node-1 first. Runs by itself, only when named, like overlap-placed
   inside-rest      SE-3029, compiled only, not run: the second station's armor row lies 1.5 m deep in the unit's
                    upper row (battery, containers, cockpit), both at rest: no full cube is inside a full cube, and the
                    blocks' shapes decide. node-2 holds the acks, node-1 keeps the unit. Red arm: --red
@@ -205,8 +209,10 @@ CASES = [
     "wall-eject",
     "placement-idle",
 ]
-# Needs node control, under which the other cases can't restart their nodes.
-NODE_CONTROL_CASE = "overlap-placed"
+# These need node control, under which the other cases can't restart their nodes: one per run.
+NODE_CONTROL_CASES = ("overlap-placed", "drain-idle")
+# drain-idle: ships with production blocks on the node that retires (--idle-ships).
+IDLE_SHIPS = 12
 CONFIG = {
     "offline.enabled": "false",
     "shadow.intervalMs": "500",
@@ -277,6 +283,8 @@ def fault(bench, name: str, **values) -> None:
 
 def clear_faults(bench) -> None:
     for name in (N1, N2):
+        if node_closed(bench, name):  # by a case that removes it
+            continue
         fault(
             bench,
             name,
@@ -1799,6 +1807,41 @@ def case_overlap_placed(bench, case: Case) -> None:
         bench.cluster.handover_config({key: CONFIG.get(key) for key in config})
 
 
+def trash_removal_off(bench, label: str) -> None:
+    trash = node(bench, N1, "/admin-sync-trash")
+    node(
+        bench,
+        N1,
+        f"/admin-sync-trash-upload?enable=false&blockCount={trash['BlockCountThreshold']}"
+        f"&voxelAge={trash['VoxelAgeThreshold']}",
+        "POST",
+    )
+    wait_until(
+        lambda: not any(
+            node(bench, name, "/admin-sync-trash")["TrashRemovalEnabled"]
+            for name in (N1, N2)
+        ),
+        30,
+        f"{label}: the trash removal is off",
+    )
+
+
+def node_closed(bench, name: str) -> bool:
+    return not any(
+        r["Node"] == name and r["State"] in (0, "Active")
+        for r in bench.cluster.get("/registry/nodes")
+    )
+
+
+def seconds_until(ready, timeout: float) -> float | None:
+    started = time.time()
+    while time.time() - started < timeout:
+        if ready():
+            return round(time.time() - started, 1)
+        time.sleep(0.5)
+    return None
+
+
 def overlap_placed(bench, case: Case) -> None:
     def grants() -> list[str]:
         """The Gateway's lines about grants of the unit to node-2."""
@@ -1816,31 +1859,8 @@ def overlap_placed(bench, case: Case) -> None:
             f"overlap-placed: {what}: the grant goes back",
         )
 
-    def seconds_until(ready, timeout: float) -> float | None:
-        started = time.time()
-        while time.time() - started < timeout:
-            if ready():
-                return round(time.time() - started, 1)
-            time.sleep(0.5)
-        return None
-
     # The game's trash removal took the idle unit after six minutes, and node-1 closed early on the red arm.
-    trash = node(bench, N1, "/admin-sync-trash")
-    node(
-        bench,
-        N1,
-        f"/admin-sync-trash-upload?enable=false&blockCount={trash['BlockCountThreshold']}"
-        f"&voxelAge={trash['VoxelAgeThreshold']}",
-        "POST",
-    )
-    wait_until(
-        lambda: not any(
-            node(bench, name, "/admin-sync-trash")["TrashRemovalEnabled"]
-            for name in (N1, N2)
-        ),
-        30,
-        "overlap-placed: the trash removal is off",
-    )
+    trash_removal_off(bench, case.name)
     # Static, so the unit is the one placement moves.
     other = obstacle(bench, case, 1.0, 0.6, 0.4, static=True)
     refused_once(0, "at rest inside the station")
@@ -1876,13 +1896,7 @@ def overlap_placed(bench, case: Case) -> None:
                 refused_once(before, "loaded again")
     bench.cluster.nodes_stop("remove", N1, reason="SE-3230")
 
-    def closed() -> bool:
-        return not any(
-            r["Node"] == N1 and r["State"] in (0, "Active")
-            for r in bench.cluster.get("/registry/nodes")
-        )
-
-    drained = seconds_until(closed, 330)
+    drained = seconds_until(lambda: node_closed(bench, N1), 330)
     bench.record("overlap-placed-drain-seconds", drained)
     bench.record("overlap-placed-grants-all", grants())
     case.check(
@@ -1890,6 +1904,121 @@ def overlap_placed(bench, case: Case) -> None:
         drained is not None and drained < 60,
         f"{drained} s",
     )
+
+
+def case_drain_idle(bench, case: Case) -> None:
+    config = {
+        "unit.placement": "true",
+        "unit.idleSeconds": "3600",
+        "offline.observeSeconds": "180",  # as deployed
+    }
+    trash_removal_off(bench, case.name)
+
+    def spawn(name: str, y: int) -> list[int]:
+        return [
+            node(
+                bench,
+                name,
+                f"/changes-ship?x={case.x + 500 * i}&y={y}&z=0&armor=100",
+                "POST",
+            )["grid"]
+            for i in range(IDLE_SHIPS)
+        ]
+
+    ships = spawn(N1, 20000)
+    # node-2 has as many of its own: an empty node sleeps, and its load says nothing.
+    spawn(N2, -20000)
+    for grid in ships:
+        wait_until(
+            lambda: units(bench, N1, grid)["role"] == "sim",
+            60,
+            f"drain-idle: node-1 owns ship {grid}",
+        )
+    bench.cluster.handover_config(config)
+
+    def rows() -> list[dict]:
+        return [r for r in bench.cluster.get("/registry/units") if r["Unit"] in ships]
+
+    def reset(name: str) -> None:
+        node(bench, name, "/ghost-bench-sample?grids=&reset=true")
+
+    def load(name: str) -> dict:
+        sample = node(bench, name, "/ghost-bench-sample?grids=")
+        return {
+            "simSpeed": round(sample["frames"] / sample["seconds"] / 60, 3),
+            "busyUsPerFrame": round(sample["busyUs"] / max(1, sample["frames"])),
+        }
+
+    def window(name: str) -> dict:
+        reset(name)
+        time.sleep(20)
+        return load(name)
+
+    def placed(what: str) -> set[int]:
+        """The ships the Gateway's placement did this to."""
+        log = (bench.run_root / "gateway.log").read_text(errors="replace")
+        return {
+            int(grid)
+            for grid in re.findall(rf"Unit placement: unit (\d+) {what}", log)
+            if int(grid) in ships
+        }
+
+    loads = {"node-1 with the ships": window(N1), "node-2 before": window(N2)}
+    in_flight = 0
+    left = None
+    reset(N2)
+    started = time.time()
+    bench.cluster.nodes_stop("remove", N1, reason="SE-3231")
+
+    def drained() -> bool:
+        nonlocal in_flight, left
+        now = rows()
+        in_flight = max(in_flight, sum(r["Grant"] is not None for r in now))
+        if left is None and all(r["Offline"] or r["Owner"]["Node"] == N2 for r in now):
+            left = round(time.time() - started, 1)
+        return node_closed(bench, N1)
+
+    closed = seconds_until(drained, 330)
+    loads["node-2 during the drain"] = load(N2)
+    unloaded = placed("unloaded")
+    loads["node-2 with the ships"] = window(N2)
+    case.check(
+        "node-1 closes within a minute",
+        closed is not None and closed < 60,
+        f"{closed} s, the last ship left it after {left} s",
+    )
+    case.check(
+        "every ship went to node-2, none was asked to unload on node-1",
+        placed(f"granted to {N2}") == set(ships) and not unloaded,
+        f"{len(placed(f'granted to {N2}'))} granted, {len(unloaded)} unloaded",
+    )
+    case.check(
+        "at most 8 ships were on their way at once (unit.maxPendingMoves)",
+        in_flight <= 8,
+        f"{in_flight}",
+    )
+    bench.cluster.handover_config({"unit.idleSeconds": "5"})
+    offline = seconds_until(lambda: all(r["Offline"] for r in rows()), 330)
+    case.check(
+        "every ship unloads on node-2",
+        offline is not None and len(rows()) == len(ships),
+        f"{offline} s",
+    )
+    bench.record(
+        "drain-idle",
+        {
+            "ships": len(ships),
+            "closedSeconds": closed,
+            "leftSeconds": left,
+            "maxInFlight": in_flight,
+            "offlineSeconds": offline,
+            "loads": loads,
+        },
+    )
+    print(
+        f"  closed {closed} s, left {left} s, in flight {in_flight}, offline {offline} s"
+    )
+    print(f"  {json.dumps(loads)}", flush=True)
 
 
 def case_overlap_refused(bench, case: Case) -> None:
@@ -3007,6 +3136,9 @@ def case_shadow_storm(bench, case: Case) -> None:
 def run(bench, selected: list[str], credentials: bool = False) -> None:
     if credentials:
         credentialed(bench)
+    if "drain-idle" in selected:
+        # The offline profile of a creative world's unit is complete at once.
+        bench.cluster.config.world_template = bench_module.survival_template(bench)
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
     for index, name in enumerate(selected, start=1):
@@ -3096,19 +3228,23 @@ SCENARIOS_TAKE_BACK = {
 
 
 def main() -> int:
+    global RED, IDLE_SHIPS
     parser = argparse.ArgumentParser()
     parser.add_argument("--cases", default=",".join(CASES))
     parser.add_argument("--credentials", action="store_true")
+    parser.add_argument(
+        "--idle-ships", type=int, default=IDLE_SHIPS, help="ships of drain-idle"
+    )
     parser.add_argument(
         "--red",
         action="store_true",
         help="SE-3029 red arms: run the overlap, wall and seat cases with their fix switched off",
     )
     args = parser.parse_args()
-    global RED
     RED = args.red
+    IDLE_SHIPS = args.idle_ships
     selected = [name for name in args.cases.split(",") if name]
-    node_control = selected == [NODE_CONTROL_CASE]
+    node_control = len(selected) == 1 and selected[0] in NODE_CONTROL_CASES
     unknown = [name for name in selected if name not in CASES and not node_control]
     if unknown:
         parser.error(f"unknown cases {unknown}")
