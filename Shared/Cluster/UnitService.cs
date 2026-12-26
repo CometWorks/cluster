@@ -337,6 +337,7 @@ internal static class UnitService
                                     place.Static,
                                     place.BlockedBy,
                                     place.StayHome,
+                                    place.BagsTold,
                                     ViewGrids = GridIdsOf(state.Unit),
                                 }
                                 : null,

@@ -3,10 +3,12 @@
 P2-VOX-RESET replaces asteroid ore with stone and cuts three spots deep in EarthLike from node-1, 640 m apart:
   A with nothing near,
   B with a static grid 100 m away that stays online,
-  C with a static grid 100 m away whose partition then goes offline.
+  C with a static grid 100 m away whose partition then goes offline,
+  D with a player's bag 100 m away, which rides one of the two grids' units (SE-3227).
 With voxelReset.ageSeconds at 5 the WA must put A back to the generated content on every node (node-1, node-2
-and itself) and leave B and C alone, also once both grids sit in offline partitions. Lowering
-voxelReset.gridMeters to 50 must then reset B and C too, which shows the grids were what held them.
+and itself) and leave B, C and D alone, also once both grids sit in offline partitions. A is 640 m from both grids:
+SE-3227 is the reset keeping unit.looseMeters (1000) more than voxelReset.gridMeters from every unit. Lowering
+voxelReset.gridMeters to 50 must then reset B, C and D too, which shows the grids and the bag were what held them.
 A client checks A and both asteroids. On a second asteroid the WA resets opposite corners separately
 while a third cube stays edited. All three servers must match the original cubes after the automatic
 reset finishes, the saved partition beside B loads and the other node takes it over.
@@ -89,6 +91,7 @@ def p2_vox_reset(bench) -> None:
         "A": (base, base, base),
         "B": (base + SPACING, base, base),
         "C": (base - SPACING, base, base),
+        "D": (base, base + SPACING, base),
     }
     queries = {k: _query(storage, *xyz, CUBE) for k, xyz in spots.items()}
     cuts = {
@@ -199,6 +202,13 @@ def p2_vox_reset(bench) -> None:
         bench.record(f"grid-{key}", spawned)
         grids[key] = int(spawned["grid"])
 
+    # A bag 100 m past the +y face of D's cube, in a hole of its own so that it rests there.
+    x, y, z = spots["D"]
+    bag_y = (y // CUBE + 1) * CUBE + 100
+    _write(bench, "node-1", _query(storage, x + 28, bag_y - 4, z + 28, 8), 0, 1)
+    bag = _node(bench, "node-1", f"/bag-test-spawn?x={corner[0] + x + 32}&y={corner[1] + bag_y}&z={corner[2] + z + 32}&count=1", "POST")
+    bench.record("bag-D", bag)
+
     def occupancy():
         state = bench.cluster.get("/registry/voxel-reset-occupancy")
         return state if state.get("complete") and len(state.get("spheres") or []) >= 2 else None
@@ -207,9 +217,7 @@ def p2_vox_reset(bench) -> None:
 
     bench.record("config-reset", bench.cluster.handover_config({
         "offline.enabled": "false", "voxelReset.enabled": "true", "voxelReset.ageSeconds": "5",
-        "voxelReset.scanSeconds": "2", "voxelReset.gridMeters": "300", "voxelReset.playerMeters": "1000",
-        # A unit's sphere grows by unit.looseMeters (1000 m) before gridMeters applies; these legs measure gridMeters.
-        "unit.looseMeters": "0"}))
+        "voxelReset.scanSeconds": "2", "voxelReset.gridMeters": "300", "voxelReset.playerMeters": "1000"}))
     started = time.time()
     try:
         wait_until(
@@ -225,7 +233,7 @@ def p2_vox_reset(bench) -> None:
     after_a = {k: _hashes(bench, q) for k, q in queries.items()}
     bench.record("after-a", {"seconds": a_reset, "hashes": after_a})
     bench.check(
-        "A (nothing near) is back to the generated voxels on node-1, node-2 and the WA",
+        "A (the grids 640 m away) is back to the generated voxels on node-1, node-2 and the WA",
         after_a["A"] == pristine["A"],
         json.dumps(after_a["A"]),
     )
@@ -237,8 +245,8 @@ def p2_vox_reset(bench) -> None:
     check_client("restored", {k: v["node-1"] for k, v in pristine.items()})
     # A few more scans: B and C must stay edited while their grids are online.
     time.sleep(10)
-    held = {k: _hashes(bench, queries[k]) for k in ("B", "C")}
-    bench.check("B and C keep the edit while a grid is online 100 m away",
+    held = {k: _hashes(bench, queries[k]) for k in ("B", "C", "D")}
+    bench.check("B, C and D keep the edit while a grid or a bag is online 100 m away",
                 all(set(held[k].values()) == {edited[k]} for k in held), json.dumps(held))
 
     bench.record(
@@ -256,8 +264,8 @@ def p2_vox_reset(bench) -> None:
     occupied = wait_until(occupancy, 60, "complete occupancy with the offline grids")
     bench.record("occupancy-offline", occupied)
     time.sleep(10)
-    held = {k: _hashes(bench, queries[k]) for k in ("B", "C")}
-    bench.check("B and C keep the edit while their grids are in offline partitions",
+    held = {k: _hashes(bench, queries[k]) for k in ("B", "C", "D")}
+    bench.check("B, C and D keep the edit while the grids and the bag are in offline partitions",
                 all(set(held[k].values()) == {edited[k]} for k in held), json.dumps(held))
 
     bench.record(
@@ -270,18 +278,17 @@ def p2_vox_reset(bench) -> None:
                 "voxelReset.ageSeconds": "5",
                 "voxelReset.scanSeconds": "2",
                 "voxelReset.gridMeters": "50",
-                "unit.looseMeters": "0",
             }
         ),
     )
     try:
-        wait_until(lambda: all(set(_hashes(bench, queries[k]).values()) == {pristine[k]["node-1"]} for k in ("B", "C")),
-                   90, "B and C reset")
+        wait_until(lambda: all(set(_hashes(bench, queries[k]).values()) == {pristine[k]["node-1"]} for k in ("B", "C", "D")),
+                   90, "B, C and D reset")
         released = True
     except ClusterError:
         released = False
-    bench.check("with gridMeters 50 the grids 100 m away no longer hold B and C: both reset everywhere", released,
-                json.dumps({k: _hashes(bench, queries[k]) for k in ("B", "C")}))
+    bench.check("with gridMeters 50 the grids and the bag 100 m away no longer hold B, C and D: all reset everywhere", released,
+                json.dumps({k: _hashes(bench, queries[k]) for k in ("B", "C", "D")}))
     lines = _lines(bench, "wa-1", r"voxel_reset ")
     bench.record("wa-voxel-reset-lines", lines[-20:])
     bench.check("the WA logged each reset", len([x for x in lines if "storage=" in x]) >= 3, "\n".join(lines[-5:]))

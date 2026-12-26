@@ -645,12 +645,12 @@ def case_remote_pull(bench, fx: Fixture, index: int) -> None:
     )
 
 
-def covers(sphere, grids: list[dict], loose: float) -> bool:
-    """The sphere, less the unit.looseMeters the Registry grows it by, holds each grid's bounding sphere (1 m slack)."""
+def covers(sphere, grids: list[dict]) -> bool:
+    """The sphere holds each grid's bounding sphere (1 m slack) and is no larger than the unit (SE-3227)."""
     x, y, z, radius = sphere[:4]
-    return all(
+    return radius < 500 and all(
         sum((a - b) ** 2 for a, b in zip((x, y, z), g["center"])) ** 0.5 + g["radius"]
-        <= radius - loose + 1
+        <= radius + 1
         for g in grids
     )
 
@@ -684,21 +684,19 @@ def case_rest_join(bench, fx: Fixture, index: int) -> None:
     )
     if not unit:
         return
-    config = bench.cluster.handover_config()
-    loose = float((config.get("config") or config).get("unit.looseMeters") or 1000)
 
     def occupancy():
         return bench.cluster.get("/registry/voxel-reset-occupancy")
 
     def held():
-        return any(covers(s, grids, loose) for s in occupancy()["spheres"])
+        return any(covers(s, grids) for s in occupancy()["spheres"])
 
     online = poll(held, SETTLE)
     rows = {"online": row(bench, unit)}
     bench.check(
         "rest-join: the voxel reset occupancy holds a sphere around both stations",
         bool(online),
-        json.dumps({"grids": grids, "row": rows["online"], "loose": loose})[:600],
+        json.dumps({"grids": grids, "row": rows["online"]})[:600],
     )
     bench.cluster.post(f"/registry/units/unload?unit={unit}")
     gone = poll(
@@ -718,7 +716,6 @@ def case_rest_join(bench, fx: Fixture, index: int) -> None:
         {
             "unit": unit,
             "grids": grids,
-            "loose": loose,
             "rows": rows,
             "occupancy": occupancy(),
         },

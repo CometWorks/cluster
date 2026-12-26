@@ -341,8 +341,8 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>
-    /// Review finding 8: the positions [x, y, z] of a unit's far riders, the bags it saves beyond
-    /// its sphere plus <c>unit.looseMeters</c>, as its owner reported them last (an empty list clears them). They stay
+    /// Review finding 8: the positions [x, y, z] of a unit's riders, the bags it saves outside its sphere (SE-3227; an
+    /// older build's: beyond <c>unit.looseMeters</c>), as its owner reported them last (an empty list clears them). They stay
     /// while the unit is offline and go with its row.
     /// </summary>
     internal void SetUnitRiders(long unit, string node, long nodeEpoch, double[][] riders)
@@ -1683,7 +1683,8 @@ internal sealed record UnitPlace(
     double[][]? GridBoxes = null,
     string? BlockedBy = null,
     long[]? ViewGrids = null,
-    bool? StayHome = null
+    bool? StayHome = null,
+    bool BagsTold = false
 );
 
 /// <summary>SE-2943: a parked unit's box [minX, minY, minZ, maxX, maxY, maxZ], rest flags and grid boxes, sent with its

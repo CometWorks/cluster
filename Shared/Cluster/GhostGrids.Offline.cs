@@ -254,7 +254,12 @@ internal static partial class GhostGrids
                 if (!kept)
                     return;
                 Volatile.Write(ref parked.Saved, 1);
-                OfflineUnitGrids.Report(parked.Unit, parked.Stamp, parked.GridRows);
+                OfflineUnitGrids.Report(
+                    parked.Unit,
+                    parked.Stamp,
+                    parked.GridRows,
+                    OfflineGridRows.Bags(parked.Loose)
+                );
                 UnitService.OnParkSaved(parked.Unit, parked.Unload, parked.Stamp);
                 Log("parked state of unit " + parked.Unit + " saved: offered to the Registry");
             },

@@ -35,6 +35,7 @@ internal static class VoxelResetService
 
     private static Occupancy m_occupancy;
     private static double m_nextScan;
+    private static double m_nextFetch;
     private static double m_nextSave;
     private static bool m_fetching;
     private static bool m_authorized;
@@ -103,13 +104,19 @@ internal static class VoxelResetService
         if (now >= m_nextScan)
         {
             m_nextScan = now + scanMs;
-            FetchOccupancy();
+            m_nextFetch = 0;
             Plan(journal.Ledger, scanMs);
             if (m_publishDue)
             {
                 m_publishDue = false;
                 PublishResets(journal.Ledger.LastResets());
             }
+        }
+        // While cubes wait, the units' places are kept fresh: a ship may fly in after the plan (SE-3227).
+        if (now >= m_nextFetch && (m_queue.Count > 0 || m_nextFetch == 0))
+        {
+            m_nextFetch = now + 5000;
+            FetchOccupancy();
         }
         Execute(journal, ClusterConfig.GetInt("voxelReset.cubesPerUpdate"), scanMs);
         if (now >= m_nextStatus)
@@ -460,7 +467,7 @@ internal static class VoxelResetService
         if (m_queue.Count == 0)
             return;
         Occupancy occupancy = Usable(scanMs);
-        if (occupancy == null)
+        if (occupancy == null || ClusterRuntime.LocalMilliseconds - occupancy.ReceivedMs > 15_000)
             return;
         long age = ClusterConfig.GetInt("voxelReset.ageSeconds");
         for (int done = 0; done < Math.Max(1, perUpdate) && m_queue.Count > 0; done++)
