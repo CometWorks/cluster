@@ -140,6 +140,7 @@ internal static partial class ClusterSelfTest
         ("ghost-seats", GhostGrids.EmptySeatsRules), // SE-2955
         ("ghost-character-feed", GhostCharacters.FeedVersionRules), // SE-3032
         ("returned-pilot", ReturnedPilot), // SE-2849
+        ("closed-pilot-antennas", ClosedPilotAntennas), // SE-3254
     };
 
     /// <summary>
