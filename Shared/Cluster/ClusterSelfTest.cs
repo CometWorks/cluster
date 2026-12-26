@@ -93,6 +93,7 @@ internal static partial class ClusterSelfTest
         ("carried-body-ids", CarriedBodyIds),
         ("keep-view", KeepView), // SE-3007
         ("keep-view-ready", KeepViewReady), // SE-3007
+        ("network-id-clash", NetworkIdClash), // SE-3199
         ("leftover-components", LeftoverComponents), // SE-3137
         ("sliced-build", SlicedBuildRules), // SE-3161
         ("grid-place-wire", GridPlaceWire),

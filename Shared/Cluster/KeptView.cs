@@ -1933,6 +1933,7 @@ internal static partial class KeptView
                 keeps = Enabled,
                 stableIds = StableNetworkIds.Given,
                 takenIds = StableNetworkIds.Taken,
+                takenRoots = StableNetworkIds.TakenRoots,
                 hashed = GridBlocks.Cost,
                 waiting = Views.ToDictionary(x => x.Key.ToString(), x => x.Value.ByKey.Count),
                 shells = Views.ToDictionary(x => x.Key.ToString(), x => x.Value.Blocks.Count),

@@ -579,6 +579,12 @@ asteroids, safe zones, floating objects and bags get an id calculated from their
 the entity, so a ghost, a shadow and the simulated grid have the same id on every node and nothing is exchanged for it.
 The ids start at 2^28, above the blocks the Registry gives out. An id that is taken already is replaced by one of the
 Registry's, and that object is streamed again. The new ids take five bytes on the wire.
+Grids, bodies and safe zones, with their state groups, have the ids from 3 * 2^30 up to themselves (SE-3199). The client
+loses all of such an object when its id is taken, at every change of the node, and a node has hundreds of thousands of
+ids for blocks. Only another grid, body or safe zone can take one: about 0.002 clashing pairs for 500 grids on a node
+and 0.07 for 3,000. The node logs a clash with both objects (`kept_view_taken`) and counts it (`takenRoots` in
+`GET /cluster/keep-view`; `takenIds` counts every taken id). Builds that calculate different ids must not run in one
+cluster ([Compatibility.md](Compatibility.md)).
 A grid that is built again while a client still loads it has the id of the copy before it, so the client's message that
 it has the first copy can reach the node when the second is on its way. The node ignores such a message until the second
 copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view_ready_ignored`).
