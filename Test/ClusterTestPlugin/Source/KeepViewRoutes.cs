@@ -917,11 +917,18 @@ internal static class KeepViewRoutes
                     {
                         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
                         double up = grid.WorldMatrix.Up.Y;
-                        grid.Teleport(MatrixD.CreateTranslation(grid.PositionComp.GetPosition()));
+                        // Not Teleport: it takes only the place of the matrix.
+                        MatrixD turn =
+                            MatrixD.Invert(grid.WorldMatrix)
+                            * MatrixD.CreateTranslation(grid.PositionComp.GetPosition());
                         foreach (
                             MyCubeGrid one in MyCubeGridGroups.Static.Physical.GetGroupNodes(grid)
                         )
+                        {
+                            MatrixD matrix = one.WorldMatrix * turn;
+                            one.PositionComp.SetWorldMatrix(ref matrix);
                             one.Physics?.ClearSpeed();
+                        }
                         return new { before = up, after = grid.WorldMatrix.Up.Y };
                     })
                 );

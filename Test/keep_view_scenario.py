@@ -722,6 +722,9 @@ class Rig:
 
                 def shown(block: str | None) -> list[str] | None:
                     parts = block.split("|") if block else None
+                    # The scripts of SCRIPT count their runs in the text, some 20 a second.
+                    if parts and parts[-1].startswith("2000 "):
+                        parts[-1] = parts[-1].rsplit(" ", 1)[0]
                     return parts[:2] + parts[3:5] if parts and ghost else parts
 
                 result[name] = {
@@ -742,6 +745,7 @@ class Rig:
         # The leg before may have taken A elsewhere (docks, texts): a body gets aboard only on its own node.
         if self.owner(ship) != node:
             self.pin(ship, node)
+        self.level()
         self.stand(A, ship, x=0, z=0)
         _enter_nearest_cockpit(self.bench, self.bench.apis[A])
 
@@ -1357,6 +1361,9 @@ class Rig:
             copy = self.node(self.session(client), f"/keep-view-state?grid={grid}")
             theirs = self.probes[client].state(grid)
             off.clear()
+            if "owners" not in here or "owners" not in copy:
+                off["grid"] = ["not on the client's node yet"]
+                return False
             for at in set(here["blocks"]) | set(theirs):
                 pair = [here["blocks"].get(at), theirs.get(at)]
                 if len({"|".join((b or "").split("|")[:3]) for b in pair}) > 1:
@@ -1373,10 +1380,16 @@ class Rig:
         station = self.station["grid"]
         if self.owner(station) != N1:
             self.pin(station, N1)
+        if self.session(B) != N2:  # the leg before left it on the station
+            self.pin(self.rest["grid"], self.session(B))
+            self.stand(B, self.rest["grid"], z=0.5)
+            self.pin(self.rest["grid"], N2)
+            self.follow(B, N2)
         check = self.bench.check
+        off = self.unlike(station, B, 20)
         check(
             "growing: B is on node-2 and sees node-1's station as it is",
-            self.session(B) == N2 and not (off := self.unlike(station, B, 20)),
+            self.session(B) == N2 and not off,
             json.dumps(off)[:400],
         )
 
