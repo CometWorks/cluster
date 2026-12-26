@@ -130,10 +130,7 @@ class ObjectRig(Rig):
         self.sit()
         self.seen = {
             client: Objects(
-                Probe(
-                    bench.clients[client].data / "keep-view-probe.jsonl",
-                    self.begun / 1000,
-                ),
+                Probe(bench.clients[client].data / "keep-view-probe.jsonl"),
                 self.begun,
             )
             for client in self.clients
