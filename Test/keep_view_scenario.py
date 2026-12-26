@@ -2125,7 +2125,8 @@ class Rig:
                     for grid, row in self.grids(N2).items()
                     if grid not in known and not row["ghost"]
                 )
-                return len(owned) >= 6
+                # The station and 5 parts; a cut through a bigger one leaves 2.
+                return len(owned) >= (6 if extra <= 6000 else 3)
 
             wait_until(parts, 30, "it fell apart", 0.1)
             self.follow(A, N1)
