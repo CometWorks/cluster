@@ -532,11 +532,19 @@ class Client:
             return
         self.process = None
         log = self.log.read_bytes() if self.log.exists() else b""
-        found = re.search(rb"^Unhandled exception.*(?:\n +at .*)?|^Fatal error\..*", log, re.M)
-        dumps = [path.name for path in self.dumps.glob(f"client-{self.key}.*.dmp")
-                 if path.stat().st_mtime >= self.launched_at]
+        found = re.search(
+            rb"^Unhandled exception.*(?:\n +at .*)?|^Fatal error\..*", log, re.M
+        )
+        dumps = [
+            path.name
+            for path in self.dumps.glob(f"client-{self.key}.*.dmp")
+            if path.stat().st_mtime >= self.launched_at
+        ]
         if found or dumps:
-            CRASHES.append(f"client {self.key}: " + (found[0].decode(errors="replace") if found else ", ".join(dumps)))
+            CRASHES.append(
+                f"client {self.key}: "
+                + (found[0].decode(errors="replace") if found else ", ".join(dumps))
+            )
 
     def stop(self) -> None:
         """SIGKILL the client's process group, then anything that still carries its HOME."""
