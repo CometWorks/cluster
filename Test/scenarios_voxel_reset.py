@@ -192,6 +192,7 @@ def p2_vox_reset(bench) -> None:
             wait_until(partial_matches, 40, f"partial reset {key}"),
         )
 
+    places = []
     # Static grids 100 m past the +x face of B's and C's cubes.
     grids = {}
     for key in ("B", "C"):
@@ -201,6 +202,7 @@ def p2_vox_reset(bench) -> None:
                         f"&static=true&blocks=8", "POST")
         bench.record(f"grid-{key}", spawned)
         grids[key] = int(spawned["grid"])
+        places.append((face + 100, corner[1] + y, corner[2] + z))
 
     # A bag 100 m past the +y face of D's cube, in a hole of its own so that it rests there.
     x, y, z = spots["D"]
@@ -210,8 +212,13 @@ def p2_vox_reset(bench) -> None:
     bench.record("bag-D", bag)
 
     def occupancy():
+        """The occupancy once it holds both grids: a grid spawned just now has no unit for a second."""
         state = bench.cluster.get("/registry/voxel-reset-occupancy")
-        return state if state.get("complete") and len(state.get("spheres") or []) >= 2 else None
+        held = all(
+            any(sum((a - b) ** 2 for a, b in zip(s, at)) < 30**2 for s in state.get("spheres") or [])
+            for at in places
+        )
+        return state if state.get("complete") and held else None
 
     bench.record("occupancy", wait_until(occupancy, 120, "the Gateway reports a complete occupancy with the grids"))
 
