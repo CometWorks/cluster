@@ -40,7 +40,7 @@ the ship never goes offline under a connected client (``rejoin-early``: an unloa
 in), it reaches another node with the player seated in it, by a grant or by that unload, and the node closes.
 
 ``--idle-ships N`` (SE-3231, with ``--player standing``): the node also simulates N ships with a refinery and an
-assembler 20 km away, and three more within ``unit.wakeMeters`` of the player, on a survival world. Extra checks: all of
+assembler 20 km away, and three more within ``unit.wakeMeters`` of the player, all nodes switched to survival first. Extra checks: all of
 them went to the player's new node by a grant, none was asked to unload, and the node closed within a minute. Before the
 fix the far ones were profiled for up to four minutes on the retiring node first. Prints when the player's ship, the
 near ships and the last idle ship had left.
@@ -157,9 +157,6 @@ def stand_up(bench, api, unit: int) -> bool:
 
 
 def setup(bench):
-    if IDLE_SHIPS:
-        # The offline profile of a creative world's unit is complete at once.
-        bench.cluster.config.world_template = bench_module.survival_template(bench)
     bench.start_cluster()
     api = bench.start_client(CLIENT_ID)
     bench.wait_spawned(CLIENT_ID)
@@ -415,6 +412,14 @@ class IdleShips:
 
     def __init__(self, bench, node: str, at: list[float]):
         self.bench, self.node = bench, node
+        # The offline profile of a creative world's unit is complete at once.
+        for name in {
+            str(_field(r, "node"))
+            for r in nodes(bench)
+            if str(_field(r, "node")).startswith("node-")
+            and str(_field(r, "state")) in ("Active", "0")
+        }:
+            bench.cluster.node(name, "/hand-drill-test-survival", "POST")
         self.near = [self.spawn(at[0] + 1000 + 300 * i, at[1], at[2]) for i in range(3)]
         self.far = [
             self.spawn(at[0] + 500 * i, at[1] + 20000, at[2]) for i in range(IDLE_SHIPS)
