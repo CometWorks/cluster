@@ -3611,7 +3611,12 @@ class Rig:
                     bool(left),
                     json.dumps(status)[:300],
                 )
-                for section in ("keep-view", "returned-pilot"):
+                bench.check(
+                    f"{name}: every grid, body and safe zone has its calculated network ids",
+                    status.get("takenRoots") == 0,
+                    f"takenRoots={status.get('takenRoots')}, see kept_view_taken in its log",
+                )
+                for section in ("keep-view", "network-id-clash", "returned-pilot"):
                     result = _try(self.node, name, f"/self-test?section={section}")
                     bench.check(
                         f"{name}: self-test {section}",
