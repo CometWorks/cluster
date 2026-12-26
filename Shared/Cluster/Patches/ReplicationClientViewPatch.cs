@@ -1576,6 +1576,10 @@ public static class ReplicationClientViewPatch
     /// left to the old behaviour: the target takes its own items for the client's.</summary>
     private const int MaxHeldBytes = 1024 * 1024;
     private const int HeldItemBytes = 24;
+    private const int HeldInventoryBytes = 24;
+
+    /// <summary>The part of the budget that lists of unchanged inventories leave for those with a waiting change.</summary>
+    private const int HeldReserveBytes = MaxHeldBytes / 2;
 
     /// <summary>
     /// SE-1554: an inventory's items reach a client as deltas against ClientItems, what the node knows the client
@@ -1586,6 +1590,9 @@ public static class ReplicationClientViewPatch
     /// not acknowledged, when it did not arrive, left a gap in the ids: the client then holds every later delta
     /// back and its list freezes, while mass and volume, plain Syncs, stay right. So the source's ClientItems of
     /// every inventory with a waiting change go with the view, and its unacknowledged deltas too.
+    /// SE-3245: the items of the other inventories go along as well while there is room. The target may still have an
+    /// older copy of the grid, whose items it would take for the client's: the client then showed stacks or amounts that
+    /// weren't there until the next login.
     /// </summary>
     /// <param name="replaced">Another entity with other items takes this one's place. A ghost's items are as old as the
     /// ghost, and nothing here changed them: without the client's items the next owner would take its own for the client's,
@@ -1614,7 +1621,11 @@ public static class ReplicationClientViewPatch
                 )
             )
                 continue;
-            bool said = data.Dirty || replaced || GhostGrids.IsGhost(inventory.Inventory.Owner);
+            bool changed = data.Dirty || replaced || GhostGrids.IsGhost(inventory.Inventory.Owner);
+            bool said =
+                changed
+                || bytes + HeldInventoryBytes + data.ClientItems.Count * HeldItemBytes
+                    <= budget - HeldReserveBytes;
             if (!said && data.SendPackets.Count == 0 && data.FailedIncompletePackets.Count == 0)
                 continue;
             InventoryHeld held = new InventoryHeld { Group = index, ItemsSaid = said };
@@ -1634,7 +1645,10 @@ public static class ReplicationClientViewPatch
                             item.Item.Content.TypeId + "/" + item.Item.Content.SubtypeName
                         )
                     );
-            int size = held.Items.Count * HeldItemBytes + held.Unsent.Sum(delta => delta.Length);
+            int size =
+                HeldInventoryBytes
+                + held.Items.Count * HeldItemBytes
+                + held.Unsent.Sum(delta => delta.Length);
             if (size > budget - bytes)
                 continue;
             bytes += size;
@@ -1675,6 +1689,8 @@ public static class ReplicationClientViewPatch
                     data.FailedIncompletePackets.Add(InventoryDeltaWire.Read(delta));
             if (each.ItemsSaid)
             {
+                if (each.Unsent.Count == 0 && SameItems(each.Items, data.ClientItems))
+                    continue;
                 data.ClientItems.Clear();
                 data.ClientItemsSorted.Clear();
                 foreach (MyEntityInventoryStateGroup.ClientInvetoryData row in HeldRows(each))
@@ -1687,6 +1703,25 @@ public static class ReplicationClientViewPatch
             markDirty(inventories[each.Group]);
         }
         return held.Count;
+    }
+
+    private static bool SameItems(
+        List<InventoryHeldItem> held,
+        List<MyEntityInventoryStateGroup.ClientInvetoryData> own
+    )
+    {
+        if (held.Count != own.Count)
+            return false;
+        for (int i = 0; i < held.Count; i++)
+            if (
+                held[i].ItemId != own[i].Item.ItemId
+                || held[i].AmountRaw != own[i].Amount.RawValue
+                || held[i].Gas != own[i].GasAmount
+                || !MyDefinitionId.TryParse(held[i].Definition, out MyDefinitionId id)
+                || id != own[i].Item.Content.GetId()
+            )
+                return false;
+        return true;
     }
 
     /// <summary>The source's record of the client's items as rows of the target's record. An item of a definition this

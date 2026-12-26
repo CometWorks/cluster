@@ -1963,16 +1963,54 @@ internal static partial class ClusterSelfTest
         );
         var groups = new VRage.Network.IMyStateGroup[] { clean, source };
         var exported = new List<InventoryHeld>();
+        const int tight = 512 * 1024; // the part kept for inventories with a waiting change
         Assert(
-            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported) == 0
+            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported, tight) == 0
                 && exported.Count == 0,
-            "an inventory with nothing undelivered exports nothing"
+            "an inventory with nothing undelivered leaves the last of the budget to others"
         );
+        Assert(
+            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported) > 0
+                && exported.Count == 2
+                && exported[0].ItemsSaid
+                && exported[0].Items.Count == 0
+                && exported[1].ItemsSaid
+                && exported[1].Items.SequenceEqual(new[] { iron }),
+            "the client's items go along for inventories with nothing undelivered too"
+        );
+        var same = Group();
+        same.m_clientInventoryUpdate[endpoint].ClientItems.Add(sourceData.ClientItems[0]);
+        var older = Group();
+        var told = new List<VRage.Network.IMyStateGroup>();
+        ReplicationClientViewPatch.ImportInventoryHeld(
+            new VRage.Network.IMyStateGroup[] { Group(), same },
+            endpoint,
+            exported,
+            told.Add
+        );
+        Assert(
+            told.Count == 0 && !same.m_clientInventoryUpdate[endpoint].Dirty,
+            "a target that knows the client's items compares nothing again"
+        );
+        ReplicationClientViewPatch.ImportInventoryHeld(
+            new VRage.Network.IMyStateGroup[] { Group(), older },
+            endpoint,
+            exported,
+            told.Add
+        );
+        Assert(
+            told.SequenceEqual(new[] { older })
+                && older.m_clientInventoryUpdate[endpoint].Dirty
+                && older.m_clientInventoryUpdate[endpoint].ClientItems.Count == 1,
+            "a target with an older copy takes over what the client has"
+        );
+        exported.Clear();
         Assert(
             ReplicationClientViewPatch.ExportInventoryHeld(
                 groups,
                 endpoint,
                 exported,
+                tight,
                 replaced: true
             ) > 0
                 && exported.Count == 2
@@ -1983,13 +2021,13 @@ internal static partial class ClusterSelfTest
         exported.Clear();
         sourceData.SendPackets[200] = sent;
         Assert(
-            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported) > 0
+            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported, tight) > 0
                 && exported.Count == 1
                 && exported[0].Group == 1
                 && !exported[0].ItemsSaid
                 && exported[0].Items.Count == 0
                 && exported[0].Unsent.Count == 1,
-            "an unacknowledged delta is exported without the items of an inventory that has no waiting change"
+            "an unacknowledged delta is exported when there is no room for the items"
         );
         exported.Clear();
         sourceData.Dirty = true;
@@ -2005,7 +2043,7 @@ internal static partial class ClusterSelfTest
             "an inventory past the budget is not exported"
         );
         Assert(
-            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported) > 0
+            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported, tight) > 0
                 && exported.Count == 1
                 && exported[0].Group == 1
                 && exported[0].ItemsSaid
