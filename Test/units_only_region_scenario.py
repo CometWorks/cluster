@@ -27,6 +27,10 @@ Cases, in this order, each ending with a ``CASE <name>: PASS|FAIL`` line:
   the window: the far nodes are declared Dead and their units go to the home node. After the return no unit is
   simulated twice, and client 1 joins again through the main relay.
 
+``SE2943_IDLE_SHIPS=N`` (SE-3231, default 0) gives ``rotate`` N ships with a refinery and an assembler on the recycled
+node, 20 km from the players, on a survival world: they go to a far node by a grant, the node closes within a minute, and
+the ships unload there once they are idle.
+
 Knobs: ``SE2943_CASES`` (default ``region,rotate,nodekill,linkcut``), ``SE2943_SHORT_CUT_S`` (default 30),
 ``SE2943_NODEKILL_SPARE`` (default 1; 0 runs the node kill without a spare).
 """
@@ -39,6 +43,7 @@ import signal
 import threading
 import time
 
+import bench as bench_module
 from cluster import ClusterError, wait_until
 from scenarios_core import _enter_nearest_cockpit, _lines
 
@@ -48,6 +53,7 @@ from rigconfig import load
 
 CASES = [c for c in os.environ.get("SE2943_CASES", "region,rotate,nodekill,linkcut").split(",") if c]
 SHORT_CUT_S = int(os.environ.get("SE2943_SHORT_CUT_S", "30"))
+IDLE_SHIPS = int(os.environ.get("SE2943_IDLE_SHIPS", "0"))
 SHIP_CLIENT, ALONE_CLIENT = 1, 2
 CONFIG = {
     "unit.lifecycle": "true",
@@ -197,6 +203,9 @@ class Run:
 def setup(run: Run) -> bool:
     bench = run.bench
     started = time.time()
+    if IDLE_SHIPS:
+        # The offline profile of a creative world's unit is complete at once.
+        bench.cluster.config.world_template = bench_module.survival_template(bench)
     bench.start_cluster()
     config = bench.cluster.handover_config(CONFIG)
     model = bench.cluster.post(f"/balance/cost-model?{COST_MODEL}")
@@ -344,6 +353,10 @@ def case_rotate(run: Run) -> None:
                                   "POST")["grid"]
         run.stations.append(grid)
     wait_until(lambda: all(run.owner(s) == node for s in run.stations), 60, f"the stations are units of {node}")
+    idle = [bench.cluster.node(node, f"/changes-ship?x={at[0] + 500 * i}&y={at[1] + 20000}&z={at[2]}&armor=100",
+                               "POST")["grid"] for i in range(IDLE_SHIPS)]
+    wait_until(lambda: (rows := run.units()) and all(s in rows and rows[s]["Owner"]["Node"] == node for s in idle),
+               90, f"the idle ships are units of {node}")
     time.sleep(8)  # their first saves
     run.snapshot("rotate-before")
     asked = time.time()
@@ -384,6 +397,30 @@ def case_rotate(run: Run) -> None:
     bench.check("rotate: client 1 is still seated", (bench.living_character(SHIP_CLIENT) or {}).get("state") == "sitting")
     bench.check("rotate: client 2 is still in the game", bench.living_character(ALONE_CLIENT) is not None)
     bench.check(f"rotate: {node} closed", bool(closed), f"state {closed} after {run.timings['rotate.closedS']} s")
+    if idle:
+        idle_ships_drained(run, node, idle)
+
+
+def idle_ships_drained(run: Run, node: str, idle: list[int]) -> None:
+    """SE-3231: the recycled node's idle ships went to a node of its region and unload there."""
+    bench = run.bench
+    rows = run.units()
+    owners = {rows[s]["Owner"]["Node"] or "offline" for s in idle}
+    unloaded = [s for s in idle if _lines(bench, "gateway", rf"unit {s} unloaded")]
+    bench.check("rotate: every idle ship went to a far node, none was asked to unload",
+                all(run.region(o) == multiregion.REMOTE_REGION for o in owners) and not unloaded,
+                f"{len(unloaded)} of {len(idle)} unloaded, now on {sorted(owners)}")
+    bench.check(f"rotate: {node} closed within a minute", run.timings["rotate.closedS"] < 60,
+                f"{run.timings['rotate.closedS']} s, the players' units and bodies left after "
+                f"{run.timings['rotate.drainedS']} s")
+    bench.cluster.handover_config({"unit.idleSeconds": "5"})
+    asked = time.time()
+    offline = _try(wait_until, lambda: (now := run.units()) and all(now[s]["Offline"] for s in idle), 330,
+                   "the idle ships to unload")
+    run.timings["rotate.idleOfflineS"] = round(time.time() - asked, 1)
+    bench.cluster.handover_config({"unit.idleSeconds": CONFIG["unit.idleSeconds"]})
+    bench.check("rotate: the idle ships unload on their new node", bool(offline),
+                f"{run.timings['rotate.idleOfflineS']} s")
 
 
 def case_nodekill(run: Run) -> None:
