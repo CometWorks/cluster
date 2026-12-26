@@ -2540,6 +2540,7 @@ class Rig:
           back  A goes back at once, and confirms so long after it has left node-2
           seat  A sits in the new grid and changes the node with it
           seatmute  A sits in it and never confirms it: the grid goes from under A and comes again
+          late  A confirms at once, but node-1 doesn't get to it: node-2 has to know it from the relay
           early  A sits in it before A has it, as after a respawn in a ship
           hold  A gets nothing of the grid before the change
           mute  A never confirms it: the node sends it again, once
@@ -2549,7 +2550,7 @@ class Rig:
         bench, rows, ship = self.bench, [], self.ship["grid"]
         x, y, z = self.ship["at"]
         rounds = os.environ.get("CLUSTER_TEST_KEEP_FRESH") or (
-            "0,0.3,2,back0,back0.5,seat0,seat2,hold0,mute0,freeze0,relay0"
+            "0,0.3,2,late0,back0,back0.5,seat0,seat2,hold0,mute0,freeze0,relay0"
         )
         extra = int(os.environ.get("CLUSTER_TEST_KEEP_FRESH_EXTRA") or 6000)
         probe = self.probes[A]
@@ -2568,7 +2569,9 @@ class Rig:
             opened = r"kept_view_ready client=%d open=[1-9]|unconfirmed=[1-9]" % A
             leaves = r"kept_view_leave client=%d " % A
             known = {node: len(_lines(bench, node, opened)) for node in (N1, N2)}
-            if how != "hold":
+            if how == "late":
+                self.node(N1, "/keep-view-ready?handled=false", "POST")
+            elif how != "hold":
                 self.tell(A, "mute", "1")
                 time.sleep(0.5)
             made = self.node(
@@ -2596,9 +2599,13 @@ class Rig:
                 time.sleep(0.2)
                 self.tell(A, "mute", "0")
 
-            def leave(source: str, target: str) -> None:
-                left = len(_lines(bench, source, leaves))
+            def pin(target: str) -> None:
                 bench.cluster.post(f"/registry/units/pin?unit={unit}&node={target}")
+
+            def leave(source: str) -> None:
+                left = len(_lines(bench, source, leaves))
+                if source == N1:
+                    pin(N2)
                 wait_until(
                     lambda: len(_lines(bench, source, leaves)) > left,
                     60,
@@ -2606,13 +2613,13 @@ class Rig:
                     0.02,
                 )
 
-            leave(N1, N2)
+            leave(N1)
             if how == "relay":
                 self.relay_restart()
             if how == "back":
-                wait_until(lambda: self.session(A) == N2, 60, "A is on node-2", 0.05)
-                leave(N2, N1)
-            if how not in ("hold", "freeze", "relay") and not mute:
+                pin(N1)  # that takes some seconds as well
+                leave(N2)
+            if how not in ("hold", "late", "freeze", "relay") and not mute:
                 time.sleep(float(after))
                 self.tell(A, "mute", "0")
             if mute:
@@ -2630,6 +2637,8 @@ class Rig:
 
             if how != "relay":
                 wait_until(lambda: self.session(A) == node, 90, f"A is on {node}", 0.1)
+            if how == "late":
+                self.node(N1, "/keep-view-ready?handled=true", "POST")
             if mute:
                 time.sleep(15)  # it is on the screen until the node gives up
             _poll(right, 60, interval=1)
@@ -2662,8 +2671,8 @@ class Rig:
             if aboard:
                 row["sits"] = self.state(A)
             else:
-                self.pin(grid, N2)
-                row["deaf"] = self.deaf({grid})
+                self.pin(grid, node)
+                row["deaf"] = self.deaf({grid}, node)
             rows.append(row)
             print("FRESH " + json.dumps(row), flush=True)
         bench.record("fresh", rows)
@@ -2715,8 +2724,8 @@ class Rig:
         bench.wait_spawned(A)
         wait_until(lambda: self.session(A), 60, "A is back")
 
-    def deaf(self, grids: set[int]) -> list[int]:
-        """The grids of node-2 on which A doesn't see a block switched: its copy of the block can hang on nothing."""
+    def deaf(self, grids: set[int], node: str = N2) -> list[int]:
+        """The grids of the node on which A doesn't see a block switched: its copy of the block can hang on nothing."""
         waiting: dict[int, tuple[str, str]] = {}
         for grid in grids:
             for cell, was in self.probes[A].state(grid).items():
@@ -2724,7 +2733,7 @@ class Rig:
                     on = was.split("|")[3] != "True"
                     x, y, z = cell.split(",")
                     path = f"/keep-view-switch?grid={grid}&x={x}&y={y}&z={z}&on={on}"
-                    self.node(N2, path, "POST")
+                    self.node(node, path, "POST")
                     waiting[grid] = cell, str(on)
                     break
 

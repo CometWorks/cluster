@@ -22,9 +22,9 @@ using VRage.Game.Entity;
 using VRage.Game.ModAPI;
 using VRage.Library.Collections;
 using VRage.Network;
-using VRage.Replication;
 using VRage.ObjectBuilders;
 using VRage.Plugins;
+using VRage.Replication;
 using VRageMath;
 
 namespace KeepViewProbe;

@@ -143,8 +143,10 @@ internal static partial class KeptView
             Doubtful.Taken(client, id);
         ReadyLogs.TryGetValue(client, out ReadyLog log);
         uint[] latest = log?.Latest;
-        int open = state.Replicables.Count(one => one.IsOpen);
-        if (open == 0 || !Views.TryGetValue(client, out View view))
+        if (!Views.TryGetValue(client, out View view))
+            return;
+        int open = view.ByKey.Values.Count(held => held.State.IsOpen);
+        if (open == 0)
             return;
         bool known = latest != null && log.Id == state.ReadyLog;
         uint[] later = known ? Later(latest, log.At, state.ReadyAt) : [];

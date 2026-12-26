@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using ClusterPlugin;
+using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
@@ -26,6 +27,14 @@ namespace ClusterTestPlugin;
 internal static class KeepViewRoutes
 {
     private static Action s_pause;
+    private static volatile bool s_late;
+
+    private static bool HandlesReady(MyPacket packet)
+    {
+        if (s_late)
+            packet.Return();
+        return !s_late;
+    }
 
     /// <summary>Stands for a mod's logic on a block, attached as the game does it for a mod's script. It counts in memory
     /// and writes the count into the block's custom data, which it reads only when it starts: a node that goes on with the
@@ -155,6 +164,27 @@ internal static class KeepViewRoutes
             {
                 long grid = TestRoutes.Long(context, "grid");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Mod(grid)));
+            }
+        );
+        // POST /keep-view-ready?handled=: from now on, what the clients say they have loaded comes too late here, or not.
+        // SE-3200: the next node has to get it from the relay.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-ready",
+            context =>
+            {
+                s_late = TestRoutes.Query(context, "handled") == "false";
+                TestRoutes.Json(context, 200, new { late = s_late });
+            }
+        );
+        new Harmony("ClusterTestPlugin.KeepView.Ready").Patch(
+            AccessTools.Method(
+                typeof(MyReplicationServer),
+                nameof(MyReplicationServer.ReplicableReady)
+            ),
+            prefix: new HarmonyMethod(typeof(KeepViewRoutes), nameof(HandlesReady))
+            {
+                priority = Priority.First,
             }
         );
         // GET /keep-view-ship?grid=: what a handover must not change on the ship and the grids that hang on it.
