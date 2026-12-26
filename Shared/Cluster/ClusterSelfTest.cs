@@ -99,6 +99,7 @@ internal static partial class ClusterSelfTest
         ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("state-packet-size", StatePacketSize), // SE-3226
+        ("state-packet-window", StatePacketWindow), // SE-3226
         ("inventory-held", InventoryHeldItems),
         ("physical-groups", PhysicalGroupRules),
         ("residual-shape", ResidualShapeRules),
@@ -865,6 +866,162 @@ internal static partial class ClusterSelfTest
         Assert(frame.Length == link, $"the frame has {frame.Length} bytes, the link takes {link}");
         Assert(StateSyncSizePatch.Payload(1190, 0) == 1190, "without a link the game's size stays");
         Assert(StateSyncSizePatch.Payload(1190, 1400) == 1190, "a larger link changes nothing");
+    }
+
+    /// <summary>SE-3226: no more states for a client with so many packets under way that their numbers would come round.
+    /// The game stopped only at exactly 249.</summary>
+    private static void StatePacketWindow()
+    {
+        var client = (VRage.Network.MyClient)
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
+                typeof(VRage.Network.MyClient)
+            );
+        foreach (byte answered in new byte[] { 0, 100, 250 })
+        foreach (
+            (int underWay, bool sends) in new[]
+            {
+                (0, true),
+                (199, true),
+                (200, false),
+                (249, false),
+                (251, false),
+            }
+        )
+        {
+            client.m_waitingForReset = false;
+            client.m_lastReceivedAckId = answered;
+            client.m_stateSyncPacketId = (byte)(answered + underWay);
+            Assert(
+                client.IsAckAvailable() == sends && !client.m_waitingForReset,
+                $"{underWay} packets under way after {answered}: {(sends ? "sends" : "waits")}"
+            );
+        }
+
+        var window = new StateSyncWindowPatch.Window();
+        for (int id = 0; id < 256; id++)
+            window.Sent((byte)id, 1000);
+        for (int id = 0; id < 256; id++)
+            if (id is not (255 or 0 or 1))
+                window.Answered((byte)id);
+        foreach (
+            (byte last, int after, byte next, string why) in new[]
+            {
+                ((byte)254, 600, (byte)1, "numbers whose answer can still come are left out"),
+                ((byte)10, 600, (byte)10, "answered numbers are used again"),
+                (
+                    (byte)254,
+                    StateSyncWindowPatch.LateMilliseconds,
+                    (byte)254,
+                    "and so are those that nobody waits for any more"
+                ),
+            }
+        )
+        {
+            byte at = last;
+            Assert(window.Next(ref at, 100, 1000 + after) && at == next, why);
+        }
+        for (int id = 0; id < 256; id++)
+            window.Sent((byte)id, 1000);
+        byte none = 10;
+        Assert(
+            !window.Next(ref none, 0, 1600) && none == 10,
+            "no packet when all numbers wait for an answer"
+        );
+
+        // A client that stands still: the last numbers by turns, and none twice within the five that it remembers.
+        byte[] turns = Enumerable.Range(0, 32).Select(_ => (byte)(window.Again(3) + 1)).ToArray();
+        Assert(
+            turns.Take(16).Distinct().Count() == 16
+                && turns.Take(16).SequenceEqual(turns.Skip(16))
+                && turns.All(each => (byte)(3 - each) < 16),
+            "empty packets go on with the last 16 numbers"
+        );
+        byte free = (byte)(turns[^1] - 1);
+        Assert(
+            window.Next(ref free, 0, 1600) && (byte)(free + 1) == turns[^1],
+            "although they wait for an answer"
+        );
+
+        window = new StateSyncWindowPatch.Window();
+        long now = 1000;
+        bool Answers(byte newest, int apart)
+        {
+            now += apart;
+            return window.GivesUp(newest, true, now);
+        }
+        Assert(
+            Enumerable.Range(0, 29 * 60).All(_ => !Answers(7, 1000 / 60)),
+            "a client can take 29 s to get to what is under way"
+        );
+        Assert(!Answers(7, 60000), "a client that stood still for a minute isn't given up on");
+        Assert(!Answers(8, 1000), "an answer to one of them starts it anew");
+        Assert(
+            Enumerable.Range(0, 29).All(_ => !Answers(8, 1000)) && Answers(8, 1000),
+            "after 30 s of answers to nothing under way it is all sent again"
+        );
+        foreach (int still in new[] { 1, 12, 40 })
+            StandsStill(still);
+    }
+
+    /// <summary>SE-3226: 420 packets a second to a client 300 ms away that reads nothing for some seconds and then all at
+    /// once. The numbers it hasn't answered yet must not come again, except in empty packets.</summary>
+    private static void StandsStill(int seconds)
+    {
+        const int Frame = 16,
+            Way = 150;
+        var window = new StateSyncWindowPatch.Window();
+        byte sent = 0,
+            newest = 0;
+        long lastSent = 0;
+        int states = 0;
+        Queue<(long At, byte Id)> there = new(),
+            back = new();
+        HashSet<byte> open = new(); // numbers of packets with states that weren't answered
+        bool Send(long now, bool empty)
+        {
+            byte last = sent;
+            bool again =
+                empty && StateSyncWindowPatch.UnderWay(sent, newest) >= StateSyncWindowPatch.Most;
+            if (again)
+                sent = window.Again(sent);
+            if (!window.Next(ref sent, newest, now))
+                return false;
+            byte id = ++sent;
+            Assert(!open.Contains(id), $"number {id} is still under way ({seconds} s)");
+            if (!empty)
+                open.Add(id);
+            window.Sent(id, now);
+            there.Enqueue((now + Way, id));
+            lastSent = now;
+            if (again)
+                sent = last;
+            return true;
+        }
+        long from = 5000,
+            until = from + seconds * 1000,
+            end = until + 2000;
+        for (long now = 1000; now < end; now += Frame)
+        {
+            while (back.TryPeek(out var answer) && answer.At <= now)
+            {
+                back.Dequeue();
+                window.Answered(answer.Id);
+                open.Remove(answer.Id);
+                newest = answer.Id;
+            }
+            if (StateSyncWindowPatch.UnderWay(sent, newest) < StateSyncWindowPatch.Limit)
+                for (int i = 0; i < 7 && Send(now, empty: false); i++)
+                    states += now >= until ? 1 : 0;
+            else if (now - lastSent > 400)
+                Send(now, empty: true);
+            if (now < from || now >= until)
+                while (there.TryPeek(out (long At, byte Id) packet) && packet.At <= now)
+                    back.Enqueue((now + Way, there.Dequeue().Id));
+        }
+        Assert(
+            states > 500,
+            $"after {seconds} s without reading it goes on: {states} packets in 2 s"
+        );
     }
 
     private static void SuspendedClientSends()
