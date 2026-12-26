@@ -1191,7 +1191,7 @@ internal static partial class ClusterSelfTest
         );
 
         // SE-3111: messages to a client that leaves with unconfirmed parts, over all its grids: a removal for each such part
-        // of a grid that stays, and one for a grid that goes. The Gateway holds 4,096.
+        // of a grid that stays, and one for a grid that goes.
         static (int Stay, int Messages) Leaves(params int[] open)
         {
             bool[] stays = KeptView.FewestRemovals(open);

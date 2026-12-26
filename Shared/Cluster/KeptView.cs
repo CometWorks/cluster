@@ -271,8 +271,8 @@ internal static partial class KeptView
             && takes(one);
     }
 
-    /// <summary>SE-3111: the most removals of single parts for a client that leaves. The Gateway holds 4,096 messages for a
-    /// client that changes its node and reconnects it above that.</summary>
+    /// <summary>SE-3111: the most removals of single parts for a client that leaves. The Gateway holds them while the client
+    /// changes its node, 65,536 messages and 48 MiB in all, and reconnects it above that.</summary>
     internal const int MaxRemovals = 1000;
 
     /// <summary>Which grids stay with a client, by the number of parts it hasn't confirmed yet: those with the fewest first,
