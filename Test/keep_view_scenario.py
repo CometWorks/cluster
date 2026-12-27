@@ -3121,8 +3121,9 @@ class Rig:
 
     def settings(self) -> None:
         """SE-3228: settings of the station's blocks change on node-1. B, on node-2 all the time, sees them soon after on
-        its ghost, and A sees nothing jump back when it changes to node-2. At the end the station goes to node-2 itself: it
-        has them there. Then 200 lights of it are switched each second for 30 s: what the feed costs, and how long the
+        its ghost, and A sees nothing jump back when it changes to node-2. A second station is 4.5 km away, past what the
+        players see: node-2 has only its hull, and that takes the settings too. The server itself sets them, as a script
+        would. At the end the station goes to node-2 itself: it has them there. Then 200 lights of it are switched each second for 30 s: what the feed costs, and how long the
         last switch takes.
         """
         grid, ship = self.station["grid"], self.ship["grid"]
@@ -3142,6 +3143,36 @@ class Rig:
                 60,
                 f"{where % 10} sees the new blocks",
             )
+        x, y, z = self.ship["at"]
+        self.bench.cluster.handover_config({"unit.wakeMeters": "6000"})
+        far = self.spawn("far", (x, y + 4500, z), static=True)["grid"]
+        far_route = f"/keep-view-settings?grid={far}"
+        self.node(N1, f"{far_route}&what=build", "POST")
+
+        def far_ghost() -> dict:
+            rows = self.node(N2, "/ghosts")["ghosts"]
+            return next((row for row in rows if row["grid"] == far), {})
+
+        wait_until(
+            lambda: far_ghost()
+            and any(key.startswith("m_open@") for key in self.node(N2, far_route)),
+            60,
+            "node-2 has the far station's new blocks",
+        )
+
+        def far_wrong(want: dict, seconds: float) -> dict:
+            off: dict = {}
+
+            def right() -> bool:
+                has = self.node(N2, far_route)
+                off.clear()
+                off.update(
+                    {k: [v, has.get(k)] for k, v in want.items() if has.get(k) != v}
+                )
+                return not off
+
+            _poll(right, seconds, interval=0.5)
+            return off
 
         def wrong(want: dict, seconds: float) -> dict:
             """What the ghost and the players have otherwise, after so long at most."""
@@ -3170,6 +3201,11 @@ class Rig:
             off = wrong(want, 15)
             row = {"step": step, "seconds": round(time.time() - start, 1), "off": off}
             row["changed"] = len(want)
+            row["data"] = any(key.startswith("data@") for key in want)
+            far_want = self.node(N1, f"{far_route}&what={step}", "POST")
+            row["far data"] = any(key.startswith("data@") for key in far_want)
+            row["far"] = far_wrong(far_want, 15)
+            row["far detail"] = far_ghost().get("detail")
             self.pin(ship, N2)
             self.follow(A, N2)
             time.sleep(5)
@@ -3185,15 +3221,22 @@ class Rig:
             print("SETTINGS " + json.dumps(row), flush=True)
             rows.append(row)
         self.bench.record("settings", rows)
+        self.node(N1, f"/test-close-entity?entity={far}", "POST")
+        self.bench.cluster.handover_config({"unit.wakeMeters": None})
         for row in rows:
             step = f"settings {row['step']}"
             self.bench.check(
                 f"{step}: name, data, light, door and battery are among what changed",
-                row["changed"] >= 8,
+                row["changed"] >= 8 and row["data"] and row["far data"],
                 json.dumps(row),
             )
             self.bench.check(
                 f"{step}: node-2 and both players have them", not row["off"], str(row)
+            )
+            self.bench.check(
+                f"{step}: node-2 has them on the far station's hull",
+                not row["far"] and row["far detail"] == "shell",
+                str(row),
             )
             for when in ("there", "station moved", "back"):
                 if when in row:

@@ -1301,7 +1301,10 @@ snapshot until it was built again, also for a player who was on its node all the
   paid off. A light that blinks faster than once a second is shown as it is at the moment of sending.
 - As with new blocks, a node that built a ghost gets the changes of the last 60 s again, and what could not be
   delivered is sent again as it is then. A message that arrives after a newer one changes nothing.
-- A shadow gets the settings from its unit's state, unless it can't follow that. The first state is applied as the
+- The game tells of new custom data only when a client wrote it. `CustomDataSetPatch` tells of what the server itself
+  sets (a script, a mod, a plugin). It also marks the unit as changed, so the next periodic save isn't skipped.
+- A shadow gets the settings from its unit's state, unless it can't follow that. From then on it takes the fed ones, and
+  asks for those of the last 60 s. The first state is applied as the
   difference to the snapshot, so the fed values are put back before it. Otherwise a light that was switched off and on
   would stay off, also once its grid starts on this node.
 - An old node ignores the settings in a message and sends none.
