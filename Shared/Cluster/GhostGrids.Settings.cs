@@ -67,12 +67,7 @@ internal static partial class GhostGrids
     {
         if (!SettingsWatched.TryAdd(block, null))
             return;
-        void Changed(byte id)
-        {
-            long grid = block.CubeGrid.EntityId;
-            if (Fed.ContainsKey(grid))
-                Settings.Note(new(grid, block.Position, id));
-        }
+        void Changed(byte id) => NoteSetting(block, id);
         if (block is Sandbox.ModAPI.IMyTerminalBlock terminal)
         {
             terminal.CustomNameChanged += _ => Changed(NameId);
@@ -86,6 +81,23 @@ internal static partial class GhostGrids
             if (Fed.ContainsKey(block.CubeGrid.EntityId) && IsSetting(value))
                 Changed((byte)value.Id);
         };
+    }
+
+    private static void NoteSetting(MyCubeBlock block, byte id)
+    {
+        long grid = block.CubeGrid.EntityId;
+        if (Fed.ContainsKey(grid))
+            Settings.Note(new(grid, block.Position, id));
+    }
+
+    /// <summary>Any thread: this server set the block's custom data (<see cref="CustomDataSetPatch"/>). A ghost's is only
+    /// what the feed told.</summary>
+    internal static void CustomDataSet(MyTerminalBlock block)
+    {
+        if (block.CubeGrid is not { } grid || IsGhost(grid))
+            return;
+        DirtyGrids[grid.EntityId] = true;
+        NoteSetting(block, DataId);
     }
 
     /// <summary>Game thread, every flush.</summary>
@@ -396,6 +408,7 @@ internal static partial class GhostGrids
         }
 
         // Changes are noted for a grid that another node shows, and only for that.
+        long at = 0;
         Settings.Clear();
         WatchSettings(lamp);
         lamp.Enabled = !lamp.Enabled;
@@ -410,6 +423,20 @@ internal static partial class GhostGrids
                 Noted().ToHashSet().SetEquals([enabled, NameId]),
                 "a switch and a name are noted, once each"
             );
+            lamp.OnCustomDataChanged("by a client");
+            Check(Noted().SequenceEqual([DataId]), "custom data that a client wrote is noted");
+            DirtyGrids.TryRemove(grid.EntityId, out _);
+            lamp.CustomData = "by a script";
+            Check(Noted().SequenceEqual([DataId]), "custom data that this server wrote is noted");
+            Check(
+                DirtyGrids.TryRemove(grid.EntityId, out _),
+                "and its unit isn't skipped by the periodic save"
+            );
+            lamp.CustomData = "by a script";
+            Check(
+                Noted().Count == 0 && !DirtyGrids.ContainsKey(grid.EntityId),
+                "the same text again is no change"
+            );
         }
         finally
         {
@@ -418,11 +445,12 @@ internal static partial class GhostGrids
         }
         return;
 
-        static List<byte> Noted()
+        // Each later than the last one by more than a value waits.
+        List<byte> Noted()
         {
             List<byte> noted = new();
             Settings.Flush(
-                0,
+                at += 2 * SettingsQueue.ValueMs,
                 key =>
                 {
                     noted.Add(key.Id);
