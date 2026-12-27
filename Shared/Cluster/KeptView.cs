@@ -512,8 +512,7 @@ internal static partial class KeptView
         {
             // Matched but for the rest: what this node did since isn't noted.
             List<(Vector3I At, uint Hash)> rest = unmatched.RestLeft();
-            List<Vector3I> fresh =
-                rest.Count == 0 ? new() : unmatched.NewSince(GridBlocks.Of(grid));
+            List<Vector3I> fresh = unmatched.Refused(GridBlocks.Of(grid));
             view.Blocks.Remove(grid.EntityId);
             GridBlocks both = HadOf(view, grid, whole).Own();
             foreach (Vector3I at in fresh)
@@ -2095,7 +2094,8 @@ internal static partial class KeptView
                 SendPart(clientId, view, had, grid);
                 if (had.PartMs != 0)
                     continue;
-                if (had.Rest == null && GhostGrids.DamagedLately(grid) != null)
+                // While pieces still come, it may have refused some of the blocks: they go again after the last one.
+                if (had.Rest == null && had.SplitMs == 0 && GhostGrids.DamagedLately(grid) != null)
                 {
                     view.Blocks.Remove(id);
                     continue;
@@ -2116,11 +2116,10 @@ internal static partial class KeptView
                     GridBlocks.Changes rest = new() { Grid = grid };
                     rest.Remove.AddRange(had.RestLeft().Select(one => one.At));
                     // Built in such a place since: the client had no room for it. A bigger one has its position elsewhere.
-                    if (rest.Remove.Count > 0)
-                        rest.Build.AddRange(
-                            rest.Remove.Where(at => grid.GetCubeBlock(at)?.Position == at)
-                                .Union(had.NewSince(GridBlocks.Of(grid)))
-                        );
+                    rest.Build.AddRange(
+                        rest.Remove.Where(at => grid.GetCubeBlock(at)?.Position == at)
+                            .Union(had.Refused(GridBlocks.Of(grid)))
+                    );
                     if (rest.Build.Count > GridBlocks.MaxPatches)
                     {
                         // SE-3202: what it was offered in parts goes again in parts.
@@ -2142,6 +2141,9 @@ internal static partial class KeptView
                     PatchBlocks(clientId, newer);
                     Patched(had, newer);
                 }
+                else if (had.OfGhost)
+                    // SE-3202: what it was offered in parts goes again in parts.
+                    had.PartMs = Environment.TickCount64;
                 continue;
             }
             GridBlocks.Changes changes = GridBlocks.Differences(had, grid);

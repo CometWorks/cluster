@@ -1430,6 +1430,17 @@ internal static partial class ClusterSelfTest
                 && split.Current().Blocks.Contains((new Vector3I(-3, 0, 0), 0x20003)),
             "a block that was built before the rest went is sent again"
         );
+        GridBlocks newer = Blocks((new Vector3I(0, 1, 0), 0x60002));
+        Assert(split.RestLeft().Count == 1 && split.Refused(newer).Count == 1, "with some left");
+        split.Show(new Vector3I(0, 0, 0), null);
+        Assert(
+            split.RestLeft().Count == 0
+                && split.Refused(newer).SequenceEqual([new Vector3I(0, 1, 0)]),
+            "a block that had an old one in its way goes again, though a piece took the last old one"
+        );
+        split.Show(new Vector3I(0, 1, 0), 0x60002);
+        Assert(split.Refused(newer).Count == 0, "nothing goes again when nothing was refused");
+        split.Show(new Vector3I(0, 1, 0), null);
         split.SplitMs = 0;
         split.Sent(new Vector3I(0, 1, 0), 0x60002);
         Assert(!split.Has(new Vector3I(0, 1, 0), 0x60002), "a change of a block it doesn't have");

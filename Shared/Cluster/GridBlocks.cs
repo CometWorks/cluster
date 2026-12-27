@@ -167,6 +167,11 @@ internal sealed class GridBlocks
         return build;
     }
 
+    /// <summary>After the last piece: the blocks that go once more. The client may have refused one while an old block was
+    /// in its way, also when the pieces have taken all of those since.</summary>
+    internal List<Vector3I> Refused(GridBlocks now) =>
+        m_offered.Count == 0 && (Rest == null || RestLeft().Count == 0) ? new() : NewSince(now);
+
     internal void Show(Vector3I cell, uint? hash, uint? name = null)
     {
         m_shown[cell] = hash;
