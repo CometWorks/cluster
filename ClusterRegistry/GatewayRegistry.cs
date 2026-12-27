@@ -5065,6 +5065,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// (UnitOfflineGrids.cs).</summary>
         public TrackedDictionary<long, UnitGridRows> UnitGridRows { get; set; } = [];
 
+        /// <summary>SE-3262: the drones players picked to keep running, by grid (UnitPicks.cs).</summary>
+        public TrackedDictionary<long, UnitPick> UnitPicks { get; set; } = [];
+
         /// <summary>SE-2939: what each regroup did to each unit, for an import of host copies (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, UnitLineage> UnitLineage { get; set; } = [];
 

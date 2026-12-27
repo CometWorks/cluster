@@ -71,7 +71,7 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=` and `/load?unit=&node=` are placement's and the tests'.
   `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=` stores a unit's auto-save, `GET /registry/units/save?unit=`
   answers its body with the stamp in `X-Unit-Stamp`. Also `/units/summon`, `/units/respawns`, `/units/regroup`,
-  `/units/riders`, `/units/lineage` and `/units/pins`/`pin`, `/registry/unit-copies/*`, `/registry/unit-ledgers` and
+  `/units/riders`, `/units/lineage` and `/units/pins`/`pin`, `/units/picks` (SE-3262), `/registry/unit-copies/*`, `/registry/unit-ledgers` and
   `/registry/character-units` (`/follow`). See `Docs/GhostGrids.md` and StateDurability.md.
 - **Voxel resets** (SE-1706): `GET /registry/voxel-resets` answers `{storage: unixSeconds}`, the newest reset of any
   cube of each voxel storage (an asteroid resets whole, a planet by 64 m cubes). The World Authority posts the same

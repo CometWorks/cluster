@@ -3,6 +3,10 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.World;
+using SpaceEngineers.Game.Entities.Blocks;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -29,7 +33,8 @@ internal static partial class GhostGrids
         bool AtRest,
         bool Static,
         string BlockedBy = null,
-        bool? StayHome = null
+        bool? StayHome = null,
+        long[][] Runs = null
     );
 
     /// <summary>SE-2943: what placement needs to keep units that rest on each other on one node: the unit's world box
@@ -129,6 +134,61 @@ internal static partial class GhostGrids
         }
     }
 
+    private const long RunsMs = 15000;
+    private static readonly Dictionary<long, (long Next, int Grids, long[][] Runs)> m_runs =
+        new Dictionary<long, (long Next, int Grids, long[][] Runs)>();
+
+    /// <summary>SE-3262: the grids of <paramref name="unit"/> a player can have kept running, each with its owner: the
+    /// grid and those attached to it have power and a working remote control, programmable block or AI block. Looked up
+    /// every 15 s, and at once when a grid joins or leaves.</summary>
+    private static long[][] RunsOf(long unit, long nowMs)
+    {
+        List<MyCubeGrid> grids = UnitGrids(unit);
+        if (
+            m_runs.TryGetValue(unit, out var known)
+            && nowMs < known.Next
+            && known.Grids == grids.Count
+        )
+            return known.Runs;
+        List<long[]> runs = new List<long[]>();
+        HashSet<MyCubeGrid> seen = new HashSet<MyCubeGrid>();
+        foreach (MyCubeGrid grid in grids)
+        {
+            if (seen.Contains(grid))
+                continue;
+            List<MyCubeGrid> attached =
+                MyCubeGridGroups
+                    .Static.Mechanical.GetGroup(grid)
+                    ?.Nodes.Select(node => node.NodeData)
+                    .ToList()
+                ?? new List<MyCubeGrid> { grid };
+            seen.UnionWith(attached);
+            if (
+                !attached.Any(WreckageCleaner.IsWorking)
+                || !attached.Any(part => part.GetFatBlocks().Any(CanAct))
+            )
+                continue;
+            foreach (MyCubeGrid part in attached)
+            foreach (long owner in part.BigOwners)
+                if (owner != 0 && !MySession.Static.Players.IdentityIsNpc(owner))
+                    runs.Add(new[] { part.EntityId, owner });
+        }
+        long[][] result = runs.OrderBy(x => x[0]).ThenBy(x => x[1]).ToArray();
+        m_runs[unit] = (nowMs + RunsMs, grids.Count, result);
+        return result;
+    }
+
+    private static bool CanAct(MyCubeBlock block) =>
+        block
+            is MyRemoteControl
+                or MyProgrammableBlock
+                or MyFlightMovementBlock
+                or MyBasicMissionBlock
+                or MyPathRecorderBlock
+                or MyOffensiveCombatBlock
+                or MyDefensiveCombatBlock
+        && ((MyFunctionalBlock)block).IsWorking;
+
     /// <summary>Any thread: the last measured place of a unit simulated here.</summary>
     internal static UnitPlace? PlaceOf(long unit) =>
         Places.TryGetValue(unit, out UnitPlace place) ? place : null;
@@ -176,12 +236,16 @@ internal static partial class GhostGrids
                 rest.AtRest,
                 rest.Static,
                 UnitBlocker(unit),
-                StayHomeOf(unit)
+                StayHomeOf(unit),
+                RunsOf(unit, nowMs)
             );
             simulated.Add(unit);
         }
         foreach (long unit in Places.Keys)
             if (!simulated.Contains(unit))
+            {
                 Places.TryRemove(unit, out _);
+                m_runs.Remove(unit);
+            }
     }
 }

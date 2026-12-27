@@ -968,6 +968,11 @@ internal sealed partial class GatewayRegistry
                 row.StayHome = stays;
                 changed = true;
             }
+            if (place.Runs is { } runs && !SameRuns(row.Runs, runs))
+            {
+                row.Runs = runs;
+                changed = true;
+            }
         }
         // RegOnOffer (SE-2880): a parked owner whose final state is saved offers the unit.
         if (report.Offer is { } offer)
@@ -1670,6 +1675,10 @@ internal sealed class UnitRow
     /// <summary>SE-3063: the unit stays in the Gateway's region (UnitStayHome.cs), as its owner last reported.</summary>
     public bool StayHome { get; set; }
 
+    /// <summary>SE-3262: the unit's grids that a player can keep running, each as [grid, owner], as its owner node last
+    /// reported (UnitPicks.cs); null when no node has said.</summary>
+    public long[][]? Runs { get; set; }
+
     public UnitRow Copy() =>
         new()
         {
@@ -1691,6 +1700,7 @@ internal sealed class UnitRow
             Static = Static,
             RespawnPoints = RespawnPoints,
             StayHome = StayHome,
+            Runs = Runs,
         };
 }
 
@@ -1741,7 +1751,8 @@ internal sealed record UnitPlace(
     double[][]? GridBoxes = null,
     string? BlockedBy = null,
     long[]? ViewGrids = null,
-    bool? StayHome = null
+    bool? StayHome = null,
+    long[][]? Runs = null
 );
 
 /// <summary>SE-2943: a parked unit's box [minX, minY, minZ, maxX, maxY, maxZ], rest flags and grid boxes, sent with its

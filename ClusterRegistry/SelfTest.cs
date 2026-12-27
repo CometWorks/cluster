@@ -295,6 +295,7 @@ internal static partial class SelfTest
         ("unit-keep", TestUnitKeep), // SE-2969
         ("unload-session-aboard", TestUnloadSessionAboard), // SE-3019
         ("unit-drain-idle", TestUnitDrainIdle), // SE-3231
+        ("unit-keeper", TestUnitKeeper), // SE-3262
         ("unit-grant", TestUnitGrant),
         ("unit-grant-refused", TestUnitGrantToOwner),
         ("unit-abandon", TestUnitAbandon),

@@ -390,6 +390,16 @@ internal sealed partial class DirectGateway
             _clients.Keys.ToHashSet(),
             TimeSpan.FromSeconds(HandoverSetting("unit.joinHoldSeconds", 300))
         );
+        Dictionary<long, KeepOrder> keep = PlanPicks(
+            registry,
+            reports,
+            players,
+            served,
+            retiring,
+            held,
+            wake,
+            now
+        );
         _unitDrainFailed.IntersectWith(
             rows.Where(row => retiring.Contains(row.Owner.Node)).Select(row => row.Unit)
         );
@@ -486,7 +496,8 @@ internal sealed partial class DirectGateway
                         aboard,
                         sessionAboard.Contains(row.Unit),
                         loadingAboard.Contains(row.Unit) && !DrainIsOverdue(row.Owner.Node),
-                        DrainRefused(row)
+                        DrainRefused(row),
+                        keep.TryGetValue(row.Unit, out KeepOrder kept) ? kept : null
                     ) is
                     { } decision
                 )
@@ -1157,7 +1168,8 @@ internal sealed partial class DirectGateway
         IReadOnlyDictionary<long, string> aboard,
         bool sessionAboard = false,
         bool loadingWaits = false,
-        bool drainRefused = false
+        bool drainRefused = false,
+        KeepOrder? keep = null
     )
     {
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
@@ -1201,6 +1213,25 @@ internal sealed partial class DirectGateway
             );
         if (pinned == null)
             decision = GoHome(row, registry.UnitPlaceOf(row.Unit), decision);
+        // SE-3262: its owner keeps it running.
+        if (pinned == null && keep is { } order)
+        {
+            bool idling = decision.Move is UnitMove.Idle or UnitMove.Unload;
+            decision = DecideKept(
+                row,
+                decision,
+                order,
+                idleUnload,
+                retiring.Contains(row.Owner.Node)
+            );
+            if (idling && decision.Move == UnitMove.None)
+            {
+                // How long nobody has been near still counts: no longer kept, it unloads without a new wait.
+                _unitIdleSince.TryAdd(row.Unit, now);
+                if (!sessionAboard)
+                    return null;
+            }
+        }
         // SE-2943: a unit a player comes back to (HeldCarriers, unit.joinHoldSeconds) loads on the node the player goes
         // to, and stays there: no unload for idleness, no grant away. A drain still moves it, a pin still wins.
         if (pinned == null && aboard.TryGetValue(row.Unit, out string? goingTo))

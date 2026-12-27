@@ -1726,7 +1726,8 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
 - A simulated unit is granted to that player's node unless a player of the owner's node may reach it within 20 s (or
   10%) of that. The owner flips it as soon as the shadow holds a state, the way `flip.auto` does. A grant not flipped
   within 60 s is withdrawn.
-- A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
+- A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded, unless its owner keeps
+  it running (SE-3262, "Drones a player keeps running").
 - That unload is withdrawn when a player comes within `unit.wakeMeters` again while it is pending (SE-2969). The
   owner profiles a unit for `offline.observeSeconds` before it parks it, three minutes by default, and until then
   the unit is still simulated in front of the player. The Registry stops repeating the unload, so the owner stops
@@ -2406,6 +2407,35 @@ answers (GatewayAPI.md, "Kept for nodes before SE-2946"). The lobby station is a
 gets its unit from the unit pass, and a grid outside the units that a lobby request finds is handed to the unit pass
 as a new grid.
 
+### Drones a player keeps running
+
+A player can pick drones that stay loaded with nobody near them (SE-3262). A pick is kept by grid, in the order of picking,
+in the Registry's state (`UnitPicks`), and `POST /registry/units/picks` sets or clears it. Without a pick nothing changes.
+The Registry checks the picks on every placement pass, for the players that are online:
+
+- A pick counts while its grid, or one attached to it by a rotor, piston or hinge, has power and a working remote control,
+  programmable block or AI block, and the player owns it. The owner node reports those grids with the unit's place (`Runs`).
+  Picked grids docked to each other are one unit and count once.
+- The first `unit.keepLow` picks of a player are always loaded. They load on a node with room, in their own
+  region first, and on the least loaded node when none has room, with a warning in the log.
+- The next ones, up to `unit.keepHigh`, load while there is room: the node has run at `unit.keepStartSim` or faster for
+  `unit.keepSustainSeconds` and stays within 85% of `unit.nodeLoadUs` with the drone. A node starts one every
+  `unit.keepStepSeconds`.
+- A node over `unit.nodeLoadUs`, or slower than `unit.keepStopSim`, for `unit.keepSustainSeconds` gives up one drone every
+  `unit.keepStepSeconds`: of the player with the most drones above `unit.keepLow`, the last one picked. It moves to a node
+  with room, else it is paused and starts again once there is room. Each pause is one line in the Gateway's log: `Keep
+  running: unit ..., its owner's running drone 7 of 10, is paused for capacity: node-2 is out of room: load ...`.
+- A node takes at most `unit.keepNode` of one player's drones, `unit.keepNode.NODE` for a single node. The first
+  `unit.keepLow` go over that limit when every node is at it, but never to a node set to 0.
+- The plan leaves a drone alone while a player is near or aboard, and while a pin, a summons, a grant or a change to the unit
+  holds it. A retiring node's drones go to the drain's receiver like its other units (see "Drains").
+- A paused drone, and every one whose owner logs off, follows the normal rule and unloads once nobody has been near for
+  `unit.idleSeconds`. A pick whose grid is gone or has a new owner is dropped after 10 minutes.
+
+`unit.keepLow` and `unit.keepHigh` 0 turn it off. All of these can be changed while the cluster runs.
+`GET /registry/units/picks?owner=` tells a player's screen the state of each pick. Model:
+[KeepRunning](../Models/KeepRunning/README.md). Self-test `unit-keeper`, rig `Test/keep_running_scenario.py`.
+
 ### Drains
 
 Rotation and scale-in drain a node to its drain receiver: the rotation's hot spare, or the node that replaces it, or
@@ -2707,6 +2737,13 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.refusedSeconds` | 300 | a takeover its target refused for 20 s or longer, for a grid in the way as a rule, is not ordered again for this long unless the unit moves; 0: at once (Registry, SE-3230) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
+| `unit.keepLow` | 3 | this many of a player's picked drones always stay loaded while the player is online (Registry, SE-3262; see "Drones a player keeps running") |
+| `unit.keepHigh` | 10 | and up to this many while a node has room; 0 with `unit.keepLow` 0: off (Registry) |
+| `unit.keepNode` | 10 | a node takes at most this many of one player's picked drones; 0: none; `unit.keepNode.NODE` sets it for one node (Registry) |
+| `unit.keepStartSim` | 0.95 | a node starts a drone above `unit.keepLow` only at this simulation speed or faster (Registry) |
+| `unit.keepStopSim` | 0.9 | a node slower than this pauses or moves them (Registry) |
+| `unit.keepSustainSeconds` | 60 | how long a node has to be that fast, that slow or over `unit.nodeLoadUs` first (Registry) |
+| `unit.keepStepSeconds` | 30 | a node starts, moves or pauses at most one such drone in this time (Registry) |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
@@ -2751,6 +2788,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghost-missiles[?reset=true]` | both, operator | `enabled`, `explosions`, `damage` (the three switches), the missiles in the scene here (`flying`) and the crossed ones among them (`crossed`), `counters` (`sent`, `accepted`, `refused`, `failed`, `putBack`, `endsApplied`, `turnsApplied` on the sending side, `arrived`, `turnedAway`, `endsSent` on the receiving side, `explosionsSent`, `explosionsLost`, `explosionsApplied`, `explosionsRefused`, `damageCellsSent`, `damageCellsReceived`, `damageCellsApplied`, `damageCellsSame`, `damageRefused`) and the last 50 handovers with the placement (`as seen` or `true pose`, `errorMeters`, `shiftMeters`, `shown`) and ends of crossed missiles (`ended`, `flownMeters` from where it was fired, `exploded`, `healthPool`); the node logs the counters every 10 s while missiles cross |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=`, `/restore?unit=` (SE-2994: an ended unit back from the save kept at its end) | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
+| `POST /registry/units/picks`, `GET /registry/units/picks?owner=` | Registry | SE-3262: a drone its owner keeps running, or no longer (`{Grid, Identity, Client, On}`; the caller has checked the owner), 409 over 200 picks; a player's picks in order: `{low, high, picks: [{grid, unit, node, state}]}`, `state` one of `running`, `starting`, `waiting` (no room), `limit`, `unfit`, `away` (the owner is offline), `unknown` |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
 | `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |
 | `GET /cluster/character-units`, `POST /cluster/character-wake?client=`, `/character-release?client=&online=`, `/character-die?client=&character=&cause=&attacker=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |

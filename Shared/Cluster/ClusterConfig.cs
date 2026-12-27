@@ -266,6 +266,18 @@ public static class ClusterConfig
         ["unit.moveCostUs"] = "150000",
         ["unit.moveHorizonSeconds"] = "120",
         ["unit.moveCostOtherHost"] = "4",
+        // SE-3262: of the drones a player picked in the order of picking, the first keepLow stay loaded while the player is
+        // online, wherever they are, and those up to keepHigh while a node has room. 0 and 0: off. keepNode: how many of
+        // one player a node takes, 0 none; keepNode.NODE for one node. A node is out of room over unit.nodeLoadUs or
+        // under keepStopSim for keepSustainSeconds, and then pauses or moves one drone every keepStepSeconds. A drone
+        // starts on one that stays at 85% of unit.nodeLoadUs and has been at keepStartSim or more for as long.
+        ["unit.keepLow"] = "3",
+        ["unit.keepHigh"] = "10",
+        ["unit.keepNode"] = "10",
+        ["unit.keepStartSim"] = "0.95",
+        ["unit.keepStopSim"] = "0.9",
+        ["unit.keepSustainSeconds"] = "60",
+        ["unit.keepStepSeconds"] = "30",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
         // SE-2939: every grid is a unit. Once a unit.lifecycleMs the node gives each new grid a unit, merges the units
