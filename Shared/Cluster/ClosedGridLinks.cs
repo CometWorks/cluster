@@ -77,21 +77,40 @@ internal static class ClosedGridLinks
     }
 
     /// <summary>
+    /// Every replicable whose neighbor lists may hold another one. A node has 100,000 replicables, players look at a
+    /// small part of them, and a walk over all is felt on the game thread. Game thread only, as the lists themselves.
+    /// </summary>
+    private static readonly HashSet<MyExternalReplicable> m_looked = new();
+
+    /// <summary>The game is about to fill the lists of this one for a player's update, the only place that does.</summary>
+    internal static void Looked(MyExternalReplicable replicable)
+    {
+        if (ClusterRuntime.IsClustered)
+            m_looked.Add(replicable);
+    }
+
+    /// <summary>For the self-test: the next scrub visits this one.</summary>
+    internal static bool IsLooked(MyExternalReplicable replicable) => m_looked.Contains(replicable);
+
+    /// <summary>
     /// The game fills a replicable's neighbor lists when a player's update asks for them and leaves them so. One that
     /// stays, like a safe zone, keeps what was next to it when the last player looked. Returns the closed ones dropped.
+    /// It is visited again until its lists hold only itself, as an open neighbor may close later.
     /// </summary>
     internal static int ScrubNeighbors()
     {
         int dropped = 0;
-        var replicables = new List<MyExternalReplicable>();
-        MyExternalReplicable.m_objectExternalReplicables.GetValues(replicables);
-        foreach (MyExternalReplicable replicable in replicables)
+        m_looked.RemoveWhere(replicable =>
         {
             (List<IMyReplicable> scratch, HashSet<IMyReplicable> neighbors) = Lists(replicable);
             scratch?.Clear();
             if (neighbors?.Count > 0)
                 dropped += neighbors.RemoveWhere(n => n is MyExternalReplicable { IsValid: false });
-        }
+            return !replicable.IsValid
+                || neighbors == null
+                || neighbors.Count == 0
+                || (neighbors.Count == 1 && neighbors.Contains(replicable));
+        });
         return dropped;
     }
 

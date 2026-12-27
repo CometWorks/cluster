@@ -1,11 +1,14 @@
 using System;
 using System.Linq;
+using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Replication;
 using VRage;
 using VRage.Game;
+using VRage.Network;
 using VRage.ObjectBuilders.Private;
 using VRageMath;
 
@@ -64,6 +67,29 @@ internal static partial class ClusterSelfTest
         return (MyCubeGrid)MyEntities.CreateFromObjectBuilder(builder, fadeIn: false);
     }
 
+    /// <summary>What a player's update does: the game's own call that fills the neighbor lists.</summary>
+    private static void PlayerLooksAt(MyExternalReplicable replicable)
+    {
+        var client = new MyClient(null, null);
+        var near = new MyClient.UpdateLayer(
+            new MyLayers.UpdateLayerDesc { SendInterval = 1 },
+            0,
+            1
+        );
+        var far = new MyClient.UpdateLayer(new MyLayers.UpdateLayerDesc { SendInterval = 1 }, 1, 1);
+        client.ReplicableToLayer[replicable] = near; // the player has it already, so nothing is sent
+        AccessTools
+            .Method(typeof(MyReplicationServer), "AddReplicableDependenciesToLayer")
+            .Invoke(
+                MyMultiplayer.Static.ReplicationLayer,
+                new object[] { replicable, far, client }
+            );
+        Assert(
+            ClosedGridLinks.Lists(replicable).Neighbors.Contains(replicable),
+            "the game did not fill the neighbor lists (the fixture is wrong)"
+        );
+    }
+
     private static void ClosedGridLinksRules()
     {
         MyCubeGrid open = AntennaShip(0),
@@ -99,6 +125,7 @@ internal static partial class ClusterSelfTest
             Assert(kept != null && gone != null, "a ship has no replicable (the fixture is wrong)");
             foreach (var (one, other) in new[] { (kept, gone), (gone, kept) })
             {
+                PlayerLooksAt(one);
                 var lists = ClosedGridLinks.Lists(one);
                 lists.Scratch.Add(other);
                 lists.Neighbors.Add(one);
@@ -128,12 +155,45 @@ internal static partial class ClusterSelfTest
                 "the open antenna's sets changed before its next scan"
             );
 
+            Assert(
+                ClosedGridLinks.IsLooked(kept) && ClosedGridLinks.IsLooked(gone),
+                "the scrub doesn't know the ships a player looked at"
+            );
             ClosedGridLinks.ScrubNeighbors();
+            Assert(
+                !ClosedGridLinks.IsLooked(kept) && !ClosedGridLinks.IsLooked(gone),
+                "the scrub keeps a closed ship, or an open one without neighbors"
+            );
             Assert(
                 ClosedGridLinks.Lists(kept) is { Scratch.Count: 0, Neighbors.Count: 1 } left
                     && left.Neighbors.Contains(kept),
                 "the open ship's replicable keeps the closed ship, or lost itself"
             );
+
+            // a neighbor that is open at one scrub and closed at the next
+            MyCubeGrid later = AntennaShip(200);
+            try
+            {
+                PlayerLooksAt(kept);
+                var lists = ClosedGridLinks.Lists(kept);
+                lists.Neighbors.Add(MyExternalReplicable.FindByObject(later));
+                ClosedGridLinks.ScrubNeighbors();
+                Assert(
+                    lists.Neighbors.Count == 2 && ClosedGridLinks.IsLooked(kept),
+                    "the scrub dropped or forgot an open neighbor"
+                );
+                later.Delete();
+                ClosedGridLinks.ScrubNeighbors();
+                Assert(
+                    lists.Neighbors.Count == 1 && !ClosedGridLinks.IsLooked(kept),
+                    "a neighbor that closed after the first scrub stays"
+                );
+            }
+            finally
+            {
+                if (!later.MarkedForClose)
+                    later.Close();
+            }
             open.Delete();
             Assert(mineTold == 1, "the open antenna lost its handlers when the other ship closed");
         }
