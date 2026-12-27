@@ -73,8 +73,9 @@ internal sealed class SettingsQueue
 
     internal void Clear()
     {
-        m_due.Clear();
+        // The line first: a value noted in between goes twice then, and not never.
         m_line.Clear();
+        m_due.Clear();
         m_early.Clear();
         m_sent.Clear();
     }
