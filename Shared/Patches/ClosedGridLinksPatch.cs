@@ -2,6 +2,7 @@ using ClusterPlugin;
 using HarmonyLib;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Replication;
+using VRage.Network;
 
 namespace Shared.Patches;
 
@@ -27,4 +28,15 @@ public static class DestroyedReplicablePatch
     [HarmonyPostfix]
     private static void Postfix(MyExternalReplicable __instance) =>
         ClosedGridLinks.Release(__instance);
+}
+
+[HarmonyPatch(typeof(MyReplicationServer), "AddReplicableDependenciesToLayer")]
+public static class LookedReplicablePatch
+{
+    [HarmonyPrefix]
+    private static void Prefix(IMyReplicable rep)
+    {
+        if (rep is MyExternalReplicable replicable)
+            ClosedGridLinks.Looked(replicable);
+    }
 }
