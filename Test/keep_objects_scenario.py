@@ -492,24 +492,57 @@ class ObjectRig(Rig):
 
         for target in (N2, N1):
             move(f"seated>{target}", target, True)
-        self.node(N1, f"/keep-view-power?grid={station}&on=false", "POST")
-        check(
-            "seated: the zone goes with the power",
-            bool(_poll(lambda: not self.zones(N1) and not self.zones(N2), 20)),
-            json.dumps([self.zones(N1), self.zones(N2)]),
+
+        def without_power(name: str, away, after=None) -> None:
+            """The zone goes with the power, and comes on again with it, after the game's own countdown."""
+            self.node(N1, f"/keep-view-power?grid={station}&on=false", "POST")
+            check(
+                f"{name}: the zone goes with the power",
+                bool(_poll(lambda: not self.zones(N1) and not self.zones(N2), 20)),
+                json.dumps([self.zones(N1), self.zones(N2)]),
+            )
+            away()
+            on = f"/keep-view-power?grid={station}&on=true&countdown=20"
+            self.node(N1, on, "POST")
+            begin, seen, after = time.monotonic(), [], after or (lambda: N1)
+            home = after()
+            while time.monotonic() - begin < 90:
+                now = [[z["enabled"] for z in self.zones(node)] for node in (N1, N2)]
+                if not seen or seen[-1][1] != now:
+                    seen.append([round(time.monotonic() - begin, 1), now])
+                if now == [[True], [True]]:
+                    break
+                time.sleep(0.5)
+            there = [self.zones(node) for node in (home, self.other(home))]
+            self.zone = next((z["entityId"] for z in there[0]), 0)
+            self.bench.record(name, seen)
+            print(f"POWERBACK {name} {json.dumps(seen)}", flush=True)
+            check(
+                f"{name}: with power the zone comes back on, once, on the station's node",
+                [z["enabled"] for z in there[0]] == [True]
+                and len(there[1]) <= 1
+                and own(self.other(home)) == [],
+                json.dumps([seen, there]),
+            )
+
+        # The game alone first: what the station does whose node stays the same.
+        without_power("power, no change", lambda: time.sleep(20))
+        without_power(
+            "power, there and back",
+            lambda: [
+                move(f"seated, no power>{target}", target, False) for target in (N2, N1)
+            ],
         )
-        for target in (N2, N1):
-            move(f"seated, no power>{target}", target, False)
-        # Node-2 has a ghost now whose block was simulated there before.
-        self.node(N1, f"/keep-view-power?grid={station}&on=true", "POST")
-        time.sleep(15)
-        there = [self.zones(node) for node in (N1, N2)]
-        self.zone = next((z["entityId"] for z in there[0]), 0)
-        check(
-            "seated: with power the zone comes once, on the station's node",
-            len(there[0]) == 1 and len(there[1]) <= 1 and own(N2) == [],
-            json.dumps(there),
+
+        def move_in_countdown() -> str:
+            time.sleep(5)
+            self.go(station, N2)
+            return N2
+
+        without_power(
+            "power, to node-2 in the countdown", lambda: None, move_in_countdown
         )
+        self.go(station, N1)
         self.node(N1, f"/keep-view-seat?client={A}", "POST")
         self.node(N1, f"/block-test-safezone-off?block={block}", "POST")
         time.sleep(2)

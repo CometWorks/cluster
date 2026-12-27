@@ -12,6 +12,7 @@ using Sandbox.Game.Replication;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage;
 using VRage.Game;
 using VRage.Game.Components;
@@ -660,7 +661,8 @@ internal static class KeepViewRoutes
                 );
             }
         );
-        // POST /keep-view-power?grid=&on=: its batteries on or off.
+        // POST /keep-view-power?grid=&on=[&countdown=]: its batteries on or off. countdown: the seconds a safe zone
+        // block takes on this node from its power to its zone, 120 in the game.
         TestRoutes.Add(
             "POST",
             "/keep-view-power",
@@ -668,11 +670,19 @@ internal static class KeepViewRoutes
             {
                 long grid = TestRoutes.Long(context, "grid");
                 bool on = TestRoutes.Query(context, "on", "") == "true";
+                uint countdown = uint.Parse(TestRoutes.Query(context, "countdown", "0"));
                 TestRoutes.Json(
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
                     {
+                        if (countdown > 0)
+                            foreach (
+                                MySafeZoneBlock block in (
+                                    (MyCubeGrid)MyEntities.GetEntityById(grid)
+                                ).GetFatBlocks<MySafeZoneBlock>()
+                            )
+                                block.Definition.SafeZoneActivationTimeS = countdown;
                         MyBatteryBlock[] all = ((MyCubeGrid)MyEntities.GetEntityById(grid))
                             .GetFatBlocks<MyBatteryBlock>()
                             .ToArray();
