@@ -2253,6 +2253,11 @@ class Rig:
         """
         bench, ship = self.bench, self.ship["grid"]
         cockpit, seats, _ = self.both_seated()
+        for client in self.clients:
+            wait_until(
+                lambda: self.state(client) == "sitting", 20, f"{client} shows its seat"
+            )
+        time.sleep(5)
         rows = []
 
         def shows(client: int) -> dict:
@@ -2300,6 +2305,7 @@ class Rig:
                 time.sleep(2)
                 self.seat(client, block)
                 _poll(lambda: self.state(client) == "sitting", 10)
+            time.sleep(5)
         bench.record("zone_block", rows)
         for name in ("without", "with"):
             mine = [r for r in rows if r["block"] == name]
