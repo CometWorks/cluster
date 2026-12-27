@@ -1960,10 +1960,10 @@ internal static class KeepViewRoutes
     private static object ZoneBlock(long id)
     {
         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
-        for (int x = 4; x <= 5; x++)
+        for (int x = -5; x <= -4; x++)
         for (int z = -1; z <= 1; z++)
             Build(grid, new Vector3I(x, 0, z));
-        var at = new Vector3I(4, 1, -1);
+        var at = new Vector3I(-5, 1, -1);
         Build(
             grid,
             at,
@@ -1976,7 +1976,10 @@ internal static class KeepViewRoutes
         );
         return new
         {
-            block = grid.GetCubeBlock(at)?.FatBlock?.EntityId
+            block = (
+                grid.GetCubeBlock(at)?.FatBlock
+                as SpaceEngineers.Game.Entities.Blocks.SafeZone.MySafeZoneBlock
+            )?.EntityId
                 ?? throw new InvalidOperationException("No safe zone block at " + at),
         };
     }

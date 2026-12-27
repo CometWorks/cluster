@@ -2256,7 +2256,8 @@ class Rig:
         """SE-3261: a ship with a safe zone block changes its node and comes back, with A at the controls and B in the
         passenger seat. Both stay in their seats on their screens: the camera on the seat, the same body, and one key press
         leaves it. CLUSTER_TEST_KEEP_ZONES lists the rounds as BLOCK:VIEW:TIMES, BLOCK with or without and VIEW first or
-        third person; those without come first. CLUSTER_TEST_KEEP_ROTORS gives the ship more subgrids.
+        third person; those without come first. CLUSTER_TEST_KEEP_ROTORS gives the ship more subgrids, and with
+        CLUSTER_TEST_KEEP_ZONE_SLOW every frame of the clients takes that many ms longer.
         """
         bench, ship = self.bench, self.ship["grid"]
         rounds = os.environ.get(
@@ -2264,6 +2265,10 @@ class Rig:
         )
         cockpit, seats, _ = self.both_seated()
         places = {A: cockpit, B: seats["passenger"]}
+        for client in self.clients:
+            self.tell(
+                client, "slow", os.environ.get("CLUSTER_TEST_KEEP_ZONE_SLOW", "0")
+            )
 
         def shows(client: int) -> dict:
             events = self.probes[client].events()
