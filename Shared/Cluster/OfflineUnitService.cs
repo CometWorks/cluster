@@ -22,7 +22,7 @@ namespace ClusterPlugin;
 /// - The node that simulates a unit reports the unit's facts to the Registry (<see cref="Report"/>,
 ///   <c>POST /registry/unit-ledgers?node=</c>): usage per builder, safe zones that are on, the antennas' proxies and the
 ///   grids' spheres. A change of usage, zones, antennas or grids goes at once, a change of only positions at most once a
-///   minute: a unit is unloaded when nobody is near, so it is at rest by then.
+///   minute, and once more when the unit is parked (<see cref="Final"/>).
 /// - The World Authority reads the facts of the offline units every 5 s (<see cref="Poll"/>,
 ///   <c>GET /registry/unit-ledgers</c>) and merges them as it merges the offline partitions' rows. Their antennas have
 ///   the origin <c>unit:ID</c>; a laser or a remote terminal that needs one loads the unit (<see cref="RequestLoad"/>).
@@ -190,57 +190,67 @@ internal static class OfflineUnitService
                     grids[unit] = list = new List<MyCubeGrid>();
                 list.Add(grid);
             }
-        var ledgers = new List<Ledger>();
-        ILookup<long, AntennaGraphEntry> antennasByGrid = AntennaGraphService.CaptureByGrid();
-        foreach ((long unit, List<MyCubeGrid> list) in grids)
-        {
-            object[] usage = OfflineGridRows.Usage(
-                list.SelectMany(grid => grid.GetBlocks())
-                    .Select(block =>
-                        (block.BuiltBy, block.BlockDefinition, block.ComponentStack.IsFunctional)
-                    )
-            );
-            SafeZoneLedgerService.Zone[] zones = list.SelectMany(grid =>
-                    grid.GetFatBlocks()
-                        .OfType<MySafeZoneBlock>()
-                        .Where(block =>
-                            block.m_safeZoneManager?.SafeZoneEntityId is { } id && id != 0
-                        )
-                        .Select(SafeZoneLedgerService.Zone.Of)
+        ILookup<long, AntennaGraphEntry> antennas = AntennaGraphService.CaptureByGrid();
+        return grids.Select(x => Of(x.Key, x.Value, antennas)).ToList();
+    }
+
+    private static Ledger Of(
+        long unit,
+        List<MyCubeGrid> list,
+        ILookup<long, AntennaGraphEntry> antennasByGrid
+    )
+    {
+        object[] usage = OfflineGridRows.Usage(
+            list.SelectMany(grid => grid.GetBlocks())
+                .Select(block =>
+                    (block.BuiltBy, block.BlockDefinition, block.ComponentStack.IsFunctional)
                 )
-                .OrderBy(zone => zone.Block)
-                .ToArray();
-            AntennaGraphEntry[] antennas = list.SelectMany(grid => antennasByGrid[grid.EntityId])
-                .OrderBy(entry => entry.AntennaEntityId)
-                .ToArray();
-            double[][] spheres = list.OrderBy(grid => grid.EntityId)
-                .Select(grid =>
-                {
-                    BoundingSphereD volume = grid.PositionComp.WorldVolume;
-                    return new[]
-                    {
-                        volume.Center.X,
-                        volume.Center.Y,
-                        volume.Center.Z,
-                        volume.Radius,
-                    };
-                })
-                .ToArray();
-            // SE-2941: the unit's NPC census rows and encounters, as an offline partition's row had them, so the census
-            // counts a unit's NPC grids and keeps their unvisited seconds and drop deadlines across flips and unloads.
-            ledgers.Add(
-                new Ledger(
-                    unit,
-                    JsonSerializer.Serialize(usage),
-                    JsonSerializer.Serialize(zones),
-                    JsonSerializer.Serialize(antennas),
-                    spheres,
-                    JsonSerializer.Serialize(NpcCensusService.Rows(list)),
-                    JsonSerializer.Serialize(EncounterDirectorService.DeadlinesIn(list))
-                )
-            );
-        }
-        return ledgers;
+        );
+        SafeZoneLedgerService.Zone[] zones = list.SelectMany(grid =>
+                grid.GetFatBlocks()
+                    .OfType<MySafeZoneBlock>()
+                    .Where(block => block.m_safeZoneManager?.SafeZoneEntityId is { } id && id != 0)
+                    .Select(SafeZoneLedgerService.Zone.Of)
+            )
+            .OrderBy(zone => zone.Block)
+            .ToArray();
+        AntennaGraphEntry[] antennas = list.SelectMany(grid => antennasByGrid[grid.EntityId])
+            .OrderBy(entry => entry.AntennaEntityId)
+            .ToArray();
+        double[][] spheres = list.OrderBy(grid => grid.EntityId)
+            .Select(grid =>
+            {
+                BoundingSphereD volume = grid.PositionComp.WorldVolume;
+                return new[] { volume.Center.X, volume.Center.Y, volume.Center.Z, volume.Radius };
+            })
+            .ToArray();
+        // SE-2941: the unit's NPC census rows and encounters, as an offline partition's row had them, so the census
+        // counts a unit's NPC grids and keeps their unvisited seconds and drop deadlines across flips and unloads.
+        return new Ledger(
+            unit,
+            JsonSerializer.Serialize(usage),
+            JsonSerializer.Serialize(zones),
+            JsonSerializer.Serialize(antennas),
+            spheres,
+            JsonSerializer.Serialize(NpcCensusService.Rows(list)),
+            JsonSerializer.Serialize(EncounterDirectorService.DeadlinesIn(list))
+        );
+    }
+
+    /// <summary>
+    /// SE-3263, game thread: the unit's facts at the moment it is parked, before its grids close. The regular report is
+    /// up to a minute old, and a drone in flight is kilometers further by then. The returned call sends them from any
+    /// thread; it has to end before the unit is offered, since the Registry takes no report of an offline unit.
+    /// </summary>
+    internal static Action Final(long unit, List<MyCubeGrid> grids)
+    {
+        if (GatewayRoot == null)
+            return () => { };
+        Ledger ledger = Of(unit, grids, AntennaGraphService.CaptureByGrid());
+        // What Report keeps in the graph until the World Authority has the offline unit's antennas.
+        lock (Sync)
+            m_reported[unit] = ("", "", ClusterRuntime.LocalMilliseconds, ledger);
+        return () => Post([ledger]);
     }
 
     /// <summary>What of the NPC rows doesn't change while the grids only move or wait: the ids, kinds and drop deadlines.
@@ -327,51 +337,62 @@ internal static class OfflineUnitService
         {
             try
             {
-                string body = JsonSerializer.Serialize(
-                    changed.Select(x => new
-                    {
-                        unit = x.Ledger.Unit,
-                        usage = x.Ledger.Usage,
-                        safeZones = x.Ledger.SafeZones,
-                        antennas = x.Ledger.Antennas,
-                        spheres = x.Ledger.Spheres,
-                        npc = JsonSerializer.Deserialize<JsonElement>(x.Ledger.Npc),
-                        encounters = JsonSerializer.Deserialize<JsonElement>(x.Ledger.Encounters),
-                    })
-                );
-                using HttpResponseMessage response = Gateway
-                    .PostAsync(
-                        GatewayRoot + "/registry/unit-ledgers?node=" + Uri.EscapeDataString(Node),
-                        new StringContent(body, Encoding.UTF8, "application/json")
-                    )
-                    .GetAwaiter()
-                    .GetResult();
-                if (!response.IsSuccessStatusCode)
-                {
-                    Interlocked.Increment(ref m_failures);
-                    Console.WriteLine(
-                        "[ClusterPlugin] unit ledgers report answered " + (int)response.StatusCode
-                    );
+                if (!Post(changed.Select(x => x.Ledger)))
                     return;
-                }
-                Interlocked.Increment(ref m_reports);
                 lock (Sync)
                     foreach ((Ledger ledger, string shape, string full) in changed)
                         m_reported[ledger.Unit] = (shape, full, now, ledger);
-            }
-            catch (Exception exception)
-            {
-                Interlocked.Increment(ref m_failures);
-                Console.WriteLine(
-                    "[ClusterPlugin] unit ledgers report failed: "
-                        + SecretRedactor.Redact(exception.Message)
-                );
             }
             finally
             {
                 Interlocked.Exchange(ref m_inFlight, 0);
             }
         });
+    }
+
+    /// <summary>Any thread: sends the ledgers to the Registry; false when it didn't take them.</summary>
+    private static bool Post(IEnumerable<Ledger> ledgers)
+    {
+        try
+        {
+            string body = JsonSerializer.Serialize(
+                ledgers.Select(x => new
+                {
+                    unit = x.Unit,
+                    usage = x.Usage,
+                    safeZones = x.SafeZones,
+                    antennas = x.Antennas,
+                    spheres = x.Spheres,
+                    npc = JsonSerializer.Deserialize<JsonElement>(x.Npc),
+                    encounters = JsonSerializer.Deserialize<JsonElement>(x.Encounters),
+                })
+            );
+            using HttpResponseMessage response = Gateway
+                .PostAsync(
+                    GatewayRoot + "/registry/unit-ledgers?node=" + Uri.EscapeDataString(Node),
+                    new StringContent(body, Encoding.UTF8, "application/json")
+                )
+                .GetAwaiter()
+                .GetResult();
+            if (response.IsSuccessStatusCode)
+            {
+                Interlocked.Increment(ref m_reports);
+                return true;
+            }
+            Interlocked.Increment(ref m_failures);
+            Console.WriteLine(
+                "[ClusterPlugin] unit ledgers report answered " + (int)response.StatusCode
+            );
+        }
+        catch (Exception exception)
+        {
+            Interlocked.Increment(ref m_failures);
+            Console.WriteLine(
+                "[ClusterPlugin] unit ledgers report failed: "
+                    + SecretRedactor.Redact(exception.Message)
+            );
+        }
+        return false;
     }
 
     private sealed record Row(
