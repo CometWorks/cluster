@@ -2052,7 +2052,7 @@ internal static partial class KeptView
 
     /// <summary>The next blocks of a ghost that was built again with many more than the client has. Streaming it anew
     /// would take it off the screen.</summary>
-    private static void SendPart(ulong clientId, GridBlocks had, MyCubeGrid grid)
+    private static void SendPart(ulong clientId, View view, GridBlocks had, MyCubeGrid grid)
     {
         GridBlocks.Changes part = GridBlocks.Differences(had, grid, names: false, parts: true);
         had.PartMs = part?.More == true ? Environment.TickCount64 : 0;
@@ -2063,6 +2063,14 @@ internal static partial class KeptView
             part.Remove.RemoveAll(at => had.Rest.Contains(at) && !part.Build.Contains(at));
         PatchBlocks(clientId, part);
         Patched(had, part);
+        // The client numbers the default names of the blocks it builds itself. TickTexts sends the right ones.
+        List<Vector3I> named = part.Build.Where(at => BlockTexts.At(grid, at) != null).ToList();
+        if (named.Count == 0)
+            return;
+        if (!view.Texts.TryGetValue(grid.EntityId, out Dictionary<Vector3I, uint> texts))
+            view.Texts[grid.EntityId] = texts = new();
+        foreach (Vector3I at in named)
+            texts[at] = BlockTexts.Unknown;
     }
 
     /// <summary>A grid the client kept over an old ghost or a shell, and the same entity now has its owner's state.</summary>
@@ -2084,7 +2092,7 @@ internal static partial class KeptView
             {
                 if (Environment.TickCount64 - had.PartMs < PartsMs)
                     continue;
-                SendPart(clientId, had, grid);
+                SendPart(clientId, view, had, grid);
                 if (had.PartMs != 0)
                     continue;
                 if (had.Rest == null && GhostGrids.DamagedLately(grid) != null)
@@ -2113,6 +2121,16 @@ internal static partial class KeptView
                             rest.Remove.Where(at => grid.GetCubeBlock(at)?.Position == at)
                                 .Union(had.NewSince(GridBlocks.Of(grid)))
                         );
+                    if (rest.Build.Count > GridBlocks.MaxPatches)
+                    {
+                        // SE-3202: what it was offered in parts goes again in parts.
+                        rest.Build.Clear();
+                        PatchBlocks(clientId, rest);
+                        Patched(had, rest);
+                        had.Rest = null;
+                        had.PartMs = Environment.TickCount64;
+                        continue;
+                    }
                     view.Blocks.Remove(id);
                     PatchBlocks(clientId, rest);
                     continue;

@@ -1378,6 +1378,30 @@ internal static partial class ClusterSelfTest
             parts == 40 && largest == 500 && behind.Current().Sum == whole.Sum,
             $"20,000 blocks come in {parts} parts of up to {largest}"
         );
+        // The same while pieces of it still come: the client may refuse what it gets.
+        behind = Blocks((new Vector3I(0, 0, 0), 0x20001));
+        behind.SplitMs = 1;
+        HashSet<Vector3I> offered = new();
+        parts = 0;
+        for (bool more = true; more && parts < 100; parts++)
+        {
+            GridBlocks.Changes part = new();
+            GridBlocks.Compare(behind.Current(), whole, part.Remove, part.Build, part.Change);
+            part.LeaveOffered(behind, _ => 0x10001);
+            part.Limit(GridBlocks.MaxPatches);
+            more = part.More;
+            foreach (Vector3I cell in part.Remove)
+                behind.Sent(cell, null);
+            foreach (Vector3I cell in part.Build)
+            {
+                Assert(offered.Add(cell), "each block is offered once");
+                behind.Sent(cell, 0x10001, built: true);
+            }
+        }
+        Assert(
+            parts == 40 && offered.Count == 20_000 && behind.NewSince(whole).Count == 20_000,
+            $"{offered.Count} blocks were offered in {parts} parts, and none counts as taken"
+        );
         // What is gone stays on the client until the pieces took theirs, what was replaced goes at once.
         GridBlocks split = had.Own();
         GridBlocks.Changes changes = new GridBlocks.Changes();

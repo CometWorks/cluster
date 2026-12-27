@@ -377,6 +377,15 @@ internal sealed class GridBlocks
             Change.RemoveRange(changed, Change.Count - changed);
         }
 
+        /// <summary>While pieces still come, the blocks <paramref name="client"/> was offered wait until the last one: only
+        /// then the client surely takes them (<see cref="Sent"/>). Without this each part is the first one again.</summary>
+        /// <param name="hash"><see cref="HashOf"/> of the block in a cell now.</param>
+        internal void LeaveOffered(GridBlocks client, Func<Vector3I, uint?> hash)
+        {
+            if (client.SplitMs != 0)
+                Build.RemoveAll(at => hash(at) is { } now && client.MayHave(at, now));
+        }
+
         internal readonly List<Vector3I> Remove = new(),
             Build = new(),
             Change = new();
@@ -402,13 +411,19 @@ internal sealed class GridBlocks
         bool parts = false
     )
     {
-        GridBlocks now = Of(grid);
+        GridBlocks now = Of(grid),
+            client = had;
         had = had.Current();
         Changes changes = new Changes { Grid = grid };
-        if (!Compare(had, now, changes.Remove, changes.Build, changes.Change))
+        bool few = Compare(had, now, changes.Remove, changes.Build, changes.Change);
+        if (!few && (!parts || had.Blocks == null))
+            return null;
+        if (parts)
         {
-            if (!parts || had.Blocks == null)
-                return null;
+            changes.LeaveOffered(
+                client,
+                at => grid.GetCubeBlock(at) is { } block ? HashOf(block) : null
+            );
             changes.Limit(MaxPatches);
         }
         if (names && had.NamesLeftOut && Of(grid, true).Texts != had.Texts)
