@@ -41,7 +41,8 @@ namespace KeepViewProbe;
 /// ms), texts (what <see cref="Texts"/> lists, on request), body (the player's own character object), bytes (received
 /// per second), move (the server's update of a moving grid arrived) and still (a moving grid stood still on the
 /// screen for more than 60 ms; step: how far it then jumped), raze (the server took blocks off a grid) and load (a
-/// grid's data is there, and the client starts to build it), both with the frame. Safe zones, floating objects and
+/// grid's data is there, and the client starts to build it), both with the frame; hit and integrity (what the server says
+/// of a block, with the block's integrity here before it). Safe zones, floating objects and
 /// bags: <see cref="LooseObjects"/>.
 /// </summary>
 public class Plugin : IPlugin
@@ -115,12 +116,22 @@ public class Plugin : IPlugin
             System.Threading.Thread.Sleep((int)freeze[0]);
         }
         // PATH.mute, "1": the client no longer says what it has loaded. "0": it says all of it now. "2": it never says it, as
-        // when loading fails, but does so again for what comes from now on.
+        // when loading fails, but does so again for what comes from now on. "0 MS": all of it now, but the cockpits that much
+        // later.
+        if (LateSeats.Count != 0 && now >= seatsAt)
+        {
+            Write("seats", $",\"said\":{LateSeats.Count}");
+            while (LateSeats.TryDequeue(out var late))
+                late.Callback.SendReplicableReady(late.Data);
+        }
         if (Numbers(".mute") is { } mutes)
         {
             Muted = mutes[0] == 1;
+            seatsAt = now + (mutes.Length > 1 ? (long)mutes[1] : 0);
             while (!Muted && Unsaid.TryDequeue(out var unsaid))
-                if (mutes[0] == 0)
+                if (unsaid.Seat && mutes.Length > 1)
+                    LateSeats.Enqueue((unsaid.Callback, unsaid.Data));
+                else if (mutes[0] == 0)
                     unsaid.Callback.SendReplicableReady(unsaid.Data);
                 else
                     unsaid.Data.Return();
@@ -247,6 +258,7 @@ public class Plugin : IPlugin
             // PATH.ids: what the client has of its server's objects, as {network id: type}.
             if (Numbers(".ids") != null)
             {
+                Write("figures", $",\"rows\":[{string.Join(',', Figures(self))}]");
                 Write("ids", $",\"objects\":{{{string.Join(',', Objects())}}}");
                 Write("parts", $",\"rows\":[{string.Join(',', LooseParts())}]");
                 Write("stale", $",\"blocks\":[{string.Join(',', StaleBlocks())}]");
@@ -262,6 +274,24 @@ public class Plugin : IPlugin
             Lines.Clear();
         }
     }
+
+    /// <summary>The bodies on the screen besides the player's own: [entity, identity, whether it sits].</summary>
+    private static IEnumerable<string> Figures(MyCharacter self) =>
+        MyEntities
+            .GetEntities()
+            .OfType<MyCharacter>()
+            .Concat(
+                MyEntities
+                    .GetEntities()
+                    .OfType<MyCubeGrid>()
+                    .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
+                    .Select(seat => seat.Pilot)
+            )
+            .Where(each => each is { MarkedForClose: false, InScene: true } && each != self)
+            .Distinct()
+            .Select(each =>
+                $"[{each.EntityId},{each.GetPlayerIdentityId()},{(each.Parent != null ? "true" : "false")}]"
+            );
 
     private static IEnumerable<string> Objects() =>
         (
@@ -368,8 +398,12 @@ public class Plugin : IPlugin
     internal static volatile bool Muted;
     internal static readonly System.Collections.Concurrent.ConcurrentQueue<(
         IReplicationClientCallback Callback,
-        IPacketData Data
+        IPacketData Data,
+        bool Seat
     )> Unsaid = new();
+    private readonly Queue<(IReplicationClientCallback Callback, IPacketData Data)> LateSeats =
+        new();
+    private long seatsAt;
     internal static volatile bool Loses;
 
     private double[] Numbers(string suffix)
@@ -572,6 +606,41 @@ internal static class RazePatch
         );
 }
 
+[HarmonyPatch(typeof(MySlimBlock), "DoDamageSlimBlock")]
+internal static class HitPatch
+{
+    private static void Prefix(MySlimBlock.DoDamageSlimBlockMsg msg)
+    {
+        MySlimBlock block =
+            MyEntities.TryGetEntityById(msg.GridEntityId, out MyEntity entity)
+            && entity is MyCubeGrid grid
+                ? grid.GetCubeBlock(msg.Position)
+                : null;
+        Write("hit", msg.GridEntityId, msg.Position, msg.Damage, block);
+    }
+
+    internal static void Write(string kind, long id, Vector3I at, float value, MySlimBlock block) =>
+        Plugin.Write(
+            kind,
+            FormattableString.Invariant(
+                $",\"id\":{id},\"at\":\"{at.X},{at.Y},{at.Z}\",\"value\":{value:0.#},\"was\":{block?.Integrity ?? -1:0.#},\"waits\":{block?.AccumulatedDamage ?? 0:0.#},\"frame\":{MySandboxGame.Static.SimulationFrameCounter}"
+            )
+        );
+}
+
+[HarmonyPatch(typeof(MyCubeGrid), "BlockIntegrityChanged")]
+internal static class IntegrityPatch
+{
+    private static void Prefix(MyCubeGrid __instance, Vector3I pos, float integrity) =>
+        HitPatch.Write(
+            "integrity",
+            __instance.EntityId,
+            pos,
+            integrity,
+            __instance.GetCubeBlock(pos)
+        );
+}
+
 [HarmonyPatch(
     typeof(MyEntities),
     nameof(MyEntities.InitAsync),
@@ -626,9 +695,24 @@ internal static class MutePatch
     private static bool Prefix(IReplicationClientCallback __instance, IPacketData data)
     {
         if (Plugin.Muted)
-            Plugin.Unsaid.Enqueue((__instance, data));
+            Plugin.Unsaid.Enqueue((__instance, data, SayingPatch.Seat));
         return !Plugin.Muted;
     }
+}
+
+/// <summary>Whether what the client confirms just now is a cockpit.</summary>
+[HarmonyPatch(typeof(MyReplicationClient), "SetReplicableReady")]
+internal static class SayingPatch
+{
+    internal static bool Seat;
+
+    private static void Prefix(IMyReplicable replicable, out bool __state) =>
+        (__state, Seat) = (
+            Seat,
+            replicable is MyExternalReplicable<MySyncedBlock> { Instance: MyCockpit }
+        );
+
+    private static void Postfix(bool __state) => Seat = __state;
 }
 
 [HarmonyPatch(typeof(MyReplicationClient), nameof(MyReplicationClient.ProcessReplicationDestroy))]

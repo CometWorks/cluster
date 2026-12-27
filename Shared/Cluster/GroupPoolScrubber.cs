@@ -193,6 +193,7 @@ internal static class GroupPoolScrubber
         (int untracked, int trackedEntities) = ScrubProceduralTracking();
         (int hazardReceivers, int hazardReceiversLeft) = ScrubHazardReceivers();
         (int identityHandlers, int identities) = ScrubIdentityHandlers();
+        int neighbors = ClosedGridLinks.ScrubNeighbors();
         m_trackedEntities = trackedEntities;
         m_hazardReceivers = hazardReceiversLeft;
         m_identities = identities;
@@ -203,6 +204,7 @@ internal static class GroupPoolScrubber
             || untracked > 0
             || hazardReceivers > 0
             || identityHandlers > 0
+            || neighbors > 0
         )
             Console.WriteLine(
                 "[ClusterPlugin] group_pool_scrub closedAnimationControllers="
@@ -217,6 +219,8 @@ internal static class GroupPoolScrubber
                     + hazardReceivers
                     + " staleIdentityHandlers="
                     + identityHandlers
+                    + " closedNeighbors="
+                    + neighbors
             );
         if (liveTerminalBlocks > 0)
             Console.WriteLine(

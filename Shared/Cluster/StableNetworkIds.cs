@@ -51,6 +51,9 @@ internal static class StableNetworkIds
     /// <summary>Grids, bodies and safe zones that lack one of their ids. Each is in the log (kept_view_taken).</summary>
     internal static long TakenRoots => Interlocked.Read(ref m_takenRoots);
 
+    /// <summary>The self-test made this one itself.</summary>
+    internal static void ForgetTakenRoot() => Interlocked.Decrement(ref m_takenRoots);
+
     internal static bool Enabled => ClusterConfig.GetBool("flip.keepView");
 
     /// <summary>The network id of a key: at least <see cref="First"/>, never 0.</summary>

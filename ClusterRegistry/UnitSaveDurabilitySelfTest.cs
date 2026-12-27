@@ -24,7 +24,8 @@ internal static partial class SelfTest
         long unit,
         NodeRegistration node,
         long stamp,
-        bool durable = false
+        bool durable = false,
+        long unitEpoch = 0
     ) =>
         registry.SaveUnit(
             unit,
@@ -34,7 +35,8 @@ internal static partial class SelfTest
             stamp,
             1,
             UnitBody(unit, stamp),
-            durable: durable
+            durable: durable,
+            unitEpoch: unitEpoch
         );
 
     private static string BedFolder(UnitBed bed) =>
@@ -331,6 +333,44 @@ internal static partial class SelfTest
             "two's final save of the unit"
         );
         DurabilityAssert(FlipRefused() == null, "then two reports Empty");
+        TestUnitFinalBeforeCommit();
+    }
+
+    /// <summary>SE-3243: a unit goes back to the node it came from during a stop, and that node's final save arrives
+    /// before the flip is committed. It got the old epoch as a save of the owner before the last flip, was answered as
+    /// kept and never sent again, so the stop waited for the drain's time limit.</summary>
+    private static void TestUnitFinalBeforeCommit()
+    {
+        using var bed = new UnitBed();
+        NodeRegistration one = bed.Nodes["one"];
+        DurabilityAssert(SaveOf(bed.Registry, TestUnit, one, 100), "one saved its unit");
+        long there = bed.Registry.GrantUnit(TestUnit, "two");
+        bed.Beat("two", new UnitReport(TestUnit, UnitReport.Sim, there));
+        long back = bed.Registry.GrantUnit(TestUnit, "one");
+        bed.Registry.CloseNode(one.Node, one.Epoch);
+        bool refused = false;
+        try
+        {
+            SaveOf(bed.Registry, TestUnit, one, 200, durable: true, unitEpoch: back);
+        }
+        catch (RegistryConflictException)
+        {
+            refused = true;
+        }
+        DurabilityAssert(
+            refused && bed.Registry.UnitSaveOf(TestUnit)?.Stamp == 100,
+            "a final save is refused until the flip to its epoch is committed"
+        );
+        DurabilityAssert(
+            SaveOf(bed.Registry, TestUnit, one, 150),
+            "a save of the owner before the last flip is still kept"
+        );
+        bed.Beat("one", new UnitReport(TestUnit, UnitReport.Sim, back));
+        DurabilityAssert(
+            SaveOf(bed.Registry, TestUnit, one, 200, durable: true, unitEpoch: back),
+            "sent again after the commit it is kept"
+        );
+        bed.Registry.MarkEmpty(one.Node, one.Epoch); // Throws while the unit counts as not saved.
     }
 
     /// <summary>CleanStopLosesNothing: a stop waits for the final save of a unit whose owner is live, names a unit whose

@@ -35,7 +35,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private readonly ManualResetEventSlim _stop = new(false);
     private readonly HttpClient _http;
-    private readonly HttpClient _importHttp;
+    private readonly HttpClient _viewHttp;
     private readonly SemaphoreSlim _rotation = new(1, 1);
 
     private async Task WaitRotationAsync(string source, bool always)
@@ -145,19 +145,23 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 $"The cluster's DedicatedServer64 is game {gameVersion}, not {expectedVersion} (CLUSTER_DIRECT_TRANSPORT_VERSION)"
             );
         _options = options;
-        // SE-2221: one connection pool for both clients, so the import goes out on a connection the balance pass keeps
+        // SE-2221: one connection pool for both clients, so a view goes out on a connection the balance pass keeps
         // open instead of opening one (a TCP handshake, a round trip across a region link).
         NodeCallHandler nodeCalls = new(this) { InnerHandler = NodeConnections(NodeIdleTimeout) };
         _http = new HttpClient(nodeCalls, disposeHandler: false);
         _http.Timeout = NodeCallTimeout;
-        // SE-1759: the import call's deadline is sized per transfer (ImportTimeout), so its client has none.
-        _importHttp = new HttpClient(nodeCalls, disposeHandler: false)
+        // SE-3241: a view has deadlines of its own (ViewLimit).
+        _viewHttp = new HttpClient(nodeCalls, disposeHandler: false)
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };
         if (options.AdminToken != null)
-            _http.DefaultRequestHeaders.Authorization =
-                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", options.AdminToken);
+            _http.DefaultRequestHeaders.Authorization = _viewHttp
+                .DefaultRequestHeaders
+                .Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+                "Bearer",
+                options.AdminToken
+            );
         _paused = options.Paused;
         _costModel = CostModel.Load(options.CostModelPath);
         _adminTokens =
@@ -449,7 +453,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         _steam?.Dispose();
         _stop.Dispose();
         _http.Dispose();
-        _importHttp.Dispose();
+        _viewHttp.Dispose();
         _registry?.Dispose();
         _events.Dispose();
     }
@@ -5865,7 +5869,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             .Request.QueryString["bodies"]
                             ?.Split(',', StringSplitOptions.RemoveEmptyEntries)
                             .Select(id => long.Parse(id, CultureInfo.InvariantCulture))
-                            .ToArray()
+                            .ToArray(),
+                        // SE-3243: a final save's epoch of the unit; 0 (any other save, an older node) is not checked.
+                        long.TryParse(
+                            context.Request.QueryString["unitEpoch"],
+                            CultureInfo.InvariantCulture,
+                            out long unitEpoch
+                        )
+                            ? unitEpoch
+                            : 0
                     );
                 }
                 catch (UnitEndedException ended)
@@ -7350,7 +7362,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
         /// <summary>SE-3007: the client's view (ClientHandoverState) between a node that never took it over, because the
         /// body had left again, and the next one.</summary>
-        public string? UnadoptedView;
+        public PlayerView? UnadoptedView;
 
         public volatile AskedRoom? Room;
 

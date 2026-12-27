@@ -49,6 +49,12 @@ internal static partial class GhostGrids
     private static int m_regrouping;
     private const int RegroupRetryMs = 5000;
 
+    /// <summary>SE-3239: how long a refused unit pass waits; it doubles with every refusal in a row up to
+    /// <see cref="RegroupRetryMs"/>. Most refusals only last until the Registry has committed the flip of a unit that
+    /// just started here, and a pilot whose cockpit broke off meanwhile has no control until the pass is through.</summary>
+    private const int RefusedRetryMs = 500;
+    private static int m_refusedRetryMs = RefusedRetryMs;
+
     /// <summary>Units a regroup request is on its way for: no periodic save, park or flip of them meanwhile.</summary>
     private static readonly ConcurrentDictionary<long, bool> Regrouping = new();
 
@@ -566,7 +572,8 @@ internal static partial class GhostGrids
             Log("unit pass (" + why + ") refused or failed: " + exception.Message);
             Post(() =>
             {
-                m_lifecycleNotBeforeMs = Environment.TickCount64 + RegroupRetryMs;
+                m_lifecycleNotBeforeMs = Environment.TickCount64 + m_refusedRetryMs;
+                m_refusedRetryMs = Math.Min(2 * m_refusedRetryMs, RegroupRetryMs);
                 EndRegroup(plan);
             });
         }
@@ -647,6 +654,7 @@ internal static partial class GhostGrids
         string why
     )
     {
+        m_refusedRetryMs = RefusedRetryMs;
         foreach ((long unit, long epoch) in created)
         {
             UnitService.Created(unit, epoch);

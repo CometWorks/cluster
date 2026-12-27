@@ -737,6 +737,9 @@ internal sealed partial class GatewayRegistry
     /// <see cref="CommitUnitSave"/>): a commit per save held the lock for most of each heartbeat's wait once hundreds of
     /// units were owned (SE-2893), and an answer before the commit let a Registry crash lose a save its owner then never
     /// wrote again.
+    /// SE-3243: a final save names the epoch its state was taken at (<paramref name="unitEpoch"/>). One that arrives
+    /// before the flip to that epoch is committed is refused, and the node sends it again. It was taken as one of the
+    /// owner before the last flip and got the old epoch, so the node could never report itself Empty.
     /// </summary>
     internal bool SaveUnit(
         long unit,
@@ -750,7 +753,8 @@ internal sealed partial class GatewayRegistry
         double[]? sphere = null,
         bool durable = true,
         UnitRestFacts? rest = null,
-        long[]? bodies = null
+        long[]? bodies = null,
+        long unitEpoch = 0
     )
     {
         // SE-2893: the encoding stays out of the lock.
@@ -771,6 +775,10 @@ internal sealed partial class GatewayRegistry
             if (UnitNodeLost(from) || (from != row.Owner && from != row.Previous))
                 throw new RegistryConflictException(
                     $"node {node} at epoch {nodeEpoch} neither owns unit {unit} nor owned it before the last flip"
+                );
+            if (unitEpoch > row.Epoch)
+                throw new RegistryConflictException(
+                    $"the flip of unit {unit} to epoch {unitEpoch} is not committed yet, it is at {row.Epoch}"
                 );
             if (_state.UnitSaves.TryGetValue(unit, out UnitSave? stored) && stored.Stamp >= stamp)
                 return false;

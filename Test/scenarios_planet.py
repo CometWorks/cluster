@@ -66,7 +66,7 @@ from clients import REMOTE_PASSWORD, REMOTE_USER, Client
 from cluster import CRASH_ENV, MAGNETAR_GITHUB_CACHE, ClusterError, port_open, share_github_cache, split_endpoint, \
     wait_until
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _grid_ops, _join, _lines, _nodes, \
-    _partitions, _put_client_on, _wait_line
+    _put_client_on, _wait_line
 from scenarios_recovery import RECOVERY_TIMEOUT
 from unit_rebuild_scenario import import_unit_copies
 from se_remote import RemoteAPI
@@ -1720,7 +1720,9 @@ def p2_vox_01(bench) -> None:
             if target is not None and (target.get("hit") is False or target.get("distance", 0) >= 2.9):
                 seen = True
                 break
-            # Fallback proof: descend into the cut itself.
+            # Fallback proof: descend into the cut itself, from right above it. From up to 3 m beside it the client ends on
+            # the cut's side, about as far beside the stance as under it.
+            _try(lambda: _fly_leg(api, stance, 1, 40))
             enter = _fly_leg(api, mouth, 2, 80)
             # The client moves its own character: one that is deeper under the stance than it is beside it, is in the cut.
             offset = _sub(enter.get("position") or stance, stance)

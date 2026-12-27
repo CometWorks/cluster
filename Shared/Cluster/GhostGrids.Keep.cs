@@ -224,6 +224,33 @@ internal static partial class GhostGrids
         });
     }
 
+    /// <summary>SE-3256: the grid leaves this node, and its ghost becomes a shadow that gets
+    /// <paramref name="change"/> from the other node, as <see cref="ApplyShadow"/> does it.</summary>
+    internal static void LeftGridSelfTest(MyCubeGrid grid, Action<MyObjectBuilder_CubeGrid> change)
+    {
+        MyObjectBuilder_CubeGrid Builder() => (MyObjectBuilder_CubeGrid)grid.GetObjectBuilder();
+        MyObjectBuilder_CubeGrid changed = Builder();
+        change(changed);
+        GridState old = Encode(Builder()),
+            next = Encode(changed);
+        ToGhosts(grid.EntityId, "self-test", [grid], []);
+        Ghosts[grid.EntityId].Unit = grid.EntityId;
+        var (header, blocks, removed) = Difference(old, next);
+        if (
+            PatchCause(grid.EntityId, () => Compare(old, next, header, blocks, removed), out _) is
+            { } cause
+        )
+            throw new Exception("the shadow didn't take the change: " + cause);
+    }
+
+    internal static void EndSelfTest(MyCubeGrid grid)
+    {
+        if (grid == null)
+            return;
+        Ghosts.Remove(grid.EntityId);
+        Drop(grid);
+    }
+
     /// <summary>Game thread: the ghosts the stop made follow <paramref name="owner"/>'s feed. False when one of them is
     /// gone, and the unit is ghosted from a new snapshot.</summary>
     private static bool AdoptGhosts(string owner, MyObjectBuilder_CubeGrid[] builders)
@@ -332,6 +359,7 @@ internal static partial class GhostGrids
             MyObjectBuilder_CubeGrid builder = builders[i];
             MoveTo(grid, builder);
             grid.DestructibleBlocks = builder.DestructibleBlocks;
+            LateIntegrity.Started(grid);
             grid.Editable = builder.Editable;
             grid.Save = true;
             EnableBodies(grid, ghosts[i].Disabled ?? new List<MyEntity>());

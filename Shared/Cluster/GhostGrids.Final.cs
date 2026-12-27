@@ -358,7 +358,8 @@ internal static partial class GhostGrids
             },
             profiles: final.Profiles,
             loose: final.Loose,
-            pluginStates: final.PluginStates ?? "{}"
+            pluginStates: final.PluginStates ?? "{}",
+            finalEpoch: final.Epoch
         );
     }
 }

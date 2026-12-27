@@ -119,5 +119,6 @@ internal static partial class ClusterSelfTest
         Register<MyTerminalReplicable, MySyncedBlock>(twice, block, 1);
         Register<MyTerminalReplicable, MySyncedBlock>(twice, block, 1);
         Assert(StableNetworkIds.TakenRoots == before + 1, "a block is not counted as a grid");
+        StableNetworkIds.ForgetTakenRoot(); // the node's own count, which P2-KEEP-VIEW reads
     }
 }
