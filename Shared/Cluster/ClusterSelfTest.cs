@@ -97,6 +97,7 @@ internal static partial class ClusterSelfTest
         ("network-id-clash", NetworkIdClash), // SE-3199
         ("leftover-components", LeftoverComponents), // SE-3137
         ("sliced-build", SlicedBuildRules), // SE-3161
+        ("event-controllers", EventControllerRules), // SE-3256
         ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("state-packet-size", StatePacketSize), // SE-3226
