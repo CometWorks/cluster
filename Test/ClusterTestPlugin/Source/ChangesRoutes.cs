@@ -261,16 +261,6 @@ internal static class ChangesRoutes
                 );
             }
         );
-        // POST /changes-fill?grid= -> {containers}: ten stacks into every cargo container.
-        TestRoutes.Add(
-            "POST",
-            "/changes-fill",
-            context =>
-            {
-                long id = TestRoutes.Long(context, "grid");
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Fill(Grid(id))));
-            }
-        );
         // GET /changes-timing -> [{what, ms}]: how long each client's view took to capture and to adopt since the last call.
         TestRoutes.Add(
             "GET",
@@ -536,22 +526,40 @@ internal static class ChangesRoutes
         };
     }
 
-    private static object Fill(MyCubeGrid grid)
+    internal static object Fill(MyCubeGrid grid)
     {
         List<MyInventory> boxes = grid.GetFatBlocks<MyCargoContainer>()
             .Select(box => (MyInventory)box.GetInventory(0))
             .ToList();
+        // Different in every container, as in a player's base: the state that carries them is packed.
+        var random = new Random(1);
+        MyDefinitionId[] items = MyDefinitionManager
+            .Static.GetAllDefinitions()
+            .OfType<MyPhysicalItemDefinition>()
+            .Select(item => item.Id)
+            .Where(id =>
+                id.TypeId == typeof(MyObjectBuilder_Component)
+                || id.TypeId == typeof(MyObjectBuilder_Ingot)
+                || id.TypeId == typeof(MyObjectBuilder_Ore)
+            )
+            .OrderBy(id => id.ToString())
+            .ToArray();
         foreach (MyInventory box in boxes)
         {
             box.ClearItems();
-            foreach (string name in Ingots)
-                box.AddItems(5, new MyObjectBuilder_Ingot { SubtypeName = name });
+            box.m_nextItemID = (uint)random.Next(2000);
+            random.Shuffle(items);
+            foreach (MyDefinitionId id in items.Take(10))
+                box.AddItems(
+                    id.TypeId == typeof(MyObjectBuilder_Component)
+                        ? random.Next(1, 30)
+                        : (MyFixedPoint)(1 + 50 * random.NextDouble()),
+                    MyObjectBuilderSerializerKeen.CreateNewObject(id)
+                );
         }
         return new { containers = boxes.Count, stacks = boxes.Sum(box => box.GetItemsCount()) };
     }
 
-    private static readonly string[] Ingots =
-        "Iron Nickel Cobalt Magnesium Silicon Silver Gold Platinum Uranium Stone".Split(' ');
     private static readonly List<object> Timings = new();
     private static bool s_timed;
 

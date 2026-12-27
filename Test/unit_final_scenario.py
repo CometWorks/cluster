@@ -590,7 +590,12 @@ def run_late(bench) -> None:
         ]
 
     try:
-        wait_until(lambda: holders() or None, 120, "late: the unit is back")
+        # A node has the unit's role before it has built the grids.
+        wait_until(
+            lambda: holders() and present(bench, grid),
+            120,
+            "late: the unit is back with its grid",
+        )
     except ClusterError:
         pass
     there = holders()

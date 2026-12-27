@@ -8,11 +8,13 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.Replication;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
 using VRage.Game;
+using VRage.Game.Components;
 using VRage.Game.Entity;
 using VRage.Game.ModAPI;
 using VRage.ModAPI;
@@ -219,7 +221,7 @@ internal static class KeepViewRoutes
                 );
             }
         );
-        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&cabin=true][&lower=true][&extra=N][&rotors=N][&tools=true][&pistons=true]
+        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&cabin=true][&lower=true][&extra=N][&rotors=N][&tools=true][&pistons=true][&stacks=true]
         //   -> {grid, docked, blocks:{NAME: ENTITY}}: a 7x7 floor with a seat, a container, a light, a text panel, a
         //   rotor, a jukebox and a sound block; docked: a small ship over its connector;
         //   spare: a second gyroscope and a battery at the rear, for a ship that loses its front;
@@ -227,7 +229,8 @@ internal static class KeepViewRoutes
         //   pistons: one of each type, extended and moving, and a landing gear over a plate, close enough to lock;
         //   tools: a drill, a welder and a grinder on stalks under it, clear of everything;
         //   rotors: N more rotors on a plate beside the floor, each with a grid of its own on it (keep-view-link);
-        //   extra: N more blocks in slabs under it, four in ten with a terminal, past 10,000 one in ten.
+        //   extra: N more blocks in slabs under it, four in ten with a terminal, past 10,000 one in ten;
+        //   stacks: ten stacks of random items in every container, there before any client gets the grid.
         TestRoutes.Add(
             "POST",
             "/keep-view-spawn",
@@ -250,7 +253,8 @@ internal static class KeepViewRoutes
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
-                        Spawn(
+                    {
+                        dynamic made = Spawn(
                             at,
                             name,
                             isStatic,
@@ -263,8 +267,13 @@ internal static class KeepViewRoutes
                             Has("tools"),
                             Has("pistons"),
                             Has("spare")
-                        )
-                    )
+                        );
+                        if (Has("stacks"))
+                            ChangesRoutes.Fill(
+                                (MyCubeGrid)MyEntities.GetEntityById((long)made.grid)
+                            );
+                        return (object)made;
+                    })
                 );
             }
         );
@@ -706,6 +715,16 @@ internal static class KeepViewRoutes
             {
                 ulong client = (ulong)TestRoutes.Long(context, "client");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Ids(client)));
+            }
+        );
+        // GET /keep-view-given?client= -> the same, each with what it is: {id: "type of owner"}.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-given",
+            context =>
+            {
+                ulong client = (ulong)TestRoutes.Long(context, "client");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Given(client)));
             }
         );
         // GET /keep-view-pending?client= -> the objects this node has given that client, and those the client has not
@@ -1819,6 +1838,26 @@ internal static class KeepViewRoutes
             .m_clientStates.Values.Single(each => each.State.EndpointId.Id.Value == client)
             .Replicables.Keys.Select(each => server.GetNetworkIdByObject(each).Value)
             .ToArray();
+    }
+
+    private static Dictionary<string, string> Given(ulong client)
+    {
+        var server = (MyReplicationServer)
+            Sandbox.Engine.Multiplayer.MyMultiplayer.Static.ReplicationLayer;
+        var given = new Dictionary<string, string>();
+        foreach (
+            IMyReplicable each in server
+                .m_clientStates.Values.Single(one => one.State.EndpointId.Id.Value == client)
+                .Replicables.Keys
+        )
+        {
+            object what = (each as MyExternalReplicable)?.GetInstance();
+            IMyEntity owner = (what as MyEntityComponentBase)?.Entity ?? what as IMyEntity;
+            string grid = (owner as MyCubeBlock)?.CubeGrid?.DisplayName;
+            given[server.GetNetworkIdByObject(each).Value.ToString()] =
+                $"{(what ?? each).GetType().Name} of {owner} on {grid}";
+        }
+        return given;
     }
 
     private static object Seats(long id)

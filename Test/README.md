@@ -331,7 +331,8 @@ differently before any flip are left out, and the run prints them. An inventory'
 what the node takes for the client's items, so those two are compared. `--late` moves the docked floor 3 s after its
 passenger at the first change. `--stacks N` only changes the stacks of a container that the player closed, N rounds long.
 `--ghosts N` changes the items of containers while the next node has an older ghost of them (SE-3245). Two players go to that
-node, and both have to show the items as they are, before and after the containers follow. `--moves N` adds items to a
+node, and both have to show the items as they are, before that and once the containers follow. In between they show the
+ghost's items, which are as old as the ghost: that counts as known (SE-3248), and any other list is red. `--moves N` adds items to a
 container while two players and then its ship change the node. `--logins N` adds them while the player logs in. Each full run
 also makes an amount and a number of stacks wrong on purpose, and the comparison has to report both.
 
