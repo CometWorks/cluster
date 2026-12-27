@@ -138,6 +138,7 @@ LEGS = (
     "panels",
     "growing",
     "repeat",
+    "zone_block",
 )
 ON_REQUEST = (
     "pistons",
@@ -2244,6 +2245,91 @@ class Rig:
                 k for k, v in self.bodies(N1).items() if any(r["id"] == body for r in v)
             )
         return cockpit, seats, who
+
+    def zone_block(self) -> None:
+        """SE-3261: a ship with a safe zone block changes its node, with A at the controls and B in the passenger seat.
+        Both stay in their seats on their screens: the camera on the seat, the same body, and one key press leaves it. The
+        same ship without the block goes first.
+        """
+        bench, ship = self.bench, self.ship["grid"]
+        cockpit, seats, _ = self.both_seated()
+        rows = []
+
+        def shows(client: int) -> dict:
+            events = self.probes[client].events()
+            return next((e for e in reversed(events) if e["e"] == "control"), {})
+
+        for name in ("without", "with"):
+            if name == "with":
+                self.node(N1, f"/keep-view-zone-block?grid={ship}", "POST")
+                time.sleep(5)
+            for target in (N2, N1):
+                before = {client: shows(client) for client in self.clients}
+                begin = time.time() * 1000
+                self.pin(ship, target)
+                for client in self.clients:
+                    self.follow(client, target)
+                time.sleep(15)  # longer than flip.keepViewSeconds
+                for client in self.clients:
+                    during = [
+                        e
+                        for e in self.probes[client].events()
+                        if e["e"] == "control" and e["t"] >= begin
+                    ]
+                    after = shows(client)
+                    row = {
+                        "block": name,
+                        "to": target,
+                        "client": "AB"[self.clients.index(client)],
+                        "cameras": [e["camera"] for e in during],
+                        "camera": [before[client].get("camera"), after.get("camera")],
+                        "body": [before[client].get("body"), after.get("body")],
+                        "uses": [before[client].get("uses"), after.get("uses")],
+                        "state": self.state(client),
+                    }
+                    rows.append(row)
+                    print("ZONEBLOCK " + json.dumps(row), flush=True)
+            for client, block in ((A, cockpit), (B, seats["passenger"])):
+                bench.apis[client].character_use()
+                left = _poll(lambda: self.state(client) != "sitting", 5)
+                bench.check(
+                    f"zone_block: {name} the block, one key press takes {'AB'[client == B]} out of the seat",
+                    bool(left) and shows(client).get("camera") == "MyCharacter",
+                    json.dumps([self.state(client), shows(client)])[:900],
+                )
+                time.sleep(2)
+                self.seat(client, block)
+                _poll(lambda: self.state(client) == "sitting", 10)
+        bench.record("zone_block", rows)
+        for name in ("without", "with"):
+            mine = [r for r in rows if r["block"] == name]
+            told = json.dumps(mine)[:2000]
+            bench.check(
+                f"zone_block: {name} the block, the camera of both stays on the seat",
+                all(
+                    r["camera"] == ["MyCockpit"] * 2
+                    and "MySpectatorCameraController" not in r["cameras"]
+                    for r in mine
+                ),
+                told,
+            )
+            bench.check(
+                f"zone_block: {name} the block, both sit in the same seat with the same body",
+                all(
+                    r["state"] == "sitting"
+                    and r["body"][0]
+                    and r["body"][0] == r["body"][1]
+                    and r["uses"][0] == r["uses"][1]
+                    for r in mine
+                ),
+                told,
+            )
+        # B's own place for the legs after this one.
+        bench.apis[B].character_use()
+        self.pin(self.rest["grid"], N1)
+        self.stand(B, self.rest["grid"], z=0.5)
+        self.pin(self.rest["grid"], N2)
+        self.follow(B, N2)
 
     def grids(self, name: str) -> dict[int, dict]:
         """{grid: {name, blocks, ghost}} of everything a node has."""

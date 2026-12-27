@@ -631,6 +631,17 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Seats(grid)));
             }
         );
+        // POST /keep-view-zone-block?grid=: a safe zone block beside the floor of a ship from /keep-view-spawn. A ship has no
+        // zone, only the block.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-zone-block",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => ZoneBlock(grid)));
+            }
+        );
         // POST /keep-view-seat?client=[&block=]: puts the client's body into that seat, or without one out of its seat.
         TestRoutes.Add(
             "POST",
@@ -1891,6 +1902,30 @@ internal static class KeepViewRoutes
                 free,
                 new MyDefinitionId(typeof(MyObjectBuilder_CryoChamber), "LargeBlockCryoChamber")
             ),
+        };
+    }
+
+    private static object ZoneBlock(long id)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        for (int x = 4; x <= 5; x++)
+        for (int z = -1; z <= 1; z++)
+            Build(grid, new Vector3I(x, 0, z));
+        var at = new Vector3I(4, 1, -1);
+        Build(
+            grid,
+            at,
+            new MyDefinitionId(
+                typeof(ObjectBuilders.SafeZone.MyObjectBuilder_SafeZoneBlock),
+                "SafeZoneBlock"
+            ),
+            Vector3.Up,
+            at + new Vector3I(1, 1, 2)
+        );
+        return new
+        {
+            block = grid.GetCubeBlock(at)?.FatBlock?.EntityId
+                ?? throw new InvalidOperationException("No safe zone block at " + at),
         };
     }
 
