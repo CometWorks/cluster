@@ -152,8 +152,7 @@ internal static partial class ClusterSelfTest
                 && !LeftoverComponentPatch.Concerns(block, StableNetworkIds.IdOf(777)),
             "only removals that the next node sends again are taken back"
         );
-        var piece = new MyCubeGridReplicable();
-        // What the client may have had before waits until what it hangs under is confirmed.
+        // A component that the client may have had before waits until its block is confirmed.
         bool Waits(bool pending, MyClient one, IMyReplicable component)
         {
             AccessTools
@@ -161,12 +160,6 @@ internal static partial class ClusterSelfTest
                 .SetValue(one, new MyConcurrentDictionary<IMyReplicable, MyReplicableClientData>());
             one.Replicables.Add(block, new MyReplicableClientData { IsPending = pending });
             return LeftoverComponentPatch.WaitsFor(server, component, block, one);
-        }
-        bool BlockWaits(bool pending, MyClient one)
-        {
-            one.Replicables.Clear();
-            one.Replicables.Add(piece, new MyReplicableClientData { IsPending = pending });
-            return LeftoverComponentPatch.WaitsFor(server, block, piece, one);
         }
         MyClient fresh = NewClient();
         Assert(
@@ -176,12 +169,6 @@ internal static partial class ClusterSelfTest
         LeftoverComponentPatch.Prefix(server, part, fresh, player);
         Assert(Waits(true, fresh, part), "the next copy waits for its block");
         Assert(!Waits(false, fresh, part), "and goes out once the block is confirmed");
-        Assert(!BlockWaits(true, fresh), "so does a block that goes out with its grid");
-        LeftoverComponentPatch.Prefix(server, block, fresh, player);
-        Assert(
-            BlockWaits(true, fresh) && !BlockWaits(false, fresh),
-            "a block that broke off waits until its piece is confirmed"
-        );
         Assert(
             Waits(true, view, another) && !Waits(true, view, fromRegistry),
             "any calculated id waits for a client that came from another node"

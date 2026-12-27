@@ -22,14 +22,14 @@ namespace ClusterPlugin;
 /// on this node and never got the component before.
 /// </para>
 /// <para>
-/// Blocks, their components and inventories are all looked up by the block's entity id, once. When a panel breaks off a
-/// station that the client is still loading, its message comes before the piece's last data, and the client finds the
-/// station's old panel, which then goes. The object stays with that one for good: the new panel shows no new text and
-/// can't be switched. So what the client may have had before waits until the client has confirmed what it hangs under
-/// (<see cref="WaitsForParent"/>): the client can't load the piece as long as it has another block with the same id.
+/// The new component could still find the old block, when that is about to go: a panel breaks off a station that the
+/// client is still loading, and the component comes before the piece. It would hang under the station's old panel, which
+/// then goes, and the panel would show no new text. The client takes no block that is closing, so one that it has
+/// confirmed is the new one: a component that it may have had before waits for that (<see cref="WaitsForBlock"/>).
 /// </para>
 /// <para>
-/// No removal for blocks: the game sends one when a block changes its grid, and there are several times as many of them.
+/// Not for blocks: the client doesn't take a block of a closing grid (MyTerminalReplicable.FindBlock), and there are
+/// several times as many of them.
 /// </para>
 /// </summary>
 [HarmonyPatch(typeof(MyReplicationServer), "SendReplicationCreate")]
@@ -55,15 +55,9 @@ internal static class LeftoverComponentPatch
         && obj is MyEventProxyEntityComponentReplicable
         && StableNetworkIds.IsStable(id);
 
-    private static bool FoundByBlock(IMyReplicable one) =>
-        one
-            is MyTerminalReplicable
-                or MyInventoryReplicable
-                or MyEventProxyEntityComponentReplicable;
-
     /// <summary>The game is about to create <paramref name="replicable"/> for the client. True: not yet, the client hasn't
-    /// confirmed what it hangs under.</summary>
-    internal static bool WaitsForParent(
+    /// confirmed its block.</summary>
+    internal static bool WaitsForBlock(
         MyReplicationServer server,
         IMyReplicable replicable,
         MyClient client
@@ -71,50 +65,46 @@ internal static class LeftoverComponentPatch
     {
         if (
             client?.State == null
-            || !FoundByBlock(replicable)
+            || replicable is not MyEventProxyEntityComponentReplicable
             || ReplicationNetworkIdPatch.IsDetachedProxy(replicable)
             || client.HasReplicable(replicable)
-            || replicable.GetParent() is not { } parent
-            || parent is not (MyCubeGridReplicable or MyTerminalReplicable)
-            || !WaitsFor(server, replicable, parent, client)
+            || replicable.GetParent() is not MyTerminalReplicable block
+            || !WaitsFor(server, replicable, block, client)
         )
             return false;
-        KeptView.Count("partsWaited");
+        KeptView.Count("componentsWaited");
         return true;
     }
 
     internal static bool WaitsFor(
         MyReplicationServer server,
-        IMyReplicable part,
-        IMyReplicable parent,
+        IMyReplicable component,
+        IMyReplicable block,
         MyClient client
     )
     {
-        if (
-            !StableNetworkIds.Enabled
-            || !client.Replicables.TryGetValue(parent, out MyReplicableClientData data)
-            || !data.IsPending
-            || !Clients.TryGetValue(client.State, out Known known)
-        )
-            return false;
-        uint id = server.GetNetworkIdByObject(part).Value;
-        return StableNetworkIds.IsStable(id) && (known.Arrived || known.Sent.Contains(id));
+        uint id = server.GetNetworkIdByObject(component).Value;
+        return client.Replicables.TryGetValue(block, out MyReplicableClientData data)
+            && data.IsPending
+            && Clients.TryGetValue(client.State, out Known known)
+            && (known.Arrived || known.Sent.Contains(id))
+            && Concerns(component, id);
     }
 
-    /// <summary>The client has confirmed <paramref name="parent"/>: what waited for it goes out.</summary>
+    /// <summary>The client has confirmed <paramref name="block"/>: what waited for it goes out.</summary>
     internal static void Confirmed(
         MyReplicationServer server,
-        IMyReplicable parent,
+        MyTerminalReplicable block,
         Endpoint endpoint
     )
     {
         if (
             !server.m_clientStates.TryGetValue(endpoint, out MyClient client)
-            || !client.IsReplicableReady(parent)
+            || !client.IsReplicableReady(block)
         )
             return;
-        foreach (IMyReplicable child in server.m_replicables.GetChildren(parent).ToArray())
-            if (FoundByBlock(child) && !client.HasReplicable(child))
+        foreach (IMyReplicable child in server.m_replicables.GetChildren(block).ToArray())
+            if (child is MyEventProxyEntityComponentReplicable && !client.HasReplicable(child))
                 server.AddForClient(child, endpoint, client, true);
     }
 
@@ -127,12 +117,10 @@ internal static class LeftoverComponentPatch
     )
     {
         uint id = __instance.GetNetworkIdByObject(obj).Value;
-        if (!StableNetworkIds.Enabled || !FoundByBlock(obj) || !StableNetworkIds.IsStable(id))
+        if (!Concerns(obj, id))
             return;
         Known known = Clients.GetOrCreateValue(client.State);
         bool before = !known.Sent.Add(id);
-        if (!Concerns(obj, id))
-            return;
         // One that it holds is its good copy.
         if (!before && !known.Arrived || KeptView.Holds(clientEndpoint.Id.Value, id))
             return;

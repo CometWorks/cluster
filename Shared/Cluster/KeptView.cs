@@ -2058,7 +2058,7 @@ internal static class KeptReadyPatch
     private static bool Prefix(
         MyReplicationServer __instance,
         MyPacket packet,
-        out (IMyReplicable Parent, Endpoint Client) __state
+        out (MyTerminalReplicable Block, Endpoint Client) __state
     )
     {
         __state = default;
@@ -2083,7 +2083,10 @@ internal static class KeptReadyPatch
         {
             // The game returns the packet, so the sender is noted here.
             if (loaded)
-                __state = (__instance.GetObjectByNetworkId(id) as IMyReplicable, packet.Sender);
+                __state = (
+                    __instance.GetObjectByNetworkId(id) as MyTerminalReplicable,
+                    packet.Sender
+                );
             return true;
         }
         packet.Return();
@@ -2093,10 +2096,10 @@ internal static class KeptReadyPatch
     [HarmonyPostfix]
     private static void Postfix(
         MyReplicationServer __instance,
-        (IMyReplicable Parent, Endpoint Client) __state
+        (MyTerminalReplicable Block, Endpoint Client) __state
     )
     {
-        if (__state.Parent is MyCubeGridReplicable or MyTerminalReplicable)
-            LeftoverComponentPatch.Confirmed(__instance, __state.Parent, __state.Client);
+        if (__state.Block != null)
+            LeftoverComponentPatch.Confirmed(__instance, __state.Block, __state.Client);
     }
 }
