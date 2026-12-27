@@ -71,32 +71,17 @@ internal static class LeftoverComponentPatch
     {
         if (
             client?.State == null
+            || !FoundByBlock(replicable)
             || ReplicationNetworkIdPatch.IsDetachedProxy(replicable)
             || client.HasReplicable(replicable)
-            || !FoundByBlock(replicable) && !replicable.IsReadyForReplication
             || replicable.GetParent() is not { } parent
             || parent is not (MyCubeGridReplicable or MyTerminalReplicable)
-            || !(
-                FoundByBlock(replicable)
-                    ? WaitsFor(server, replicable, parent, client)
-                    // The game sends the rest, like a safe zone block's component, right after the block.
-                    : !client.HasReplicable(parent) && BlockWaits(server, parent, client)
-            )
+            || !WaitsFor(server, replicable, parent, client)
         )
             return false;
         KeptView.Count("partsWaited");
         return true;
     }
-
-    private static bool BlockWaits(
-        MyReplicationServer server,
-        IMyReplicable block,
-        MyClient client
-    ) =>
-        block is MyTerminalReplicable
-        && block.GetParent() is MyCubeGridReplicable grid
-        && client.HasReplicable(grid)
-        && WaitsFor(server, block, grid, client);
 
     internal static bool WaitsFor(
         MyReplicationServer server,
@@ -105,12 +90,9 @@ internal static class LeftoverComponentPatch
         MyClient client
     )
     {
-        // The game goes through all that is below a grid while it sends it, so a component's turn comes while its block
-        // waits. The client drops what comes before its parent, and doesn't answer: the node would count it as given.
-        if (!client.Replicables.TryGetValue(parent, out MyReplicableClientData data))
-            return BlockWaits(server, parent, client);
         if (
             !StableNetworkIds.Enabled
+            || !client.Replicables.TryGetValue(parent, out MyReplicableClientData data)
             || !data.IsPending
             || !Clients.TryGetValue(client.State, out Known known)
         )
