@@ -16,7 +16,31 @@ namespace ClusterPlugin;
 
 internal static partial class ClusterSelfTest
 {
-    private static void ReturnedPilot()
+    private static void ReturnedPilot() =>
+        OnPilotThread("returned-pilot", () => CharacterUnits.ReturnedPilotRules(Assert));
+
+    /// <summary>SE-3258: a pilot who comes anew to a client that kept the grid.</summary>
+    private static void NewBodyParts() =>
+        OnPilotThread(
+            "new-body-parts",
+            () =>
+            {
+                MyCubeGrid grid = CharacterUnits.PilotedSeat();
+                MyCharacter pilot = grid.GetFatBlocks<MyCockpit>().First().Pilot;
+                try
+                {
+                    grid.SetReadyForReplication();
+                    KeptView.PartsOfNewBody(grid, Assert);
+                }
+                finally
+                {
+                    pilot?.Close();
+                    grid.Close();
+                }
+            }
+        );
+
+    private static void OnPilotThread(string section, Action rules)
     {
         Exception failure = null;
         using var done = new System.Threading.ManualResetEventSlim();
@@ -25,7 +49,7 @@ internal static partial class ClusterSelfTest
             {
                 try
                 {
-                    CharacterUnits.ReturnedPilotRules(Assert);
+                    rules();
                 }
                 catch (Exception error)
                 {
@@ -36,7 +60,7 @@ internal static partial class ClusterSelfTest
                     done.Set();
                 }
             },
-            "self-test returned-pilot"
+            "self-test " + section
         );
         Assert(
             done.Wait(TimeSpan.FromSeconds(30)),
@@ -49,6 +73,27 @@ internal static partial class ClusterSelfTest
 
 internal static partial class CharacterUnits
 {
+    /// <summary>Game thread: a cockpit with a pilot, a grid that isn't in the scene.</summary>
+    internal static MyCubeGrid PilotedSeat()
+    {
+        var seat = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Cockpit>(
+            "LargeBlockCockpit"
+        );
+        seat.Pilot = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Character>();
+        seat.Pilot.CharacterModel = "Default_Astronaut";
+        seat.Pilot.SubtypeName = "Default_Astronaut";
+        var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+        builder.GridSizeEnum = MyCubeSize.Large;
+        builder.PositionAndOrientation = seat.Pilot.PositionAndOrientation =
+            new MyPositionAndOrientation(new Vector3D(0, 0, -1e7), Vector3.Forward, Vector3.Up);
+        builder.CubeBlocks.Add(seat);
+        var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilder(builder, fadeIn: false);
+        // The game does it in the grid's first frame, which this one never has.
+        if (grid?.GetFatBlocks<MyCockpit>().FirstOrDefault() is { Pilot: { } pilot } cockpit)
+            cockpit.Hierarchy.AddChild(pilot);
+        return grid;
+    }
+
     /// <summary>
     /// SE-2849, node self-test "returned-pilot", game thread: a ship leaves with its pilot, breaks apart on the other
     /// node, and the piece with the seat comes back as another unit before the Gateway's drop of the first departure. The
@@ -63,24 +108,11 @@ internal static partial class CharacterUnits
 
         void Case(string name, bool returned, bool late, bool lives, bool left = false)
         {
-            var seat = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Cockpit>(
-                "LargeBlockCockpit"
-            );
-            seat.Pilot = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Character>();
-            seat.Pilot.CharacterModel = "Default_Astronaut";
-            seat.Pilot.SubtypeName = "Default_Astronaut";
-            var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
-            builder.GridSizeEnum = MyCubeSize.Large;
-            builder.PositionAndOrientation = seat.Pilot.PositionAndOrientation =
-                new MyPositionAndOrientation(new Vector3D(0, 0, -1e7), Vector3.Forward, Vector3.Up);
-            builder.CubeBlocks.Add(seat);
-            var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilder(builder, fadeIn: false);
+            MyCubeGrid grid = PilotedSeat();
             MyCharacter pilot = grid?.GetFatBlocks<MyCockpit>().FirstOrDefault()?.Pilot;
             try
             {
                 check(pilot != null, name + ": the seat has no pilot (the fixture is wrong)");
-                // The game does it in the grid's first frame, which this one never has.
-                grid.GetFatBlocks<MyCockpit>().First().Hierarchy.AddChild(pilot);
                 Sent[client] = new SentBody
                 {
                     Client = client,

@@ -974,6 +974,7 @@ internal static partial class KeptView
             }
             DestroyHeld(server, clientId, view, key, refused);
         }
+        DropParts(server, clientId, view, replicable);
         // A new object under an id the client still uses for something held.
         if (view.Ids.Count != 0)
         {
@@ -1542,6 +1543,89 @@ internal static partial class KeptView
     }
 
     // ================================================================== giving up
+
+    /// <summary>
+    /// SE-3258: the client gets this object anew, so it lost its old copy with all that hung under it, and gets that anew
+    /// as well. What is still held of it would be taken for something the client has: a pilot who changed the node in a
+    /// grid their client hadn't confirmed kept old health, oxygen and inventory. Here and not in
+    /// <see cref="DestroyHeld"/>, as a held part knows only its root, the grid for a pilot's, and this node may not have
+    /// the object yet when the client loses it. A grid is a root: its parts went with it.
+    /// </summary>
+    private static void DropParts(
+        MyReplicationServer server,
+        ulong clientId,
+        View view,
+        IMyReplicable anew
+    )
+    {
+        if (view.ByKey.Count == 0 || anew is MyCubeGridReplicable)
+            return;
+        foreach (IMyReplicable part in server.m_replicables.GetChildren(anew))
+        {
+            if (view.Forget(StableNetworkIds.KeyOf(part)) is { } state)
+            {
+                if (state.IsOpen)
+                    Doubtful.Taken(clientId, state.NetworkId);
+                Count("droppedPart:parent anew");
+            }
+            DropParts(server, clientId, view, part);
+        }
+    }
+
+    /// <summary>Node self-test, game thread: <paramref name="grid"/> has a pilot, and the client came with both.</summary>
+    internal static void PartsOfNewBody(MyCubeGrid grid, Action<bool, string> check)
+    {
+        const ulong clientId = 3258; // no Steam id
+        MyReplicationServer server = Server();
+        MyCharacter pilot = grid.GetFatBlocks<MyCockpit>().First().Pilot;
+        var body = (IMyReplicable)MyExternalReplicable.FindByObject(pilot);
+        var stats = (IMyReplicable)MyExternalReplicable.FindByObject(pilot.StatComp);
+        ulong root = StableNetworkIds.KeyOfGrid(grid.EntityId);
+        check(
+            body != null && stats?.GetParent() == body && RootKeyOf(stats) == root,
+            "the pilot's health hangs under the body, and that under the grid (the fixture is wrong)"
+        );
+        MyClientState state = ((MyMultiplayerServerBase)MyMultiplayer.Static).CreateClientState();
+        state.EndpointId = new Endpoint(new EndpointId(clientId), 0);
+        var client = new MyClient(state, server.m_callback);
+        List<IMyReplicable> parts = server.m_replicables.GetChildren(body).ToList();
+        View view = ViewOf(clientId);
+        try
+        {
+            void Add(ulong key, bool isBody = false) =>
+                view.Add(
+                    new ClientReplicableState
+                    {
+                        NetworkId = StableNetworkIds.IdOf(key),
+                        Key = key,
+                        RootKey = root,
+                        IsBody = isBody,
+                    },
+                    Deadline
+                );
+            Add(root);
+            Add(7);
+            Add(StableNetworkIds.KeyOf(body), true);
+            foreach (IMyReplicable part in parts)
+                Add(StableNetworkIds.KeyOf(part));
+            DestroyHeld(server, clientId, view, StableNetworkIds.KeyOf(body), "body");
+            check(!Claim(server, body, client), "the body is sent anew");
+            check(
+                parts.Contains(stats)
+                    && !parts.Any(part => view.ByKey.ContainsKey(StableNetworkIds.KeyOf(part))),
+                "a body that is sent anew brings its health and other parts along"
+            );
+            check(!Claim(server, stats, client), "its health is sent");
+            check(
+                view.ByKey.Count == 2 && view.ByKey.ContainsKey(root) && view.ByKey.ContainsKey(7),
+                "the grid and its other parts stay with the client"
+            );
+        }
+        finally
+        {
+            Views.Remove(clientId);
+        }
+    }
 
     private static void DestroyHeld(
         MyReplicationServer server,

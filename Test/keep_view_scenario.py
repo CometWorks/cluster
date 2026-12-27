@@ -435,6 +435,7 @@ class Rig:
         self.logged_off: set[int] = set()
         self.dead: set[int] = set()  # the probe answers only with a body
         self.begun = time.time()
+        self.hurts = 0
 
     # -- helpers ------------------------------------------------------
 
@@ -2160,6 +2161,27 @@ class Rig:
             found.setdefault(row["identity"], []).append(row)
         return found
 
+    def feels(self, client: int, when: str) -> None:
+        """SE-3258: the client shows its own health as the body's node changes it. Each call sets another value, as a body
+        that lost its parts keeps an old one."""
+        self.hurts += 1
+        health, seen = 92 - 4 * (self.hurts % 15), {}
+
+        def same() -> bool:
+            seen["client"] = (_character(self.bench.apis[client]) or {}).get("health")
+            return abs((seen["client"] or 0) - health) < 2
+
+        path = f"/body-test?client={client}&health={health}"
+        there = _try(self.node, self.body(client).get("Node"), path, "POST")
+        seen["node"] = (there or {}).get("health")
+        _poll(same, 10, interval=0.5)
+        print(f"HEALTH {when} {client % 10} {json.dumps(seen)}", flush=True)
+        self.bench.check(
+            f"{when}: client {client % 10} shows the health its body has",
+            seen["node"] is not None and same(),
+            json.dumps(seen),
+        )
+
     def seat(self, client: int, block: int) -> int:
         there = self.node(N1, f"/keep-view-seat?client={client}&block={block}", "POST")
         return there["body"]
@@ -3245,6 +3267,7 @@ class Rig:
             }
             if aboard:
                 row["sits"] = self.state(A)
+                self.feels(A, f"fresh {text}")
             else:
                 self.pin(grid, node)
                 # Far away it comes after what else the node has to say about this and all other grids since the change.
@@ -4647,6 +4670,7 @@ class Rig:
                 return found[-1] == {}
 
             clean = _poll(none, 15)
+            self.feels(client, "at the end")
             left = found[-1] or {}
             print(
                 f"LEFT {client % 10} {len(left)} {json.dumps(Counter(left.values()))}"
