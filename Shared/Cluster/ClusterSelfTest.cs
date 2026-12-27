@@ -146,6 +146,7 @@ internal static partial class ClusterSelfTest
         ("ghost-character-feed", GhostCharacters.FeedVersionRules), // SE-3032
         ("returned-pilot", ReturnedPilot), // SE-2849
         ("new-body-parts", NewBodyParts), // SE-3258
+        ("seat-beside-zone", SeatBesideZone), // SE-3261
     };
 
     /// <summary>

@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using ObjectBuilders.SafeZone;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
+using Sandbox.Game.SessionComponents;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -36,6 +39,58 @@ internal static partial class ClusterSelfTest
                 {
                     pilot?.Close();
                     grid.Close();
+                }
+            }
+        );
+
+    /// <summary>SE-3261: a grid with a safe zone block leaves with its pilot. The zone goes at once and the pilot stays in
+    /// the seat, where the clients have it.</summary>
+    private static void SeatBesideZone() =>
+        OnPilotThread(
+            "seat-beside-zone",
+            () =>
+            {
+                MyCubeGrid grid = CharacterUnits.PilotedSeat(
+                    new MyObjectBuilder_SafeZoneBlock
+                    {
+                        SubtypeName = "SafeZoneBlock",
+                        EntityId = MyEntityIdentifier.AllocateId(),
+                        Min = new Vector3I(0, 0, 5),
+                    }
+                );
+                MyCockpit seat = grid.GetFatBlocks<MyCockpit>().First();
+                MySafeZoneBlock block = grid.GetFatBlocks<MySafeZoneBlock>().First();
+                MyCharacter pilot = seat.Pilot;
+                MyEntity zone = null;
+                try
+                {
+                    zone = MySessionComponentSafeZones.CrateSafeZone(
+                        block.WorldMatrix,
+                        MySafeZoneShape.Sphere,
+                        MySafeZoneAccess.Blacklist,
+                        null,
+                        null,
+                        20f,
+                        enable: false,
+                        safeZoneBlockId: block.EntityId
+                    );
+                    block.m_safeZoneManager.m_safeZoneEntityId.Value = zone.EntityId;
+                    GhostGrids.LeaveSelfTest(grid);
+                    Assert(zone.Closed || zone.MarkedForClose, "the zone is still here");
+                    Assert(
+                        !grid.MarkedForClose && GhostGrids.IsGhost(grid),
+                        "the grid didn't stay as a ghost"
+                    );
+                    Assert(
+                        seat.Pilot == pilot && pilot.Parent == seat && !pilot.MarkedForClose,
+                        "the pilot was put out of the seat"
+                    );
+                }
+                finally
+                {
+                    pilot?.Close();
+                    zone?.Close();
+                    GhostGrids.EndSelfTest(grid);
                 }
             }
         );
@@ -74,7 +129,7 @@ internal static partial class ClusterSelfTest
 internal static partial class CharacterUnits
 {
     /// <summary>Game thread: a cockpit with a pilot, a grid that isn't in the scene.</summary>
-    internal static MyCubeGrid PilotedSeat()
+    internal static MyCubeGrid PilotedSeat(params MyObjectBuilder_CubeBlock[] others)
     {
         var seat = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Cockpit>(
             "LargeBlockCockpit"
@@ -87,6 +142,7 @@ internal static partial class CharacterUnits
         builder.PositionAndOrientation = seat.Pilot.PositionAndOrientation =
             new MyPositionAndOrientation(new Vector3D(0, 0, -1e7), Vector3.Forward, Vector3.Up);
         builder.CubeBlocks.Add(seat);
+        builder.CubeBlocks.AddRange(others);
         var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilder(builder, fadeIn: false);
         // The game does it in the grid's first frame, which this one never has.
         if (grid?.GetFatBlocks<MyCockpit>().FirstOrDefault() is { Pilot: { } pilot } cockpit)

@@ -269,7 +269,7 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
   state. Its bodies go back into Havok, its blocks update again and its scripts go on. A rebuild would close the
   grid under the pilot: the game then puts the body beside the seat, and the copy in the builder has to go as a
   duplicate, which is how the first client test lost the seat. A unit of several grids, one with a locked landing
-  gear or a connected connector, and one whose stop closed its grids (a safe zone block, `ghost.keepEntity` off) is
+  gear, a connected connector or a safe zone block, and one whose stop closed its grids (`ghost.keepEntity` off) is
   still built again. Whoever sits in it at that moment, pilot or passenger, is put into the same seat of the new grid
   (`SeatAgain`, SE-3085), and beside it when the seat is gone or taken. A client that has to get the grid anew loses
   the standing body first and gets it back in its seat: with the body still there, the game client can crash. A body
@@ -523,6 +523,10 @@ the simulated grid, and the simulated grid closed at T for a new ghost. A burst 
   the grids and blocks leave the update lists, the scripts stop (their memory went with the final state), and
   nothing is destructible or editable any more. Each ghost moves on from the pose and velocities it had at T until the
   new owner's feed takes over.
+- **Safe zone blocks** (SE-3261). The zone of a block is an entity of its own, and only the node that simulates the block
+  has it. So the stop closes the zone and keeps the grid (`BlockSafeZones.Leaves`). Up to 0.4.47 it closed the whole
+  grid, also that of a ship, which can't have a zone. That put everybody aboard out of their seats on the old node, and
+  the new node then took the body away from the client, whose camera stayed behind in the free view.
 - **Ghost to shadow.** The first state is applied to the ghost as a delta (see "Apply" above).
 - **Shadow to sim.** The shadow's entity goes back into the Havok world at the final state's pose and velocities and
   into the update lists. Its scripts are compiled again and get their memory back, as in a build, and resting
