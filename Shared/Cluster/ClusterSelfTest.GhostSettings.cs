@@ -123,11 +123,15 @@ internal static partial class ClusterSelfTest
                 new Vector3I(1, 0, 0),
                 new Vector3I(3, 0, 0)
             );
+            Assert(
+                GhostGrids.AsksAnewSelfTest(grids[1]),
+                "a shadow that ends without a start asks for the settings it missed"
+            );
         }
         finally
         {
-            foreach (MyCubeGrid grid in grids)
-                grid?.Close();
+            grids[0]?.Close();
+            GhostGrids.EndSelfTest(grids[1]);
         }
     }
 
