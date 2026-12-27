@@ -401,7 +401,10 @@ internal static class UnvisitedNpcSweeper
                 int blocks = group.Sum(x => x.BlocksCount);
                 Vector3D position = root.PositionComp.GetPosition();
                 foreach (MyCubeGrid member in group)
+                {
+                    EncounterAsteroids.Swept(member);
                     member.Close();
+                }
                 m_removedTotal++;
                 if (gap)
                     m_removedInGap++;

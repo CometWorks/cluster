@@ -716,6 +716,7 @@ public static class ClusterRuntime
         TrashSettingsService.Install();
         WeatherAuthorityService.Install();
         AsteroidSpawnService.Install();
+        EncounterAsteroids.Install();
         // The premade cluster world is the single source of the cluster-wide game rules; the per-node
         // auto-generated dedicated config must not overwrite them at load.
         MySandboxGameSeams.ClusterKeepPremadeSessionSettings = () => IsClustered;
@@ -2005,6 +2006,7 @@ public static class ClusterRuntime
         TrashSettingsService.Update();
         WeatherAuthorityService.Update();
         AsteroidSpawnService.Update();
+        EncounterAsteroids.Update();
         AsteroidStorageWarmup.Update(); // once per node process: procedural asteroid storages cached off the game thread
         SpawnDirectorService.Update();
         DropContainerDirectorService.Update();

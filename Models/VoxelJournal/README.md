@@ -68,3 +68,18 @@ The crash case permits the Registry to see a volatile suffix to exercise the los
 | PromotionEarlyConfirm | `AckedKept` fails: the slot crashes before its copy is complete, and the next one copies from it |
 
 The copy reads the other slot's folder on the same host. The model does not cover a source folder that is gone. In that case the promoted World Authority logs an error and serves with its own data.
+
+### MES asteroid lifecycle
+
+`Encounter.tla` follows one unique spawn on two nodes. Disk and replica states are
+absent (0), active (1) and retired (2). Build and rock states are absent (0),
+pristine (1) and edited (2). Mining abstracts the existing journal replay model
+as one step once the node learns of the edit.
+
+| Action | Code |
+| --- | --- |
+| Commit, Cleanup | EncounterAsteroids writes the authority manifest before publication. MES cleanup and UnvisitedNpcSweeper retire the rock through its stored voxel ID. A removal supersedes retries of the same spawn. |
+| Receive, Restart | GlobalStateChannel snapshots restore the active set on a fresh node. |
+| Start, Finish, Drop | EncounterAsteroids.Update polls a worker, checks membership and the current base again, and closes retired maps. |
+| Spawn | On the next update, the Octahedron MES hook resumes SpawnPrefab with the installed voxel ID. |
+| Mine | VoxelJournalService replays edits and installs compacted bases. |

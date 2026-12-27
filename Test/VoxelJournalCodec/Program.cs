@@ -196,3 +196,38 @@ VoxelJournalCoverage.KeepBothCuts(Vector3I.Zero, new Vector3I(2), cube, new byte
 if (cube[26] != 0 || cube.Count(value => value == 0) != 1)
     throw new Exception("The merge must index both boxes in x, y, z order");
 Console.WriteLine("PASS dirty capture keeps the local and the foreign cut");
+
+var directory = Directory.CreateTempSubdirectory();
+try
+{
+    var file = Path.Combine(directory.FullName, "rocks.json");
+    var manifest = EncounterManifest.Load(file);
+    var rock = new EncounterRock(1, "TorusWithManyTunnels_256x128x256", -3.25, 4, 5, 120);
+    var other = rock with { Id = 2, X = 5 };
+    if (!manifest.Apply(rock, 0) || manifest.Apply(rock, 0) || !manifest.Apply(other, 0))
+        throw new Exception("Repeated or concurrent spawn");
+    manifest.Save(file, 0);
+    manifest = EncounterManifest.Load(file);
+    EncounterRock[] Active() =>
+        System.Text.Json.JsonSerializer.Deserialize<EncounterRock[]>(manifest.Snapshot());
+    var rows = Active();
+    if (rows.Length != 2 || !rows.Contains(rock) || !rows.Contains(other))
+        throw new Exception("Lost a prefab instance on restart");
+    if (!manifest.Apply(rock with { Prefab = null }, 1))
+        throw new Exception("Removal ignored");
+    manifest.Save(file, 1);
+    manifest = EncounterManifest.Load(file);
+    if (manifest.Apply(rock, 2) || Active().Single() != other)
+        throw new Exception("Late spawn recreated removed rock");
+    manifest.Save(file, 122);
+    manifest = EncounterManifest.Load(file);
+    if (manifest.Apply(rock, 122) || Active().Single() != other)
+        throw new Exception("Expired request or permanent rock mishandled");
+    Console.WriteLine(
+        "PASS encounter retry, concurrent instances, retirement and authority restart"
+    );
+}
+finally
+{
+    directory.Delete(true);
+}
