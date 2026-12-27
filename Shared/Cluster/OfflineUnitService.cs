@@ -25,11 +25,16 @@ namespace ClusterPlugin;
 ///   minute: a unit is unloaded when nobody is near, so it is at rest by then.
 /// - The World Authority reads the facts of the offline units every 5 s (<see cref="Poll"/>,
 ///   <c>GET /registry/unit-ledgers</c>) and merges them as it merges the offline partitions' rows. Their antennas have
-///   the origin <c>unit:ID</c>; a laser or a remote terminal that needs one loads the unit (<see cref="RequestLoad"/>).
+///   the origin <c>unit:ID</c> and <see cref="PausedMark"/> after the grid's name; a laser or a remote terminal that
+///   needs one loads the unit (<see cref="RequestLoad"/>).
 /// </summary>
 internal static class OfflineUnitService
 {
     private const string OriginPrefix = "unit:";
+
+    /// <summary>SE-3262: after the name of an offline unit in the players' list of remote grids: it answers no script until
+    /// it is loaded, which Control and Terminal do.</summary>
+    internal const string PausedMark = " (paused)";
     private const double MotionReportMilliseconds = 60000;
     private static readonly HttpClient Gateway = ClusterHttp.Client(TimeSpan.FromSeconds(15));
     private static readonly string GatewayRoot = Environment
@@ -436,8 +441,13 @@ internal static class OfflineUnitService
                                 ) ?? Array.Empty<AntennaGraphEntry>()
                             )
                             {
-                                AntennaGraphCodec.ReadBuilderShared(entry);
-                                antennas.Add(entry with { Origin = OriginOf(row.Unit) });
+                                AntennaGraphEntry paused = entry with
+                                {
+                                    Origin = OriginOf(row.Unit),
+                                    Builder = AntennaGraphCodec.MarkName(entry.Builder, PausedMark),
+                                };
+                                AntennaGraphCodec.ReadBuilderShared(paused);
+                                antennas.Add(paused);
                             }
                         spheres.AddRange(
                             (row.Spheres ?? Array.Empty<double[]>()).Where(x => x is { Length: 4 })

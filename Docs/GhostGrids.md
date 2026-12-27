@@ -1309,7 +1309,8 @@ The cluster services see units (SE-2941):
   Registry (`POST /registry/unit-ledgers?node=`) when they change: at once for a new shape, at most once a minute for
   a move. The Registry keeps the ledger of a unit with its row and drops it with the row. The World Authority polls
   `GET /registry/unit-ledgers`, which lists the offline units only, and adds them to
-  the PCU and block limits, the safe zone ledger, the antenna graph (origin `unit:ID`) and the jump obstacles. A laser
+  the PCU and block limits, the safe zone ledger, the antenna graph (origin `unit:ID`) and the jump obstacles. The
+  grid's name in such an antenna ends with "(paused)", which players see in their list of remote grids (SE-3262). A laser
   call-up or a remote pull that reaches an offline unit loads it on the caller's node
   (`POST /registry/units/load`).
 - Copies and the PCU. A ghost or shadow is added with the vanilla calls, so the node counted its blocks for their
