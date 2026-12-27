@@ -52,6 +52,7 @@ LEGS = (
     "refused",
     "zone",
     "inside",
+    "seated",
     "changes",
     "waits",
     "resized",
@@ -422,6 +423,87 @@ class ObjectRig(Rig):
             self.watch(
                 f"inside>{target}", lambda: self.go(self.zoned["grid"], target), {}
             )
+
+    def leg_seated(self) -> None:
+        """SE-3261: A sits on the station while it changes its node and comes back, with its zone on and then without
+        power. A stays in the seat, and only the station's node has the zone itself.
+        """
+        check, station, block = (
+            self.bench.check,
+            self.zoned["grid"],
+            self.zoned["safezone"],
+        )
+        self.on_station()
+        at = f"/keep-view-passenger-seat?grid={station}&x=11&y=1&z=0"
+        seat = self.node(N1, at, "POST")["block"]
+        self.node(N1, f"/keep-view-seat?client={A}&block={seat}", "POST")
+        time.sleep(5)
+
+        def shows() -> dict:
+            events = self.seen[A].events()
+            return next((e for e in reversed(events) if e["e"] == "control"), {})
+
+        def own(node: str) -> list[bool]:
+            """The block's own zone; a copy of another node's has an id of its own."""
+            return [
+                z["enabled"] for z in self.zones(node) if z["entityId"] == self.zone
+            ]
+
+        def move(name: str, target: str, zone: bool) -> None:
+            before, begin = shows(), time.time() * 1000
+            self.watch(name, lambda: self.go(station, target), {}, zone=zone)
+            during = [
+                e["camera"]
+                for e in self.seen[A].events()
+                if e["e"] == "control" and e["t"] >= begin
+            ]
+            after = shows()
+            check(
+                f"{name}: A stays in the seat",
+                before.get("camera") == after.get("camera") == "MyCockpit"
+                and set(during) <= {"MyCockpit"}
+                and before["body"] == after["body"]
+                and before["uses"] == after["uses"],
+                json.dumps([before, during, after])[:1200],
+            )
+            here = [own(target), own(self.other(target))]
+            check(
+                f"{name}: "
+                + (
+                    "the zone is on, once, on the station's node only"
+                    if zone
+                    else "no node has a zone"
+                ),
+                here == [[True] if zone else [], []],
+                json.dumps([here, self.zones(target), self.zones(self.other(target))]),
+            )
+
+        for target in (N2, N1):
+            move(f"seated>{target}", target, True)
+        self.node(N1, f"/keep-view-power?grid={station}&on=false", "POST")
+        check(
+            "seated: the zone goes with the power",
+            bool(_poll(lambda: not self.zones(N1) and not self.zones(N2), 20)),
+            json.dumps([self.zones(N1), self.zones(N2)]),
+        )
+        for target in (N2, N1):
+            move(f"seated, no power>{target}", target, False)
+        # Node-2 has a ghost now whose block was simulated there before.
+        self.node(N1, f"/keep-view-power?grid={station}&on=true", "POST")
+        time.sleep(15)
+        there = [self.zones(node) for node in (N1, N2)]
+        self.zone = next((z["entityId"] for z in there[0]), 0)
+        check(
+            "seated: with power the zone comes once, on the station's node",
+            len(there[0]) == 1 and len(there[1]) <= 1 and own(N2) == [],
+            json.dumps(there),
+        )
+        self.node(N1, f"/keep-view-seat?client={A}", "POST")
+        self.node(N1, f"/block-test-safezone-off?block={block}", "POST")
+        time.sleep(2)
+        self.switch_on(N1)
+        for client in self.clients:
+            self.sees_zone(client)
 
     def leg_changes(self) -> None:
         loose = self.scatter()

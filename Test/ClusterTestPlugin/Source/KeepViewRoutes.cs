@@ -631,6 +631,58 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Seats(grid)));
             }
         );
+        // POST /keep-view-passenger-seat?grid=&x=&y=&z=: a passenger seat in that cell.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-passenger-seat",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                var at = new Vector3I(
+                    (int)TestRoutes.Long(context, "x"),
+                    (int)TestRoutes.Long(context, "y"),
+                    (int)TestRoutes.Long(context, "z")
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var on = (MyCubeGrid)MyEntities.GetEntityById(grid);
+                        Build(
+                            on,
+                            at,
+                            new(typeof(MyObjectBuilder_Cockpit), "PassengerSeatLarge"),
+                            Vector3.Up
+                        );
+                        return new { block = on.GetCubeBlock(at)?.FatBlock?.EntityId ?? 0 };
+                    })
+                );
+            }
+        );
+        // POST /keep-view-power?grid=&on=: its batteries on or off.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-power",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                bool on = TestRoutes.Query(context, "on", "") == "true";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyBatteryBlock[] all = ((MyCubeGrid)MyEntities.GetEntityById(grid))
+                            .GetFatBlocks<MyBatteryBlock>()
+                            .ToArray();
+                        foreach (MyBatteryBlock battery in all)
+                            battery.Enabled = on;
+                        return new { batteries = all.Length };
+                    })
+                );
+            }
+        );
         // POST /keep-view-zone-block?grid=: a safe zone block beside the floor of a ship from /keep-view-spawn. A ship has no
         // zone, only the block.
         TestRoutes.Add(

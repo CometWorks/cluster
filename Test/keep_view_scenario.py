@@ -603,7 +603,13 @@ class Rig:
         bench = self.bench
         x, y, z = _character(bench.apis[A])["position"]
         y += 400
-        self.ship = self.spawn("ship", (x, y, z), gravity=True, docked=True)
+        self.ship = self.spawn(
+            "ship",
+            (x, y, z),
+            gravity=True,
+            docked=True,
+            rotors=os.environ.get("CLUSTER_TEST_KEEP_ROTORS", "0"),
+        )
         self.ship["at"] = (x, y, z)
         self.station = self.spawn(
             "station",
@@ -2247,91 +2253,138 @@ class Rig:
         return cockpit, seats, who
 
     def zone_block(self) -> None:
-        """SE-3261: a ship with a safe zone block changes its node, with A at the controls and B in the passenger seat.
-        Both stay in their seats on their screens: the camera on the seat, the same body, and one key press leaves it. The
-        same ship without the block goes first.
+        """SE-3261: a ship with a safe zone block changes its node and comes back, with A at the controls and B in the
+        passenger seat. Both stay in their seats on their screens: the camera on the seat, the same body, and one key press
+        leaves it. CLUSTER_TEST_KEEP_ZONES lists the rounds as BLOCK:VIEW:TIMES, BLOCK with or without and VIEW first or
+        third person; those without come first. CLUSTER_TEST_KEEP_ROTORS gives the ship more subgrids.
         """
         bench, ship = self.bench, self.ship["grid"]
+        rounds = os.environ.get(
+            "CLUSTER_TEST_KEEP_ZONES", "without:first:1,with:first:1,with:third:1"
+        )
         cockpit, seats, _ = self.both_seated()
-        for client in self.clients:
-            wait_until(
-                lambda: self.state(client) == "sitting", 20, f"{client} shows its seat"
-            )
-        time.sleep(5)
-        rows = []
+        places = {A: cockpit, B: seats["passenger"]}
 
         def shows(client: int) -> dict:
             events = self.probes[client].events()
             return next((e for e in reversed(events) if e["e"] == "control"), {})
 
-        for name in ("without", "with"):
-            if name == "with":
+        def seated(client: int) -> bool:
+            return (
+                self.state(client) == "sitting"
+                and shows(client).get("camera") == "MyCockpit"
+            )
+
+        def sit_down(client: int, mode: str) -> None:
+            """In its seat on node-1 with that view, also when the last change has left it elsewhere."""
+            if not seated(client):
+                self.seat(client, places[client])
+            for _ in range(3):
+                if not _poll(lambda: seated(client), 10):
+                    self.seat(client, 0)
+                    time.sleep(3)
+                    self.seat(client, places[client])
+                elif shows(client).get("mode") == mode:
+                    return
+                else:
+                    bench.apis[client].set_input_state(keys=["V"], mode="enqueue")
+                    time.sleep(2)
+            print(f"ZONEBLOCK {client % 10} isn't ready: {shows(client)}", flush=True)
+
+        rows, placed = [], False
+        for each in rounds.split(","):
+            block, view, times = each.split(":")
+            mode = "Entity" if view == "first" else "ThirdPersonSpectator"
+            if block == "with" and not placed:
                 self.node(N1, f"/keep-view-zone-block?grid={ship}", "POST")
-                time.sleep(5)
-            for target in (N2, N1):
-                before = {client: shows(client) for client in self.clients}
-                begin = time.time() * 1000
-                self.pin(ship, target)
+                placed = True
+            for client in self.clients:
+                sit_down(client, mode)
+            time.sleep(5)
+            for number in range(int(times)):
+                for target in (N2, N1):
+                    before = {client: shows(client) for client in self.clients}
+                    begin = time.time() * 1000
+                    self.pin(ship, target)
+                    for client in self.clients:
+                        self.follow(client, target)
+                    time.sleep(15)  # longer than flip.keepViewSeconds
+                    for client in self.clients:
+                        events = [
+                            e
+                            for e in self.probes[client].events()
+                            if e["t"] >= begin and e["e"] in ("control", "camera")
+                        ]
+                        was, now = before[client], shows(client)
+                        row = {
+                            "round": f"{block}:{view}",
+                            "number": number,
+                            "to": target,
+                            "client": "AB"[self.clients.index(client)],
+                            "cameras": [
+                                [round(e["t"] - begin), e.get("now") or e["camera"]]
+                                for e in events
+                            ],
+                            "camera": [was.get("camera"), now.get("camera")],
+                            "mode": [was.get("mode"), now.get("mode")],
+                            "body": [was.get("body"), now.get("body")],
+                            "uses": [was.get("uses"), now.get("uses")],
+                            "holds": now.get("holds"),
+                            "state": self.state(client),
+                        }
+                        names = [name for _, name in row["cameras"]]
+                        row["free"] = (
+                            "lasting"
+                            if now.get("camera") == "MySpectatorCameraController"
+                            else (
+                                "a moment"
+                                if "MySpectatorCameraController" in names
+                                else "never"
+                            )
+                        )
+                        row["left"] = "MyCharacter" in names
+                        row["new body"] = was.get("body") != now.get("body")
+                        rows.append(row)
+                        print("ZONEBLOCK " + json.dumps(row), flush=True)
                 for client in self.clients:
-                    self.follow(client, target)
-                time.sleep(15)  # longer than flip.keepViewSeconds
-                for client in self.clients:
-                    during = [
-                        e
-                        for e in self.probes[client].events()
-                        if e["e"] == "control" and e["t"] >= begin
-                    ]
-                    after = shows(client)
-                    row = {
-                        "block": name,
-                        "to": target,
-                        "client": "AB"[self.clients.index(client)],
-                        "cameras": [e["camera"] for e in during],
-                        "camera": [before[client].get("camera"), after.get("camera")],
-                        "body": [before[client].get("body"), after.get("body")],
-                        "uses": [before[client].get("uses"), after.get("uses")],
-                        "state": self.state(client),
-                    }
-                    rows.append(row)
-                    print("ZONEBLOCK " + json.dumps(row), flush=True)
-            for client, block in ((A, cockpit), (B, seats["passenger"])):
+                    sit_down(client, mode)
+                time.sleep(3)
+            for client in self.clients:
                 bench.apis[client].character_use()
                 left = _poll(lambda: self.state(client) != "sitting", 5)
                 bench.check(
-                    f"zone_block: {name} the block, one key press takes {'AB'[client == B]} out of the seat",
+                    f"zone_block: {each}, one key press takes {'AB'[client == B]} out of the seat",
                     bool(left) and shows(client).get("camera") == "MyCharacter",
                     json.dumps([self.state(client), shows(client)])[:900],
                 )
                 time.sleep(2)
-                self.seat(client, block)
-                _poll(lambda: self.state(client) == "sitting", 10)
-            time.sleep(5)
         bench.record("zone_block", rows)
-        for name in ("without", "with"):
-            mine = [r for r in rows if r["block"] == name]
+        for name in dict.fromkeys(row["round"] for row in rows):
+            mine = [r for r in rows if r["round"] == name]
             told = json.dumps(mine)[:2000]
             bench.check(
-                f"zone_block: {name} the block, the camera of both stays on the seat",
+                f"zone_block: {name}, the camera of both stays on the seat",
                 all(
                     r["camera"] == ["MyCockpit"] * 2
-                    and "MySpectatorCameraController" not in r["cameras"]
+                    and r["free"] == "never"
+                    and not r["left"]
+                    and r["mode"][0] == r["mode"][1]
                     for r in mine
                 ),
                 told,
             )
             bench.check(
-                f"zone_block: {name} the block, both sit in the same seat with the same body",
+                f"zone_block: {name}, both sit in the same seat with the same body",
                 all(
                     r["state"] == "sitting"
                     and r["body"][0]
-                    and r["body"][0] == r["body"][1]
+                    and not r["new body"]
                     and r["uses"][0] == r["uses"][1]
                     for r in mine
                 ),
                 told,
             )
         # B's own place for the legs after this one.
-        bench.apis[B].character_use()
         self.pin(self.rest["grid"], N1)
         self.stand(B, self.rest["grid"], z=0.5)
         self.pin(self.rest["grid"], N2)
