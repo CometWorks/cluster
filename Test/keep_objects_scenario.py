@@ -434,14 +434,26 @@ class ObjectRig(Rig):
             self.zoned["safezone"],
         )
         self.on_station()
-        at = f"/keep-view-passenger-seat?grid={station}&x=11&y=1&z=1"
+        # The zone lets nobody build. The seat goes into the room with A.
+        self.node(N1, f"/block-test-safezone-off?block={block}", "POST")
+        time.sleep(2)
+        at = f"/keep-view-passenger-seat?grid={station}&x=12&y=1&z=0"
         seat = self.node(N1, at, "POST")["block"]
-        self.node(N1, f"/keep-view-seat?client={A}&block={seat}", "POST")
+        self.switch_on(N1)
+        for client in self.clients:
+            self.sees_zone(client)
+        sat = self.node(N1, f"/keep-view-seat?client={A}&block={seat}", "POST")
         time.sleep(5)
 
         def shows() -> dict:
             events = self.seen[A].events()
             return next((e for e in reversed(events) if e["e"] == "control"), {})
+
+        check(
+            "seated: A sits in the seat",
+            seat != 0 and shows().get("camera") == "MyCockpit",
+            json.dumps([seat, sat, shows()]),
+        )
 
         def own(node: str) -> list[bool]:
             """The block's own zone; a copy of another node's has an id of its own."""

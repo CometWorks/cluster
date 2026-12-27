@@ -639,9 +639,9 @@ internal static class KeepViewRoutes
             {
                 long grid = TestRoutes.Long(context, "grid");
                 var at = new Vector3I(
-                    (int)TestRoutes.Long(context, "x"),
-                    (int)TestRoutes.Long(context, "y"),
-                    (int)TestRoutes.Long(context, "z")
+                    int.Parse(TestRoutes.Query(context, "x", "0")),
+                    int.Parse(TestRoutes.Query(context, "y", "0")),
+                    int.Parse(TestRoutes.Query(context, "z", "0"))
                 );
                 TestRoutes.Json(
                     context,
