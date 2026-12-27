@@ -961,13 +961,10 @@ internal static partial class KeptView
                     IMyReplicable child in server.m_replicables.GetChildren(replicable).ToArray()
                 )
                     // A grid's other children come with its streaming group's next send, as the game does it. That can
-                    // take seconds, and a player in a seat is missing until then. The seat goes along: the pilot can't sit
-                    // down without it (TickBodies).
+                    // take seconds, and a player in a seat is missing until then.
                     if (
                         grid == null
-                        || child
-                            is MyCharacterReplicable
-                                or MyTerminalReplicable { Instance: MyCockpit { Pilot: not null } }
+                        || child is MyCharacterReplicable
                         || view.ByKey.ContainsKey(StableNetworkIds.KeyOf(child))
                     )
                         server.AddForClient(child, client.State.EndpointId, client, true);
@@ -1427,16 +1424,18 @@ internal static partial class KeptView
             }
             // The game drops an event of a block that the client wasn't given: the player would stand for good, unable to
             // walk or to leave the seat. In a grid that the client has only just confirmed, the seat comes later.
-            var place = MyExternalReplicable.FindByObject(seat) as IMyReplicable;
             long until = since;
-            bool waits = WaitsForSeat(client, place, ref until, Environment.TickCount64);
+            bool waits = WaitsForSeat(
+                client,
+                MyExternalReplicable.FindByObject(seat),
+                ref until,
+                Environment.TickCount64
+            );
             if (since == 0 && until != 0)
                 Count("pilotsWaited");
             if (waits)
             {
                 view.Seating[pilot] = until;
-                if (place?.GetParent() is { } root && client.IsReplicableReady(root))
-                    server.AddForClient(place, client.State.EndpointId, client, true);
                 continue;
             }
             view.Seating.Remove(pilot);
