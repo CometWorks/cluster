@@ -63,22 +63,6 @@ internal static partial class ClusterSelfTest
             false,
             Thread.CurrentThread
         );
-        static MyClient NewClient()
-        {
-            var one = (MyClient)
-                System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
-                    typeof(MyClient)
-                );
-            AccessTools
-                .Field(typeof(MyClient), "State")
-                .SetValue(
-                    one,
-                    AccessTools.CreateInstance(
-                        AccessTools.TypeByName("SpaceEngineers.Game.Multiplayer.MySpaceClientState")
-                    )
-                );
-            return one;
-        }
         var id = new NetworkId(StableNetworkIds.IdOf(12345));
         var part = new MyEventProxyEntityComponentReplicable();
         server.AddNetworkObject(id, part);
@@ -182,6 +166,7 @@ internal static partial class ClusterSelfTest
             BlockWaits(true, fresh) && !BlockWaits(false, fresh),
             "a block that broke off waits until its piece is confirmed"
         );
+        PartsWaitForTheirBlock(player);
         Assert(
             Waits(true, view, another) && !Waits(true, view, fromRegistry),
             "any calculated id waits for a client that came from another node"
@@ -195,6 +180,98 @@ internal static partial class ClusterSelfTest
                     one.PatchMethod.DeclaringType == typeof(LeftoverComponentPatch)
                 ) == true,
             "the patch is applied"
+        );
+    }
+
+    private static MyClient NewClient()
+    {
+        var one = (MyClient)
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(MyClient));
+        AccessTools
+            .Field(typeof(MyClient), "State")
+            .SetValue(
+                one,
+                AccessTools.CreateInstance(
+                    AccessTools.TypeByName("SpaceEngineers.Game.Multiplayer.MySpaceClientState")
+                )
+            );
+        return one;
+    }
+
+    /// <summary>
+    /// A grid comes into view of a client from another node. While the game sends it, it goes through all that is below
+    /// it, a panel's component and a container's inventory too, each by itself.
+    /// </summary>
+    private static void PartsWaitForTheirBlock(Endpoint player)
+    {
+        var server = new MyReplicationServer(
+            DispatchProxy.Create<IReplicationServerCallback, SentMessages>(),
+            new EndpointId(1),
+            Thread.CurrentThread
+        );
+        MyClient client = NewClient();
+        AccessTools
+            .Field(typeof(MyClient), "Replicables")
+            .SetValue(client, new MyConcurrentDictionary<IMyReplicable, MyReplicableClientData>());
+        LeftoverComponentPatch.Arrived(client.State);
+        var grid = new MyCubeGridReplicable();
+        var panel = new MyTerminalReplicable();
+        var container = new MyTerminalReplicable();
+        var surface = new MyEventProxyEntityComponentReplicable();
+        var inventory = new MyInventoryReplicable();
+        ulong entity = 900;
+        void Add(IMyReplicable one, IMyReplicable parent)
+        {
+            if (parent != null)
+                AccessTools.Field(typeof(MyExternalReplicable), "m_parent").SetValue(one, parent);
+            server.AddNetworkObject(new NetworkId(StableNetworkIds.IdOf(entity++)), one);
+            server.m_replicables.Add(one, out _);
+        }
+        Add(grid, null);
+        Add(panel, grid);
+        Add(container, grid);
+        Add(surface, panel);
+        Add(inventory, container);
+        void Give(IMyReplicable one, bool pending) =>
+            client.Replicables[one] = new MyReplicableClientData { IsPending = pending };
+        // What goes out when the game goes through the grid.
+        IMyReplicable[] GoesOut()
+        {
+            var all = new List<IMyReplicable>();
+            server.m_replicables.GetAllChildren(grid, all);
+            Assert(all.Count == 4, "the game goes through the blocks and their parts");
+            return all.Where(one =>
+                    !client.HasReplicable(one)
+                    && !LeftoverComponentPatch.WaitsFor(server, one, one.GetParent(), client)
+                )
+                .ToArray();
+        }
+
+        Give(grid, true);
+        IMyReplicable[] early = GoesOut();
+        Assert(
+            early.Length == 0,
+            $"nothing below a grid goes out before the client has it: {string.Join(", ", early.Select(one => one.GetType().Name))}"
+        );
+        Give(grid, false);
+        Assert(
+            new[] { panel, container }.All(GoesOut().Contains),
+            "the blocks go out once it has the grid"
+        );
+        Give(panel, true);
+        Give(container, true);
+        Assert(GoesOut().Length == 0, "their parts wait until it has the blocks");
+        Give(panel, false);
+        Assert(
+            GoesOut().Single() == surface,
+            "the panel's component goes out once it has the panel"
+        );
+        Give(container, false);
+        Assert(GoesOut().Length == 2, "and the inventory once it has the container");
+        client.Replicables.Remove(container);
+        Assert(
+            GoesOut().Contains(inventory),
+            "a part of a block that is missing for another reason isn't held"
         );
     }
 }
