@@ -78,8 +78,9 @@ as one step once the node learns of the edit.
 
 | Action | Code |
 | --- | --- |
-| Commit, Cleanup | EncounterAsteroids writes the authority manifest before publication. MES cleanup and UnvisitedNpcSweeper retire the rock through its stored voxel ID. A removal supersedes retries of the same spawn. |
+| Commit, Cleanup | EncounterAsteroids writes the authority manifest before publication. MES cleanup and UnvisitedNpcSweeper retire the rock by grid ID or the stored voxel ID. A removal supersedes retries of the same spawn. |
 | Receive, Restart | GlobalStateChannel snapshots restore the active set on a fresh node. |
 | Start, Finish, Drop | EncounterAsteroids.Update polls a worker, checks membership and the current base again, and closes retired maps. |
+| Bind | GridsSpawned binds the main grid ID to a live record. The grid moves from absent (0) through spawned (1) to bound (2). A delayed binding cannot recreate a retired record. |
 | Spawn | On the next update, the Octahedron MES hook resumes SpawnPrefab with the installed voxel ID. |
 | Mine | VoxelJournalService replays edits and installs compacted bases. |

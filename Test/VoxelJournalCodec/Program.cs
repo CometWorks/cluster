@@ -206,6 +206,9 @@ try
     var other = new EncounterRock(2, rock.Prefab, 5, 4, 5, 120);
     if (!manifest.Apply(rock, 0) || manifest.Apply(rock, 0) || !manifest.Apply(other, 0))
         throw new Exception("Repeated or concurrent spawn");
+    rock = rock with { GridId = 42 };
+    if (!manifest.Apply(rock, 0) || manifest.Apply(rock with { GridId = 43 }, 0))
+        throw new Exception("Lost or replaced the facility association");
     manifest.Save(file, 0);
     manifest = EncounterManifest.Load(file);
     EncounterRock[] Active() =>
@@ -217,11 +220,15 @@ try
         throw new Exception("Removal ignored");
     manifest.Save(file, 1);
     manifest = EncounterManifest.Load(file);
-    if (manifest.Apply(rock, 2) || Active().Single() != other)
+    if (
+        manifest.Apply(rock, 2)
+        || manifest.Apply(rock with { GridId = 0 }, 2)
+        || Active().Single() != other
+    )
         throw new Exception("Late spawn recreated removed rock");
     manifest.Save(file, 122);
     manifest = EncounterManifest.Load(file);
-    if (manifest.Apply(rock, 122) || Active().Single() != other)
+    if (manifest.Apply(rock with { GridId = 0 }, 122) || Active().Single() != other)
         throw new Exception("Expired request or permanent rock mishandled");
     Console.WriteLine(
         "PASS encounter retry, concurrent instances, retirement and authority restart"

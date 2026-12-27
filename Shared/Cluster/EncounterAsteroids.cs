@@ -21,6 +21,7 @@ internal static class EncounterAsteroids
     private static readonly Dictionary<long, (EncounterRock Rock, Action<long> Spawn)> Pending =
         new();
     private static readonly Dictionary<long, MyVoxelMap> Installed = new();
+    private static readonly Dictionary<long, long> ByGrid = new();
     private static readonly Queue<EncounterRock> Work = new();
     private static volatile Dictionary<long, EncounterRock> active;
     private static volatile string snapshot = "null";
@@ -61,6 +62,8 @@ internal static class EncounterAsteroids
                 (Func<string, double, double, double, Action<long>, bool>)Request
             );
             AppDomain.CurrentDomain.SetData(Slot + ".Remove", (Action<long>)Remove);
+            AppDomain.CurrentDomain.SetData(Slot + ".Bind", (Action<long, long>)Bind);
+            AppDomain.CurrentDomain.SetData(Slot + ".Despawn", (Func<long, bool>)Despawn);
             GlobalStateChannel.RegisterReplicaHandler(Channel, Receive);
         }
         GlobalStateChannel.RegisterSnapshot(Channel, () => snapshot, Receive);
@@ -78,8 +81,27 @@ internal static class EncounterAsteroids
         return true;
     }
 
+    private static void Bind(long id, long grid)
+    {
+        if (active == null || !active.TryGetValue(id, out var rock) || Pending.ContainsKey(id))
+            return;
+        ByGrid[grid] = id;
+        Pending[id] = (rock with { GridId = grid }, null);
+        sendAt = 0;
+    }
+
+    private static bool Despawn(long grid)
+    {
+        if (!ByGrid.TryGetValue(grid, out long id))
+            return false;
+        Remove(id);
+        return true;
+    }
+
     internal static void Swept(MyCubeGrid grid)
     {
+        if (Despawn(grid.EntityId))
+            return;
         if (
             Installed.Count != 0
             && AppDomain.CurrentDomain.GetData(Slot + ".Sweep") is Action<MyCubeGrid> cleanup
@@ -100,7 +122,7 @@ internal static class EncounterAsteroids
         sendAt = tick + 2000;
         foreach (var (rock, _) in Pending.Values.ToArray())
         {
-            if (!rock.Remove && rock.Expires <= Now)
+            if (!rock.Remove && rock.GridId == 0 && rock.Expires <= Now)
             {
                 MyLog.Default.WriteLineAndConsole(
                     $"[ClusterPlugin] MES spawn timed out: {rock.Name}"
@@ -220,12 +242,25 @@ internal static class EncounterAsteroids
             {
                 active = reading.Result;
                 Work.Clear();
+                ByGrid.Clear();
                 foreach (var row in active.Values)
+                {
+                    if (row.GridId != 0)
+                        ByGrid[row.GridId] = row.Id;
                     if (!Installed.ContainsKey(row.Id) && row.Id != building?.Id)
                         Work.Enqueue(row);
+                }
                 foreach (var (row, _) in Pending.Values.ToArray())
-                    if (row.Remove && !active.ContainsKey(row.Id))
+                {
+                    bool exists = active.TryGetValue(row.Id, out var current);
+                    if (
+                        row.Remove && !exists
+                        || row.GridId != 0 && (!exists || current.GridId != 0)
+                    )
                         Pending.Remove(row.Id);
+                    else if (row.GridId != 0)
+                        ByGrid[row.GridId] = row.Id;
+                }
             }
             reading = null;
         }

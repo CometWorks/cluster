@@ -12,7 +12,8 @@ internal sealed record EncounterRock(
     double X,
     double Y,
     double Z,
-    long Expires
+    long Expires,
+    long GridId = 0
 )
 {
     public long Id { get; } = Id;
@@ -52,6 +53,13 @@ internal sealed class EncounterManifest
             {
                 Expires = Math.Max(now + Lifetime, current?.Expires ?? 0),
             };
+            return true;
+        }
+        if (row.GridId != 0)
+        {
+            if (current is not { Remove: false, GridId: 0 })
+                return false;
+            records[row.Id] = current with { GridId = row.GridId };
             return true;
         }
         if (
