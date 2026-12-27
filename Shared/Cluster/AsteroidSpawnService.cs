@@ -99,7 +99,7 @@ internal static class AsteroidSpawnService
         if (!GlobalStateChannel.SnapshotReceived(Subsystem))
             return false;
         lock (Sync)
-            return !Specs.All(loaded);
+            return !Specs.All(loaded) || EncounterAsteroids.Loading(loaded);
     }
 
     internal static bool Settled(Func<string, bool> loaded)

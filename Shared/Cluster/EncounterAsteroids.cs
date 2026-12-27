@@ -162,6 +162,9 @@ internal static class EncounterAsteroids
         latest = payload;
     }
 
+    internal static bool Loading(Func<string, bool> loaded) =>
+        active is { } current && current.Values.Any(r => !loaded(r.Name));
+
     internal static bool Settled(Func<string, bool> loaded)
     {
         var current = active;

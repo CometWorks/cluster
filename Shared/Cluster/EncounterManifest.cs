@@ -15,7 +15,7 @@ internal sealed record EncounterRock(
     long Expires
 )
 {
-    internal string Name => "ClusterMES-" + Id;
+    internal string Name { get; } = "ClusterMES-" + Id;
     internal bool Remove => Prefab == null;
 }
 
