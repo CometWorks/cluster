@@ -434,7 +434,7 @@ class ObjectRig(Rig):
             self.zoned["safezone"],
         )
         self.on_station()
-        at = f"/keep-view-passenger-seat?grid={station}&x=11&y=1&z=0"
+        at = f"/keep-view-passenger-seat?grid={station}&x=11&y=1&z=1"
         seat = self.node(N1, at, "POST")["block"]
         self.node(N1, f"/keep-view-seat?client={A}&block={seat}", "POST")
         time.sleep(5)
