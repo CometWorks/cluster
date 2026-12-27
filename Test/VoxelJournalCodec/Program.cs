@@ -203,7 +203,7 @@ try
     var file = Path.Combine(directory.FullName, "rocks.json");
     var manifest = EncounterManifest.Load(file);
     var rock = new EncounterRock(1, "TorusWithManyTunnels_256x128x256", -3.25, 4, 5, 120);
-    var other = rock with { Id = 2, X = 5 };
+    var other = new EncounterRock(2, rock.Prefab, 5, 4, 5, 120);
     if (!manifest.Apply(rock, 0) || manifest.Apply(rock, 0) || !manifest.Apply(other, 0))
         throw new Exception("Repeated or concurrent spawn");
     manifest.Save(file, 0);
