@@ -1,14 +1,13 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Linq;
 using VRageMath;
 
 namespace ClusterPlugin;
 
 /// <summary>SE-3228: which changed settings go to the ghosts next. A value that changed several times goes once, as it is
-/// then, and again after <see cref="ValueMs"/> at the earliest. The one that has waited longest goes first, as long as
-/// there is room. <see cref="Note"/> from any thread, the rest from the game thread.</summary>
+/// then, and again after <see cref="ValueMs"/> at the earliest. They go in the order in which they came, as long as there
+/// is room. <see cref="Note"/> from any thread, the rest from the game thread.</summary>
 internal sealed class SettingsQueue
 {
     internal const int ValueMs = 1000;
@@ -18,15 +17,19 @@ internal sealed class SettingsQueue
 
     internal readonly record struct Key(long Grid, Vector3I Cell, byte Id);
 
-    private readonly ConcurrentDictionary<Key, long> m_due = new();
+    /// <summary>What is in one of the two queues.</summary>
+    private readonly ConcurrentDictionary<Key, byte> m_due = new();
+    private readonly ConcurrentQueue<Key> m_line = new();
+
+    /// <summary>Sent less than <see cref="ValueMs"/> ago: they get in line when that is over.</summary>
+    private readonly PriorityQueue<Key, long> m_early = new();
     private readonly Dictionary<Key, long> m_sent = new();
-    private long m_order;
     private int m_room;
 
     internal void Note(Key key)
     {
-        if (!m_due.ContainsKey(key))
-            m_due.TryAdd(key, System.Threading.Interlocked.Increment(ref m_order));
+        if (!m_due.ContainsKey(key) && m_due.TryAdd(key, 0))
+            m_line.Enqueue(key);
     }
 
     /// <param name="now">In ms.</param>
@@ -34,14 +37,18 @@ internal sealed class SettingsQueue
     internal void Flush(long now, Func<Key, int> send)
     {
         m_room = Math.Min(m_room + RoomPerFlush, RoomPerFlush);
-        if (m_due.IsEmpty)
-            return;
-        foreach (Key key in m_due.ToArray().OrderBy(due => due.Value).Select(due => due.Key))
+        while (m_early.TryPeek(out Key next, out long due) && due <= now)
         {
-            if (m_room <= 0)
-                return;
+            m_early.Dequeue();
+            m_line.Enqueue(next);
+        }
+        while (m_room > 0 && m_line.TryDequeue(out Key key))
+        {
             if (m_sent.TryGetValue(key, out long last) && now - last < ValueMs)
+            {
+                m_early.Enqueue(key, last + ValueMs);
                 continue;
+            }
             // First, so that a change during the send counts as a new one.
             m_due.TryRemove(key, out _);
             m_sent[key] = now;
@@ -67,6 +74,8 @@ internal sealed class SettingsQueue
     internal void Clear()
     {
         m_due.Clear();
+        m_line.Clear();
+        m_early.Clear();
         m_sent.Clear();
     }
 }

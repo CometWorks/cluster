@@ -2315,6 +2315,8 @@ internal static partial class GhostGrids
         if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Unit != unit)
             return null;
         ghost.Unit = 0;
+        // SE-3228: nor did it take settings: the source sends those of the last minute again.
+        BuiltAnew[grid] = 0;
         // SE-3185: a shadow took no new blocks from the feed.
         if (ghost.Lacking)
             Lacks(ghost);

@@ -64,6 +64,23 @@ internal static partial class ClusterSelfTest
         Assert(sent == 100 * SettingsQueue.RoomPerFlush, $"{sent} bytes in 10 s");
         Assert(last.Count == 5000, $"{last.Count} of 5000 values had their turn");
 
+        // With all that waiting, a flush costs the game thread no more than what it sends.
+        queue = new();
+        List<double> times = new();
+        for (long now = 0; now < 10_000; now += 100)
+        {
+            for (int i = 0; i < 5000; i++)
+                queue.Note(new(1, new Vector3I(i, 0, 0), 3));
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            queue.Flush(now, key => 20);
+            times.Add(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+        times.Sort();
+        GhostGrids.Log(
+            $"self-test ghost-settings: a flush with 5000 waiting takes {times[50]:0.000} ms, at most {times[^1]:0.000} ms"
+        );
+        Assert(times[50] < 0.5, $"a flush with 5000 waiting takes {times[50]:0.000} ms");
+
         // One large text holds up the others until it is paid off.
         queue = new();
         queue.Note(new(1, default, 255));
