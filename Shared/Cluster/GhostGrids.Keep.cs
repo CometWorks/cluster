@@ -253,8 +253,9 @@ internal static partial class GhostGrids
     internal static void LeaveSelfTest(MyCubeGrid grid) =>
         Leave(grid.EntityId, "self-test", [grid], []);
 
-    /// <summary>SE-3228: whether a shadow that ends asks its source for the settings it missed.</summary>
-    internal static bool AsksAnewSelfTest(MyCubeGrid grid)
+    /// <summary>SE-3228: whether a shadow asks its source for the settings it missed when it stops following its unit's
+    /// state, and when it ends.</summary>
+    internal static (bool Stale, bool Ended) AsksAnewSelfTest(MyCubeGrid grid)
     {
         long id = grid.EntityId;
         ToGhosts(id, "self-test", [grid], []);
@@ -266,8 +267,11 @@ internal static partial class GhostGrids
             Source = "self-test",
             Grids = { [id] = null },
         };
+        bool stale = Outdated(id, id, "self-test") && BuiltAnew.TryRemove(id, out _);
+        // Once: it is outdated again with each state that comes.
+        stale &= Outdated(id, id, "self-test") && !BuiltAnew.ContainsKey(id);
         DowngradeUnit(id);
-        return Ghosts[id].Unit == 0 && BuiltAnew.TryRemove(id, out _);
+        return (stale, Ghosts[id].Unit == 0 && BuiltAnew.TryRemove(id, out _));
     }
 
     internal static void EndSelfTest(MyCubeGrid grid)

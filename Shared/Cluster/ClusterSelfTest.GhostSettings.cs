@@ -123,10 +123,9 @@ internal static partial class ClusterSelfTest
                 new Vector3I(1, 0, 0),
                 new Vector3I(3, 0, 0)
             );
-            Assert(
-                GhostGrids.AsksAnewSelfTest(grids[1]),
-                "a shadow that ends without a start asks for the settings it missed"
-            );
+            var (stale, ended) = GhostGrids.AsksAnewSelfTest(grids[1]);
+            Assert(stale, "a shadow that stops following asks once for the settings it missed");
+            Assert(ended, "a shadow that ends without a start asks for the settings it missed");
         }
         finally
         {
