@@ -57,6 +57,9 @@ internal static partial class KeptView
     private const long ZoneHoldMs = 5000,
         LooseHoldMs = 3000;
 
+    /// <summary>How long a pilot whose body the client has waits for the client to have the seat.</summary>
+    private const long SeatWaitMs = 15_000;
+
     /// <summary>The longest that one unconfirmed grid keeps the others in line (<see cref="View.TakesTurn"/>).</summary>
     private const long TurnMs = 10_000;
 
@@ -122,8 +125,9 @@ internal static partial class KeptView
         /// just now. Until the client has confirmed something sent after that, at most.</summary>
         public bool SeatWaits;
 
-        /// <summary>Pilots on their way to the client as standing bodies: each sits down once the client has it.</summary>
-        public readonly List<IMyReplicable> Seating = new();
+        /// <summary>Pilots on their way to the client as standing bodies: each sits down once the client has it and its
+        /// seat. With the time to stop waiting for the seat, 0 until the client has the body.</summary>
+        public readonly Dictionary<IMyReplicable, long> Seating = new();
 
         /// <summary>The grids whose copy the client kept, or had from this node before their pilots sat down
         /// (<see cref="PilotsToCome"/>): this node never sent it their pilots.</summary>
@@ -1378,7 +1382,7 @@ internal static partial class KeptView
         {
             m_standing = false;
         }
-        view.Seating.Add(replicable);
+        view.Seating[replicable] = 0;
         Count("pilotsSeated");
         return true;
     }
@@ -1405,17 +1409,36 @@ internal static partial class KeptView
         View view
     )
     {
-        foreach (IMyReplicable pilot in view.Seating.ToArray())
+        foreach ((IMyReplicable pilot, long since) in view.Seating.ToArray())
         {
             bool there = client.Replicables.TryGetValue(pilot, out MyReplicableClientData data);
             if (there && (data.IsPending || data.IsStreaming))
                 continue;
-            view.Seating.Remove(pilot);
             if (
                 !there
                 || pilot is not MyCharacterReplicable { Instance: { Parent: MyCockpit seat } body }
             )
+            {
+                view.Seating.Remove(pilot);
                 continue;
+            }
+            // The game drops an event of a block that the client wasn't given: the player would stand for good, unable to
+            // walk or to leave the seat. In a grid that the client has only just confirmed, the seat comes later.
+            long until = since;
+            bool waits = WaitsForSeat(
+                client,
+                MyExternalReplicable.FindByObject(seat),
+                ref until,
+                Environment.TickCount64
+            );
+            if (since == 0 && until != 0)
+                Count("pilotsWaited");
+            if (waits)
+            {
+                view.Seating[pilot] = until;
+                continue;
+            }
+            view.Seating.Remove(pilot);
             // First, or the client would put the old one out of the seat, onto its feet.
             Succeed(body.GetPlayerIdentityId());
             GridBlocks.Only(
@@ -1437,7 +1460,7 @@ internal static partial class KeptView
                 !data.IsPending
                 && !data.IsStreaming
                 && one is MyCharacterReplicable { Instance: { } body }
-                && !view.Seating.Contains(one)
+                && !view.Seating.ContainsKey(one)
             )
                 Succeed(body.GetPlayerIdentityId());
 
@@ -1447,6 +1470,17 @@ internal static partial class KeptView
                 if (old.State.IsBody && old.State.Identity == identity)
                     DestroyHeld(server, clientId, view, old.State.Key, "succeeded");
         }
+    }
+
+    /// <summary>True: the client doesn't have <paramref name="seat"/> yet, and there is time left. <paramref name="until"/>
+    /// is when it runs out, 0 before the first question.</summary>
+    internal static bool WaitsForSeat(MyClient client, IMyReplicable seat, ref long until, long now)
+    {
+        if (seat != null && client.IsReplicableReady(seat))
+            return false;
+        if (until == 0)
+            until = now + SeatWaitMs;
+        return now < until;
     }
 
     /// <summary>SE-3143: a player who leaves a seat while the client changes its node: the client never hears of it, on any

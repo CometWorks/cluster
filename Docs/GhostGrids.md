@@ -731,7 +731,8 @@ was taken off and built again would count as one it has, and stay missing on its
 ghost all along gets everything a newer ghost has.
 
 Seated pilots go to the client as standing bodies, and the seat's event puts them in: the game itself expects a pilot to
-come with the stream of its grid. A player's own standing body stays if its floor stays. Another player's body often
+come with the stream of its grid. The event waits up to 15 s until the client has confirmed the seat as well: the game
+drops an event of a block that it hasn't given to the client, and the player would stand there for good. A player's own standing body stays if its floor stays. Another player's body often
 becomes another entity (a body on one node, a puppet on the other); the client keeps the old one for up to 3 s until it
 has the new one.
 
