@@ -76,15 +76,15 @@ internal static partial class ClusterSelfTest
                     );
                     block.m_safeZoneManager.m_safeZoneEntityId.Value = zone.EntityId;
                     GhostGrids.LeaveSelfTest(grid);
-                    Assert(zone.Closed || zone.MarkedForClose, "the zone is still here");
-                    Assert(
-                        !grid.MarkedForClose && GhostGrids.IsGhost(grid),
-                        "the grid didn't stay as a ghost"
-                    );
                     Assert(
                         seat.Pilot == pilot && pilot.Parent == seat && !pilot.MarkedForClose,
                         "the pilot was put out of the seat"
                     );
+                    Assert(
+                        !grid.MarkedForClose && GhostGrids.IsGhost(grid),
+                        "the grid didn't stay as a ghost"
+                    );
+                    Assert(zone.Closed || zone.MarkedForClose, "the zone is still here");
                 }
                 finally
                 {
