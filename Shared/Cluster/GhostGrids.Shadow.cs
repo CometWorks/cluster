@@ -2012,7 +2012,12 @@ internal static partial class GhostGrids
         // SE-2852 OnEnd: the end marker starts this node from the shadow it just completed.
         bool startedHere = message.End && UnitService.OnEnd(message.Unit, message.Grant);
         if (startedHere)
+        {
             StartFromShadow(shadow, steady, ahead);
+            // SE-3074: the Gateway moves the players aboard once it hears of the start. At the usual pace that took
+            // up to a second, in which they stood still.
+            ClusterRuntime.WakeHeartbeat();
+        }
         return (
             200,
             new

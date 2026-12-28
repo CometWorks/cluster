@@ -662,26 +662,37 @@ internal sealed partial class DirectGateway
             );
         JsonElement released;
         byte[]? view;
+        string? direct =
+            small && unadopted == null && KeepsViewInRegion(source.Node, target.Node)
+                ? Guid.NewGuid().ToString("N")
+                : null;
         try
         {
             (released, view) = await FetchView(
                 source,
-                $"character-release?client={follow.Client}&online={(session != null && unadopted == null ? "true" : "false")}{(alone ? "&alone=true" : "")}{(keep ? "&keep=true" : "")}{(small ? "&small=true" : "")}"
+                $"character-release?client={follow.Client}&online={(session != null && unadopted == null ? "true" : "false")}{(alone ? "&alone=true" : "")}{(keep ? "&keep=true" : "")}{(small ? "&small=true" : "")}{(direct == null ? "" : $"&to={Uri.EscapeDataString(target.Node)}&change={direct}")}"
             );
         }
         catch when (alone)
         {
             return ("kept", -1);
         }
+        // wire: older nodes send no sent, and give the view.
+        int sent = released.TryGetProperty("sent", out JsonElement bytes) ? bytes.GetInt32() : 0;
         PlayerView? state =
             view != null ? new PlayerView(null, view)
             : released.TryGetProperty("state", out JsonElement s)
             && s.ValueKind == JsonValueKind.String
                 ? new PlayerView(s.GetString())
+            : sent > 0 ? new PlayerView(null, Source: source, Change: direct)
             : unadopted;
         Done("released");
         if (state != null)
-            steps?.Append($" viewBytes={state.Bytes?.Length ?? state.Text!.Length}");
+            steps?.Append(
+                state.Source != null
+                    ? $" viewBytes={sent} viewDirect=true"
+                    : $" viewBytes={state.Bytes?.Length ?? state.Text!.Length}"
+            );
         await CarryDeath(follow.Client, released, target);
         if (
             released.TryGetProperty("body", out JsonElement body)
@@ -828,8 +839,9 @@ internal sealed partial class DirectGateway
                 }
             AttachBackend(session);
             // SE-3241: the target holds a view that is sent as bytes, under this name, and adopts the client once for it.
-            string? change = state.Bytes == null ? null : Guid.NewGuid().ToString("N");
-            bool held = false,
+            string? change =
+                state.Change ?? (state.Bytes == null ? null : Guid.NewGuid().ToString("N"));
+            bool held = state.Source != null,
                 lost = false;
             // From its first answer on: sending the view has a limit of its own.
             Stopwatch? asking = null;
@@ -869,6 +881,7 @@ internal sealed partial class DirectGateway
                     when (held && gone.Message.Contains("answered 410", StringComparison.Ordinal))
                 {
                     held = false;
+                    state = await InHand(state, session.ClientId);
                 }
                 catch (InvalidOperationException notReady)
                     when (notReady.Message.Contains("answered 503", StringComparison.Ordinal)
@@ -877,7 +890,7 @@ internal sealed partial class DirectGateway
                     )
                 {
                     // The body left the target again. The next follow takes the view along.
-                    session.UnadoptedView = state;
+                    session.UnadoptedView = await InHand(state, session.ClientId);
                     throw;
                 }
         }

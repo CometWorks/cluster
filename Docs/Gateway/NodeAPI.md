@@ -37,7 +37,7 @@ credential is decided per request from the prefix it arrived on (`ClusterNet.Nod
 - LAN prefix, peer routes (`global-save-file`, `voxel-base-file`, `GET partitions`, `igc-deliver`,
   `mod-deliver`, `mod-locate`, `*-execute`, `partition-of`, `voxel-journal*`, `ghost-feed`,
   `ghost-snapshot`, `ghost-subscribe`, `ghost-shadow`, `ghost-shadow-sent`, `voxel-applied`, `ghost-announce`, `ghost-hit`,
-  `ghost-weapons`): the join token or the admin token;
+  `ghost-weapons`, `view-hold`): the join token or the admin token;
 - LAN prefix, every other route: the admin token;
 
 Nodes always dial a peer's advertised address, so two nodes of one host authenticate each other too. A refusal is
