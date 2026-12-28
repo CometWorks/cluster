@@ -27,6 +27,11 @@ public static class IgcEndpointRegistryService
     private static string m_snapshot = IgcEndpointCodec.Write(Array.Empty<ClusterIgcEndpoint>());
     private static double m_nextReport;
 
+    // SE-3307: when the endpoints dropped from this origin's messages may be logged again.
+    private static readonly Dictionary<string, double> NextDropLog = new Dictionary<string, double>(
+        StringComparer.Ordinal
+    );
+
     public static IReadOnlyList<ClusterIgcEndpoint> Endpoints
     {
         get
@@ -108,9 +113,53 @@ public static class IgcEndpointRegistryService
         return endpoints.OrderBy(x => x.EndpointId).ToArray();
     }
 
+    /// <summary>Reads a message and logs the endpoints it had to leave out, at most once a minute per origin.</summary>
+    private static ClusterIgcSnapshot Read(string origin, string payload)
+    {
+        var dropped = new List<(ClusterIgcEndpoint Endpoint, string Check)>();
+        ClusterIgcSnapshot snapshot = IgcEndpointCodec.Read(
+            payload,
+            (endpoint, check) => dropped.Add((endpoint, check))
+        );
+        if (dropped.Count == 0)
+            return snapshot;
+        double now = ClusterRuntime.LocalMilliseconds;
+        lock (Sync)
+        {
+            if (NextDropLog.TryGetValue(origin, out double next) && now < next)
+                return snapshot;
+            NextDropLog[origin] = now + 60000;
+        }
+        (ClusterIgcEndpoint first, string failed) = dropped[0];
+        Console.WriteLine(
+            "[ClusterPlugin] igc_endpoints dropped="
+                + dropped.Count
+                + " kept="
+                + snapshot.Endpoints.Length
+                + " from="
+                + origin
+                + " checks="
+                + string.Join(
+                    ",",
+                    dropped.GroupBy(x => x.Check).Select(x => x.Key + ":" + x.Count())
+                )
+                + " first="
+                + failed
+                + " block="
+                + first?.EndpointId
+                + " grid="
+                + first?.GridEntityId
+                + " keptGrid="
+                + snapshot
+                    .Endpoints.FirstOrDefault(x => x.EndpointId == first?.EndpointId)
+                    ?.GridEntityId
+        );
+        return snapshot;
+    }
+
     private static void ReceiveReport(string origin, string payload)
     {
-        ClusterIgcSnapshot snapshot = IgcEndpointCodec.Read(payload);
+        ClusterIgcSnapshot snapshot = Read(origin, payload);
         ClusterIgcEndpoint[] endpoints = snapshot
             .Endpoints.Select(x => x with { Origin = origin })
             .ToArray();
@@ -161,7 +210,7 @@ public static class IgcEndpointRegistryService
 
     private static void ApplySnapshot(string payload)
     {
-        ClusterIgcSnapshot snapshot = IgcEndpointCodec.Read(payload);
+        ClusterIgcSnapshot snapshot = Read("world-authority", payload);
         lock (Sync)
         {
             m_endpoints = snapshot.Endpoints;
