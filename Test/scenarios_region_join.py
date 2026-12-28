@@ -5,15 +5,17 @@ the Registry, the World Authority and node-1, the remote host (region ``far``) a
 puts the delay on the region link and the node links between them. With a second remote host (region ``west``) it
 runs a third region relay and node-3. Client 1 joins through the main relay, each further client through one region
 relay. All must spawn and stay in the game for a minute, and ``/admin/v1/regions`` must count one player in each
-region with every region relay's link up.
+region with every region relay's link up. Their reported round trips must match the rig's delay (SE-2273).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import remote as multiregion
+import rigconfig
 
 STAY_SECONDS = 60
 
@@ -61,7 +63,14 @@ def p2_region_join(bench) -> None:
     for client_id in joins:
         bench.check(f"client {client_id} is still in the game after {STAY_SECONDS} s",
                     bench.living_character(client_id) is not None)
-    bench.record("regions-end", _regions(bench))
+    end = _regions(bench)
+    bench.record("regions-end", end)
+    # The Gateway's heartbeats through the relay IPC of each region, each way under netem.
+    delay = 2 * rigconfig.load().delay_ms if os.environ.get("CLUSTER_MR_DELAYED") == "1" else 0
+    for link in end.get("links", []):
+        p50 = link.get("rttP50Ms")
+        bench.check(f"the link to {link['hostB']} reports the rig's round trip of {delay} ms as p50",
+                    p50 is not None and delay * 0.9 <= p50 <= delay * 1.1 + 10, json.dumps(link))
     bench.exercised(regions=_regions(bench))
 
 

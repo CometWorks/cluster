@@ -144,6 +144,7 @@ internal static partial class SelfTest
         ("region-relay-rejoin-steam", TestRegionRelayRejoinSteam),
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
         ("region-link-continuation", TestRegionLinkContinuation),
+        ("relay-round-trip", TestRelayRoundTrip), // SE-2273
         ("region-relay-steam", TestRegionRelaySteam),
         ("region-relay-same-players", TestRegionRelaySamePlayers),
         ("player-regions", TestPlayerRegions),
