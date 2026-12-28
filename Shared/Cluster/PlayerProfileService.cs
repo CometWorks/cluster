@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.Screens.Helpers;
@@ -788,6 +789,7 @@ public static class PlayerProfileService
                         identity = profile.IdentityId,
                         toolbarBytes = profile.ToolbarXml?.Length ?? 0,
                         toolbarItems = ToolbarItemCount(profile.ToolbarXml),
+                        toolbarSlots = ToolbarSlots(profile.ToolbarXml),
                         selectedColor = profile.SelectedColor,
                         armorSkin = profile.ArmorSkin,
                         creativeTools = profile.CreativeTools,
@@ -821,6 +823,27 @@ public static class PlayerProfileService
             .OrderBy(entry => entry.client)
             .ToArray();
     }
+
+    // The item in each used slot, in the probe's own form, so a test can compare the stored toolbar.
+    private static object ToolbarSlots(string xml)
+    {
+        MyObjectBuilder_Toolbar toolbar = ReadToolbar(xml);
+        if (toolbar?.Slots == null)
+            return Array.Empty<object>();
+        return toolbar
+            .Slots.Where(slot => slot.Data != null)
+            .Select(slot => new { index = slot.Index, item = DescribeSlot(slot.Data) })
+            .OrderBy(slot => slot.index)
+            .ToArray();
+    }
+
+    private static string DescribeSlot(MyObjectBuilder_ToolbarItem data) =>
+        data switch
+        {
+            MyObjectBuilder_ToolbarItemTerminalGroup g => $"group {g.GroupName} {g._Action}".Trim(),
+            MyObjectBuilder_ToolbarItemDefinition d => d.DefinitionId.ToString(),
+            _ => data.GetType().Name,
+        };
 
     private static int ToolbarItemCount(string xml)
     {

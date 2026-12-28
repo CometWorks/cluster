@@ -118,6 +118,7 @@ from scenarios_chat_names import SCENARIOS_CHAT_NAMES  # noqa: E402
 from scenarios_chat_latency import SCENARIOS_CHAT_LATENCY  # noqa: E402
 from scenarios_respawns_offline import SCENARIOS_RESPAWNS_OFFLINE  # noqa: E402
 from scenarios_player_profiles import SCENARIOS_PLAYER_PROFILES  # noqa: E402
+from scenarios_toolbar_items import SCENARIOS_TOOLBAR_ITEMS  # noqa: E402
 from scenarios_admin_economy import SCENARIOS_ADMIN_ECONOMY  # noqa: E402
 from scenarios_admin_show_players import SCENARIOS_ADMIN_SHOW_PLAYERS  # noqa: E402
 from scenarios_rename import SCENARIOS_RENAME  # noqa: E402
@@ -230,6 +231,7 @@ SCENARIOS = {
     **SCENARIOS_CHAT_NAMES,
     **SCENARIOS_CHAT_LATENCY,
     **SCENARIOS_PLAYER_PROFILES,
+    **SCENARIOS_TOOLBAR_ITEMS,
     **SCENARIOS_RESPAWNS_OFFLINE,
     **SCENARIOS_ADMIN_ECONOMY,
     **SCENARIOS_ADMIN_SHOW_PLAYERS,
