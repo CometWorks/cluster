@@ -76,7 +76,7 @@ The cluster plugins no longer depend on it: `ClusterRuntime.ExitProcess` leaves 
 **Resolved.** Both hubs now pin `144a6e3c4217e239f4bbcd8a7fa675a4de81e17a` (tag 1.0.1,
 2026-09-18 02:59), which contains c49afeb and f7d0292: `CometWorks/magnetar-hub`
 `Plugins/DirectTransport.xml` (the `ServerPlugin` half, for nodes and the WA) and
-`StarCpt/PluginHub` `Plugins/DirectTransport.xml` (the `ClientPlugin` half, for the game clients).
+`CometWorks/se1-pulsar-hub` `Plugins/DirectTransport.xml` (the `ClientPlugin` half, for the game clients).
 Verified 2026-09-19 10:3x. The cluster's defaults were switched back to the hub pin on the same day;
 the original request is kept below for the record.
 
