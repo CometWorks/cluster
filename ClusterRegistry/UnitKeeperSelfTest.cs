@@ -1,0 +1,325 @@
+using System.Net;
+
+namespace ClusterRegistry;
+
+/// <summary>SE-3262: the units kept loaded with nobody near (UnitKeeper.cs, UnitKept.cs).</summary>
+internal static partial class SelfTest
+{
+    /// <summary>Two nodes on two hosts whose simulation speed falls once their load passes what they can do, one pass a
+    /// second. A unit loads or moves within the pass, one without an order unloads.</summary>
+    private sealed class KeepBed
+    {
+        public readonly UnitKeeper Keeper = new();
+        public readonly Dictionary<long, KeepUnit> Units = [];
+        public readonly Dictionary<string, double> Other = new() { ["one"] = 0, ["two"] = 0 };
+        public readonly Dictionary<string, double> FreeMb = new() { ["a"] = 60000, ["b"] = 60000 };
+        public readonly HashSet<string> Down = [];
+
+        /// <summary>What a node can do, us/s; what the load doesn't show makes it less than the budget.</summary>
+        public readonly Dictionary<string, double> Power = new() { ["one"] = 1e6, ["two"] = 1e6 };
+        public readonly List<string> Log = [];
+        public KeepSettings Settings = new(BudgetUs: 100000);
+        public int Starts,
+            Moves,
+            Stops;
+        public DateTime Now = DateTime.UnixEpoch;
+
+        public void Add(
+            long first,
+            int count,
+            long owner = 7,
+            string? node = null,
+            bool named = false
+        )
+        {
+            for (long unit = first; unit < first + count; unit++)
+                Units[unit] = new KeepUnit(unit, owner, node, 5000, "home", Named: named);
+        }
+
+        public double Load(string node) =>
+            Other[node] + Units.Values.Where(x => x.Node == node).Sum(x => x.LoadUs);
+
+        public double Sim(string node) => Math.Min(1, Power[node] / Math.Max(1, Load(node)));
+
+        public int On(string? node = null) =>
+            Units.Values.Count(x => node == null ? x.Node != null : x.Node == node);
+
+        public void Run(int seconds)
+        {
+            for (int i = 0; i < seconds; i++)
+            {
+                Now = Now.AddSeconds(1);
+                KeepNode[] nodes =
+                [
+                    .. new[] { ("one", "a"), ("two", "b") }
+                        .Where(x => !Down.Contains(x.Item1))
+                        .Select(x => new KeepNode(
+                            x.Item1,
+                            x.Item2,
+                            "home",
+                            Load(x.Item1),
+                            Sim(x.Item1),
+                            FreeMb[x.Item2]
+                        )),
+                ];
+                var orders = Keeper.Plan(Now, Units.Values, nodes, Settings, Log.Add);
+                foreach (KeepUnit unit in Units.Values.ToArray())
+                {
+                    bool kept = orders.TryGetValue(unit.Unit, out KeepOrder order);
+                    string? to = kept ? order.Node ?? unit.Node : null;
+                    if (unit.Fixed || to == unit.Node)
+                        continue;
+                    if (unit.Node == null)
+                        Starts++;
+                    else if (to == null)
+                        Stops++;
+                    else
+                        Moves++;
+                    Units[unit.Unit] = unit with { Node = to };
+                }
+            }
+        }
+    }
+
+    private static void TestUnitKeeper()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("SELFTEST unit-keeper: " + what);
+        }
+
+        // They start gradually, spread over the nodes, and stop at 85% of the budget.
+        KeepBed bed = new();
+        bed.Add(1, 50);
+        bed.Run(100);
+        Check(bed.On() == 0, "none starts before the nodes were watched for half a window");
+        bed.Run(70);
+        Check(bed.On() is > 0 and <= 12, $"two per node start every ten seconds, not {bed.On()}");
+        bed.Run(600);
+        Check(
+            bed.On("one") == 17 && bed.On("two") == 17 && bed.Stops + bed.Moves == 0,
+            $"each node is filled to 85% of its budget: {bed.On("one")}, {bed.On("two")}, {bed.Stops} stops, {bed.Moves} moves"
+        );
+        Check(bed.Keeper.Waiting.Count == 16, "the others wait");
+
+        // Hours on nodes that can do less than their budget says: they shed, and don't go on and off.
+        bed = new();
+        bed.Power["one"] = bed.Power["two"] = 60000;
+        bed.Add(1, 40);
+        bed.Run(1200);
+        Check(bed.Stops > 0, "a node that can't keep up sheds");
+        int hour = bed.Starts;
+        bed.Run(4 * 3600);
+        Check(
+            bed.Sim("one") >= 0.95 && bed.Sim("two") >= 0.95,
+            $"they keep up again: {bed.Sim("one"):F2}, {bed.Sim("two"):F2}"
+        );
+        bed.Run(4 * 3600);
+        int late = bed.Starts;
+        double slow = 0;
+        for (int i = 0; i < 4 * 360; i++)
+        {
+            bed.Run(10);
+            slow += bed.Sim("one") < 0.95 ? 1 : 0;
+        }
+        Check(
+            bed.Starts - late <= 4 * 6 * 4,
+            $"few go on and off once the nodes are full: {bed.Starts - late} in four hours, {hour} in the first 20 min"
+        );
+        Check(
+            slow / (4 * 360) < 0.5,
+            $"a node is slow for less than half of the time: {slow / 1440:P0}"
+        );
+
+        // Slow for less than half of the time is no overload, and nothing starts there either.
+        bed = new();
+        bed.Add(1, 5, node: "one");
+        bed.Add(100, 1);
+        bed.Down.Add("two");
+        for (int i = 0; i < 40; i++)
+        {
+            bed.Power["one"] = i % 5 < 2 ? 10000 : 1e6;
+            bed.Run(12);
+        }
+        Check(bed.On() == 5 && bed.Stops + bed.Starts == 0, "slow for 40% of the time: no change");
+
+        // An overload pauses the last ones, a few at a time, each at least for the cooldown.
+        bed = new();
+        bed.Add(1, 10, node: "one");
+        bed.Down.Add("two");
+        bed.Run(200);
+        bed.Power["one"] = 42000;
+        bed.Run(140);
+        Check(bed.On() == 10, "nothing before half of the window was slow");
+        bed.Run(30);
+        Check(bed.On() == 8 && bed.Units[1].Node != null, "then two go, the first ones stay");
+        bed.Run(3 * 3600);
+        Check(
+            bed.Log.Any(x => x.Contains("for 1200 s")),
+            "a second pause is longer than the first"
+        );
+        bed.Power["one"] = 1e6;
+        bed.Run(6000);
+        Check(bed.On() == 10, "all run again on a node that keeps up");
+
+        // Over the budget they move to a node with room, and without one they stay while the node keeps up.
+        bed = new();
+        bed.Add(1, 10, node: "one");
+        bed.Run(200);
+        bed.Other["one"] = 75000;
+        bed.Run(60);
+        Check(
+            bed.Load("one") <= 100000 && bed.On() == 10 && bed.Stops == 0 && bed.Moves == 5,
+            $"five of ten move away from a node over its budget, not {bed.Moves}"
+        );
+        bed.Other["two"] = bed.Other["one"] = 120000;
+        bed.Run(1200);
+        Check(bed.On() == 10 && bed.Stops == 0, "no room anywhere, but both keep up: all stay");
+
+        // Memory.
+        bed = new();
+        bed.Add(1, 10);
+        bed.FreeMb["a"] = bed.FreeMb["b"] = 12000;
+        bed.Run(400);
+        Check(bed.On() == 0, "none starts on a host short of memory");
+        bed.FreeMb["b"] = 60000;
+        bed.Run(400);
+        Check(bed.On("two") == 10, "they start on the other host");
+        bed.FreeMb["b"] = 12000;
+        bed.Run(400);
+        Check(bed.On("two") == 10, "and stay with less");
+        bed.FreeMb["b"] = 5000;
+        bed.Run(60);
+        Check(bed.On() == 0, "with much less they pause");
+
+        // The limits.
+        bed = new() { Settings = new(BudgetUs: 100000, PerPlayer: 3) };
+        bed.Add(1, 10);
+        bed.Add(101, 10, owner: 8);
+        bed.Run(400);
+        Check(
+            bed.On() == 6 && bed.Units.Values.Count(x => x.Owner == 8 && x.Node != null) == 3,
+            "three of each player"
+        );
+        bed.Settings = bed.Settings with { PerPlayer = 9999, PerHost = 2 };
+        bed.Run(5);
+        Check(bed.On("one") == 2 && bed.On("two") == 2, "two per host, at once");
+        bed.Run(600);
+        Check(bed.On("one") == 2 && bed.On("two") == 2, "and it stays so");
+        bed.Settings = bed.Settings with { PerHost = 9999, PerPlayer = 0 };
+        bed.Run(1);
+        Check(bed.On() == 0, "0 turns it off");
+
+        // The word.
+        bed = new();
+        bed.Add(1, 40);
+        bed.Add(101, 4, named: true);
+        bed.Run(200);
+        Check(
+            bed.Units.Values.Count(x => x is { Named: true, Node: not null }) == 4,
+            "they start first"
+        );
+        bed.Run(600);
+        bed.Add(201, 6, named: true);
+        bed.Run(300);
+        Check(
+            bed.Units.Values.Count(x => x is { Named: true, Node: not null }) == 10
+                && bed.Stops is >= 6 and <= 8,
+            $"and take the place of others when the nodes are full, {bed.Stops} of them"
+        );
+        bed.Power["one"] = bed.Power["two"] = 40000;
+        bed.Run(1500);
+        Check(
+            bed.Units.Values.Count(x => x is { Named: true, Node: not null }) == 10
+                && bed.On() < 20,
+            "they pause last"
+        );
+
+        bed = new() { Settings = new(BudgetUs: 100000, PerPlayer: 3) };
+        bed.Add(1, 5);
+        bed.Add(50, 3, owner: 8);
+        bed.Run(300);
+        bed.Add(101, 1, named: true);
+        bed.Run(300);
+        Check(
+            bed.Units[101].Node != null
+                && bed.Stops == 1
+                && bed.On() == 6
+                && bed.Units.Values.Count(x => x.Owner == 8 && x.Node != null) == 3,
+            "at the limit one takes the place of another one of its player"
+        );
+
+        // A unit something else holds, a retiring node, and two owners of one unit.
+        bed = new();
+        bed.Add(1, 3, node: "one");
+        bed.Units[3] = bed.Units[3] with { Fixed = true };
+        bed.Down.Add("two");
+        bed.Power["one"] = 1000;
+        bed.Run(3600);
+        Check(bed.On() == 1 && bed.Units[3].Node == "one", "a unit a player is near never pauses");
+        bed = new();
+        bed.Add(1, 3, node: "one");
+        bed.Down.Add("one");
+        bed.Run(600);
+        Check(bed.On("one") == 3, "a retiring node's units are left to the drain");
+        var two = new UnitKeeper();
+        Check(
+            two.Plan(
+                DateTime.UnixEpoch,
+                [new(5, 7, "one", 1, "home"), new(5, 8, "one", 1, "home")],
+                [new("one", "a", "home", 0, 1)],
+                new KeepSettings(),
+                _ => { }
+            ).Count == 1,
+            "a unit of two players is one unit"
+        );
+
+        // Placement's side.
+        UnitRow row = PlacedRow();
+        var stay = new KeepOrder(null, "kept");
+        var idle = new DirectGateway.UnitDecision(DirectGateway.UnitMove.Idle);
+        var pull = new DirectGateway.UnitDecision(DirectGateway.UnitMove.Grant, "two");
+        Check(
+            DirectGateway.DecideKept(row, idle, stay, false, false).Move
+                == DirectGateway.UnitMove.None,
+            "a kept unit does not idle"
+        );
+        Check(
+            DirectGateway.DecideKept(row, pull, stay, false, false) == pull,
+            "a player near it still gets it"
+        );
+        Check(
+            DirectGateway.DecideKept(row, idle, new KeepOrder("two", "room"), false, false)
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "it moves where the plan sends it"
+        );
+        Check(
+            DirectGateway.DecideKept(row, pull, new KeepOrder("three", "room"), false, true)
+                == pull,
+            "a retiring node's unit goes where the drain sends it"
+        );
+        row.Unload = 1;
+        Check(
+            DirectGateway.DecideKept(row, default, stay, true, false).Move
+                == DirectGateway.UnitMove.Keep
+                && DirectGateway.DecideKept(row, default, stay, false, false).Move
+                    == DirectGateway.UnitMove.None,
+            "its idle unload is withdrawn, an administrator's is not"
+        );
+
+        // Which units qualify, for whom, and the players' words.
+        using var units = new UnitBed();
+        GatewayRegistry registry = units.Registry;
+        units.Pass(TimeSpan.FromSeconds(10));
+        Check(registry.KeepWordOf(7) == "Online", "the server's word");
+        registry.SetKeepWord(new UnitKeepWordRequest(7, " Scout "));
+        Check(
+            registry.KeepWordOf(7) == "Scout" && registry.KeepWordOf(8) == "Online",
+            "a player's word"
+        );
+        registry.SetKeepWord(new UnitKeepWordRequest(7, null));
+        Check(registry.KeepWordOf(7) == "Online", "and the server's again");
+        Check(registry.OfflineKeeps().Count == 0, "no unit qualifies before a node said so");
+    }
+}

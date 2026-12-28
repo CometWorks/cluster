@@ -68,11 +68,14 @@ internal sealed class NodeLoad
         // wire: Registries before SE-2946 read "partitions" as an array and iterate it.
         return string.Format(
             CultureInfo.InvariantCulture,
-            "{{\"syncDistance\":{0:R},\"margin\":{1:R},\"simulationRatio\":{2:R},\"threadLoad\":{3:R},\"simLoadSupported\":true,\"unitsLoadUs\":{4:R},\"encounters\":{{{5}}},\"partitions\":[],\"evaluatedAt\":{6:R}}}",
+            "{{\"syncDistance\":{0:R},\"margin\":{1:R},\"simulationRatio\":{2:R},\"threadLoad\":{3:R},\"simLoadSupported\":true,\"unitsLoadUs\":{4:R},\"freeMemoryMb\":{7},\"encounters\":{{{5}}},\"partitions\":[],\"evaluatedAt\":{6:R}}}",
             VRage.Network.MyLayers.GetSyncDistance(),
             // The Registry's co-location envelope around the units is the sync distance plus this.
             (double)ClusterConfig.GetInt("partition.margin"),
-            Sandbox.Game.Multiplayer.Sync.ServerSimulationRatio,
+            // A dormant node ticks at dormant.hz by design, which isn't slow (as in DiagSnapshot).
+            ClusterRuntime.IsDormant
+                ? 1f
+                : Sandbox.Game.Multiplayer.Sync.ServerSimulationRatio,
             Sandbox.Game.Multiplayer.Sync.ServerThreadLoadSmooth,
             UnitsLoadUs,
             string.Join(
@@ -88,8 +91,16 @@ internal sealed class NodeLoad
                         )
                     )
             ),
-            ClusterRuntime.ClusterMilliseconds()
+            ClusterRuntime.ClusterMilliseconds(),
+            FreeMemoryMb()
         );
+    }
+
+    // SE-3262: of the host, as of the last garbage collection, which a node does several times a minute.
+    private static long FreeMemoryMb()
+    {
+        GCMemoryInfo memory = GC.GetGCMemoryInfo();
+        return Math.Max(1, (memory.TotalAvailableMemoryBytes - memory.MemoryLoadBytes) >> 20);
     }
 
     /// <summary>

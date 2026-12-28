@@ -28,13 +28,26 @@ internal static class OfflineUnitGrids
     private static long m_after;
 
     /// <summary>Any thread: the owner's rows and bags of the save it parked <paramref name="unit"/> with.</summary>
-    internal static void Report(long unit, long stamp, object[] grids, double[][] bags)
+    internal static void Report(
+        long unit,
+        long stamp,
+        object[] grids,
+        double[][] bags,
+        GhostGrids.UnitKeep keep
+    )
     {
         if (GatewayRoot != null && grids != null)
-            Task.Run(() => Post(unit, stamp, grids, bags, "parked"));
+            Task.Run(() => Post(unit, stamp, grids, bags, keep, "parked"));
     }
 
-    private static void Post(long unit, long stamp, object[] grids, double[][] bags, string how)
+    private static void Post(
+        long unit,
+        long stamp,
+        object[] grids,
+        double[][] bags,
+        GhostGrids.UnitKeep keep,
+        string how
+    )
     {
         try
         {
@@ -49,6 +62,7 @@ internal static class OfflineUnitGrids
                                 stamp,
                                 grids,
                                 bags,
+                                keep,
                             }
                         ),
                         Encoding.UTF8,
@@ -114,6 +128,7 @@ internal static class OfflineUnitGrids
                         saved.Stamp,
                         OfflineGridRows.Rows(saved.Builders),
                         OfflineGridRows.Bags(saved.Loose),
+                        GhostGrids.KeepOf(saved.Builders),
                         "read from its save"
                     );
             }

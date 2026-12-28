@@ -271,6 +271,26 @@ public static class ClusterConfig
         // unit.groupMoveQuietSeconds before the next one.
         ["unit.groupMoves"] = "true",
         ["unit.groupMoveQuietSeconds"] = "180",
+        // SE-3262: a player's unit with power and a working programmable block, remote control or antenna loads, and stays
+        // loaded, with nobody near while its owner is online: at most keepPerHost on the nodes of a host and
+        // keepPerPlayer of a player, 0 in either for none. Those with keepWord in a grid's name come first; a player can
+        // set another word. A node takes one only up to 85% of unit.nodeLoadUs. It counts as slow while its
+        // simulation speed is under keepSlowSim. Slow for more than keepSlowShare of the last keepWindowSeconds, it
+        // pauses keepStepUnits of them per keepStepSeconds; it takes new ones, as many per step, at keepSteadyShare or
+        // less. A paused unit waits keepCooldownSeconds or longer. A host with less free memory than keepStartFreeMb
+        // takes none, one with less than keepStopFreeMb pauses some.
+        ["unit.keepPerHost"] = "9999",
+        ["unit.keepPerPlayer"] = "9999",
+        ["unit.keepWord"] = "Online",
+        ["unit.keepSlowSim"] = "0.95",
+        ["unit.keepSlowShare"] = "0.5",
+        ["unit.keepSteadyShare"] = "0.1",
+        ["unit.keepWindowSeconds"] = "300",
+        ["unit.keepStepSeconds"] = "10",
+        ["unit.keepStepUnits"] = "2",
+        ["unit.keepCooldownSeconds"] = "600",
+        ["unit.keepStartFreeMb"] = "16384",
+        ["unit.keepStopFreeMb"] = "8192",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
         // SE-2939: every grid is a unit. Once a unit.lifecycleMs the node gives each new grid a unit, merges the units

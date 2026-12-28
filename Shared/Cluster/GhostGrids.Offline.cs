@@ -122,6 +122,7 @@ internal static partial class GhostGrids
 
         /// <summary>SE-2945: its grids' rows for the offline grid lists, reported once the save is kept.</summary>
         public object[] GridRows;
+        public UnitKeep Keep;
 
         /// <summary>SE-3263: sends its ledger with the parked positions, before the unit is offered.</summary>
         public Action SendLedger;
@@ -190,9 +191,11 @@ internal static partial class GhostGrids
             Log("offline profiles of unit " + unit + " not captured: " + exception.Message);
         }
         object[] rows = null;
+        UnitKeep keep = null;
         try
         {
             rows = OfflineGridRows.Rows(grids);
+            keep = KeepOf(grids);
         }
         catch (Exception exception)
         {
@@ -229,6 +232,7 @@ internal static partial class GhostGrids
             Sphere = sphere,
             Rest = RestOf(grids),
             GridRows = rows,
+            Keep = keep,
             SendLedger = sendLedger,
             Stamp = NextStamp(),
             WallTicks = DateTime.UtcNow.Ticks,
@@ -272,7 +276,8 @@ internal static partial class GhostGrids
                     parked.Unit,
                     parked.Stamp,
                     parked.GridRows,
-                    OfflineGridRows.Bags(parked.Loose)
+                    OfflineGridRows.Bags(parked.Loose),
+                    parked.Keep
                 );
                 parked.SendLedger?.Invoke();
                 UnitService.OnParkSaved(parked.Unit, parked.Unload, parked.Stamp);

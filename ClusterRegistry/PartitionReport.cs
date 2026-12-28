@@ -23,7 +23,9 @@ internal sealed record PartitionReport(
     [property: JsonPropertyName("encounters")] Dictionary<long, long>? Encounters = null,
     // SE-2939: the measured load of the units the node simulates, us/s; 0 from an older node. This is the node's load
     // for placement and the scale-in capacity warning.
-    [property: JsonPropertyName("unitsLoadUs")] double UnitsLoadUs = 0
+    [property: JsonPropertyName("unitsLoadUs")] double UnitsLoadUs = 0,
+    // SE-3262: the free memory of the node's host; 0 from an older node.
+    [property: JsonPropertyName("freeMemoryMb")] double FreeMemoryMb = 0
 );
 
 /// <summary>A sphere in world coordinates: a unit's bounds or a lobby site (AdminLobby's obstacle check).</summary>

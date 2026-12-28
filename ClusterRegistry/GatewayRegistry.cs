@@ -5072,6 +5072,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// (UnitOfflineGrids.cs).</summary>
         public TrackedDictionary<long, UnitGridRows> UnitGridRows { get; set; } = [];
 
+        /// <summary>SE-3262: the word of each player who set one, by identity (UnitKept.cs).</summary>
+        public TrackedDictionary<long, string> UnitKeepWords { get; set; } = [];
+
         /// <summary>SE-2939: what each regroup did to each unit, for an import of host copies (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, UnitLineage> UnitLineage { get; set; } = [];
 

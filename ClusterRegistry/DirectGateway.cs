@@ -3875,6 +3875,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.Equals("/registry/units/kept", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                HandleUnitsKept(context); // SE-3262
+                return;
+            }
+            if (
+                _registry != null
                 && path.StartsWith("/registry/units", StringComparison.OrdinalIgnoreCase)
             )
             {

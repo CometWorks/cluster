@@ -1837,7 +1837,8 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
 - A simulated unit is granted to that player's node unless a player of the owner's node may reach it within 20 s (or
   10%) of that. The owner flips it as soon as the shadow holds a state, the way `flip.auto` does. A grant not flipped
   within 60 s is withdrawn.
-- A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
+- A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded, unless its owner
+  can use it from afar (SE-3262, "Units kept loaded with nobody near").
 - That unload is withdrawn when a player comes within `unit.wakeMeters` again while it is pending (SE-2969). The
   owner profiles a unit for `offline.observeSeconds` before it parks it, three minutes by default, and until then
   the unit is still simulated in front of the player. The Registry stops repeating the unload, so the owner stops
@@ -2541,6 +2542,37 @@ answers (GatewayAPI.md, "Kept for nodes before SE-2946"). The lobby station is a
 gets its unit from the unit pass, and a grid outside the units that a lobby request finds is handed to the unit pass
 as a new grid.
 
+### Units kept loaded with nobody near
+
+A player's drones and bases run on, and answer script messages and remote control, while nobody is near them (SE-3262).
+On every placement pass the Registry plans which units load or stay loaded for that (`UnitKeeper`):
+
+- A unit qualifies when one of its grids has power, one has a working programmable block, remote control, antenna or laser
+  antenna, and a player who is connected is among the big owners. NPCs and the bots of `cleanup.botSteamIds` don't
+  count. Docked ships and subgrids are one unit. A loaded unit's node reports the owners and the grids' names with
+  the unit's place (`Keep`); for an offline one they are in its grid rows, from the park report or read from its save.
+- They start gradually, `unit.keepStepUnits` per node and `unit.keepStepSeconds`, in their own region first, on the
+  least loaded node. A node takes one while it stays within 85% of `unit.nodeLoadUs` with it, was below `unit.keepSlowSim`
+  for at most `unit.keepSteadyShare` of the last `unit.keepWindowSeconds`, and its host has `unit.keepStartFreeMb` of free
+  memory. After a Gateway restart nothing starts before the nodes were watched for half of that window.
+- A node over `unit.nodeLoadUs` moves them to nodes with room. Without any they stay, as long as the node keeps up.
+- A node below `unit.keepSlowSim` for more than `unit.keepSlowShare` of the window moves or pauses `unit.keepStepUnits` of
+  them. It then measures anew for a fifth of the window before the next ones. A host with less than
+  `unit.keepStopFreeMb` of free memory does the same without that wait.
+- A paused unit follows the normal rule and unloads. It stays paused for `unit.keepCooldownSeconds`, twice as long after
+  each further pause, up to eight times. So a node that can't carry a unit gets it back less and less often. Each pause is
+  a line in the Gateway's log: `Keep loaded: unit ... of ... is paused for 600 s or more: node-2 was below ...`.
+- At most `unit.keepPerPlayer` units of a player and `unit.keepPerHost` on the nodes of a host; 0 in either turns
+  it off. What is over a lowered limit unloads.
+- Units with a word in a grid's name (`unit.keepWord`, or the player's own, `POST /registry/units/kept`) start first and
+  pause last. When no node has room for one, a unit without the word makes way. The word gives no other right.
+- The plan leaves a unit alone while a player is near or aboard, and while a pin, a summons, a grant or a change to the unit
+  holds it. A retiring node's units go to the drain's receiver like its others (see "Drains"). A group move (SE-3293)
+  takes the units around its players along; the plan counts them on the new node in the same pass.
+
+`GET /registry/units/kept?owner=` tells a player's screen the state of each grid. Model:
+[KeepRunning](../Models/KeepRunning/README.md). Self-test `unit-keeper`, rig `Test/keep_running_scenario.py`.
+
 ### Drains
 
 Rotation and scale-in drain a node to its drain receiver: the rotation's hot spare, or the node that replaces it, or
@@ -2843,7 +2875,19 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
 | `unit.refusedSeconds` | 300 | a takeover its target refused for 20 s or longer, for a grid in the way as a rule, is not ordered again for this long unless the unit moves; 0: at once (Registry, SE-3230) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
-| `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it too |
+| `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
+| `unit.keepPerHost` | 9999 | at most this many units stay loaded with nobody near on the nodes of one host; 0: off (Registry, SE-3262; see "Units kept loaded with nobody near") |
+| `unit.keepPerPlayer` | 9999 | and this many of one player; 0: off (Registry) |
+| `unit.keepWord` | Online | units with this in a grid's name come first; a player can set another word (Registry) |
+| `unit.keepSlowSim` | 0.95 | a node below this simulation speed counts as slow (Registry) |
+| `unit.keepSlowShare` | 0.5 | slow for more than this share of the window, a node gives such units up (Registry) |
+| `unit.keepSteadyShare` | 0.1 | and takes new ones at this share or less (Registry) |
+| `unit.keepWindowSeconds` | 300 | the window (Registry) |
+| `unit.keepStepSeconds` | 10 | a node starts, takes or gives up at most `unit.keepStepUnits` in this time (Registry) |
+| `unit.keepStepUnits` | 2 | see above (Registry) |
+| `unit.keepCooldownSeconds` | 600 | a paused unit waits this long, twice as long after each further pause, up to eight times (Registry) |
+| `unit.keepStartFreeMb` | 16384 | none starts on a host with less free memory (Registry) |
+| `unit.keepStopFreeMb` | 8192 | and one with less than this gives some up (Registry) |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
@@ -2888,6 +2932,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghost-missiles[?reset=true]` | both, operator | `enabled`, `explosions`, `damage` (the three switches), the missiles in the scene here (`flying`) and the crossed ones among them (`crossed`), `counters` (`sent`, `accepted`, `refused`, `failed`, `putBack`, `endsApplied`, `turnsApplied` on the sending side, `arrived`, `turnedAway`, `endsSent` on the receiving side, `explosionsSent`, `explosionsLost`, `explosionsApplied`, `explosionsRefused`, `damageCellsSent`, `damageCellsReceived`, `damageCellsApplied`, `damageCellsSame`, `damageRefused`, `blocksSent`, `blocksBuilt`, `blocksRefused`, `feedMs`, `feedMaxMs`, `feedShowMs`, `feedShowMaxMs`) and the last 50 handovers with the placement (`as seen` or `true pose`, `errorMeters`, `shiftMeters`, `shown`) and ends of crossed missiles (`ended`, `flownMeters` from where it was fired, `exploded`, `healthPool`); the node logs the counters every 10 s while missiles cross |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=`, `/restore?unit=` (SE-2994: an ended unit back from the save kept at its end) | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
+| `GET /registry/units/kept?owner=`, `POST /registry/units/kept` | Registry | SE-3262: the grids of a player's units that can stay loaded with nobody near: `{on, perPlayer, word, grids: [{grid, unit, node, state, named}]}`, `state` one of `running`, `starting` and `waiting` (for room, its cooldown or behind a limit); the player's word (`{Identity, Word}`, null for the server's) |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
 | `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |
 | `GET /cluster/character-units`, `POST /cluster/character-wake?client=`, `/character-release?client=&online=`, `/character-die?client=&character=&cause=&attacker=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |

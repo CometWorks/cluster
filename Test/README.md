@@ -135,6 +135,12 @@ and an admin token, and the rig also checks that no node refused a ghost call fo
 `python Test/unit_spare_loading_scenario.py` (SE-3066) kills a node with eight units while the hot spare's replacement is
 still loading its world, and measures how long each unit is away. Red until SE-3066 is fixed: half of the units are
 given to the loading node and wait for its world. No client; about 3 minutes.
+`python Test/keep_running_scenario.py [--case fleet|retire] [--drones 112]` (P2-KEEP-RUNNING, SE-3262) has one client who
+owns that many drones 300 km away. `fleet` checks that all stay loaded and their scripts run on, the two limits, that two slow
+nodes give them up step by step, those with "online" in the name last, and none comes back before the nodes are
+fast again, the owner's log-off and login, and a clean stop and start. It prints each node's sim speed, unit load and memory with
+and without them. `retire` recycles a node with drones: each reaches another node by a grant.
+
 `python Test/unit_keep_scenario.py [--cases preparing,parked]` (P2-UNIT-KEEP, SE-2969) has a client leave a station
 until placement asks for its unload, and come back: while the owner still prepares the park (the unload is withdrawn,
 the station is never parked and the client sees it in every sample) and once the owner has parked it (the offer is
