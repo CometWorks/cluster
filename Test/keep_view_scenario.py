@@ -893,8 +893,8 @@ class Rig:
             if how == "fuel":
                 there = self.node(target, engine)["fuel"]
                 bench.check(
-                    f"outdated: the engine on {target} has the fuel it had",
-                    len(there) == 1 and fuel - 1_500 < there[0] <= fuel,
+                    f"outdated: the engine on {target} has its fuel, which creative mode refills",
+                    len(there) == 1 and there[0] >= fuel - 1_500,
                     json.dumps(there),
                 )
 
