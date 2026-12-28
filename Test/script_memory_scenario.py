@@ -10,7 +10,7 @@ WA + node-1 + node-2 and one client, who owns three ships:
 
 Placement is on with a short idle time (unit.idleSeconds 5, 120 in production). The cases:
 
-  far       the owner is online, 6 km away: every ship unloads, whatever its script does. Loaded again once the owner is
+  far       the owner is online, 6 km away, and unit.keepPerHost is 0: every ship unloads. Loaded again once the owner is
             back, each goes on where it was
   offline   the same with the owner logged off, and back
   handover  each ship changes nodes and comes back (placement off)
@@ -154,7 +154,17 @@ class Drones:
         return found
 
     def looks(self) -> dict[str, dict]:
-        return {name: self.look(name) for name in self.grids}
+        found = {name: self.look(name) for name in self.grids}
+        for _ in range(20):
+            if (
+                "parked" not in self.grids
+                or not found.get("parked")
+                or "made" in found["parked"]
+            ):
+                break
+            time.sleep(0.5)
+            found["parked"] = self.look("parked")
+        return found
 
     def offline(self) -> bool:
         return all(
@@ -168,7 +178,14 @@ class Drones:
             lambda: all(self.looks().values()), 240, "the ships are loaded again"
         )
         time.sleep(3)
-        return self.looks()
+        # A ship on its way to its owner's node is on neither for a moment.
+        found = self.looks()
+        for _ in range(20):
+            if all(found.values()):
+                break
+            time.sleep(0.5)
+            found = self.looks()
+        return found
 
     def judge(self, case: str, before: dict, after: dict) -> None:
         def check(label, ok, detail) -> None:
@@ -192,6 +209,12 @@ class Drones:
             [a, b],
         )
         a, b = before["patrol"], after["patrol"]
+        # It stands for a moment where it turns at a waypoint.
+        for _ in range(20):
+            if b.get("speed", 0) > 0.5:
+                break
+            time.sleep(1)
+            b = self.look("patrol") or b
         check(
             "the AI patrol flies on",
             b.get("aim") and b["speed"] > 0.5,
@@ -231,9 +254,12 @@ def go(run: Drones, meters: float) -> None:
 
 def case_far(run: Drones) -> None:
     before = run.looks()
+    # Their owner is online, so they would run on (SE-3262).
+    run.bench.cluster.handover_config({"unit.keepPerHost": "0"})
     go(run, -AWAY_METERS)
     run.unloads("far", before)
     go(run, AWAY_METERS)
+    run.bench.cluster.handover_config({"unit.keepPerHost": "9999"})
     after = run.back()
     run.judge("far", before, after)
 

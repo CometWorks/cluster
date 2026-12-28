@@ -1,0 +1,5 @@
+Fixed.cfg KeepRunning.tla pass ci
+NoMargin.cfg KeepRunning.tla violates:Settles ci
+SlowStarts.cfg KeepRunning.tla violates:Settles ci
+AnyFirst.cfg KeepRunning.tla violates:NamedLast ci
+NoReserve.cfg KeepRunning.tla violates:NamedRun ci

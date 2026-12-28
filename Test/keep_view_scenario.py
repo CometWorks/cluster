@@ -54,6 +54,9 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   own_edit   A stands on the station and edits its texts while the station changes its node: how many edits are lost, and
              what A sees then (ask for it; it only counts)
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
+  outdated   A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks, there and back with nothing changed, with a value
+             that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
+             same,storage,fuel): the steps of each change, and what the target built again (SE-3074, ask for it)
   streamed   blocks are damaged while a big station is on its way to the clients, and while the clients stand still for a
              second, which is only counted. Nobody changes the node (SE-3106, ask for it)
   panels     a player and a script add to a text panel's text between the changes of its grid's node (SE-3107)
@@ -185,7 +188,10 @@ ON_REQUEST = (
     "own_edit",
     "many_texts",
     "streamed",
+    "outdated",
 )
+# A value that a plugin keeps on a grid and reads there each time (Octahedron's cleanup rules).
+PLUGIN_KEY = "6b2e8f14-3c7a-4d95-b1e0-7f4a2c9d5e31"
 # What a check leaves out, with its ticket.
 EARLY_ANSWER = "SE-3226, the answer to an older packet of the same number counts for this change, which got lost"
 
@@ -609,8 +615,12 @@ class Rig:
             gravity=True,
             docked=True,
             rotors=os.environ.get("CLUSTER_TEST_KEEP_ROTORS", "0"),
+            extra=os.environ.get("CLUSTER_TEST_KEEP_SHIP_EXTRA", "0"),
         )
         self.ship["at"] = (x, y, z)
+        # The slabs of a big ship reach where the others stand.
+        if os.environ.get("CLUSTER_TEST_KEEP_SHIP_EXTRA", "0") != "0":
+            y += 60
         self.station = self.spawn(
             "station",
             (x + 40, y - 30, z),
@@ -716,8 +726,11 @@ class Rig:
                 "connectedAt"
             ) != connected[client]
             row["travels"] = client in travelers
-            row["steers"] = client not in travelers or bool(
-                _poll(lambda: self.steers(client), 15)
+            # The gyros of a ship of thousands of blocks don't turn it in that time.
+            row["steers"] = (
+                client not in travelers
+                or name.startswith("outdated")
+                or bool(_poll(lambda: self.steers(client), 15))
             )
             row["differs"] = self.differs(client)
             there = probe.grids()
@@ -807,6 +820,83 @@ class Rig:
     def seated(self) -> None:
         self.sit()
         self.there_and_back("seated", self.ship["grid"])
+
+    def outdated(self) -> None:
+        """SE-3074: A changes the node with a big ship (CLUSTER_TEST_KEEP_SHIP_EXTRA) there and back, `same` with nothing
+        changed since the other node built its ghost, `storage` after a plugin stored another value on the grid, `fuel`
+        with other fuel in its hydrogen engine. CLUSTER_TEST_KEEP_OUTDATED names some of them.
+        Prints per change the Gateway's steps, how many blocks the target built again and how long its start took.
+        """
+        self.sit()
+        ship, bench = self.ship["grid"], self.bench
+        rounds = int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS") or 2)
+        kinds = os.environ.get("CLUSTER_TEST_KEEP_OUTDATED") or "same,storage,fuel"
+        storage, engine = (
+            f"/keep-view-storage?grid={ship}",
+            f"/keep-view-fuel?grid={ship}",
+        )
+        # A node saves values of a key that is claimed there, as each node does for its plugins.
+        self.node(self.owner(ship), f"{storage}&key={PLUGIN_KEY}")
+        self.node(N2, f"/keep-view-storage?grid={self.rest['grid']}&key={PLUGIN_KEY}")
+        started = rf"unit {ship} simulated here from its shadow"
+        for number, how, target in [
+            (number, how, target)
+            for how in kinds.split(",")
+            for number in range(rounds)
+            for target in (N2, N1)
+        ]:
+            value, fuel = f"{number}{target}", 100_000 - 5_000 * number
+            if how == "storage":
+                path = f"{storage}&key={PLUGIN_KEY}&value={value}"
+                self.node(self.owner(ship), path, "POST")
+            if how == "fuel":
+                fuel -= 2_000 * (target == N1)
+                self.node(self.owner(ship), f"{engine}&fuel={fuel}", "POST")
+            time.sleep(3)
+            line = self.leg(f"outdated {how}", ship, target)["follow"][-1]
+            steps = {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", line)}
+            start = _lines(bench, target, started)[-1]
+            blocks, ms = re.search(
+                r"built again with (\d+) blocks.* \+ (\d+) ms", start
+            ).groups()
+            why = _lines(bench, target, f"unit {ship}: grid .* is built again")
+            row = {
+                "how": how,
+                "to": target,
+                "totalMs": steps["totalMs"],
+                "startMs": steps["startedMs"],
+                "afterStartMs": steps["totalMs"] - max(0, steps["startedMs"]),
+                "releaseMs": steps["releasedMs"] - max(0, steps["startedMs"]),
+                "adoptMs": steps["switchedMs"] - steps["detachedMs"],
+                "viewBytes": steps.get("viewBytes", 0),
+                "rebuilt": int(blocks),
+                "why": (
+                    why[-1].split("shadow: ")[-1].strip()[:70]
+                    if int(blocks) and why
+                    else ""
+                ),
+                "frameMs": int(ms),
+            }
+            print("OUTDATED " + json.dumps(row), flush=True)
+            bench.check(
+                f"outdated: the big ship starts on {target} on its shadow's grid ({how})",
+                row["rebuilt"] < 1000,
+                json.dumps(row),
+            )
+            if how == "storage":
+                there = self.node(target, storage)["storage"]
+                bench.check(
+                    f"outdated: {target} has the value stored on the ship",
+                    there.get(PLUGIN_KEY) == value,
+                    json.dumps(there)[:300],
+                )
+            if how == "fuel":
+                there = self.node(target, engine)["fuel"]
+                bench.check(
+                    f"outdated: the engine on {target} has its fuel, which creative mode refills",
+                    len(there) == 1 and there[0] >= fuel - 1_500,
+                    json.dumps(there),
+                )
 
     def sender(self) -> None:
         """As seated, while the nodes send what they queued only every 60 ms: the removals a node queues last still reach

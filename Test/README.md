@@ -121,7 +121,12 @@ turns placement on with no player connected and checks that the Gateway unloads 
 (`overlap-held`, `overlap-refused`, `touching-taken`) put a second station on node-2 inside the first one's blocks,
 or 3 cm beside it, and check that the takeover is held or refused in the first place and goes through in the second,
 with no block lost; the first two now also seat a body in the unit and check that it stays seated, and that held
-announcements are not counted. `inside-rest` puts the second station's armor into the unit's functional blocks (the
+announcements are not counted. `overlap-placed` (SE-3230) rests the unit inside a static station of node-2 with
+placement on: the refused takeover is ordered once in two minutes, the idle unit unloads, and node-1 closes in seconds
+when it is removed. It runs only by itself (`--cases overlap-placed`); `--red` shows the behavior before the fix.
+`drain-idle` (SE-3231) runs by itself too: node-1 is removed while it simulates 12 idle ships with a refinery and an
+assembler (`--idle-ships`). They go to node-2, node-1 closes within a minute, and they unload on node-2.
+`inside-rest` puts the second station's armor into the unit's functional blocks (the
 shapes decide at rest), `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
 `inside-fly-out` flies the unit with its pilot into the ghost and stops it there with the soft wall off, as by default
 (held, refused, then flown out and taken over), and with `ghost.softWallMps` at 15 `wall-stop` lets the unit drift at a
@@ -134,6 +139,12 @@ and an admin token, and the rig also checks that no node refused a ghost call fo
 `python Test/unit_spare_loading_scenario.py` (SE-3066) kills a node with eight units while the hot spare's replacement is
 still loading its world, and measures how long each unit is away. Red until SE-3066 is fixed: half of the units are
 given to the loading node and wait for its world. No client; about 3 minutes.
+`python Test/keep_running_scenario.py [--case fleet|retire] [--drones 112]` (P2-KEEP-RUNNING, SE-3262) has one client who
+owns that many drones 300 km away. `fleet` checks that all stay loaded and their scripts run on, the two limits, that two slow
+nodes give them up step by step, those with "online" in the name last, and none comes back before the nodes are
+fast again, the owner's log-off and login, and a clean stop and start. It prints each node's sim speed, unit load and memory with
+and without them. `retire` recycles a node with drones: each reaches another node by a grant.
+
 `python Test/unit_keep_scenario.py [--cases preparing,parked]` (P2-UNIT-KEEP, SE-2969) has a client leave a station
 until placement asks for its unload, and come back: while the owner still prepares the park (the unload is withdrawn,
 the station is never parked and the client sees it in every sample) and once the owner has parked it (the offer is
@@ -168,8 +179,8 @@ the medical room of a unit: offline, simulated on the other node, switched off, 
 first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
 and shows the respawn screen again. Its `idle` case (SE-2970) requests the respawn while the unit's idle unload is
 pending: the summons withdraws the unload, the owner never parks the unit and the player is alive within 35 s.
-`--cases retiring` (SE-2981) runs alone, with node control and a hot spare: it recycles the owner node first, so
-the pending unload is a retiring node's. The summons gets the unit by a grant and the player is alive within 20 s.
+`--cases retiring` (SE-2981) runs alone, with node control and a hot spare: it recycles the owner node first, and
+placement grants the station to the hot spare. The summons gets it by a grant and the player is alive within 20 s.
 `python Test/flight_handover_scenario.py [--flights ...] [--by flip|rotation|contact] [--proxies] [--off]` (P2-FLIGHT-HANDOVER,
 SE-3050) has ships fly themselves, by a script or by AI blocks, and change nodes in mid-flight. Each flies against equal
 ships that change no node, and has to keep their points, times and path. The `restart` flight has a script whose memory
@@ -188,10 +199,12 @@ ship, so its node takes it back, goes on with the script's memory and docks the 
 survive that. `rebuilt` is the same without the ship that is taken back in place, `pilot` with a client flying the ship.
 `crash`: the ship's node is killed, and the ship has to brake where the other node loads it. `player`: the node is
 recycled with a player beside the ships. One case per run, 2 to 7 minutes each.
-`python Test/group_move_scenario.py [--on-foot]` (P2-GROUP-MOVE, SE-3293): two clients on one node, 20 km apart, each
+`python Test/group_move_scenario.py [--on-foot] [--drones 6]` (P2-GROUP-MOVE, SE-3293): two clients on one node, 20 km apart, each
 with stations around it, and a load budget below the node's measured load. With `unit.groupMoves` false both stay;
 with it on, one player and every unit near it end up on the other node, no client is reconnected and nothing comes
 back.
+With `--drones` the first player also has drones far away that keep running: every unit moves once at most, both nodes
+end up within the budget and all drones stay loaded.
 `python Test/group_crowd_scenario.py [--minutes 16]` (P2-GROUP-CROWD, SE-3293): seven clients in seven places, six of
 them on one of four nodes, with scripts that burn more game time than a frame has. It shows with the production timings
 that the groups leave the slow node one by one, that the switch works on a running cluster, and that nothing moves
@@ -299,6 +312,9 @@ at 10 m. It checks that node-1 has one explosion each time and that the health l
 also checks the friendly fire rules, that `explosion.relay` off costs no health, who gets a kill, and that a shell
 flies on through a ghost.
 
+The same drain with players: `rotation_aboard_scenario.py --idle-ships 12` recycles the node under a player standing on
+a ship, and `SE2943_IDLE_SHIPS=12` adds idle ships to the `rotate` case of `P2-UNITS-ONLY-REGION` on the two-region rig.
+
 The SE-3064 cases of `flip_scenario.py` (suite row `P2-TAKE-BACK-BODIES`) check the blocks that have physics bodies of their own, such as
 connectors and doors: a large and a small ship refused with `overlap` and taken back three times, one with a ship
 docked, and a connector whose body is gone when its queued update runs.
@@ -398,8 +414,16 @@ stall; once the node has started, the Registry closes it for a step of 70 s.
 `python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
 antennas must keep its frames under `--limit` ms.
 
+`python Test/docked_names_scenario.py` (P2-DOCKED-NAMES, SE-3292) has one client. Three drones are docked to a platform
+on each node when the player logs in. Once undocked, each has to have a row of its own in the remote access list.
 `python Test/self_test_scenario.py` runs every section of the plugin's self-test on node-1 and the World Authority of a
 running cluster, and the Gateway's. `python Test/package_self_tests.py` runs the self-tests of the package's own programs.
+
+Before a release is deployed, `python Test/live_plugins_scenario.py DEPENDENCIES` starts the package with the Magnetar and
+the server plugins that Quasar puts beside it on that deployment. It fails when that Magnetar isn't the version which
+runs there now, and when a plugin refuses to load on a regular node or on the World Authority.
+`Test/live_dependencies.sh SSH_TARGET QUASAR_DIR DEPENDENCIES` fetches those files first and only reads on the
+deployment. The package itself holds neither Magnetar nor the plugins, so comparing packages can't show such a change.
 
 Helpers of the client rows: `keep_view_hops_scenario.py` runs the legs `hops` and `hops_split` of P2-KEEP-VIEW and the
 softer hit of the leg `wall`, and `lost_grids.py` lists the grids a client stopped showing, and for how long. In the test plugin,

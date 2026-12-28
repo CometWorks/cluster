@@ -83,6 +83,18 @@ internal sealed partial class DirectGateway
         ReconnectSessionsAwayFromCharacter(served);
         if (registry.MaintenanceId != null)
             return;
+        // A spare that began to serve meanwhile is in no report yet: its retiring node's units would go elsewhere.
+        if (
+            !ServedNodes()
+                .Select(x => (x.Node, x.Epoch))
+                .SequenceEqual(served.Select(x => (x.Node, x.Epoch)))
+        )
+        {
+            Console.WriteLine(
+                "Unit control: the serving nodes changed while they reported, the next pass decides"
+            );
+            return;
+        }
         // Not on a partial pass: SettleRetiring reads a node without a report as owning nothing and closes it.
         HashSet<string> retiring =
             missing == null && !_automaticSuspended

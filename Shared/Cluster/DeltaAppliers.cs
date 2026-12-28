@@ -698,6 +698,13 @@ internal static class DeltaAppliers
                 // From an earlier simulation here: a battery set to recharge would never charge again.
                 battery.m_isFull.Value = false;
                 return;
+            case (
+                MyFueledPowerProducer producer,
+                MyObjectBuilder_FueledPowerProducer fp,
+                "Capacity"
+            ):
+                producer.Capacity = MathHelper.Clamp(fp.Capacity, 0f, producer.GetMaxCapacity());
+                return;
             case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "CustomName"):
                 terminal.SetCustomName(tb.CustomName ?? string.Empty);
                 return;

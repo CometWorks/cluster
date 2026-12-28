@@ -84,6 +84,7 @@ internal static partial class ClusterSelfTest
             GhostGrids.StorageChange(Stored(CustomData, "1"), Stored(CustomData, "2")) == null,
             "custom data follows in place"
         );
+        LiveStorageRules();
         HandlerRules();
         GhostGrids.OutdatedShadowSelfTest();
         GhostGrids.SumSelfTest();
@@ -181,6 +182,54 @@ internal static partial class ClusterSelfTest
         var grid = new MyObjectBuilder_CubeGrid();
         grid.CubeBlocks.Add(block);
         return grid;
+    }
+
+    /// <summary>SE-3074: a value that its plugin reads from the entity each time makes no shadow outdated.</summary>
+    private static void LiveStorageRules()
+    {
+        string live = ClusterConfig.DefaultOf("flip.liveStorageKeys").Split(',')[0];
+        foreach (
+            (MyObjectBuilder_CubeGrid old, MyObjectBuilder_CubeGrid next, string what) in new[]
+            {
+                (Stored(live, "1"), Stored(live, "2"), "another value"),
+                (Stored(null, null), Stored(live, "2"), "a first value"),
+                (Stored(live, "1"), Stored(null, null), "a value that went"),
+            }
+        )
+        {
+            Assert(GhostGrids.FollowLiveStorage(old, next), what + " of a live key is noticed");
+            Assert(GhostGrids.StorageChange(old, next) == null, what + " is no other mod's change");
+            Assert(
+                ImportRoundTrip.DiffPaths(old, next).Count == 0,
+                what + " of a live key leaves nothing to build again"
+            );
+        }
+        Assert(
+            ClusterConfig.Normalize("flip.liveStorageKeys", $" {live.ToUpper()} , ,") == live,
+            "the keys are trimmed and blanks dropped"
+        );
+        MyObjectBuilder_CubeGrid was = Stored(ModKey, "1");
+        Assert(
+            !GhostGrids.FollowLiveStorage(was, Stored(ModKey, "2"))
+                && GhostGrids.StorageChange(was, Stored(ModKey, "2")) == ModKey,
+            "another mod's value still is one"
+        );
+        MyObjectBuilder_CubeGrid both = Stored(ModKey, "2");
+        (
+            (VRage.Game.ObjectBuilders.ComponentSystem.MyObjectBuilder_ModStorageComponent)
+                both.CubeBlocks[0].ComponentContainer.Components[0].Component
+        ).Storage[new Guid(live)] = "1";
+        Assert(
+            GhostGrids.FollowLiveStorage(was, both)
+                && GhostGrids.StorageChange(was, both) == ModKey,
+            "and so it is when a live one changes with it"
+        );
+        const string Block =
+            "MyObjectBuilder_Sector/SectorObjects/MyObjectBuilder_EntityBase#7/CubeBlocks/MyObjectBuilder_CubeBlock#8";
+        Assert(
+            DeltaClassifier.Classify(Block + "/Capacity: 1 != 2") == DeltaClassifier.Tier.Scalar,
+            "the fuel an engine burned is applied in place"
+        );
     }
 
     private sealed class Mod
