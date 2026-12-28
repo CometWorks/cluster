@@ -92,7 +92,6 @@ import os
 import re
 import shutil
 import signal
-import statistics
 import threading
 import time
 from collections import Counter
@@ -910,10 +909,11 @@ class Rig:
                     len(there) == 1 and there[0] >= fuel - 1_500,
                     json.dumps(there),
                 )
-        # A heartbeat a second gives some 600 ms. What is left is the way to the Gateway and a heartbeat under way.
+        # With a heartbeat a second the longest of ten waits is near 1,000 ms. What is left is the way to the Gateway and
+        # a heartbeat under way. Below 0: the source's request to follow took longer than the start.
         bench.check(
             "outdated: the Gateway hears of a start at once",
-            statistics.median(waits) < 350,
+            max(waits) < 500,
             f"ms after the ship ran on the target: {waits}",
         )
 
