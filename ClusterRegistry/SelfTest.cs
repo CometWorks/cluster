@@ -257,6 +257,7 @@ internal static partial class SelfTest
         ("units-only-occupancy", TestUnitsOnlyOccupancy),
         ("unit-placement", TestUnitPlacement),
         ("units-blocked-place", TestBlockedPlace), // SE-2945
+        ("unit-group-moves", TestUnitGroupMoves), // SE-3293
         ("unit-control-reassign", TestUnitControlReassign),
         ("unit-control-retiring-target", TestUnitControlRetiringTarget),
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),

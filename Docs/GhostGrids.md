@@ -1939,6 +1939,28 @@ spread stops once the player's node is back under its budget. A unit off the pla
 player comes within the near range, then flips to the player's node, whatever the load: what a player may touch has to
 be simulated there.
 
+The spread never moves a player, nor what is near one. A start, a drain or the players' own logins can put players at
+places far from each other on one node, and that node then stays over its budget while others have room. Placement
+divides such a node by groups (SE-3293, `unit.groupMoves`). Two of its players belong to one group when a chain of
+players connects them with steps of three times `unit.wakeMeters` at most. A unit belongs to the group of its nearest
+player when that player is within half that distance, so no unit is in reach of two groups. Placement moves a whole
+group to another node when:
+
+- the node has been over `unit.nodeLoadUs` for `unit.spreadSeconds` and has at least two groups;
+- no player of another node is within three times `unit.wakeMeters` of the group. A move would keep apart, or tear
+  apart, players who are near each other;
+- nothing holds the group on its node: a pin, a summons, or a client of the group still loading the world;
+- the target stays at 85% of the budget or under with the group on it, and the group's load over
+  `unit.moveHorizonSeconds` pays for the moves of its units. It is a node of the same region, and the route's cost
+  counts as in the spread.
+
+Of the groups that qualify, the one that leaves the lower maximum of the two nodes' loads moves. Its units are
+summoned to the target for 120 s, so they are granted at the pace of all grants, with those that have players aboard
+first. A player on foot is sent as a body alone. Until a unit has moved, its load counts on the target. Afterwards the
+nearest player's rule keeps the group together. Placement starts one group move per pass, and a node that gave or took
+a group takes no part in another for `unit.groupMoveQuietSeconds`. A single group over the budget stays as it is: its
+players share what they are near to. Self-test `unit-group-moves`, rig `Test/group_move_scenario.py`.
+
 Placement is paced (SE-2913). Each node has at most `unit.maxPendingMoves` grants in flight and takes as many loads
 per pass, the units nearest to a player first. Granting all 214 units around a player in one pass once starved both
 nodes with shadow streams and flips; the old node missed its lease and the world froze for the player. No unit goes to
@@ -2789,6 +2811,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |
 | `unit.moveHorizonSeconds` | 120 | a unit moves only when its load over this many seconds pays for the move |
 | `unit.moveCostOtherHost` | 4 | the move cost's factor to another host of the region |
+| `unit.groupMoves` | true | hand a whole group of players, far from all others, with the units around it from an overloaded node to one with room (SE-3293); off as well with `unit.spread` false |
+| `unit.groupMoveQuietSeconds` | 180 | a node that gave or took a group waits this long before the next group move |
 | `character.hopAtMeters` | 10 | a body alone this near a grid box of another node's unit, and 1 m nearer to it than to every unit of its own node, hops there whatever else is near; 0: off (Registry) |
 | `character.hopAtSeconds` | 0 | that hop's wait; 0: at the body's next report (Registry) |
 | `unit.summonSeconds` | 90 | a unit summoned for a respawn stays on the player's node this long, like a pin (Registry) |
