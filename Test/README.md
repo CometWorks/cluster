@@ -394,6 +394,9 @@ stall; once the node has started, the Registry closes it for a step of 70 s.
 `python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
 antennas must keep its frames under `--limit` ms.
 
+`python Test/antenna_cap_scenario.py` (SE-3306) needs no client. With 5000 antennas on offline stations no node may refuse
+the antenna graph, both have all of it, and chat lines arrive within 2 s. It also restarts a node with that graph.
+
 `python Test/self_test_scenario.py` runs every section of the plugin's self-test on node-1 and the World Authority of a
 running cluster, and the Gateway's. `python Test/package_self_tests.py` runs the self-tests of the package's own programs.
 
