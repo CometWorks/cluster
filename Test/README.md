@@ -188,6 +188,10 @@ recycled with a player beside the ships. One case per run, 2 to 7 minutes each.
 with stations around it, and a load budget below the node's measured load. With `unit.groupMoves` false both stay;
 with it on, one player and every unit near it end up on the other node, no client is reconnected and nothing comes
 back.
+`python Test/group_crowd_scenario.py [--minutes 16]` (P2-GROUP-CROWD, SE-3293): seven clients in seven places, six of
+them on one of four nodes, with scripts that burn more game time than a frame has. It shows with the production timings
+that the groups leave the slow node one by one, that the switch works on a running cluster, and that nothing moves
+afterwards. Two pilots steer all the time, four groups have a docked ship. Needs about 40 GB of memory and half an hour.
 `python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
 the test station spawned as a dynamic grid and pushed at a set velocity. The first three cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a
