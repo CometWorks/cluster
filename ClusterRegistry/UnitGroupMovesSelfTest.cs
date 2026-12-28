@@ -230,7 +230,17 @@ internal static partial class SelfTest
         extraOnTwo = 400000;
         string full = Pass();
         Check(Granted().Length == 0, "no group goes to a node without room:\n" + full);
+        extraOnTwo = 700000;
+        string all = Pass() + Pass();
+        Check(Granted().Length == 0, "with every node over its budget no group moves:\n" + all);
         extraOnTwo = 0;
+        gateway.TestNodeRegions = new() { ["one"] = GatewayOptions.HomeRegion, ["two"] = "us" };
+        string abroad = Pass() + Pass();
+        Check(
+            Granted().Length == 0 && abroad.Length == 0,
+            "with room in another region only, every group stays in its region:\n" + abroad
+        );
+        gateway.TestNodeRegions = null;
         // 860,000 us/s against a budget of 600,000: the group of 400,000 leaves 460,000 and 400,000.
         string moved = Pass();
         Check(
@@ -253,5 +263,21 @@ internal static partial class SelfTest
         };
         string quiet = Pass();
         Check(Granted().Length == 0, "a node that just gave a group waits:\n" + quiet);
+        registry.SetHandoverConfig(
+            new Dictionary<string, string?>
+            {
+                ["unit.groupMoves"] = "false",
+                ["unit.groupMoveQuietSeconds"] = "0",
+            }
+        );
+        string stopped = Pass() + Pass();
+        Check(Granted().Length == 0, "switched off while running, no group moves:\n" + stopped);
+        registry.SetHandoverConfig(new Dictionary<string, string?> { ["unit.groupMoves"] = null });
+        extraOnTwo = -200000; // room for the group of 160,000 there
+        string next = Pass();
+        Check(
+            Granted().Length == 2 && next.Contains("with 2 groups of players"),
+            "switched on again, the next group moves:\n" + next
+        );
     }
 }

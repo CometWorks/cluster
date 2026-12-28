@@ -1957,7 +1957,8 @@ summoned to the target for 120 s, so they are granted at the pace of all grants,
 first. A player on foot is sent as a body alone. Until a unit has moved, its load counts on the target. Afterwards the
 nearest player's rule keeps the group together. Placement starts one group move per pass, and a node that gave or took
 a group takes no part in another for `unit.groupMoveQuietSeconds`. A single group over the budget stays as it is: its
-players share what they are near to. Self-test `unit-group-moves`, rig `Test/group_move_scenario.py`.
+players share what they are near to. When every node of the region is over its budget, or only another region has room,
+no group moves. Switched off while a group is on its way, that group still arrives and no other starts. Self-test `unit-group-moves`, rig `Test/group_move_scenario.py`.
 
 Placement is paced (SE-2913). Each node has at most `unit.maxPendingMoves` grants in flight and takes as many loads
 per pass, the units nearest to a player first. Granting all 214 units around a player in one pass once starved both
