@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
@@ -11,6 +12,7 @@ using Sandbox.Game.SessionComponents;
 using Sandbox.Game.World;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Network;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -223,6 +225,7 @@ public static class AntennaGraphService
             return;
         double now = ClusterRuntime.LocalMilliseconds;
         m_nextReport = now + (ClusterRuntime.IsWorldAuthority ? 1000 : ReportMilliseconds);
+        ResendRegrouped();
         AntennaGraphEntry[] local = CaptureLocal();
         if (ClusterRuntime.IsWorldAuthority)
         {
@@ -378,6 +381,41 @@ public static class AntennaGraphService
             m_nextFullReport = 0;
             m_nextPublish = 0;
         }
+    }
+
+    /// <summary>The grid each local antenna stood for at the last capture: the biggest of what is docked together.</summary>
+    private static Dictionary<long, long> m_listedAs = new Dictionary<long, long>();
+
+    /// <summary>
+    /// SE-3292: a client keeps the grid id its far-broadcaster replicable was created with, and vanilla has no message
+    /// for a later change. Drones that were docked together at that time shared one row of the remote access list from then
+    /// on, each under its own name in turn. An antenna whose grid has docked or undocked is sent again.
+    /// </summary>
+    private static void ResendRegrouped()
+    {
+        MyDataBroadcaster[] broadcasters;
+        lock (Sync)
+            broadcasters = Local.Values.ToArray();
+        var listedAs = new Dictionary<long, long>(broadcasters.Length);
+        foreach (MyDataBroadcaster broadcaster in broadcasters)
+        {
+            if (broadcaster.Entity is not MyCubeBlock { MarkedForClose: false, CubeGrid: not null })
+                continue;
+            long grid = broadcaster.Info.EntityId;
+            listedAs[broadcaster.AntennaEntityId] = grid;
+            if (
+                m_listedAs.TryGetValue(broadcaster.AntennaEntityId, out long was)
+                && was != grid
+                && MyMultiplayer.Static?.ReplicationLayer is MyReplicationServer server
+                && MyExternalReplicable.FindByObject(broadcaster) is IMyReplicable replicable
+            )
+                server.RemoveForClients(
+                    replicable,
+                    client => client.HasReplicable(replicable),
+                    true
+                );
+        }
+        m_listedAs = listedAs;
     }
 
     private static AntennaGraphEntry[] CaptureLocal()
@@ -972,9 +1010,9 @@ public static class AntennaGraphService
             return false;
         if (proxy.Broadcaster is not MyRadioBroadcaster radio)
             return false;
-        // SE-3262: a client keeps the grid name its far-broadcaster replicable was created with, and vanilla has no
-        // message for a later change. A renamed, paused or resumed grid needs a new one.
-        if (proxy.Info.Name != builder.InfoName)
+        // SE-3262, SE-3292: a client keeps the grid name and id its far-broadcaster replicable was created with, and
+        // vanilla has no message for a later change. A renamed, paused, resumed, docked or undocked grid needs a new one.
+        if (proxy.Info.Name != builder.InfoName || proxy.Info.EntityId != builder.InfoEntityId)
             return false;
         proxy.PositionComp.SetPosition(builder.Position);
         radio.BroadcastRadius = builder.BroadcastRadius;
