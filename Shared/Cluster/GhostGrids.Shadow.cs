@@ -2072,8 +2072,12 @@ internal static partial class GhostGrids
         if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Entity == null || ghost.Unit == 0)
             return "no shadow";
         GridChange change = compare();
-        if (change.Cause != null || change.Paths.Count == 0)
+        if (change.Cause != null)
             return change.Cause;
+        if (change.LiveStorage)
+            SetStorage(ghost.Entity, change.Right);
+        if (change.Paths.Count == 0)
+            return null;
         try
         {
             DeltaAppliers.Apply(ghost.Entity, change.Left, change.Right, change.Paths, null);
@@ -2094,6 +2098,9 @@ internal static partial class GhostGrids
         public MyObjectBuilder_CubeGrid Left,
             Right;
         public List<string> Paths = new();
+
+        /// <summary>A value of <c>flip.liveStorageKeys</c> changed, which is in no path.</summary>
+        public bool LiveStorage;
     }
 
     /// <summary>Any thread: what was sent is the difference to the state held here. The entity follows from what it shows.
@@ -2153,6 +2160,7 @@ internal static partial class GhostGrids
         left.CubeBlocks = before;
         right.CubeBlocks = after;
         bool keepParts = KeepParts;
+        bool liveStorage = keepParts && FollowLiveStorage(left, right);
         if (keepParts && StorageChange(left, right) is { } changedKey)
             return new() { Cause = "mod storage " + changedKey };
         WithoutPilots(left);
@@ -2177,6 +2185,7 @@ internal static partial class GhostGrids
             Left = left,
             Right = right,
             Paths = paths,
+            LiveStorage = liveStorage,
         };
     }
 

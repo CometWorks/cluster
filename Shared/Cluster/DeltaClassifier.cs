@@ -133,6 +133,8 @@ internal static class DeltaClassifier
         "ColorGreen",
         "ColorBlue",
         "ColorAlpha",
+        // SE-3074: a hydrogen engine's fuel. A reactor's follows its inventory and is not compared.
+        "Capacity",
     };
 
     /// <summary>SE-3168: what is applied in place only with <c>flip.keepParts</c>. Without it the grid is built again, as
@@ -157,6 +159,7 @@ internal static class DeltaClassifier
         "ColorGreen",
         "ColorBlue",
         "ColorAlpha",
+        "Capacity",
         "ChargeMode",
         "ProducerEnabled",
         "DampenersEnabled",

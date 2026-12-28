@@ -4,10 +4,12 @@ using System.Linq;
 using ClusterPlugin;
 using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Definitions;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.EntityComponents;
 using Sandbox.Game.Replication;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
@@ -16,10 +18,13 @@ using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage;
 using VRage.Game;
 using VRage.Game.Components;
+using VRage.Game.Definitions;
 using VRage.Game.Entity;
 using VRage.Game.ModAPI;
+using VRage.Game.ObjectBuilders.ComponentSystem;
 using VRage.ModAPI;
 using VRage.Network;
+using VRage.ObjectBuilders;
 using VRage.Utils;
 using VRageMath;
 
@@ -29,6 +34,25 @@ namespace ClusterTestPlugin;
 /// that change (keep_view_scenario.py).</summary>
 internal static class KeepViewRoutes
 {
+    /// <summary>The game saves only the keys that a mod storage definition claims.</summary>
+    private static void ClaimStorage(Guid key)
+    {
+        var definition = new MyModStorageComponentDefinition();
+        definition.Init(
+            new MyObjectBuilder_ModStorageComponentDefinition
+            {
+                Id = new SerializableDefinitionId(
+                    typeof(MyObjectBuilder_ModStorageComponent),
+                    "KeepView" + key
+                ),
+                RegisteredStorageGuids = [key],
+            },
+            MyModContext.BaseGame
+        );
+        MyDefinitionManager.Static.m_definitions.m_entityComponentDefinitions[definition.Id] =
+            definition;
+    }
+
     private static Action s_pause;
     private static volatile bool s_late;
 
@@ -200,6 +224,73 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Ship(grid)));
             }
         );
+        // GET /keep-view-storage?grid=[&key=GUID] -> {storage}: what mods and plugins stored on the grid itself.
+        // POST ?grid=&key=GUID&value=: stores a value there, as a plugin does. With a key: this node saves values of it.
+        foreach (string method in new[] { "GET", "POST" })
+            TestRoutes.Add(
+                method,
+                "/keep-view-storage",
+                context =>
+                {
+                    long grid = long.Parse(TestRoutes.Query(context, "grid"));
+                    string key = TestRoutes.Query(context, "key", "");
+                    string value = TestRoutes.Query(context, "value", "");
+                    TestRoutes.Json(
+                        context,
+                        200,
+                        TestRoutes.OnGameThread(() =>
+                        {
+                            if (key != "")
+                                ClaimStorage(Guid.Parse(key));
+                            var at = (MyCubeGrid)MyEntities.GetEntityById(grid);
+                            if (method == "POST")
+                            {
+                                at.Storage ??= new MyModStorageComponent();
+                                at.Storage[Guid.Parse(key)] = value;
+                            }
+                            return new
+                            {
+                                storage = (
+                                    at.Storage as MyModStorageComponent
+                                )?.Storage.ToDictionary(
+                                    pair => pair.Key.ToString(),
+                                    pair => pair.Value
+                                )
+                                    ?? new Dictionary<string, string>(),
+                            };
+                        })
+                    );
+                }
+            );
+        // POST /keep-view-fuel?grid=&fuel=: what the grid's hydrogen engines hold from now on.
+        // GET ?grid= -> {fuel}, one value per engine.
+        foreach (string method in new[] { "GET", "POST" })
+            TestRoutes.Add(
+                method,
+                "/keep-view-fuel",
+                context =>
+                {
+                    long grid = long.Parse(TestRoutes.Query(context, "grid"));
+                    float fuel = float.Parse(TestRoutes.Query(context, "fuel", "0"));
+                    TestRoutes.Json(
+                        context,
+                        200,
+                        TestRoutes.OnGameThread(() =>
+                        {
+                            MyHydrogenEngine[] engines = (
+                                (MyCubeGrid)MyEntities.GetEntityById(grid)
+                            )
+                                .GetFatBlocks()
+                                .OfType<MyHydrogenEngine>()
+                                .ToArray();
+                            if (method == "POST")
+                                foreach (MyHydrogenEngine engine in engines)
+                                    engine.Capacity = fuel;
+                            return new { fuel = engines.Select(x => x.Capacity).ToArray() };
+                        })
+                    );
+                }
+            );
         // POST /keep-view-text?grid=&text=: on each text panel of the grid.
         TestRoutes.Add(
             "POST",
@@ -1342,6 +1433,8 @@ internal static class KeepViewRoutes
         if (extra > 0)
             for (int y = -3; y < 0; y++)
                 floor.Armor(-3, y, -3);
+        if (extra > 39)
+            floor.Add<MyObjectBuilder_HydrogenEngine>("LargeHydrogenEngine", 5, -3, -20);
         for (int i = 0; i < extra; i++)
         {
             (int x, int y, int z) = (i % 40 - 20, -4 - i / 1600, i / 40 % 40 - 20);
