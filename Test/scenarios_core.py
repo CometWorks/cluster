@@ -16,7 +16,6 @@ import json
 import math
 import re
 import time
-import uuid
 from pathlib import Path
 
 from cluster import ClusterError, wait_until

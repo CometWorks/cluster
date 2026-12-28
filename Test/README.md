@@ -330,12 +330,15 @@ after one change of each kind, each client's copies are compared with the nodes'
 differently before any flip are left out, and the run prints them. An inventory's items reach a client as the difference to
 what the node takes for the client's items, so those two are compared. `--late` moves the docked floor 3 s after its
 passenger at the first change. `--stacks N` only changes the stacks of a container that the player closed, N rounds long.
-`--ghosts N` changes the items of containers while the next node has an older ghost of them. The player then sees items
-that aren't there (SE-3245), which counts as known. The node's items, a container without changes, taking every stack and
-a new login have to be right. `--moves N` adds items to a container while a player and then its ship change the node: the
-player may miss some of them (SE-3245, known). `--logins N` adds them while the player logs in, which has to be right.
-What is wrong with a client's items before any flip stays known while the gap is the same. Each full run also makes an
-amount and a number of stacks wrong on purpose, and the comparison has to report both.
+`--ghosts N` changes the items of containers while the next node has an older ghost of them (SE-3245). Two players go to that
+node, and both have to show the items as they are, before that and once the containers follow. In between they show the
+ghost's items, which are as old as the ghost: that counts as known (SE-3248), and any other list is red. `--moves N` adds items to a
+container while two players and then its ship change the node. `--logins N` adds them while the player logs in. Each full run
+also makes an amount and a number of stacks wrong on purpose, and the comparison has to report both.
+
+`CLUSTER_TEST_KEEP_LEGS=frames CLUSTER_TEST_KEEP_EXTRA=10000 CLUSTER_TEST_KEEP_STACKS=1` with P2-KEEP-VIEW measures what a
+change of the node costs beside a station with 1,000 full containers: the size of the client's state, how long the capture and
+the adoption take, and the longest frames of both nodes.
 
 `python Test/keep_view_scenario.py --legs loading,leftovers` lets a large station fall apart while a client is still being sent it, and
 then writes a new text to all its panels. A panel whose component lost its block doesn't show the text (SE-3244): that is
@@ -359,6 +362,24 @@ copy would take such a default for a change. HARMLESS in the file says why the o
 `python Test/ghost_money_scenario.py` (P2-GHOST-MONEY, SE-2849) runs the requests that move money or items (contracts,
 store, cash, safe zone, building, hand tools) once at a station of the player's node, where each must work, and once at
 the ghost of another node's station, where nothing may change. `--expect-old` prints what an older build loses.
+
+`OLD_PACKAGE=folder python Test/unit_back_scenario.py` stops the new package cleanly and starts an older one on its state:
+an offline station with a safe zone and two bags must load with all of them. `back_scenario.py` does the same with a client
+in a ship. `OLD_PACKAGE=folder python Test/mix_refused_scenario.py` checks that a node of another release is refused, both
+ways round.
+
+`python Test/start_stall_scenario.py` (P2-START-STALL, SE-3181) needs no client. A step of 80 s in a node's start is no
+stall; once the node has started, the Registry closes it for a step of 70 s.
+
+`python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
+antennas must keep its frames under `--limit` ms.
+
+`python Test/self_test_scenario.py` runs every section of the plugin's self-test on node-1 and the World Authority of a
+running cluster, and the Gateway's. `python Test/package_self_tests.py` runs the self-tests of the package's own programs.
+
+Helpers of the client rows: `keep_view_hops_scenario.py` runs the legs `hops` and `hops_split` of P2-KEEP-VIEW and the
+softer hit of the leg `wall`, and `lost_grids.py` lists the grids a client stopped showing, and for how long. In the test plugin,
+`ReplicationTraceRoutes.cs` (`/replication-trace`) records what a node sends a client for a block and its grids.
 
 `python Test/ghost_character_peers_scenario.py` (P2-GHOST-CHARACTER-PEERS, SE-3032) needs no client and a third node.
 It checks that a plugin's `LocateEntity` answers Local for a body and Unowned for its ghost, that node-1's control

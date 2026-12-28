@@ -76,7 +76,7 @@ internal readonly record struct RelayIpcMessage(
 /// </summary>
 internal sealed class RelayIpcServer : IDisposable
 {
-    /// <summary>4 (SE-3200): the nodes need a relay with the ready log (gateway-rs, nodelink.rs); the IPC is that of 3.
+    /// <summary>4 (SE-3200): the nodes need a relay with the ready log (gateway-rs, nodelink.rs); the IPC adds login and waitedMs to JoinRequest (SE-3197).
     /// 3 (SE-2194): Hello names a region relay (gateway id, region, join token), <see
     /// cref="RelayIpcType.SessionsSnapshot"/>, and a TCP transport for a relay on another host.
     /// 2: <see cref="RelayIpcType.Fragment"/> (2026-09-24). Version 1 dropped every frame above 256 KiB,

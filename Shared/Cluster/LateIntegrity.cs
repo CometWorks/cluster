@@ -21,8 +21,8 @@ namespace ClusterPlugin;
 /// same frame as a later repair is taken off after that repair, so it counts twice. Both happen around a change of node,
 /// and no comparison finds them: the node takes what it sent for what the client has.
 /// <para>
-/// So a block that changed around the moment a client got the grid, or its node stopped simulating it, has its integrity
-/// sent to that client once more, when the block has been left alone for <see cref="QuietMs"/>, and every
+/// So a block that changed around the moment a client got the grid, or its node started or stopped simulating it, has its
+/// integrity sent to that client once more, when the block has been left alone for <see cref="QuietMs"/>, and every
 /// <see cref="LongestMs"/> while it isn't. The node the client leaves marks such blocks in the handover state
 /// (<see cref="Unsure"/>).
 /// </para>
@@ -150,15 +150,24 @@ internal static class LateIntegrity
     /// what the new node tells about the same blocks can reach a client in one frame.</summary>
     internal static void Stopped(MyCubeGrid grid)
     {
+        // Dealt, and never taken off here: a ghost isn't updated.
+        foreach (MySlimBlock block in grid.m_blocksForDamageApplication)
+            Changed(block);
+        WatchAll(grid);
+    }
+
+    /// <summary>Game thread, SE-3250: this node starts to simulate the ghost in place. A ghost is indestructible, for its
+    /// clients too, and they ignore a hit that arrives before the synced setting that ends this.</summary>
+    internal static void Started(MyCubeGrid grid) => WatchAll(grid);
+
+    private static void WatchAll(MyCubeGrid grid)
+    {
         if (
             !KeptView.Enabled
             || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
             || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root
         )
             return;
-        // Dealt, and never taken off here: a ghost isn't updated.
-        foreach (MySlimBlock block in grid.m_blocksForDamageApplication)
-            Changed(block);
         foreach (MyClient client in server.m_clientStates.Values)
             if (client.Replicables.ContainsKey(root))
                 Got(client.State.EndpointId.Id.Value, grid);

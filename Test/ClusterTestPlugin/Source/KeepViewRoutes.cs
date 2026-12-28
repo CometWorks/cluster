@@ -8,11 +8,14 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.Replication;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage;
 using VRage.Game;
+using VRage.Game.Components;
 using VRage.Game.Entity;
 using VRage.Game.ModAPI;
 using VRage.ModAPI;
@@ -219,7 +222,7 @@ internal static class KeepViewRoutes
                 );
             }
         );
-        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&cabin=true][&lower=true][&extra=N][&rotors=N][&tools=true][&pistons=true]
+        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&cabin=true][&lower=true][&extra=N][&rotors=N][&tools=true][&pistons=true][&stacks=true]
         //   -> {grid, docked, blocks:{NAME: ENTITY}}: a 7x7 floor with a seat, a container, a light, a text panel, a
         //   rotor, a jukebox and a sound block; docked: a small ship over its connector;
         //   spare: a second gyroscope and a battery at the rear, for a ship that loses its front;
@@ -227,7 +230,8 @@ internal static class KeepViewRoutes
         //   pistons: one of each type, extended and moving, and a landing gear over a plate, close enough to lock;
         //   tools: a drill, a welder and a grinder on stalks under it, clear of everything;
         //   rotors: N more rotors on a plate beside the floor, each with a grid of its own on it (keep-view-link);
-        //   extra: N more blocks in slabs under it, four in ten with a terminal, past 10,000 one in ten.
+        //   extra: N more blocks in slabs under it, four in ten with a terminal, past 10,000 one in ten;
+        //   stacks: ten stacks of random items in every container, there before any client gets the grid.
         TestRoutes.Add(
             "POST",
             "/keep-view-spawn",
@@ -250,7 +254,8 @@ internal static class KeepViewRoutes
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
-                        Spawn(
+                    {
+                        dynamic made = Spawn(
                             at,
                             name,
                             isStatic,
@@ -263,8 +268,13 @@ internal static class KeepViewRoutes
                             Has("tools"),
                             Has("pistons"),
                             Has("spare")
-                        )
-                    )
+                        );
+                        if (Has("stacks"))
+                            ChangesRoutes.Fill(
+                                (MyCubeGrid)MyEntities.GetEntityById((long)made.grid)
+                            );
+                        return (object)made;
+                    })
                 );
             }
         );
@@ -524,6 +534,18 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, new { waits = true });
             }
         );
+        // POST /keep-view-start-hit?grid=&step=N: in the frame that this node starts to simulate its ghost of the grid in
+        // place, the armor block N-4,-1,3 (N is 1 to 6) takes 30% damage. One hit per request.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-start-hit",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                var at = new Vector3I((int)TestRoutes.Long(context, "step") - 4, -1, 3);
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => HitAtStart(id, at)));
+            }
+        );
         // POST /keep-view-refresh?grid=: this node fetches its ghost of the grid again.
         TestRoutes.Add(
             "POST",
@@ -610,6 +632,78 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Seats(grid)));
             }
         );
+        // POST /keep-view-passenger-seat?grid=&x=&y=&z=: a passenger seat in that cell.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-passenger-seat",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                var at = new Vector3I(
+                    int.Parse(TestRoutes.Query(context, "x", "0")),
+                    int.Parse(TestRoutes.Query(context, "y", "0")),
+                    int.Parse(TestRoutes.Query(context, "z", "0"))
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var on = (MyCubeGrid)MyEntities.GetEntityById(grid);
+                        Build(
+                            on,
+                            at,
+                            new(typeof(MyObjectBuilder_Cockpit), "PassengerSeatLarge"),
+                            Vector3.Up
+                        );
+                        return new { block = on.GetCubeBlock(at)?.FatBlock?.EntityId ?? 0 };
+                    })
+                );
+            }
+        );
+        // POST /keep-view-power?grid=&on=[&countdown=]: its batteries on or off. countdown: the seconds a safe zone
+        // block takes on this node from its power to its zone, 120 in the game.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-power",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                bool on = TestRoutes.Query(context, "on", "") == "true";
+                uint countdown = uint.Parse(TestRoutes.Query(context, "countdown", "0"));
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        if (countdown > 0)
+                            foreach (
+                                MySafeZoneBlock block in (
+                                    (MyCubeGrid)MyEntities.GetEntityById(grid)
+                                ).GetFatBlocks<MySafeZoneBlock>()
+                            )
+                                block.Definition.SafeZoneActivationTimeS = countdown;
+                        MyBatteryBlock[] all = ((MyCubeGrid)MyEntities.GetEntityById(grid))
+                            .GetFatBlocks<MyBatteryBlock>()
+                            .ToArray();
+                        foreach (MyBatteryBlock battery in all)
+                            battery.Enabled = on;
+                        return new { batteries = all.Length };
+                    })
+                );
+            }
+        );
+        // POST /keep-view-zone-block?grid=: a safe zone block beside the floor of a ship from /keep-view-spawn. A ship has no
+        // zone, only the block.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-zone-block",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => ZoneBlock(grid)));
+            }
+        );
         // POST /keep-view-seat?client=[&block=]: puts the client's body into that seat, or without one out of its seat.
         TestRoutes.Add(
             "POST",
@@ -694,6 +788,16 @@ internal static class KeepViewRoutes
             {
                 ulong client = (ulong)TestRoutes.Long(context, "client");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Ids(client)));
+            }
+        );
+        // GET /keep-view-given?client= -> the same, each with what it is: {id: "type of owner"}.
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-given",
+            context =>
+            {
+                ulong client = (ulong)TestRoutes.Long(context, "client");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Given(client)));
             }
         );
         // GET /keep-view-pending?client= -> the objects this node has given that client, and those the client has not
@@ -915,8 +1019,9 @@ internal static class KeepViewRoutes
             }
         );
         // POST /keep-view-level?grid=[&x=&y=&z=]: turns the ship and what hangs on it upright, there or where it is, and
-        // stops it. The gravity of a rolled
-        // ship pulls who stands on another grid beside it off that grid.
+        // stops it. The gravity of a rolled ship pulls who stands on another grid beside it off that grid.
+        // -> when, how upright it was and is, how far it went, how fast it was and turned, its blocks, and the other grids
+        // around it before.
         TestRoutes.Add(
             "POST",
             "/keep-view-level",
@@ -938,19 +1043,50 @@ internal static class KeepViewRoutes
                     {
                         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
                         double up = grid.WorldMatrix.Up.Y;
+                        Vector3D from = grid.PositionComp.GetPosition();
+                        double speed = grid.Physics?.LinearVelocity.Length() ?? 0;
+                        double turning = grid.Physics?.AngularVelocity.Length() ?? 0;
+                        var group = MyCubeGridGroups.Static.Physical.GetGroupNodes(grid);
+                        BoundingBoxD room = grid.PositionComp.WorldAABB.GetInflated(3);
+                        MyCubeGrid[] near = MyEntities
+                            .GetEntities()
+                            .OfType<MyCubeGrid>()
+                            .Where(one =>
+                                one != grid && one.PositionComp.WorldAABB.Intersects(room)
+                            )
+                            .ToArray();
+                        string[] beside = near.Select(one =>
+                                $"{one.EntityId} {one.DisplayName} {one.BlocksCount} {(group.Contains(one) ? "with it" : "apart")}"
+                            )
+                            .ToArray();
+                        // The docked ship may be loose by now: turned without it, the ship would hit it.
                         // Not Teleport: it takes only the place of the matrix.
                         MatrixD turn =
                             MatrixD.Invert(grid.WorldMatrix)
                             * MatrixD.CreateTranslation(to ?? grid.PositionComp.GetPosition());
                         foreach (
-                            MyCubeGrid one in MyCubeGridGroups.Static.Physical.GetGroupNodes(grid)
+                            MyCubeGrid one in group.Union(
+                                near.Where(one =>
+                                    !one.IsStatic && !ClusterPlugin.GhostGrids.IsGhost(one)
+                                )
+                            )
                         )
                         {
                             MatrixD matrix = one.WorldMatrix * turn;
                             one.PositionComp.SetWorldMatrix(ref matrix);
                             one.Physics?.ClearSpeed();
                         }
-                        return new { before = up, after = grid.WorldMatrix.Up.Y };
+                        return new
+                        {
+                            at = DateTime.UtcNow.ToString("HH:mm:ss.fff"),
+                            before = up,
+                            after = grid.WorldMatrix.Up.Y,
+                            meters = Vector3D.Distance(from, grid.PositionComp.GetPosition()),
+                            speed,
+                            turning,
+                            blocks = grid.BlocksCount,
+                            beside,
+                        };
                     })
                 );
             }
@@ -1506,6 +1642,35 @@ internal static class KeepViewRoutes
         return new { what };
     }
 
+    private static (long Grid, Vector3I At)? s_startHit;
+    private static bool s_startPatched;
+
+    private static object HitAtStart(long id, Vector3I at)
+    {
+        if (!s_startPatched)
+            new Harmony("ClusterTestPlugin.StartHit").Patch(
+                AccessTools.Method(typeof(GhostGrids), "SimulateKept"),
+                postfix: new HarmonyMethod(typeof(KeepViewRoutes), nameof(StartedKept))
+            );
+        s_startPatched = true;
+        s_startHit = (id, at);
+        return new { waits = true };
+    }
+
+    private static void StartedKept()
+    {
+        if (
+            s_startHit is not { } hit
+            || MyEntities.GetEntityById(hit.Grid) is not MyCubeGrid grid
+            || GhostGrids.IsGhost(grid)
+        )
+            return;
+        s_startHit = null;
+        MySlimBlock block = grid.GetCubeBlock(hit.At);
+        block?.DoDamage(block.MaxIntegrity * 0.3f, MyDamageType.Bullet, true, null, 0);
+        Plugin.Log($"keep-view: hit {hit.At} of {hit.Grid} at its start, found={block != null}");
+    }
+
     private static object Hits(long id, int step)
     {
         if (
@@ -1748,6 +1913,26 @@ internal static class KeepViewRoutes
             .ToArray();
     }
 
+    private static Dictionary<string, string> Given(ulong client)
+    {
+        var server = (MyReplicationServer)
+            Sandbox.Engine.Multiplayer.MyMultiplayer.Static.ReplicationLayer;
+        var given = new Dictionary<string, string>();
+        foreach (
+            IMyReplicable each in server
+                .m_clientStates.Values.Single(one => one.State.EndpointId.Id.Value == client)
+                .Replicables.Keys
+        )
+        {
+            object what = (each as MyExternalReplicable)?.GetInstance();
+            IMyEntity owner = (what as MyEntityComponentBase)?.Entity ?? what as IMyEntity;
+            string grid = (owner as MyCubeBlock)?.CubeGrid?.DisplayName;
+            given[server.GetNetworkIdByObject(each).Value.ToString()] =
+                $"{(what ?? each).GetType().Name} of {owner} on {grid}";
+        }
+        return given;
+    }
+
     private static object Seats(long id)
     {
         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
@@ -1779,6 +1964,33 @@ internal static class KeepViewRoutes
                 free,
                 new MyDefinitionId(typeof(MyObjectBuilder_CryoChamber), "LargeBlockCryoChamber")
             ),
+        };
+    }
+
+    private static object ZoneBlock(long id)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        for (int x = -5; x <= -4; x++)
+        for (int z = -1; z <= 1; z++)
+            Build(grid, new Vector3I(x, 0, z));
+        var at = new Vector3I(-5, 1, -1);
+        Build(
+            grid,
+            at,
+            new MyDefinitionId(
+                typeof(ObjectBuilders.SafeZone.MyObjectBuilder_SafeZoneBlock),
+                "SafeZoneBlock"
+            ),
+            Vector3.Up,
+            at + new Vector3I(1, 1, 2)
+        );
+        return new
+        {
+            block = (
+                grid.GetCubeBlock(at)?.FatBlock
+                as SpaceEngineers.Game.Entities.Blocks.SafeZone.MySafeZoneBlock
+            )?.EntityId
+                ?? throw new InvalidOperationException("No safe zone block at " + at),
         };
     }
 

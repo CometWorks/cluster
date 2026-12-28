@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.Replication;
+using Sandbox.Game.Replication.StateGroups;
 using VRage;
 using VRage.Library.Collections;
 using VRage.Network;
@@ -123,6 +125,22 @@ internal static class ReplicationTraceRoutes
         On("SendReplicationDestroy", nameof(Destroy));
         On("SendStreamingEntry", nameof(Data));
         On("ReplicableReady", nameof(Ready));
+        harmony.Patch(
+            AccessTools.Method(typeof(MyClient), nameof(MyClient.OnClientAcks)),
+            prefix: new HarmonyMethod(typeof(ReplicationTraceRoutes), nameof(Acks))
+        );
+        // A block's own values, like its switch.
+        foreach (
+            (string method, string prefix) in new[]
+            {
+                (nameof(MyPropertySyncStateGroup.Serialize), nameof(Values)),
+                (nameof(MyPropertySyncStateGroup.OnAck), nameof(ValuesArrived)),
+            }
+        )
+            harmony.Patch(
+                AccessTools.Method(typeof(MyPropertySyncStateGroup), method),
+                prefix: new HarmonyMethod(typeof(ReplicationTraceRoutes), prefix)
+            );
     }
 
     private static void Create(MyReplicationServer __instance, IMyReplicable obj, MyClient client)
@@ -163,6 +181,56 @@ internal static class ReplicationTraceRoutes
             client.State.EndpointId.Id.Value,
             entry.Group.IsProcessingForClient(client.State.EndpointId).ToString()
         );
+
+    private static void Values(
+        MyPropertySyncStateGroup __instance,
+        BitStream stream,
+        MyClientInfo forClient,
+        byte packetId
+    )
+    {
+        if (
+            stream.Writing
+            && __instance.Owner is MyTerminalReplicable { Instance: MyTextPanel }
+            && MyMultiplayer.ReplicationLayer is MyReplicationServer server
+        )
+            Add(
+                server,
+                "values sent",
+                __instance.Owner,
+                forClient.EndpointId.Id.Value,
+                $"packet {packetId}, ids started anew {s_resets}"
+            );
+    }
+
+    /// <summary>How often a client had confirmed none of the last 250 packets, so the next ones got other ids.</summary>
+    private static int s_resets;
+
+    private static void Acks(MyClient __instance)
+    {
+        if (__instance.m_waitingForReset)
+            s_resets++;
+    }
+
+    private static void ValuesArrived(
+        MyPropertySyncStateGroup __instance,
+        MyClientStateBase forClient,
+        byte packetId,
+        bool delivered
+    )
+    {
+        if (
+            __instance.Owner is MyTerminalReplicable { Instance: MyTextPanel }
+            && MyMultiplayer.ReplicationLayer is MyReplicationServer server
+        )
+            Add(
+                server,
+                "values arrived",
+                __instance.Owner,
+                forClient.EndpointId.Id.Value,
+                $"{delivered}, packet {packetId}, ids started anew {s_resets}"
+            );
+    }
 
     private static void Ready(MyReplicationServer __instance, MyPacket packet)
     {

@@ -87,6 +87,9 @@ internal static class NodeLinkCodec
         }
     }
 
+    /// <summary>What <see cref="Write"/> puts in front of a relayed message: kind, client, channel.</summary>
+    internal const int RelayHeader = 1 + sizeof(ulong) + 1;
+
     public static byte[] Write(
         NodeLinkMessage kind,
         ulong clientId,

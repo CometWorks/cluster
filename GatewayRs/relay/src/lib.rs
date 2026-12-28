@@ -264,7 +264,7 @@ impl Session {
             validation_link: None,
             target_armed: false,
             type_table_sent: false,
-            client_backlog: Backlog::new(backlog::CLIENT_PACKETS, limits.client_backlog_bytes, Some(limits.client_backlog_age)),
+            client_backlog: Backlog::new(backlog::HELD_CLIENT_PACKETS, limits.client_backlog_bytes, Some(limits.client_backlog_age)),
             server_backlog: Backlog::new(backlog::SERVER_PACKETS, limits.server_backlog_bytes, None),
             waiting: Backlog::new(backlog::SERVER_PACKETS, limits.server_backlog_bytes, None),
             waited: (0, Duration::ZERO),

@@ -57,6 +57,9 @@ internal static partial class KeptView
     private const long ZoneHoldMs = 5000,
         LooseHoldMs = 3000;
 
+    /// <summary>How long a pilot whose body the client has waits for the client to have the seat.</summary>
+    private const long SeatWaitMs = 15_000;
+
     /// <summary>The longest that one unconfirmed grid keeps the others in line (<see cref="View.TakesTurn"/>).</summary>
     private const long TurnMs = 10_000;
 
@@ -122,8 +125,9 @@ internal static partial class KeptView
         /// just now. Until the client has confirmed something sent after that, at most.</summary>
         public bool SeatWaits;
 
-        /// <summary>Pilots on their way to the client as standing bodies: each sits down once the client has it.</summary>
-        public readonly List<IMyReplicable> Seating = new();
+        /// <summary>Pilots on their way to the client as standing bodies: each sits down once the client has it and its
+        /// seat. With the time to stop waiting for the seat, 0 until the client has the body.</summary>
+        public readonly Dictionary<IMyReplicable, long> Seating = new();
 
         /// <summary>The grids whose copy the client kept, or had from this node before their pilots sat down
         /// (<see cref="PilotsToCome"/>): this node never sent it their pilots.</summary>
@@ -970,6 +974,7 @@ internal static partial class KeptView
             }
             DestroyHeld(server, clientId, view, key, refused);
         }
+        DropParts(server, clientId, view, replicable);
         // A new object under an id the client still uses for something held.
         if (view.Ids.Count != 0)
         {
@@ -1378,7 +1383,7 @@ internal static partial class KeptView
         {
             m_standing = false;
         }
-        view.Seating.Add(replicable);
+        view.Seating[replicable] = 0;
         Count("pilotsSeated");
         return true;
     }
@@ -1405,17 +1410,36 @@ internal static partial class KeptView
         View view
     )
     {
-        foreach (IMyReplicable pilot in view.Seating.ToArray())
+        foreach ((IMyReplicable pilot, long since) in view.Seating.ToArray())
         {
             bool there = client.Replicables.TryGetValue(pilot, out MyReplicableClientData data);
             if (there && (data.IsPending || data.IsStreaming))
                 continue;
-            view.Seating.Remove(pilot);
             if (
                 !there
                 || pilot is not MyCharacterReplicable { Instance: { Parent: MyCockpit seat } body }
             )
+            {
+                view.Seating.Remove(pilot);
                 continue;
+            }
+            // The game drops an event of a block that the client wasn't given: the player would stand for good, unable to
+            // walk or to leave the seat. In a grid that the client has only just confirmed, the seat comes later.
+            long until = since;
+            bool waits = WaitsForSeat(
+                client,
+                MyExternalReplicable.FindByObject(seat),
+                ref until,
+                Environment.TickCount64
+            );
+            if (since == 0 && until != 0)
+                Count("pilotsWaited");
+            if (waits)
+            {
+                view.Seating[pilot] = until;
+                continue;
+            }
+            view.Seating.Remove(pilot);
             // First, or the client would put the old one out of the seat, onto its feet.
             Succeed(body.GetPlayerIdentityId());
             GridBlocks.Only(
@@ -1437,7 +1461,7 @@ internal static partial class KeptView
                 !data.IsPending
                 && !data.IsStreaming
                 && one is MyCharacterReplicable { Instance: { } body }
-                && !view.Seating.Contains(one)
+                && !view.Seating.ContainsKey(one)
             )
                 Succeed(body.GetPlayerIdentityId());
 
@@ -1447,6 +1471,17 @@ internal static partial class KeptView
                 if (old.State.IsBody && old.State.Identity == identity)
                     DestroyHeld(server, clientId, view, old.State.Key, "succeeded");
         }
+    }
+
+    /// <summary>True: the client doesn't have <paramref name="seat"/> yet, and there is time left. <paramref name="until"/>
+    /// is when it runs out, 0 before the first question.</summary>
+    internal static bool WaitsForSeat(MyClient client, IMyReplicable seat, ref long until, long now)
+    {
+        if (seat != null && client.IsReplicableReady(seat))
+            return false;
+        if (until == 0)
+            until = now + SeatWaitMs;
+        return now < until;
     }
 
     /// <summary>SE-3143: a player who leaves a seat while the client changes its node: the client never hears of it, on any
@@ -1509,6 +1544,89 @@ internal static partial class KeptView
 
     // ================================================================== giving up
 
+    /// <summary>
+    /// SE-3258: the client gets this object anew, so it lost its old copy with all that hung under it, and gets that anew
+    /// as well. What is still held of it would be taken for something the client has: a pilot who changed the node in a
+    /// grid their client hadn't confirmed kept old health, oxygen and inventory. Here and not in
+    /// <see cref="DestroyHeld"/>, as a held part knows only its root, the grid for a pilot's, and this node may not have
+    /// the object yet when the client loses it. A grid is a root: its parts went with it.
+    /// </summary>
+    private static void DropParts(
+        MyReplicationServer server,
+        ulong clientId,
+        View view,
+        IMyReplicable anew
+    )
+    {
+        if (view.ByKey.Count == 0 || anew is MyCubeGridReplicable)
+            return;
+        foreach (IMyReplicable part in server.m_replicables.GetChildren(anew))
+        {
+            if (view.Forget(StableNetworkIds.KeyOf(part)) is { } state)
+            {
+                if (state.IsOpen)
+                    Doubtful.Taken(clientId, state.NetworkId);
+                Count("droppedPart:parent anew");
+            }
+            DropParts(server, clientId, view, part);
+        }
+    }
+
+    /// <summary>Node self-test, game thread: <paramref name="grid"/> has a pilot, and the client came with both.</summary>
+    internal static void PartsOfNewBody(MyCubeGrid grid, Action<bool, string> check)
+    {
+        const ulong clientId = 3258; // no Steam id
+        MyReplicationServer server = Server();
+        MyCharacter pilot = grid.GetFatBlocks<MyCockpit>().First().Pilot;
+        var body = (IMyReplicable)MyExternalReplicable.FindByObject(pilot);
+        var stats = (IMyReplicable)MyExternalReplicable.FindByObject(pilot.StatComp);
+        ulong root = StableNetworkIds.KeyOfGrid(grid.EntityId);
+        check(
+            body != null && stats?.GetParent() == body && RootKeyOf(stats) == root,
+            "the pilot's health hangs under the body, and that under the grid (the fixture is wrong)"
+        );
+        MyClientState state = ((MyMultiplayerServerBase)MyMultiplayer.Static).CreateClientState();
+        state.EndpointId = new Endpoint(new EndpointId(clientId), 0);
+        var client = new MyClient(state, server.m_callback);
+        List<IMyReplicable> parts = server.m_replicables.GetChildren(body).ToList();
+        View view = ViewOf(clientId);
+        try
+        {
+            void Add(ulong key, bool isBody = false) =>
+                view.Add(
+                    new ClientReplicableState
+                    {
+                        NetworkId = StableNetworkIds.IdOf(key),
+                        Key = key,
+                        RootKey = root,
+                        IsBody = isBody,
+                    },
+                    Deadline
+                );
+            Add(root);
+            Add(7);
+            Add(StableNetworkIds.KeyOf(body), true);
+            foreach (IMyReplicable part in parts)
+                Add(StableNetworkIds.KeyOf(part));
+            DestroyHeld(server, clientId, view, StableNetworkIds.KeyOf(body), "body");
+            check(!Claim(server, body, client), "the body is sent anew");
+            check(
+                parts.Contains(stats)
+                    && !parts.Any(part => view.ByKey.ContainsKey(StableNetworkIds.KeyOf(part))),
+                "a body that is sent anew brings its health and other parts along"
+            );
+            check(!Claim(server, stats, client), "its health is sent");
+            check(
+                view.ByKey.Count == 2 && view.ByKey.ContainsKey(root) && view.ByKey.ContainsKey(7),
+                "the grid and its other parts stay with the client"
+            );
+        }
+        finally
+        {
+            Views.Remove(clientId);
+        }
+    }
+
     private static void DestroyHeld(
         MyReplicationServer server,
         ulong clientId,
@@ -1542,9 +1660,10 @@ internal static partial class KeptView
         Destroy(server, clientId, state.NetworkId);
         view.Report?.Lost(key, reason, Environment.TickCount64);
         Count((root ? "droppedRoot:" : "droppedPart:") + reason);
-        if (root)
+        // A seated player is a part of the grid (SE-3261).
+        if (root || state.IsBody)
             Log(
-                $"kept_view_drop client={clientId} networkId={state.NetworkId} body={state.IsBody} reason={reason}"
+                $"kept_view_drop client={clientId} networkId={state.NetworkId} body={state.IsBody} root={root} reason={reason}"
             );
     }
 
@@ -1983,6 +2102,7 @@ internal static partial class KeptView
             return new
             {
                 keeps = Enabled,
+                smallViews = true, // SE-3241: ClientHandoverCodec.WriteSmall
                 stableIds = StableNetworkIds.Given,
                 takenIds = StableNetworkIds.Taken,
                 takenRoots = StableNetworkIds.TakenRoots,
