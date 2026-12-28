@@ -155,7 +155,18 @@ internal sealed partial class DirectGateway
             (owner, player) => owner != player && Factor(owner, player) < double.PositiveInfinity,
             node => _spreadLoad.GetValueOrDefault(node) > budget,
             HandoverSetting("unit.nearMeters", 500),
-            HandoverSetting("unit.nearSeconds", 10)
+            HandoverSetting("unit.nearSeconds", 10),
+            (from, load, units, allowed) =>
+                SpreadTarget(
+                    from,
+                    load,
+                    candidates.Where(allowed),
+                    _spreadLoad,
+                    budget,
+                    moveCost * units,
+                    horizon,
+                    Factor
+                )
         );
     }
 
@@ -275,6 +286,19 @@ internal sealed partial class DirectGateway
                 );
             return true;
         }
+        if (spread != null)
+            PlaceGroups(
+                registry,
+                rows,
+                served,
+                retiring,
+                held,
+                loadingAboard,
+                spread,
+                wake,
+                fastMps,
+                now
+            );
         Dictionary<string, string?> receivers = [];
         string? DrainTo(string node) =>
             receivers.TryGetValue(node, out string? known)
@@ -1887,7 +1911,9 @@ internal sealed record UnitSpread(
     Func<string, string, bool> Keeps,
     Func<string, bool> Overloaded,
     double NearMeters,
-    double NearSeconds
+    double NearSeconds,
+    // SE-3293: the same for a group of so many units, among the nodes the last argument allows.
+    Func<string, double, int, Func<string, bool>, string?>? GroupTarget = null
 )
 {
     internal double NearOf(DirectGateway.PlayerPlace player) =>
