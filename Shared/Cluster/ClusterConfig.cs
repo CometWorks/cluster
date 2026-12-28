@@ -953,7 +953,10 @@ public static class ClusterConfig
             return string.Join(
                 ",",
                 (value ?? string.Empty)
-                    .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                    .Split(
+                        ',',
+                        StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
+                    )
                     .Select(raw =>
                         Guid.TryParse(raw, out Guid id)
                             ? id.ToString()

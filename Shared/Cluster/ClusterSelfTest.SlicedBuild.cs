@@ -204,6 +204,10 @@ internal static partial class ClusterSelfTest
                 what + " of a live key leaves nothing to build again"
             );
         }
+        Assert(
+            ClusterConfig.Normalize("flip.liveStorageKeys", $" {live.ToUpper()} , ,") == live,
+            "the keys are trimmed and blanks dropped"
+        );
         MyObjectBuilder_CubeGrid was = Stored(ModKey, "1");
         Assert(
             !GhostGrids.FollowLiveStorage(was, Stored(ModKey, "2"))

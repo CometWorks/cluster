@@ -54,9 +54,9 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   own_edit   A stands on the station and edits its texts while the station changes its node: how many edits are lost, and
              what A sees then (ask for it; it only counts)
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
-  outdated   A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks, there and back with nothing changed and with a value
-             that a plugin stored on the grid: the steps of each change, and what the target built again (SE-3074, ask
-             for it)
+  outdated   A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks, there and back with nothing changed, with a value
+             that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
+             same,storage,fuel): the steps of each change, and what the target built again (SE-3074, ask for it)
   streamed   blocks are damaged while a big station is on its way to the clients, and while the clients stand still for a
              second, which is only counted. Nobody changes the node (SE-3106, ask for it)
   panels     a player and a script add to a text panel's text between the changes of its grid's node (SE-3107)

@@ -173,7 +173,7 @@ internal static partial class GhostGrids
     /// <summary>The key of a value that a mod stored in the grid or in one of its blocks and that differs between two states
     /// (<paramref name="old"/> and <paramref name="next"/> have the same blocks), else null. A mod that keeps a table of
     /// grids or blocks (ToolCore, MES) read the old value when it saw the shadow, and would go on with it and write it
-    /// back: the grid is built again, and the mod reads the new one.</summary>
+    /// back: the grid is built again, and the mod reads the new one. <see cref="FollowLiveStorage"/> goes first.</summary>
     internal static string StorageChange(
         MyObjectBuilder_CubeGrid old,
         MyObjectBuilder_CubeGrid next
