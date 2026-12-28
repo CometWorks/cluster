@@ -377,6 +377,12 @@ antennas must keep its frames under `--limit` ms.
 `python Test/self_test_scenario.py` runs every section of the plugin's self-test on node-1 and the World Authority of a
 running cluster, and the Gateway's. `python Test/package_self_tests.py` runs the self-tests of the package's own programs.
 
+Before a release is deployed, `python Test/live_plugins_scenario.py DEPENDENCIES` starts the package with the Magnetar and
+the server plugins that Quasar puts beside it on that deployment. It fails when that Magnetar isn't the version which
+runs there now, and when a plugin refuses to load on a regular node or on the World Authority.
+`Test/live_dependencies.sh SSH_TARGET QUASAR_DIR DEPENDENCIES` fetches those files first and only reads on the
+deployment. The package itself holds neither Magnetar nor the plugins, so comparing packages can't show such a change.
+
 Helpers of the client rows: `keep_view_hops_scenario.py` runs the legs `hops` and `hops_split` of P2-KEEP-VIEW and the
 softer hit of the leg `wall`, and `lost_grids.py` lists the grids a client stopped showing, and for how long. In the test plugin,
 `ReplicationTraceRoutes.cs` (`/replication-trace`) records what a node sends a client for a block and its grids.
