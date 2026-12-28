@@ -3459,7 +3459,10 @@ internal static class MovedRoutes
             "/debug/fail-view-hold",
             (context, path) =>
             {
-                ClusterSeams.FailViewHold = context.Request.QueryString["how"];
+                // By name: this plugin is also built against older packages, which don't have the seam.
+                typeof(ClusterSeams)
+                    .GetField("FailViewHold")
+                    ?.SetValue(null, context.Request.QueryString["how"]);
                 Write(context, 200, "application/json", Encoding.UTF8.GetBytes("{}"));
             }
         );
