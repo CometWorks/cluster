@@ -174,12 +174,24 @@ have to go on. With `--off` (`flip.scriptMemory`, `flip.autopilotState` and `fli
 script-flown ships fly off with their overrides on, as on every build before it. No client. Five flights run at a time,
 about 3 minutes each time. The script memory codec has a check without a game (a second):
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ScriptMemory`.
+`python Test/script_memory_scenario.py [--cases far,offline,handover,stop]` (P2-SCRIPT-MEMORY, SE-3232) has one client own
+a parked ship with a script, a ship flown by a script and one on an AI patrol. The owner goes 6 km away, logs off, comes
+back, the ships change nodes, and the cluster stops cleanly and starts again. Each time the script's fields, its
+`Storage` and the flight have to go on where they were.
 `python Test/flight_failures_scenario.py --case refused|rebuilt|crash|player|pilot [--off] [--set KEY=VALUE]` (SE-3050,
 SE-3064) has the same ships meet a failure in flight. `refused`: the target node finds an overlap and doesn't start the
 ship, so its node takes it back, goes on with the script's memory and docks the ship at a station; the node has to
 survive that. `rebuilt` is the same without the ship that is taken back in place, `pilot` with a client flying the ship.
 `crash`: the ship's node is killed, and the ship has to brake where the other node loads it. `player`: the node is
 recycled with a player beside the ships. One case per run, 2 to 7 minutes each.
+`python Test/group_move_scenario.py [--on-foot]` (P2-GROUP-MOVE, SE-3293): two clients on one node, 20 km apart, each
+with stations around it, and a load budget below the node's measured load. With `unit.groupMoves` false both stay;
+with it on, one player and every unit near it end up on the other node, no client is reconnected and nothing comes
+back.
+`python Test/group_crowd_scenario.py [--minutes 16]` (P2-GROUP-CROWD, SE-3293): seven clients in seven places, six of
+them on one of four nodes, with scripts that burn more game time than a frame has. It shows with the production timings
+that the groups leave the slow node one by one, that the switch works on a running cluster, and that nothing moves
+afterwards. Two pilots steer all the time, four groups have a docked ship. Needs about 40 GB of memory and half an hour.
 `python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
 the test station spawned as a dynamic grid and pushed at a set velocity. The first three cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a

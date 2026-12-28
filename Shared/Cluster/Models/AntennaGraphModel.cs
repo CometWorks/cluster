@@ -251,6 +251,18 @@ public static class AntennaGraphCodec
         return Convert.ToBase64String(stream.ToArray());
     }
 
+    /// <summary>The builder with <paramref name="mark"/> after the grid's name. Unchanged without a name, or with one so
+    /// long that <see cref="ValidateBuilder"/> would refuse the marked one.</summary>
+    internal static string MarkName(string builder, string mark)
+    {
+        string xml = DecodeXml(builder);
+        int from = xml.IndexOf("<InfoName>", StringComparison.Ordinal);
+        int to = xml.IndexOf("</InfoName>", StringComparison.Ordinal);
+        return from < 0 || to < from || to - from > 1000
+            ? builder
+            : Convert.ToBase64String(Encoding.UTF8.GetBytes(xml.Insert(to, mark)));
+    }
+
     /// <summary>
     /// The parsed builder for an entry, reusing the last parse of an IDENTICAL builder string.
     /// READ-ONLY callers only - the instance is shared, so never hand it to anything that mutates it

@@ -937,6 +937,45 @@ def p2_wa_04_flip(bench) -> None:
     bench.exercised(grid=grid, block=block, unit=unit)
 
 
+def p2_wa_04_paused(bench) -> None:
+    """The list of remote grids says which one is unloaded.
+
+    The client reads the station's name from its antenna, as the terminal's list does. It has to end with "(paused)"
+    while the unit is unloaded, first with the station's own node (its real antenna goes, a proxy comes) and again after
+    it was loaded and unloaded (the proxy goes and comes back), and be the plain name while the unit is loaded.
+    Opening the terminal loads it. SE-3262."""
+    api, _, _, grid, block, unit = _rc_ready(bench)
+    # The station is out of the wake distance and within the range of the suit's antenna, 200 m.
+    bench.cluster.handover_config({"unit.wakeMeters": "50", "offline.compensate": "false"})
+    x, y, z = bench.cluster.node("node-1", f"/rc-test-status?block={block}")["position"]
+    bench.cluster.node(
+        "node-1", f"/teleport?client={CLIENT_ID}&x={x}&y={y + 150}&z={z}", "POST"
+    )
+    seen = {}
+
+    def named(ending: bool):
+        rows = _try(api.get_hud_signals).get("relayed") or []
+        names = [str(r.get("name")) for r in rows if "cluster-rc-host" in str(r.get("name"))]
+        # The relay grid's name starts the same and stays plain; the station's row is its grid's.
+        own = [str(r.get("name")) for r in rows if r.get("entityId") == grid]
+        seen["last"] = {"station": own, "all": names}
+        return own if own and all(n.endswith(" (paused)") == ending for n in own) else None
+
+    def offline() -> bool:
+        return next(r for r in _owners(bench) if r["Unit"] == unit)["Offline"]
+
+    _require(bench, "the client lists the loaded station by its name", _poll(lambda: named(False), HANDOVER_TIMEOUT), json.dumps(seen.get("last")))
+    for turn in ("first", "second"):
+        bench.cluster.post(f"/registry/units/unload?unit={unit}")
+        _require(bench, f"{turn} unload: the station's unit is offline", _poll(offline, 60))
+        bench.check(f"{turn} unload: the client lists the station as paused", bool(_poll(lambda: named(True), 60)), json.dumps(seen.get("last")))
+        opened = _try(api.open_remote_terminal, grid, timeout=90)
+        _require(bench, f"{turn} unload: opening the terminal loaded the station", _poll(lambda: not offline(), 90), json.dumps(opened)[:300])
+        bench.check(f"{turn} unload: loaded again, the client lists it by its plain name", bool(_poll(lambda: named(False), 60)), json.dumps(seen.get("last")))
+        _try(api.close_remote_terminal)
+    bench.record("rc-paused-names", seen)
+
+
 def p2_wa_04_back(bench) -> None:
     """Client requests on a station whose flip is given back.
 
@@ -2513,6 +2552,7 @@ def p2_store_settle_restart(bench) -> None:
 SCENARIOS_WA_OPS = {
     "P2-WA-04-FLIP": (p2_wa_04_flip, "no remote-control take while the station's unit is in flight, a normal one after", "3"),
     "P2-WA-04-BACK": (p2_wa_04_back, "SE-2964: a take and a terminal change on a stopped station are refused, and work after the flip is given back", "3"),
+    "P2-WA-04-PAUSED": (p2_wa_04_paused, "SE-3262: the list of remote grids names an unloaded one as paused", "3"),
     "P2-WA-04": (p2_wa_04, "antenna relay chain, remote terminal, on-demand pull", "3"),
     "P2-RESPAWN-LATE": (p2_respawn_late, "SE-3034: a second respawn request of a living player costs no control", "3"),
     "P2-WA-RC-HOME": (p2_wa_rc_home, "DIS-0205: a remote-controlling client stays with its body", "3"),

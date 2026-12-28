@@ -266,6 +266,11 @@ public static class ClusterConfig
         ["unit.moveCostUs"] = "150000",
         ["unit.moveHorizonSeconds"] = "120",
         ["unit.moveCostOtherHost"] = "4",
+        // SE-3293: a node over its budget for unit.spreadSeconds also hands a whole group of players, far from every other
+        // player, with the units around them to a node with room. A node that gave or took a group waits
+        // unit.groupMoveQuietSeconds before the next one.
+        ["unit.groupMoves"] = "true",
+        ["unit.groupMoveQuietSeconds"] = "180",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
         // SE-2939: every grid is a unit. Once a unit.lifecycleMs the node gives each new grid a unit, merges the units
