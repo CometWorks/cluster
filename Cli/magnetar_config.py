@@ -61,7 +61,7 @@ MAX_SOURCE_AGE_HOURS = os.environ.get("CLUSTER_MAX_SOURCE_AGE_HOURS", "8760")
 #: Hub plugins every node and WA instance loads, as ``<GitHub>`` entries in the written
 #: profile. The ids are the ones the hub publishes, NOT the repository names: the Performance
 #: plugin's server half is 454B0F55-... in CometWorks/magnetar-hub (its client half in
-#: StarCpt/PluginHub carries the string id viktor-ferenczi/se-performance-improvements, which
+#: CometWorks/se1-pulsar-hub carries the string id viktor-ferenczi/se-performance-improvements, which
 #: is what the Pulsar client profile lists). Enabled 2026-09-08 to test the O(N log N)
 #: replacement for the O(N^2) physics-clustering scan against the >900-entity node slowdown.
 #: The Bugfixes plugin's server half, id "bugfixes" (CometWorks/bugfixes; the UUID A77D81C6-... until 2026-10-07), listed in

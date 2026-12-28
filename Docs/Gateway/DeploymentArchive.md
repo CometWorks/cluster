@@ -53,7 +53,7 @@ Excluded by design:
 - **Magnetar and Direct Transport.** The host operator (or Quasar) installs Magnetar; the
   `cli/cluster` wrapper refuses to start without it and says which variable to set. Direct
   Transport comes from the hub pin, the same commit the game clients load: the MagnetarHub
-  publishes its `ServerPlugin` half for the nodes and the WA, StarCpt/PluginHub the `ClientPlugin`
+  publishes its `ServerPlugin` half for the nodes and the WA, CometWorks/se1-pulsar-hub the `ClientPlugin`
   half for the clients, and `bin/release-package` refuses to build unless the two pins are the same
   commit — it records that commit in `manifest.json`, so the archive names the transport build it
   was released with (T-0157). `DIRECT_TRANSPORT_SOURCE=<checkout>` is the dev override. Note that a
