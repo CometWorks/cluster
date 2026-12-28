@@ -154,7 +154,17 @@ class Drones:
         return found
 
     def looks(self) -> dict[str, dict]:
-        return {name: self.look(name) for name in self.grids}
+        found = {name: self.look(name) for name in self.grids}
+        for _ in range(20):
+            if (
+                "parked" not in self.grids
+                or not found.get("parked")
+                or "made" in found["parked"]
+            ):
+                break
+            time.sleep(0.5)
+            found["parked"] = self.look("parked")
+        return found
 
     def offline(self) -> bool:
         return all(
