@@ -143,6 +143,7 @@ public static class ClusterNet
                     or "ghost-character-feed"
                     or "ghost-character-snapshot"
                     or "ghost-character-subscribe"
+                    or "view-hold"
             || route == "partitions"
                 && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             || route.EndsWith("-execute", StringComparison.Ordinal)

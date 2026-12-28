@@ -1088,8 +1088,12 @@ public static class ClusterRuntime
     internal static void HastenHeartbeats()
     {
         Volatile.Write(ref m_hastenUntilMs, Environment.TickCount64 + 3000);
-        HeartbeatWake.Set();
+        WakeHeartbeat();
     }
+
+    /// <summary>Any thread: this node has something to report that a player waits for. One heartbeat goes out now, or right
+    /// after the one under way.</summary>
+    internal static void WakeHeartbeat() => HeartbeatWake.Set();
 
     private static void RegistrationHeartbeat(string gateway, string node, long epoch)
     {

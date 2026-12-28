@@ -56,7 +56,11 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
   outdated   A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks, there and back with nothing changed, with a value
              that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
-             same,storage,fuel): the steps of each change, and what the target built again (SE-3074, ask for it)
+             same,storage,fuel): the steps of each change, what the target built again, and how long the
+             Gateway doesn't know that the ship runs there (SE-3074, ask for it)
+  region     A's view goes from node-2 to node-3 while the Gateway is in another region: straight, through the Gateway when
+             that fails or is off, and on to node-1 (SE-3074, ask for it; the two-region rig with
+             CLUSTER_MR_REMOTE_SERVING=2)
   streamed   blocks are damaged while a big station is on its way to the clients, and while the clients stand still for a
              second, which is only counted. Nobody changes the node (SE-3106, ask for it)
   panels     a player and a script add to a text panel's text between the changes of its grid's node (SE-3107)
@@ -119,7 +123,7 @@ from character_units_scenario import CONFIG, unit_owner
 from flip_scenario import fault, flips
 from rotation_aboard_scenario import node_at
 
-N1, N2 = "node-1", "node-2"
+N1, N2, N3 = "node-1", "node-2", "node-3"
 # In a leg whose name starts so, grids may leave the client's scene as long as they come back.
 RELOADS = "reloads: "
 A, B, C, D = (CLIENT_ID + n for n in range(4))
@@ -189,6 +193,7 @@ ON_REQUEST = (
     "many_texts",
     "streamed",
     "outdated",
+    "region",
 )
 # A value that a plugin keeps on a grid and reads there each time (Octahedron's cleanup rules).
 PLUGIN_KEY = "6b2e8f14-3c7a-4d95-b1e0-7f4a2c9d5e31"
@@ -839,6 +844,8 @@ class Rig:
         self.node(self.owner(ship), f"{storage}&key={PLUGIN_KEY}")
         self.node(N2, f"/keep-view-storage?grid={self.rest['grid']}&key={PLUGIN_KEY}")
         started = rf"unit {ship} simulated here from its shadow"
+        stopped = rf"unit {ship} stopped at T for"
+        waits: list[int] = []
         for number, how, target in [
             (number, how, target)
             for how in kinds.split(",")
@@ -853,18 +860,27 @@ class Rig:
                 fuel -= 2_000 * (target == N1)
                 self.node(self.owner(ship), f"{engine}&fuel={fuel}", "POST")
             time.sleep(3)
+            source = self.owner(ship)
             line = self.leg(f"outdated {how}", ship, target)["follow"][-1]
             steps = {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", line)}
             start = _lines(bench, target, started)[-1]
             blocks, ms = re.search(
                 r"built again with (\d+) blocks.* \+ (\d+) ms", start
             ).groups()
+            # The follow begins when the source stops the ship.
+            stop = _lines(bench, source, stopped)[-1]
+            stop_at, start_at = (
+                datetime.strptime(x[:23], "%Y-%m-%d %H:%M:%S.%f") for x in (stop, start)
+            )
+            ran = start_at - stop_at
+            waits.append(round(steps["startedMs"] - ran.total_seconds() * 1000))
             why = _lines(bench, target, f"unit {ship}: grid .* is built again")
             row = {
                 "how": how,
                 "to": target,
                 "totalMs": steps["totalMs"],
                 "startMs": steps["startedMs"],
+                "reportMs": waits[-1],
                 "afterStartMs": steps["totalMs"] - max(0, steps["startedMs"]),
                 "releaseMs": steps["releasedMs"] - max(0, steps["startedMs"]),
                 "adoptMs": steps["switchedMs"] - steps["detachedMs"],
@@ -897,6 +913,13 @@ class Rig:
                     len(there) == 1 and there[0] >= fuel - 1_500,
                     json.dumps(there),
                 )
+        # With a heartbeat a second the longest of ten waits is near 1,000 ms. What is left is the way to the Gateway and
+        # a heartbeat under way. Below 0: the source's request to follow took longer than the start.
+        bench.check(
+            "outdated: the Gateway hears of a start at once",
+            max(waits) < 500,
+            f"ms after the ship ran on the target: {waits}",
+        )
 
     def sender(self) -> None:
         """As seated, while the nodes send what they queued only every 60 ms: the removals a node queues last still reach
@@ -1832,6 +1855,90 @@ class Rig:
             print("PASSES " + line[:260], flush=True)
         self.bench.check(
             "passes: node-1 kept the pilot who came back with the ship", len(kept) == 1
+        )
+
+    def region(self) -> None:
+        """SE-3074: node-2 and node-3 are in one region and the Gateway is in another one (the two-region rig with
+        CLUSTER_MR_REMOTE_SERVING=2). A's view goes straight from node to node; through the Gateway when the target refuses
+        it, loses it, or the key is off; and on to node-1 when the ship leaves node-3 before node-3 was ready for A.
+        """
+        self.sit()
+        ship, bench = self.ship["grid"], self.bench
+        self.leg("region-fetch", ship, N2)
+
+        def steps(line: str) -> dict:
+            return {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", line)}
+
+        def change(how: str, target: str) -> None:
+            line = self.leg(f"region {how}", ship, target)["follow"][-1]
+            took = steps(line)
+            row = {
+                "how": how,
+                "to": target,
+                "direct": "viewDirect=true" in line,
+                "viewBytes": took.get("viewBytes"),
+                "totalMs": took["totalMs"],
+                "releaseMs": took["releasedMs"] - max(0, took["startedMs"]),
+                "adoptMs": took["switchedMs"] - took["detachedMs"],
+            }
+            print("REGION " + json.dumps(row), flush=True)
+            bench.check(
+                f"region: the view goes {'straight' if how in ('direct', 'lose') else 'through the Gateway'} ({how}, {target})",
+                "outcome=switched" in line
+                and row["direct"] == (how in ("direct", "lose")),
+                line[:400],
+            )
+
+        rounds = int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS") or 2)
+        for _ in range(rounds):
+            for how in ("direct", "off"):
+                key = "true" if how == "direct" else "false"
+                bench.cluster.handover_config({"flip.directView": key})
+                time.sleep(3)
+                for target in (N3, N2):
+                    change(how, target)
+        bench.cluster.handover_config({"flip.directView": "true"})
+        time.sleep(3)
+        for how in ("refuse", "lose"):
+            self.node(N3, f"/debug/fail-view-hold?how={how}", "POST")
+            try:
+                change(how, N3)
+            finally:
+                self.node(N3, "/debug/fail-view-hold", "POST")
+            change("direct", N2)
+
+        log = bench.run_root / "gateway.log"
+        known = len(log.read_text(errors="replace").splitlines())
+
+        def through() -> None:
+            self.node(N3, "/debug/hold-adopt?on=true", "POST")
+            try:
+                self.pin(ship, N3)
+                time.sleep(3)
+                self.pin(ship, N1)
+                time.sleep(5)
+                self.follow(A, N1)
+            finally:
+                self.node(N3, "/debug/hold-adopt?on=false", "POST")
+
+        self.leg("region-third", ship, "through node-3", move=through)
+        lines = [
+            line[:400]
+            for line in log.read_text(errors="replace").splitlines()[known:]
+            if "character_follow client=" in line or "orce reconnect" in line
+        ]
+        for line in lines:
+            print("REGION " + line, flush=True)
+        # B may have come aboard, too.
+        mine = [line for line in lines if f"client={A} " in line]
+        bench.check(
+            "region: a view node-3 had goes on to node-1",
+            len(mine) == 2
+            and "outcome=moved-on" in mine[0]
+            and "viewDirect=true" in mine[0]
+            and "outcome=switched" in mine[1]
+            and not any("orce reconnect" in line for line in lines),
+            json.dumps(lines),
         )
 
     def frames(self) -> None:
@@ -5151,7 +5258,10 @@ def p2_keep_view(bench) -> None:
     )
 
 
-p2_keep_view.regular_nodes = 2
+# The leg region needs a third node.
+p2_keep_view.regular_nodes = (
+    3 if "region" in os.environ.get("CLUSTER_TEST_KEEP_LEGS", "").split(",") else 2
+)
 TITLE = "SE-3007: a client keeps its grids when its node changes"
 SCENARIOS_KEEP_VIEW = {"P2-KEEP-VIEW": (p2_keep_view, TITLE, "2")}
 
@@ -5185,7 +5295,8 @@ def run(bench, keep: str, legs: list[str]) -> None:
     if {"rotate", "taken"} & set(legs):
         bench.start_cluster()  # all of it, or node control stays off
     else:
-        bench.start_cluster(nodes=[N1, N2, "wa-1"])
+        third = [N3] if "region" in legs else []
+        bench.start_cluster(nodes=[N1, N2, *third, "wa-1"])
     bench.record("config", bench.cluster.handover_config(config))
     if {"crew", "frames_crew"} & set(legs):
         rig.clients += [C, D]
