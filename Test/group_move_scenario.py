@@ -8,7 +8,8 @@ load, first with ``unit.groupMoves`` off: for HELD seconds nothing moves, as bef
 the rule goes on, and one of the two groups has to move whole: the player and every unit near it end up on the other
 node, the other group stays, no client is reconnected, and nothing comes back.
 
---on-foot puts client 2 beside its station, 40 m off, so its body is aboard no unit and is sent alone.
+--on-foot puts client 2 beside its station, 40 m off, so its body is aboard no unit and is sent alone. A
+pin on one station of client 1's group holds that group, so client 2's has to be the one that moves.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -111,7 +112,7 @@ def scenario(bench, on_foot: bool) -> None:
         wait_until(
             lambda: row(bench, SECOND).get("Carrier") == 0, 60, "client 2 is on foot"
         )
-    for station in stations:
+    for station in stations[1:] if on_foot else stations:
         bench.cluster.post(f"/registry/units/pin?unit={station}&node=")
     time.sleep(20)  # the loads settle (the node smooths them over 10 s)
 
@@ -171,6 +172,13 @@ def scenario(bench, on_foot: bool) -> None:
         bool(done),
         json.dumps({"seconds": seconds, "now": done or split()}),
     )
+    if on_foot:
+        sent = _lines(bench, "gateway", rf"client {SECOND}: sending its body alone")
+        bench.check(
+            "the group with the pin stayed, and the player on foot was sent alone",
+            bool(done) and done["first"] == [node] and bool(sent),
+            json.dumps(sent)[:400],
+        )
     time.sleep(45)  # past the quiet time
     after = split()
     moves = _lines(bench, "gateway", r"groups of players; ")
