@@ -41,7 +41,8 @@ internal static class FlightTestRoutes
         string Display = "",
         float Speed = 20,
         bool Rotor = false,
-        bool Drill = false
+        bool Drill = false,
+        bool Cockpit = false
     );
 
     private sealed record StationSpec(double[] At, bool SafeZone);
@@ -302,6 +303,8 @@ internal static class FlightTestRoutes
         blocks.Add(
             Block<MyObjectBuilder_RemoteControl>("LargeBlockRemoteControl", -2, 1, 0, name: "rc")
         );
+        if (spec.Cockpit)
+            blocks.Add(Block<MyObjectBuilder_Cockpit>("LargeBlockCockpit", 0, 1, 1));
         if (spec.Kind is "script" or "timers")
         {
             var pb = Block<MyObjectBuilder_MyProgrammableBlock>("LargeProgrammableBlock", 2, 1, 0);
@@ -346,7 +349,12 @@ internal static class FlightTestRoutes
                 );
         if (spec.Kind is not ("script" or "timers"))
             Route(grid, spec);
-        return new { grid = grid.EntityId, blocks = grid.BlocksCount };
+        return new
+        {
+            grid = grid.EntityId,
+            blocks = grid.BlocksCount,
+            seat = grid.GetFatBlocks<MyCockpit>().FirstOrDefault()?.EntityId ?? 0,
+        };
     }
 
     /// <summary>"once" counts down 25 s, "loop" 3 s and starts itself again, "tick" triggers itself in every frame. Each
