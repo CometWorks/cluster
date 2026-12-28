@@ -12,6 +12,8 @@ plain ghost the withdrawn grant leaves.
                    counts the unit once, and node-2's own limit verdict sees the same total
   offline-antenna  a unit with a broadcasting antenna is unloaded: the antenna stays in the World Authority's antenna
                    graph with the origin unit:ID
+  flying-antenna   the same with a ship that flies at 100 m/s when it is unloaded (SE-3263): the antenna is where the
+                   ship was parked, not where the last regular report had it
   offline-jump     the jump obstacle query of a departure node gets the offline unit's grid box from the World Authority
   contract-ghost   an offer posted at the unit's contract block: node-2's shadow doesn't offer it as well, and after a
                    flip to node-2 the cluster offers it once, on node-2
@@ -47,8 +49,11 @@ Prints a line per check and PASS or FAIL.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import math
 import random
+import re
 import time
 from datetime import datetime, timezone
 
@@ -62,6 +67,7 @@ CASES = [
     "offline-pcu",
     "ghost-pcu",
     "offline-antenna",
+    "flying-antenna",
     "offline-jump",
     "contract-ghost",
     "ghost-store",
@@ -347,6 +353,48 @@ def case_offline_antenna(bench, fx: Fixture, index: int) -> None:
         "offline-antenna: and is still there 15 s later",
         bool(later) and later["Origin"] == origin,
         json.dumps(later),
+    )
+
+
+def case_flying_antenna(bench, fx: Fixture, index: int) -> None:
+    spawned = fx.station("flying-antenna", index, "&antenna=1&static=0")
+    grid = spawned["grid"]
+    time.sleep(
+        12
+    )  # the first report has gone; a moving unit's next one is a minute away
+    # Offline production observes a moving ship for a minute before it parks, long enough for that next report.
+    bench.cluster.handover_config({"offline.compensate": "false"})
+    try:
+        node(bench, N1, f"/shadow-test-push?grids={grid}&mps=100", "POST")
+        fx.unload("flying-antenna", grid)
+    finally:
+        bench.cluster.handover_config({"offline.compensate": "true"})
+    ledger = next(r for r in ledgers(bench) if r["Unit"] == grid)
+    builder = base64.b64decode(json.loads(ledger["Antennas"])[0]["Builder"]).decode()
+    place = re.search(r'Position x="(\S+)" y="(\S+)" z="(\S+)"', builder)
+    antenna = [float(v) for v in place.groups()]
+    *parked, radius = row(bench, grid)["Sphere"]
+    flown = math.dist(parked, (index * 20000.0, 0.0, 50000.0))
+    off = math.dist(antenna, parked)
+    sphere = math.dist(ledger["Spheres"][0][:3], parked)
+    bench.record(
+        "flying-antenna",
+        {"flown": flown, "antenna": antenna, "parked": parked, "ledger": ledger},
+    )
+    bench.check(
+        "flying-antenna: the ship flew before it was unloaded",
+        flown > 500,
+        f"{flown:.0f} m",
+    )
+    bench.check(
+        "flying-antenna: the offline antenna is where the ship was parked",
+        off <= radius + 1,
+        f"{off:.1f} m from the parked position, radius {radius:.1f}",
+    )
+    bench.check(
+        "flying-antenna: the offline unit's grid sphere is there too (jump obstacles)",
+        sphere <= 1,
+        f"{sphere:.1f} m from the parked position",
     )
 
 
