@@ -38,6 +38,12 @@ and the client lost its link, in the second the ship parked under the player and
 the client becomes world-ready and is never force-reconnected,
 the ship never goes offline under a connected client (``rejoin-early``: an unload may finish before the client is let
 in), it reaches another node with the player seated in it, by a grant or by that unload, and the node closes.
+
+``--idle-ships N`` (SE-3231, with ``--player standing``): the node also simulates N ships with a refinery and an
+assembler 20 km away, and three more within ``unit.wakeMeters`` of the player, all nodes switched to survival first. Extra checks: all of
+them went to the player's new node by a grant, none was asked to unload, and the node closed within a minute. Before the
+fix the far ones were profiled for up to four minutes on the retiring node first. Prints when the player's ship, the
+near ships and the last idle ship had left.
 """
 
 from __future__ import annotations
@@ -67,6 +73,7 @@ CONFIG = {
     "character.lostNodeSeconds": "45",
 }
 FORCED = rf"Force reconnect client {CLIENT_ID}:"
+IDLE_SHIPS = 0  # --idle-ships
 # --case station: the player whose offline body stays aboard the station.
 OFFLINE_CLIENT = CLIENT_ID + 1
 
@@ -400,6 +407,71 @@ def summoning(bench, unit: int, node: str, stop: threading.Event) -> None:
         stop.wait(30)
 
 
+class IdleShips:
+    """SE-3231: ships with production blocks on the retiring node, three near the player and the others far away."""
+
+    def __init__(self, bench, node: str, at: list[float]):
+        self.bench, self.node = bench, node
+        # The offline profile of a creative world's unit is complete at once.
+        for name in {
+            str(_field(r, "node"))
+            for r in nodes(bench)
+            if str(_field(r, "node")).startswith("node-")
+            and str(_field(r, "state")) in ("Active", "0")
+        }:
+            bench.cluster.node(name, "/hand-drill-test-survival", "POST")
+        self.near = [self.spawn(at[0] + 1000 + 300 * i, at[1], at[2]) for i in range(3)]
+        self.far = [
+            self.spawn(at[0] + 500 * i, at[1] + 20000, at[2]) for i in range(IDLE_SHIPS)
+        ]
+        self.left: dict[int, float] = {}
+        wait_until(
+            lambda: all(owner(bench, s) == node for s in self.near + self.far),
+            90,
+            f"the idle ships are units of {node}",
+        )
+
+    def spawn(self, x: float, y: float, z: float) -> int:
+        return self.bench.cluster.node(
+            self.node, f"/changes-ship?x={x}&y={y}&z={z}&armor=100", "POST"
+        )["grid"]
+
+    def poll(self, since: float, ship: int) -> None:
+        for r in _try(self.bench.cluster.get, "/registry/units") or []:
+            unit = r["Unit"]
+            if (
+                unit in (ship, *self.near, *self.far)
+                and unit not in self.left
+                and (r["Offline"] or r["Owner"]["Node"] != self.node)
+            ):
+                self.left[unit] = round(time.time() - since, 1)
+
+    def check(self, ship: int, receiver: str | None, closed_s: float) -> None:
+        ships = self.near + self.far
+        owners = {s: owner(self.bench, s) for s in ships}
+        unloaded = [
+            s for s in ships if _lines(self.bench, "gateway", rf"unit {s} unloaded")
+        ]
+        times = {
+            "playersShip": self.left.get(ship),
+            "nearShips": [self.left.get(s) for s in self.near],
+            "lastFarShip": max(
+                (self.left.get(s, 9999) for s in self.far), default=None
+            ),
+            "nodeClosed": closed_s,
+        }
+        self.bench.record("idle-ships", {"owners": owners, "times": times})
+        print(f"  idle ships: {json.dumps(times)}", flush=True)
+        self.bench.check(
+            "every idle ship went to the player's new node, none was asked to unload",
+            set(owners.values()) == {receiver} and not unloaded,
+            f"{len(unloaded)} of {len(ships)} unloaded, now on {sorted(map(str, set(owners.values())))}",
+        )
+        self.bench.check(
+            f"{self.node} closed within a minute", closed_s < 60, f"{closed_s} s"
+        )
+
+
 def scenario(bench, case: str = "ship") -> None:
     if case == "station-kill":
         api, unit = setup_station(bench, keep_second=True)
@@ -415,8 +487,13 @@ def scenario(bench, case: str = "ship") -> None:
         if not api or not unit or not stand_up(bench, api, unit):
             return
     thing = "station" if case == "station" else "ship"
-    time.sleep(10)  # its saves
     node = owner(bench, unit)
+    idle = (
+        IdleShips(bench, node, (_character(api) or {})["position"])
+        if IDLE_SHIPS
+        else None
+    )
+    time.sleep(10)  # its saves
     start = session(bench)
     bench.check(
         f"setup: the client's session is on the {thing}'s node",
@@ -445,6 +522,8 @@ def scenario(bench, case: str = "ship") -> None:
 
     def drained():
         _try(bench.cluster.actualize_step)
+        if idle:
+            idle.poll(asked, unit)
         now, body, here = (
             owner(bench, unit),
             row(bench),
@@ -461,13 +540,19 @@ def scenario(bench, case: str = "ship") -> None:
 
     receiver = _poll(drained, 600, 1)
     drained_s = round(time.time() - asked, 1)
-    closed = _poll(
-        lambda: _try(bench.cluster.actualize_step) is not None
-        and state_of(bench, node) not in ("Active", "0", None)
-        and state_of(bench, node),
-        420,
-        1,
-    )
+
+    def left():
+        _try(bench.cluster.actualize_step)
+        if idle:
+            idle.poll(asked, unit)
+        state = state_of(bench, node)
+        return state not in ("Active", "0", None) and state
+
+    closed = _poll(left, 420, 1)
+    closed_s = round(time.time() - asked, 1)
+    if idle:
+        idle.poll(asked, unit)
+        idle.check(unit, receiver, closed_s)
     # The recycled node leaves; a session left away from its body is force-reconnected after 30 s.
     _poll(
         lambda: _try(bench.cluster.actualize_step) is not None
@@ -898,7 +983,9 @@ def scenario_rejoin(bench, player: str) -> None:
 
 
 def main() -> int:
+    global IDLE_SHIPS
     parser = argparse.ArgumentParser()
+    parser.add_argument("--idle-ships", type=int, default=0)
     parser.add_argument(
         "--case", choices=("ship", "station", "station-kill"), default="ship"
     )
@@ -916,6 +1003,7 @@ def main() -> int:
         default="standing",
     )
     args = parser.parse_args()
+    IDLE_SHIPS = args.idle_ships
     label = datetime.now(timezone.utc).strftime(
         f"%Y%m%d-%H%M%SZ-rotation-aboard-{args.case}-{args.player}"
     )

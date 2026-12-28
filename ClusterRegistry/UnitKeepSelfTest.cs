@@ -303,6 +303,11 @@ internal static partial class SelfTest
         // administrator first, the third one's node retires.
         long byHandUnload = registry.UnloadUnit(byHand);
         registry.BeginRetiring(["three"], "self-test rotation");
+        // SE-3231: a unit nobody is near goes to the drain's receiver, and unloads only when that one did not take it.
+        (
+            (HashSet<long>)
+                typeof(DirectGateway).GetField("_unitDrainFailed", flags)!.GetValue(gateway)!
+        ).UnionWith([leaving, summoned]);
         Pass();
         Pass();
         long asked = Unload(idle);

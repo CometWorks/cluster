@@ -250,8 +250,9 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
   owner simulates on and announces again 100 ms after the answer, so the takeover comes with the first T at which
   the unit is clear: in the first client test the give-back and the next grant took 2 to 4 s, and a ship creeping
   through a station at 3 m/s was taken over 93 m behind it. For `flip.overlapWaitSeconds` after the first such
-  answer these announcements are not counted among `flip.attempts`; after that they are, the grant goes back, and
-  placement grants again if it still wants the move (its decisions about one unit are 10 s apart). Meanwhile the
+  answer these announcements are not counted among `flip.attempts`; after that they are, and the grant goes back.
+  Placement orders the same takeover again once the unit has moved 0.5 m, or after `unit.refusedSeconds` (SE-3230). A
+  ship standing inside another node's grid was granted there every 34 s for 21 minutes before that. Meanwhile the
   unit passes through the other grid as a ghost, which is the lesser fault. The session of a player aboard stays
   with the owner all the time and moves with the unit in the flip that goes through. The owner never stops here, so
   a pilot stays in its seat.
@@ -1853,8 +1854,8 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
 - The unload of a retiring node's unit is not withdrawn for a player who is only near it: the unit has to leave
   that node. A player within `unit.wakeMeters`, or a pin or a summons to another node, still gets the unit by a
   grant, which drops the pending unload (SE-2981), so a respawn at such a unit does not wait for the park, the offer
-  and a load. For a player of the retiring node itself the grant goes to the drain's receiver (SE-3019). A unit
-  nobody wants unloads as before, so the drain does not stall.
+  and a load. For a player of the retiring node itself, and for a unit nobody wants (SE-3231), the grant goes to the
+  drain's receiver. Without one that takes the unit, the unload goes on.
   Rig: `Test/unit_respawn_scenario.py --cases retiring`.
 - A dead player's session leaves a retiring node in the first scale-in pass, for the node's receiver (SE-2947). A
   respawn summons its station to the player's node and a retiring node gets none, so a player who stayed until the
@@ -1940,9 +1941,9 @@ be simulated there.
 Placement is paced (SE-2913). Each node has at most `unit.maxPendingMoves` grants in flight and takes as many loads
 per pass, the units nearest to a player first. Granting all 214 units around a player in one pass once starved both
 nodes with shadow streams and flips; the old node missed its lease and the world froze for the player. No unit goes to
-a retiring node. A retiring node's unit goes to the node of a player within `unit.wakeMeters` and unloads otherwise;
-one near a player of the retiring node itself, or with a connected player aboard (SE-3019), goes to the node's drain
-receiver (see "Drains"), with the player in it, also when its unload is already pending. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
+a retiring node. A retiring node's unit goes to the node of a player within `unit.wakeMeters`, and to the node's drain
+receiver otherwise (see "Drains"), also when its unload is already pending. A player of the retiring node near it or
+aboard (SE-3019) goes along. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
 Registry reassigns them. It also waits for the bodies on it, the body moves off it, and the sessions on it of clients
 whose bodies live (`RetiringNodeHolds`, self-test `retiring-session-holds`).
 
@@ -1959,6 +1960,9 @@ grid boxes hold more volume, else the lower unit id. A pair waits while a grant,
 flight, while the keeper's node retires, and while either node is cut off in a link-loss window, and the grant is paced
 like any other. Until the pair is together, and until the node's unit pass has merged a pair on one node into one
 unit, no other rule moves either unit; the merged unit then moves as one, so the ship goes with its pad or not at all.
+A pair whose takeover the keeper's node refused (`GatewayRegistry.RefusedGrants`, SE-3230) binds neither unit: the
+drain of a retiring node and an idle unload go ahead, and only a drain or a pin may order that takeover again before
+the unit moves or `unit.refusedSeconds` are over.
 
 Units whose players would not see each other come together the same way (SE-3020, `UnitRestPlacement.MeetPairs`).
 Players aboard units of two nodes have no body on each other's node, however the units came to be split: a rotation,
@@ -2518,8 +2522,12 @@ as a new grid.
 
 Rotation and scale-in drain a node to its drain receiver: the rotation's hot spare, or the node that replaces it, or
 else the served node of the same region with the fewest units. A unit with a player of the retiring node aboard or
-near is granted there, and the player flips with it. The grant drops an unload ordered before the player was back
-(SE-3019); an owner that has already parked the unit gets its offer refused, thaws it and then takes the grant. A body alone (a character row with no carrier) has no unit to
+near is granted there, and the player flips with it. A unit nobody is near goes to the receiver as well
+(SE-3231) and unloads there once it is idle. The retiring node used to unload it, which profiles the unit first for up to
+`offline.observeSeconds` plus a minute, and the drain waited for that. These units come last, after those nearer to a
+player, and share the receiver's `unit.maxPendingMoves`. The retiring node still unloads such a unit when it has no
+receiver, or when the receiver refused the unit, did not take it within 60 s or is cut off. The grant drops an unload
+ordered before (SE-3019); an owner that has already parked the unit gets its offer refused, thaws it and then takes the grant. A body alone (a character row with no carrier) has no unit to
 ride, so the Gateway sends it: the node releases the body (`character-send`), the receiver builds it, the session
 moves, and the source drops its copy. At most 4 sends run at once, and a client is retried after 10 s at the earliest.
 A send that fails before the body arrives keeps the body on the source (`character-keep`); a source that hears nothing
@@ -2808,6 +2816,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactHeld` | true | a unit comes to a ship that a summons holds on its node (remote control, a terminal or camera used from afar, a respawn) when that ship approaches it to dock; false: such a ship passes through a unit of another node until the hold ends (Registry, SE-3026) |
 | `unit.contactHeldSeconds` | 120 | a unit comes to a held ship at most once in this time (Registry, SE-3026) |
 | `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
+| `unit.refusedSeconds` | 300 | a takeover its target refused for 20 s or longer, for a grid in the way as a rule, is not ordered again for this long unless the unit moves; 0: at once (Registry, SE-3230) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it too |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
