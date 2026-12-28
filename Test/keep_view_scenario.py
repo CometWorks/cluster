@@ -1929,12 +1929,15 @@ class Rig:
         ]
         for line in lines:
             print("REGION " + line, flush=True)
+        # B may have come aboard, too.
+        mine = [line for line in lines if f"client={A} " in line]
         bench.check(
             "region: a view node-3 had goes on to node-1",
-            len(lines) == 2
-            and "outcome=moved-on" in lines[0]
-            and "viewDirect=true" in lines[0]
-            and "outcome=switched" in lines[1],
+            len(mine) == 2
+            and "outcome=moved-on" in mine[0]
+            and "viewDirect=true" in mine[0]
+            and "outcome=switched" in mine[1]
+            and not any("orce reconnect" in line for line in lines),
             json.dumps(lines),
         )
 
