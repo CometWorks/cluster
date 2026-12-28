@@ -141,12 +141,13 @@ internal static partial class GhostGrids
 
     /// <summary>SE-3262: whom the Registry keeps a unit loaded for while they are online, the players among its big
     /// owners, and its grids' names. Owners is empty for a unit without power or without a working programmable block,
-    /// remote control or antenna, and for one of NPCs alone.</summary>
-    internal sealed record UnitKeep(long[] Owners, string[] Names);
+    /// remote control or antenna, and for one of NPCs alone. Script: it has a programmable block or remote control.</summary>
+    internal sealed record UnitKeep(long[] Owners, string[] Names, bool Script);
 
     private static readonly UnitKeep NoKeep = new UnitKeep(
         Array.Empty<long>(),
-        Array.Empty<string>()
+        Array.Empty<string>(),
+        false
     );
 
     private const long KeepMs = 15000;
@@ -169,31 +170,31 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: of a unit's live grids.</summary>
-    internal static UnitKeep KeepOf(IReadOnlyCollection<MyCubeGrid> grids) =>
-        grids.Any(WreckageCleaner.IsWorking)
-        && grids.Any(grid =>
-            grid.GetFatBlocks()
-                .Any(block =>
-                    block
-                        is MyProgrammableBlock
-                            or MyRemoteControl
-                            or MyRadioAntenna
-                            or MyLaserAntenna
-                    && block.IsWorking
-                )
-        )
+    internal static UnitKeep KeepOf(IReadOnlyCollection<MyCubeGrid> grids)
+    {
+        bool script = false,
+            antenna = false;
+        foreach (MyCubeBlock block in grids.SelectMany(grid => grid.GetFatBlocks()))
+        {
+            script |= block is MyProgrammableBlock or MyRemoteControl && block.IsWorking;
+            antenna |= block is MyRadioAntenna or MyLaserAntenna && block.IsWorking;
+        }
+        return (script || antenna) && grids.Any(WreckageCleaner.IsWorking)
             ? KeepFor(
                 grids.SelectMany(grid => grid.BigOwners),
-                grids.Select(grid => grid.DisplayName)
+                grids.Select(grid => grid.DisplayName),
+                script
             )
             : NoKeep;
+    }
 
     /// <summary>Any thread: the same from a save. Whether its batteries hold anything decides about the power, and
     /// any reactor, engine, solar panel or turbine counts.</summary>
     internal static UnitKeep KeepOf(IReadOnlyCollection<MyObjectBuilder_CubeGrid> grids)
     {
         bool powered = false,
-            usable = false;
+            script = false,
+            antenna = false;
         foreach (MyObjectBuilder_CubeBlock block in grids.SelectMany(grid => grid.CubeBlocks))
         {
             if (
@@ -211,22 +212,29 @@ internal static partial class GhostGrids
             powered |= block is MyObjectBuilder_BatteryBlock battery
                 ? battery.CurrentStoredPower > 0
                 : definition is MyPowerProducerDefinition;
-            usable |=
+            script |=
                 block
                     is MyObjectBuilder_RemoteControl
-                        or MyObjectBuilder_MyProgrammableBlock { Enabled: true }
-                        or MyObjectBuilder_RadioAntenna { Enabled: true }
+                        or MyObjectBuilder_MyProgrammableBlock { Enabled: true };
+            antenna |=
+                block
+                    is MyObjectBuilder_RadioAntenna { Enabled: true }
                         or MyObjectBuilder_LaserAntenna { Enabled: true };
         }
-        return powered && usable
+        return powered && (script || antenna)
             ? KeepFor(
                 grids.SelectMany(OfflineGridRows.BigOwners),
-                grids.Select(grid => grid.DisplayName)
+                grids.Select(grid => grid.DisplayName),
+                script
             )
             : NoKeep;
     }
 
-    private static UnitKeep KeepFor(IEnumerable<long> owners, IEnumerable<string> names)
+    private static UnitKeep KeepFor(
+        IEnumerable<long> owners,
+        IEnumerable<string> names,
+        bool script
+    )
     {
         MyPlayerCollection players = MySession.Static.Players;
         SteamIdRanges bots = BotShipCleaner.Bots();
@@ -239,7 +247,9 @@ internal static partial class GhostGrids
             )
             .OrderBy(owner => owner)
             .ToArray();
-        return mine.Length == 0 ? NoKeep : new UnitKeep(mine, names.OfType<string>().ToArray());
+        return mine.Length == 0
+            ? NoKeep
+            : new UnitKeep(mine, names.OfType<string>().ToArray(), script);
     }
 
     /// <summary>Any thread: the last measured place of a unit simulated here.</summary>

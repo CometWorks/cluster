@@ -4,8 +4,9 @@ using System.Text.Json.Serialization;
 namespace ClusterRegistry;
 
 /// <summary>SE-3262: the players a unit can be kept loaded for, none when it has no power or no working programmable
-/// block, remote control or antenna, and its grids' names. From its node, or read from its save.</summary>
-internal sealed record UnitKeep(long[] Owners, string[] Names);
+/// block, remote control or antenna, and its grids' names. <paramref name="Script"/>: it has a working programmable block
+/// or remote control. From its node, or read from its save.</summary>
+internal sealed record UnitKeep(long[] Owners, string[] Names, bool Script = false);
 
 /// <summary>The word a player's units have in a grid's name to come first; empty for none.</summary>
 internal sealed record UnitKeepWordRequest(long Identity, string? Word);
@@ -128,7 +129,8 @@ internal sealed partial class DirectGateway
             (int)HandoverSetting("unit.keepStepUnits", 2),
             HandoverSetting("unit.keepCooldownSeconds", 600),
             HandoverSetting("unit.keepStartFreeMb", 16384),
-            HandoverSetting("unit.keepStopFreeMb", 8192)
+            HandoverSetting("unit.keepStopFreeMb", 8192),
+            HandoverSetting("unit.keepStartShare", 0.85)
         );
 
     /// <summary>SE-3262: this pass's orders for the units of online players that stay loaded or load with nobody near
@@ -204,6 +206,8 @@ internal sealed partial class DirectGateway
                     || PinOf(row.Unit, now, served, retiring) != null
                     || Nearest(players, at.X, at.Y, at.Z, at.Radius, _ => true).Gap < 1.5 * wake
                 );
+            // Another region would send it back (GoHome).
+            bool staysHome = row.StayHome && _homeNodes.Length > 0;
             foreach (long player in owners)
                 units.Add(
                     new KeepUnit(
@@ -211,12 +215,17 @@ internal sealed partial class DirectGateway
                         player,
                         row.Offline ? null : row.Owner.Node,
                         _keepLoads.GetValueOrDefault(row.Unit, KeepLoadUs),
-                        RegionOfNode(row.Offline ? row.Previous.Node : row.Owner.Node),
+                        staysHome
+                            ? _options.Region
+                            : RegionOfNode(row.Offline ? row.Previous.Node : row.Owner.Node),
                         isFixed,
                         words[player] is { Length: > 0 } word
                             && keep.Names.Any(name =>
                                 name.Contains(word, StringComparison.OrdinalIgnoreCase)
-                            )
+                            ),
+                        keep.Script,
+                        at is { LoadUs: > 0 },
+                        staysHome
                     )
                 );
         }

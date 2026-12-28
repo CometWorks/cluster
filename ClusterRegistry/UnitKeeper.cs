@@ -3,7 +3,9 @@ namespace ClusterRegistry;
 /// <summary>A unit an online player's scripts, remote control or antenna can use with nobody near. <paramref name="Node"/>
 /// is where it is loaded, null while it is offline. <paramref name="Fixed"/>: a player is near or something else holds it
 /// where it is, so the plan neither moves nor pauses it. <paramref name="Named"/>: a grid of it has its owner's word in the
-/// name (<c>unit.keepWord</c>).</summary>
+/// name (<c>unit.keepWord</c>). <paramref name="Script"/>: it has a programmable block or remote control, not only an
+/// antenna. <paramref name="Measured"/>: its node's report has its load. <paramref name="StaysHome"/>: it never leaves
+/// its region (<c>unit.stayHome</c>).</summary>
 internal sealed record KeepUnit(
     long Unit,
     long Owner,
@@ -11,8 +13,18 @@ internal sealed record KeepUnit(
     double LoadUs,
     string Region,
     bool Fixed = false,
-    bool Named = false
-);
+    bool Named = false,
+    bool Script = true,
+    bool Measured = true,
+    bool StaysHome = false
+)
+{
+    /// <summary>The higher one starts first, pauses last and may take the place of a lower one.</summary>
+    internal int Rank =>
+        Named ? 2
+        : Script ? 1
+        : 0;
+}
 
 /// <summary>A serving node that takes units. <paramref name="FreeMb"/>: the free memory of its host, null when it doesn't
 /// say.</summary>
@@ -38,7 +50,8 @@ internal sealed record KeepSettings(
     int StepUnits = 2,
     double CooldownSeconds = 600,
     double StartFreeMb = 16384,
-    double StopFreeMb = 8192
+    double StopFreeMb = 8192,
+    double StartShare = 0.85
 );
 
 /// <summary>What the plan wants of a unit: loaded, on <paramref name="Node"/> when it is offline or has to move there;
@@ -48,11 +61,14 @@ internal readonly record struct KeepOrder(string? Node, string Why);
 /// <summary>
 /// SE-3262: which units stay loaded, or load, with no player near, and where. All that qualify do, within the limits per
 /// player and host, while the nodes keep up:
-/// a node takes one only while it stays at 85% of its load budget with it, was slow for a tenth of the last minutes at
+/// a node takes one only while it stays at <c>StartShare</c> of its load budget with it, was slow for a tenth of the last minutes at
 /// most, and its host has memory. Over its budget it moves them to nodes with room. Once it was slow for more than half of
 /// those minutes, or the host is short of memory, it pauses some, and then measures again before the next. A paused unit
 /// stays so for <c>CooldownSeconds</c>, twice as long each time, up to eight times.
-/// Units with the owner's word in the name start first and pause last, and take the place of one without it.
+/// Units with the owner's word in the name come first, then those with a programmable block or remote control, then those
+/// with only an antenna. The first start first and pause last. When no node has room, one takes the place of a lower one,
+/// which pauses like any other. One that started within <c>CooldownSeconds</c> keeps its place, so new names don't make
+/// units go on and off.
 /// A unit without an order follows placement's normal rules, which unload it.
 ///
 /// No clock and no Registry in here: the caller passes the time, the units and the nodes of each pass. What the plan
@@ -78,6 +94,9 @@ internal sealed class UnitKeeper
     private readonly Dictionary<long, (DateTime Until, int Times)> _paused = [];
     private readonly Dictionary<long, (DateTime At, string Node)> _started = [];
 
+    /// <summary>When each unit started, for as long as it can't lose its place.</summary>
+    private readonly Dictionary<long, DateTime> _fresh = [];
+
     /// <summary>The units that wait for room, for their cooldown or behind a limit, as of the last plan.</summary>
     internal HashSet<long> Waiting { get; } = [];
 
@@ -98,12 +117,12 @@ internal sealed class UnitKeeper
             .. units
                 .GroupBy(unit => unit.Owner)
                 .SelectMany(own =>
-                    own.OrderByDescending(unit => unit.Named)
+                    own.OrderByDescending(unit => unit.Rank)
                         .ThenByDescending(Runs)
                         .ThenBy(unit => unit.Unit)
                         .Select((unit, rank) => (Unit: unit, Rank: rank))
                 )
-                .OrderByDescending(x => x.Unit.Named)
+                .OrderByDescending(x => x.Unit.Rank)
                 .ThenBy(x => x.Rank)
                 .ThenBy(x => x.Unit.Unit)
                 .DistinctBy(x => x.Unit.Unit)
@@ -128,6 +147,13 @@ internal sealed class UnitKeeper
                 .ToArray()
         )
             _started.Remove(done);
+        foreach (
+            long settled in _fresh
+                .Where(x => (now - x.Value).TotalSeconds >= settings.CooldownSeconds)
+                .Select(x => x.Key)
+                .ToArray()
+        )
+            _fresh.Remove(settled);
         if (settings.PerHost <= 0 || settings.PerPlayer <= 0)
             return orders;
 
@@ -144,7 +170,8 @@ internal sealed class UnitKeeper
         {
             if (_started.TryGetValue(unit.Unit, out var start) && byName.ContainsKey(start.Node))
             {
-                pending[start.Node] += unit.LoadUs;
+                if (unit.Node != start.Node || !unit.Measured)
+                    pending[start.Node] += unit.LoadUs;
                 AddMemory(start.Node, -UnitMb);
             }
             if (unit.Node is { } at && load.ContainsKey(at) && !unit.Fixed && Paused(unit))
@@ -248,20 +275,25 @@ internal sealed class UnitKeeper
         }
 
         // The offline ones.
-        bool swapped = false;
+        int? roomFor = null;
         foreach (KeepUnit unit in all.Where(unit => unit.Node == null))
         {
             if (
                 Cooling(unit)
                 || !Allowed(unit, null)
-                // The room just made is for the one with the word.
-                || swapped && !unit.Named
+                // The room just made is not for a lower one.
+                || unit.Rank < roomFor
             )
             {
                 Waiting.Add(unit.Unit);
                 // At the player's limit it takes the place of another one of the same player.
-                if (unit.Named && !swapped && !Cooling(unit))
-                    swapped = MakeRoom(unit, unit.Owner);
+                if (
+                    unit.Rank > 0
+                    && roomFor == null
+                    && !Cooling(unit)
+                    && MakeRoom(unit, unit.Owner)
+                )
+                    roomFor = unit.Rank;
                 continue;
             }
             if (Best(unit, node => Allowed(unit, node.Host)) is { } to)
@@ -272,11 +304,12 @@ internal sealed class UnitKeeper
             }
             Waiting.Add(unit.Unit);
             if (
-                unit.Named
-                && !swapped
+                unit.Rank > 0
+                && roomFor == null
                 && !nodes.Any(node => Allowed(unit, node.Host) && Fits(unit, node))
+                && MakeRoom(unit, null)
             )
-                swapped = MakeRoom(unit, null);
+                roomFor = unit.Rank;
         }
         return orders;
 
@@ -328,7 +361,9 @@ internal sealed class UnitKeeper
         bool Room(KeepUnit unit, KeepNode node) => Due(node.Name) && Fits(unit, node);
         bool Fits(KeepUnit unit, KeepNode node) =>
             Steady(node)
-            && load[node.Name] + pending[node.Name] + unit.LoadUs <= 0.85 * settings.BudgetUs;
+            && !(unit.StaysHome && node.Region != unit.Region)
+            && load[node.Name] + pending[node.Name] + unit.LoadUs
+                <= settings.StartShare * settings.BudgetUs;
         string? Best(KeepUnit unit, Func<KeepNode, bool> allowed) =>
             nodes
                 .Where(node => node.Name != unit.Node && allowed(node) && Room(unit, node))
@@ -342,6 +377,8 @@ internal sealed class UnitKeeper
             pending[to] += unit.LoadUs;
             AddMemory(to, -UnitMb);
             _started[unit.Unit] = (now, to);
+            if (unit.Node == null)
+                _fresh[unit.Unit] = now;
             Step(to);
             Resumed(unit);
             orders[unit.Unit] = new KeepOrder(to, why);
@@ -363,13 +400,18 @@ internal sealed class UnitKeeper
             Step(unit.Node!);
             log($"unit {unit.Unit} of {unit.Owner} is paused for {wait:F0} s or more: {why}");
         }
-        // One unit without the word pauses, on the node that then has room soonest, if it ever can.
+        // A lower unit pauses, the lowest first, on the node that then has room soonest, if it ever can.
         bool MakeRoom(KeepUnit unit, long? owner)
         {
             foreach (
                 KeepNode node in nodes
                     // Once the loads of the last starts are known.
-                    .Where(node => Steady(node) && Due(node.Name) && pending[node.Name] == 0)
+                    .Where(node =>
+                        Steady(node)
+                        && Due(node.Name)
+                        && pending[node.Name] == 0
+                        && !(unit.StaysHome && node.Region != unit.Region)
+                    )
                     .OrderBy(node => node.Region == unit.Region ? 0 : 1)
                     .ThenBy(node => load[node.Name])
             )
@@ -378,7 +420,8 @@ internal sealed class UnitKeeper
                 [
                     .. running.Where(x =>
                         x.Node == node.Name
-                        && !x.Named
+                        && x.Rank < unit.Rank
+                        && !_fresh.ContainsKey(x.Unit)
                         && (owner == null || x.Owner == owner)
                         && orders.TryGetValue(x.Unit, out KeepOrder order)
                         && order.Node == null
@@ -387,10 +430,18 @@ internal sealed class UnitKeeper
                 if (
                     others.Length == 0
                     || load[node.Name] - others.Sum(x => x.LoadUs) + unit.LoadUs
-                        > 0.85 * settings.BudgetUs
+                        > settings.StartShare * settings.BudgetUs
                 )
                     continue;
-                Pause(others[^1], $"unit {unit.Unit} has its owner's word in the name");
+                Pause(
+                    others[^1],
+                    $"unit {unit.Unit} "
+                        + (
+                            unit.Named
+                                ? "has its owner's word in the name"
+                                : "has a programmable block or remote control"
+                        )
+                );
                 return true;
             }
             return false;

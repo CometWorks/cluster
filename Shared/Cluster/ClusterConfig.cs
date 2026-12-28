@@ -274,7 +274,8 @@ public static class ClusterConfig
         // SE-3262: a player's unit with power and a working programmable block, remote control or antenna loads, and stays
         // loaded, with nobody near while its owner is online: at most keepPerHost on the nodes of a host and
         // keepPerPlayer of a player, 0 in either for none. Those with keepWord in a grid's name come first; a player can
-        // set another word. A node takes one only up to 85% of unit.nodeLoadUs. It counts as slow while its
+        // set another word. Next come those with a programmable block or remote control, last those with only an
+        // antenna. A node takes one only up to keepStartShare of unit.nodeLoadUs. It counts as slow while its
         // simulation speed is under keepSlowSim. Slow for more than keepSlowShare of the last keepWindowSeconds, it
         // pauses keepStepUnits of them per keepStepSeconds; it takes new ones, as many per step, at keepSteadyShare or
         // less. A paused unit waits keepCooldownSeconds or longer. A host with less free memory than keepStartFreeMb
@@ -282,6 +283,7 @@ public static class ClusterConfig
         ["unit.keepPerHost"] = "9999",
         ["unit.keepPerPlayer"] = "9999",
         ["unit.keepWord"] = "Online",
+        ["unit.keepStartShare"] = "0.85",
         ["unit.keepSlowSim"] = "0.95",
         ["unit.keepSlowShare"] = "0.5",
         ["unit.keepSteadyShare"] = "0.1",

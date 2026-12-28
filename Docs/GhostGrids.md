@@ -2556,7 +2556,7 @@ On every placement pass the Registry plans which units load or stay loaded for t
   count. Docked ships and subgrids are one unit. A loaded unit's node reports the owners and the grids' names with
   the unit's place (`Keep`); for an offline one they are in its grid rows, from the park report or read from its save.
 - They start gradually, `unit.keepStepUnits` per node and `unit.keepStepSeconds`, in their own region first, on the
-  least loaded node. A node takes one while it stays within 85% of `unit.nodeLoadUs` with it, was below `unit.keepSlowSim`
+  least loaded node. A node takes one while it stays within `unit.keepStartShare` of `unit.nodeLoadUs` with it, was below `unit.keepSlowSim`
   for at most `unit.keepSteadyShare` of the last `unit.keepWindowSeconds`, and its host has `unit.keepStartFreeMb` of free
   memory. After a Gateway restart nothing starts before the nodes were watched for half of that window.
 - A node over `unit.nodeLoadUs` moves them to nodes with room. Without any they stay, as long as the node keeps up.
@@ -2569,7 +2569,11 @@ On every placement pass the Registry plans which units load or stay loaded for t
 - At most `unit.keepPerPlayer` units of a player and `unit.keepPerHost` on the nodes of a host; 0 in either turns
   it off. What is over a lowered limit unloads.
 - Units with a word in a grid's name (`unit.keepWord`, or the player's own, `POST /registry/units/kept`) start first and
-  pause last. When no node has room for one, a unit without the word makes way. The word gives no other right.
+  pause last. Next come those with a working programmable block or remote control, last those with only an antenna. When no
+  node has room for one, a unit of a later group makes way. That is a pause like any other, with its cooldown, and it counts
+  as a step of the node. A unit that started within `unit.keepCooldownSeconds` doesn't have to make way, so renaming grids
+  can't make units go on and off.
+- A unit that stays home (`unit.stayHome`) runs in the home region only.
 - The plan leaves a unit alone while a player is near or aboard, and while a pin, a summons, a grant or a change to the unit
   holds it. A retiring node's units go to the drain's receiver like its others (see "Drains"). A group move (SE-3293)
   takes the units around its players along; the plan counts them on the new node in the same pass.
@@ -2890,6 +2894,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.keepStepSeconds` | 10 | a node starts, takes or gives up at most `unit.keepStepUnits` in this time (Registry) |
 | `unit.keepStepUnits` | 2 | see above (Registry) |
 | `unit.keepCooldownSeconds` | 600 | a paused unit waits this long, twice as long after each further pause, up to eight times (Registry) |
+| `unit.keepStartShare` | 0.85 | a node takes new ones up to this share of `unit.nodeLoadUs` (Registry) |
 | `unit.keepStartFreeMb` | 16384 | none starts on a host with less free memory (Registry) |
 | `unit.keepStopFreeMb` | 8192 | and one with less than this gives some up (Registry) |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |

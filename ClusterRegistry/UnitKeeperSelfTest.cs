@@ -29,11 +29,20 @@ internal static partial class SelfTest
             int count,
             long owner = 7,
             string? node = null,
-            bool named = false
+            bool named = false,
+            bool script = true
         )
         {
             for (long unit = first; unit < first + count; unit++)
-                Units[unit] = new KeepUnit(unit, owner, node, 5000, "home", Named: named);
+                Units[unit] = new KeepUnit(
+                    unit,
+                    owner,
+                    node,
+                    5000,
+                    "home",
+                    Named: named,
+                    Script: script
+                );
         }
 
         public double Load(string node) =>
@@ -239,7 +248,7 @@ internal static partial class SelfTest
         bed = new() { Settings = new(BudgetUs: 100000, PerPlayer: 3) };
         bed.Add(1, 5);
         bed.Add(50, 3, owner: 8);
-        bed.Run(300);
+        bed.Run(900);
         bed.Add(101, 1, named: true);
         bed.Run(300);
         Check(
@@ -249,6 +258,91 @@ internal static partial class SelfTest
                 && bed.Units.Values.Count(x => x.Owner == 8 && x.Node != null) == 3,
             "at the limit one takes the place of another one of its player"
         );
+
+        // With only an antenna they come last, and one with a script takes their place.
+        int Running(int rank) => bed.Units.Values.Count(x => x.Rank == rank && x.Node != null);
+        bed = new();
+        bed.Add(1, 30, script: false);
+        bed.Add(101, 10);
+        bed.Add(201, 4, named: true);
+        bed.Run(1000);
+        Check(
+            Running(2) == 4 && Running(1) == 10 && Running(0) == 20,
+            $"all but some with an antenna only: {Running(2)}, {Running(1)}, {Running(0)}"
+        );
+        bed.Run(700);
+        bed.Add(301, 5);
+        bed.Run(400);
+        Check(
+            Running(1) == 15 && Running(0) is >= 14 and <= 15 && Running(2) == 4,
+            $"a script takes the place of an antenna: {Running(2)}, {Running(1)}, {Running(0)}"
+        );
+        bed.Power["one"] = bed.Power["two"] = 40000;
+        bed.Run(3000);
+        Check(
+            Running(0) == 0 && Running(1) > 0 && Running(2) == 4,
+            $"without room those with only an antenna go first: {Running(2)}, {Running(1)}, {Running(0)}"
+        );
+
+        // The word moved to other grids again and again, on full nodes.
+        bed = new();
+        bed.Add(1, 60);
+        bed.Run(1500);
+        int before = bed.Stops;
+        List<int> stops = [];
+        for (int i = 0; i < 360; i++)
+        {
+            foreach (KeepUnit unit in bed.Units.Values.ToArray())
+                bed.Units[unit.Unit] = unit with { Named = (unit.Unit + i) % 6 == 0 };
+            bed.Run(10);
+            stops.Add(bed.Stops);
+        }
+        Check(
+            stops.Skip(1).Zip(stops, (b, a) => b - a).Max() <= 5
+                && bed.Stops - before <= 60 * 3
+                && bed.Log.Count == bed.Stops,
+            $"new names every ten seconds make {bed.Stops - before} pauses in an hour, of 60 units"
+        );
+
+        // The share up to which a node takes them.
+        bed = new() { Settings = new(BudgetUs: 100000, StartShare: 0.5) };
+        bed.Add(1, 40);
+        bed.Run(1000);
+        Check(bed.On("one") == 10 && bed.On("two") == 10, "half of the budget");
+
+        // A start counts until the node's report has it, once.
+        var once = new UnitKeeper();
+        KeepSettings five = new(BudgetUs: 100000, StepUnits: 9);
+        for (int i = 0; i <= 160; i++)
+            once.Plan(At(i), [], [new("one", "a", "home", 0, 1)], five, _ => { });
+        KeepUnit[] eight =
+        [
+            .. Enumerable.Range(1, 8).Select(x => new KeepUnit(x, 7, null, 10000, "home")),
+        ];
+        Check(Starts(161, eight, 0) == 8, "all fit");
+        KeepUnit[] loaded = [.. eight.Select(x => x with { Node = "one", Measured = false })];
+        KeepUnit more = new(9, 7, null, 10000, "home");
+        Check(Starts(172, [.. loaded, more], 0) == 0, "the eight count before they are measured");
+        loaded = [.. loaded.Take(4).Select(x => x with { Measured = true })];
+        Check(Starts(173, [.. loaded, more], 40000) == 1, "and once when they are");
+
+        // A unit that stays home waits for its region.
+        var home = new UnitKeeper();
+        Dictionary<long, KeepOrder> last = [];
+        for (int i = 0; i <= 200; i++)
+            last = home.Plan(
+                At(i),
+                [new(1, 7, null, 10000, "home", StaysHome: true), new(2, 7, null, 10000, "home")],
+                [new("one", "a", "home", 99000, 1), new("two", "b", "eu", 0, 1)],
+                new KeepSettings(BudgetUs: 100000),
+                _ => { }
+            );
+        Check(last.Count == 1 && last[2].Node == "two", "only the other one goes abroad");
+
+        static DateTime At(int second) => DateTime.UnixEpoch.AddSeconds(second);
+        int Starts(int second, KeepUnit[] units, double loadUs) =>
+            once.Plan(At(second), units, [new("one", "a", "home", loadUs, 1)], five, _ => { })
+                .Count(x => x.Value.Node != null);
 
         // A unit something else holds, a retiring node, and two owners of one unit.
         bed = new();

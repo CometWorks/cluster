@@ -1,6 +1,6 @@
 """SE-3262: a player's drones run on with nobody near (P2-KEEP-RUNNING).
 
-    python Test/keep_running_scenario.py [--case fleet|retire] [--drones 112]   (Test/'s venv, host.env)
+    python Test/keep_running_scenario.py [--case fleet|retire|login] [--drones 112]   (Test/'s venv, host.env)
 
 WA + node-1 + node-2 and one client, the owner. The drones are ships with a battery and a programmable block that counts
 its runs, 300 km from the player. The last three have "Online" in the name.
@@ -17,16 +17,24 @@ fleet, in this order on one cluster:
 retire: node control and a hot spare. A node with drones is recycled: each goes to another node by a grant, none is
 unloaded.
 
-The times are seconds: CONFIG sets the idle time, the window, the steps and the cooldown.
+login: three nodes, a second player far from the drones, and the settings of a live cluster. The owner of 180 ships logs on:
+18 with "Online" in the name and 132 more are the game's light patrol drone (219 blocks, a programmable block, a remote control
+and an antenna), 30 have only an antenna. How long until all run, in which order, each node's sim speed and longest stall
+meanwhile, and that no ship changes nodes afterwards.
+
+In the first two the times are seconds: CONFIG sets the idle time, the window, the steps and the cooldown.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import threading
 import time
 from collections import Counter
 from datetime import datetime, timezone
+
+from urllib.parse import quote
 
 import bench as bench_module
 from rotation_aboard_scenario import node_at, owner, session, state_of
@@ -52,6 +60,18 @@ CONFIG = {
     "unit.keepStopFreeMb": "1024",
 }
 IDLE = "15"
+# The defaults, for the times that count.
+LIVE = {
+    "unit.keepWindowSeconds": "300",
+    "unit.keepStepSeconds": "10",
+    "unit.keepStepUnits": "2",
+    "unit.keepCooldownSeconds": "600",
+    "unit.keepStartFreeMb": "16384",
+    "unit.keepStopFreeMb": "8192",
+    "unit.idleSeconds": "120",
+}
+SCOUTS, ANTENNAS = 18, 30
+PATROL = "Data/Prefabs/LegacyContent/Light patrol drone.sbc"
 PAUSED = r"Keep loaded: unit \d+ of \d+ is paused for"
 
 
@@ -64,6 +84,7 @@ class Fleet:
         self.bench, self.count = bench, count
         self.grids: list[int] = []
         self.identity = 0
+        self.homes = NODES
 
     def loaded(self) -> dict[int, str]:
         """The loaded drones with their nodes, those being unloaded left out."""
@@ -152,7 +173,7 @@ class Fleet:
     def nodes(self) -> dict[str, dict]:
         """Each node's sim speed, unit load and resident memory."""
         out = {}
-        for node in NODES:
+        for node in self.homes:
             report = self.bench.cluster.node(node, "/cluster/partitions")
             pid = next(
                 n["Pid"]
@@ -390,9 +411,179 @@ def retire_case(bench, count: int) -> None:
     bench.exercised(drones=count, retired=leaving, moved=len(there))
 
 
+class Frames(threading.Thread):
+    """Each node's longest time without a new frame, and the sim speed of each second."""
+
+    def __init__(self, bench, nodes):
+        super().__init__(daemon=True)
+        self.bench, self.nodes, self.on = bench, nodes, True
+        self.samples = {n: [] for n in nodes}
+        self.speeds = {n: [] for n in nodes}
+
+    def run(self) -> None:
+        pollers = [
+            threading.Thread(target=self.poll, args=(n,), daemon=True)
+            for n in self.nodes
+        ]
+        for poller in pollers:
+            poller.start()
+        while self.on:
+            for node in self.nodes:
+                report = _try(self.bench.cluster.node, node, "/cluster/partitions")
+                if report:
+                    self.speeds[node].append(round(report["simulationRatio"], 3))
+            time.sleep(1)
+
+    def poll(self, node: str) -> None:
+        while self.on:
+            seen = _try(self.bench.cluster.node, node, "/lifecycle-test-frames")
+            if seen:
+                self.samples[node].append((seen["utcMs"], seen["frame"]))
+            time.sleep(0.03)
+
+    def stop(self) -> dict:
+        self.on = False
+        out = {}
+        for node, samples in self.samples.items():
+            stalls, since = [], samples[0]
+            for sample in samples[1:]:
+                if sample[1] != since[1]:
+                    stalls.append(sample[0] - since[0])
+                    since = sample
+            stalls.sort(reverse=True)
+            speeds = self.speeds[node]
+            out[node] = {
+                "simLow": min(speeds),
+                "simMean": round(sum(speeds) / len(speeds), 3),
+                "slowShare": round(sum(s < 0.95 for s in speeds) / len(speeds), 3),
+                "stallsMs": stalls[:5],
+                "over250": sum(s > 250 for s in stalls),
+            }
+        return out
+
+
+def login_case(bench, count: int) -> None:
+    nodes = NODES + ("node-3",)
+    config = bench.cluster.handover_config
+    bench.start_cluster()
+    bench.record("config", config(CONFIG | {"dormant.enabled": "false"}))
+    bench.start_client(CLIENT_ID + 1, remote_port=24159)
+    bench.wait_spawned(CLIENT_ID + 1)
+    fleet = Fleet(bench, count)
+    fleet.identity = join(bench)
+    fleet.homes = nodes
+    prefab = str(bench_module.HOST.server / "Content" / PATROL)
+    kinds: dict[int, str] = {}
+    # Those with only an antenna get the lowest ids, which come first among equals.
+    for index in range(count):
+        kind = (
+            "antenna"
+            if index < ANTENNAS
+            else "named" if index >= count - SCOUTS else "script"
+        )
+        where = f"x={index * 2000.0}&y=300000&z=0&owner={fleet.identity}"
+        name = f"drone-{index + 1}" + ("-online" if kind == "named" else "")
+        node = nodes[index % len(nodes)]
+        if kind == "antenna":
+            grid = bench.cluster.node(
+                node,
+                f"/shadow-test-spawn?{where}&static=0&pb=0&antenna=1&name={name}",
+                "POST",
+            )["grid"]
+        else:
+            grid = bench.cluster.node(
+                node,
+                f"/blueprint-test-spawn?path={quote(prefab)}&{where}&name={name}",
+                "POST",
+            )["grids"][0]
+        fleet.grids.append(grid)
+        kinds[grid] = kind
+    wait_until(lambda: len(fleet.loaded()) == count, 180, "the drones are units")
+    time.sleep(60)
+    bench.record("load", fleet.nodes())
+    bench.kill_client(CLIENT_ID)
+    config({"unit.idleSeconds": IDLE})
+    bench.check(
+        "login: without the owner none is loaded",
+        fleet.wait(0, 400) is not None,
+        fleet.seen(),
+    )
+    config(LIVE)
+    calm = Frames(bench, nodes)
+    calm.start()
+    time.sleep(200)
+    before = calm.stop()
+
+    frames = Frames(bench, nodes)
+    frames.start()
+    start, first, series = time.time(), {}, []
+    join(bench)
+    joined = round(time.time() - start, 1)
+    while time.time() - start < 1500 and len(first) < count:
+        now = fleet.loaded()
+        for grid in now:
+            first.setdefault(grid, round(time.time() - start, 1))
+        series.append((round(time.time() - start, 1), len(now)))
+        time.sleep(1)
+    took = round(time.time() - start, 1)
+    during = frames.stop()
+    at = {
+        k: sorted(t for g, t in first.items() if kinds[g] == k)
+        for k in ("named", "script", "antenna")
+    }
+    result = {
+        "joinedS": joined,
+        "allS": took,
+        "ranges": {k: [v[0], v[-1]] for k, v in at.items() if v},
+        "before": before,
+        "during": during,
+        "nodes": fleet.nodes(),
+    }
+    bench.record("login", {**result, "series": series})
+    print("LOGIN " + json.dumps(result), flush=True)
+    bench.check(
+        "login: all run again",
+        len(first) == count,
+        f"{len(first)} after {took} s, the owner joined after {joined} s",
+    )
+    bench.check(
+        "login: first the named, then those with a script, then the antennas",
+        all(at.values())
+        and at["named"][-1] <= at["script"][0] + 12
+        and at["script"][-1] <= at["antenna"][0] + 12,
+        json.dumps(result["ranges"]),
+    )
+    bench.check(
+        "login: every node keeps up",
+        all(n["slowShare"] < 0.05 for n in during.values()),
+        json.dumps(during),
+    )
+    worst = max(n["stallsMs"][0] for n in before.values())
+    bench.check(
+        "login: no lag spike the nodes don't have without it",
+        max(n["stallsMs"][0] for n in during.values()) <= max(250, 1.5 * worst),
+        json.dumps(
+            {n: [before[n]["stallsMs"][:3], during[n]["stallsMs"][:3]] for n in nodes}
+        ),
+    )
+    homes, moved = fleet.loaded(), 0
+    begin = time.time()
+    while time.time() - begin < 180:
+        now = fleet.loaded()
+        moved += sum(now.get(g) != n for g, n in homes.items())
+        homes = {**homes, **now}
+        time.sleep(2)
+    bench.check(
+        "login: then all stay where they are for 3 minutes",
+        moved == 0 and len(homes) == count,
+        f"{moved} changes",
+    )
+    bench.exercised(drones=count, seconds=took)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--case", choices=("fleet", "retire"), default="fleet")
+    parser.add_argument("--case", choices=("fleet", "retire", "login"), default="fleet")
     parser.add_argument("--drones", type=int, default=112)
     args = parser.parse_args()
     label = datetime.now(timezone.utc).strftime(
@@ -402,9 +593,10 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
 
     def scenario(bench):
-        (fleet_case if args.case == "fleet" else retire_case)(bench, args.drones)
+        cases = {"fleet": fleet_case, "retire": retire_case, "login": login_case}
+        cases[args.case](bench, args.drones)
 
-    scenario.regular_nodes = 2
+    scenario.regular_nodes = 3 if args.case == "login" else 2
     if args.case == "retire":
         scenario.node_control = True
         scenario.spare_nodes = 1
