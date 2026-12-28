@@ -237,6 +237,32 @@ def fleet_case(bench, count: int) -> None:
     )
     loaded = fleet.nodes()
 
+    # A node that refuses one value refuses the whole document, and so each later change.
+    changed = {
+        "unit.keepWord": "Drone 1",
+        "unit.keepStartShare": "0.9",
+        "unit.keepSlowSim": "0.94",
+        "unit.keepSlowShare": "0.45",
+        "unit.keepSteadyShare": "0.05",
+        "unit.keepStartFreeMb": "12000",
+        "unit.keepStopFreeMb": "6000",
+    }
+    answer = json.dumps(config(changed))
+    seen = {n: bench.cluster.node(n, "/cluster/config") for n in NODES}
+    bench.record("changed", {"answer": answer, "seen": seen})
+    bench.check(
+        "settings: every node takes the word and the shares while it runs",
+        answer.count('"applied"') >= len(NODES)
+        and "refused" not in answer
+        and all(
+            f'"{key}": "{value}"' in json.dumps(seen[n])
+            for n in NODES
+            for key, value in changed.items()
+        ),
+        answer[:400],
+    )
+    config({key: CONFIG.get(key) for key in changed})
+
     config({"unit.keepPerPlayer": "0"})
     took = fleet.wait(0, 300)
     bench.check(

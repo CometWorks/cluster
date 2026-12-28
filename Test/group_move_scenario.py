@@ -71,8 +71,19 @@ def settled_with_drones(
     ]
     wait_until(lambda: all(owner(bench, d) == node for d in drones), 60, "the drones")
     time.sleep(20)
-    total = sum(r.get("loadUs") or 0 for r in units(bench))
-    budget = 0.7 * total
+
+    def loads() -> dict[str, float]:
+        sums: dict[str, float] = {}
+        for r in units(bench):
+            sums[r["owner"]] = round(sums.get(r["owner"], 0) + (r.get("loadUs") or 0))
+        return sums
+
+    # The load of so few small ships is uneven: the most seen in a minute, or the two nodes may not hold it.
+    rest = []
+    for _ in range(60):
+        rest.append(sum(loads().values()))
+        time.sleep(1)
+    budget = 0.7 * max(rest)
     bench.cluster.handover_config(
         {
             "unit.keepWindowSeconds": "20",
@@ -82,17 +93,33 @@ def settled_with_drones(
             "unit.nodeLoadUs": str(int(budget)),
         }
     )
-    series, start = [], time.monotonic()
-    while time.monotonic() - start < 180:
+    series, course, start = [], [], time.monotonic()
+    while time.monotonic() - start < 300:
         now = {int(r["unit"]): r["owner"] for r in units(bench)}
         if not series or series[-1][1] != now:
             series.append((round(time.monotonic() - start, 1), now))
+        course.append((round(time.monotonic() - start, 1), loads()))
         time.sleep(1)
-    totals: dict[str, float] = {}
-    for r in units(bench):
-        totals[r["owner"]] = round(totals.get(r["owner"], 0) + (r.get("loadUs") or 0))
-    bench.record("drones", {"budget": budget, "series": series, "loads": totals})
-    seen = json.dumps({"budget": round(budget), "loads": totals, "last": series[-1][0]})
+    late = [seen for at, seen in course if at >= 210]
+    totals = {n: round(sum(x.get(n, 0) for x in late) / len(late)) for n in late[-1]}
+    bench.record(
+        "drones",
+        {
+            "budget": budget,
+            "series": series,
+            "loads": totals,
+            "rest": rest,
+            "course": course,
+        },
+    )
+    seen = json.dumps(
+        {
+            "budget": round(budget),
+            "loads": totals,
+            "last": series[-1][0],
+            "rest": [min(rest), max(rest)],
+        }
+    )
     now = series[-1][1]
     moved = [
         sum(a.get(u) != b.get(u) for (_, a), (_, b) in zip(series, series[1:]))
@@ -103,7 +130,7 @@ def settled_with_drones(
         len(totals) == 2 and max(totals.values()) <= budget,
         seen,
     )
-    bench.check("no unit moves in the last 90 s", series[-1][0] < 90, seen)
+    bench.check("no unit moves in the last 90 s", series[-1][0] < 210, seen)
     bench.check("no unit moved twice", max(moved) <= 1, json.dumps(moved))
     bench.check("every drone stays loaded", all(now.get(d) for d in drones), seen)
     for client, group in ((CLIENT_ID, first), (SECOND, second)):

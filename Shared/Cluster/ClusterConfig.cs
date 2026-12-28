@@ -873,6 +873,10 @@ public static class ClusterConfig
         "cleanup.unownedVisitRadius",
         "cleanup.wreckAggressiveSimSpeed",
         "cleanup.wreckTouchMeters",
+        "unit.keepStartShare",
+        "unit.keepSlowSim",
+        "unit.keepSlowShare",
+        "unit.keepSteadyShare",
     };
 
     // #1379: comma lists of faction tags (letters, digits, '-' and '_'); order is kept, blanks dropped, empty allowed.
@@ -985,6 +989,16 @@ public static class ClusterConfig
                 names.Add(name);
             }
             return string.Join(",", names);
+        }
+        // SE-3262: a part of a grid's name; empty for none.
+        if (key == "unit.keepWord")
+        {
+            string word = (value ?? string.Empty).Trim();
+            return word.Length <= 64
+                ? word
+                : throw new ArgumentException(
+                    "Config key " + key + " expects at most 64 characters, got " + value
+                );
         }
         // SE-1893: the voxel compaction's time of day (empty = no daily run) and time zone.
         if (key == "voxel.compactAt")

@@ -10,7 +10,7 @@ WA + node-1 + node-2 and one client, who owns three ships:
 
 Placement is on with a short idle time (unit.idleSeconds 5, 120 in production). The cases:
 
-  far       the owner is online, 6 km away: every ship unloads, whatever its script does. Loaded again once the owner is
+  far       the owner is online, 6 km away, and unit.keepPerHost is 0: every ship unloads. Loaded again once the owner is
             back, each goes on where it was
   offline   the same with the owner logged off, and back
   handover  each ship changes nodes and comes back (placement off)
@@ -192,6 +192,12 @@ class Drones:
             [a, b],
         )
         a, b = before["patrol"], after["patrol"]
+        # It stands for a moment where it turns at a waypoint.
+        for _ in range(20):
+            if b.get("speed", 0) > 0.5:
+                break
+            time.sleep(1)
+            b = self.look("patrol") or b
         check(
             "the AI patrol flies on",
             b.get("aim") and b["speed"] > 0.5,
@@ -231,9 +237,12 @@ def go(run: Drones, meters: float) -> None:
 
 def case_far(run: Drones) -> None:
     before = run.looks()
+    # Their owner is online, so they would run on (SE-3262).
+    run.bench.cluster.handover_config({"unit.keepPerHost": "0"})
     go(run, -AWAY_METERS)
     run.unloads("far", before)
     go(run, AWAY_METERS)
+    run.bench.cluster.handover_config({"unit.keepPerHost": "9999"})
     after = run.back()
     run.judge("far", before, after)
 
