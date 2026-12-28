@@ -82,7 +82,7 @@ internal static partial class SelfTest
         );
 
         region.Dispose();
-        for (int i = 0; i < 50 && Link().State == "up"; i++)
+        for (int i = 0; i < 50 && Link().State != "hold"; i++)
             Thread.Sleep(100);
         link = Link();
         check(link is (null, null, "hold"), $"a link that is down ({link.State}) reports null");
