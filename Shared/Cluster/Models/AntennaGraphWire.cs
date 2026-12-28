@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 
 namespace ClusterPlugin;
@@ -232,9 +233,15 @@ public static partial class AntennaGraphCodec
     {
         long sum = 0;
         foreach (AntennaGraphEntry entry in entries)
-            sum = unchecked(sum + EntryDigest(entry));
+            sum = unchecked(sum + (long)EntryDigests.GetValue(entry, static x => EntryDigest(x)));
         return sum;
     }
+
+    /// <summary>
+    /// SE-3306: an entry never changes, so it is hashed once. Every change of the graph hashed the text of every antenna
+    /// again on each node's game thread, 9 ms at 4300 antennas.
+    /// </summary>
+    private static readonly ConditionalWeakTable<AntennaGraphEntry, object> EntryDigests = new();
 
     public static long EntryDigest(AntennaGraphEntry entry)
     {

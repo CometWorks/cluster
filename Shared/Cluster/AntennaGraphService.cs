@@ -627,15 +627,18 @@ public static class AntennaGraphService
                         + leftOut
                 );
             }
-            Diff(
-                m_entries.ToDictionary(x => x.AntennaEntityId),
-                next,
-                out List<AntennaGraphEntry> upserts,
-                out List<long> removed
-            );
+            var previous = m_entries.ToDictionary(x => x.AntennaEntityId);
+            Diff(previous, next, out List<AntennaGraphEntry> upserts, out List<long> removed);
             if (upserts.Count == 0 && removed.Count == 0)
                 return;
-            merged = next.Values.OrderBy(x => x.AntennaEntityId).ToArray();
+            // An unchanged antenna keeps its entry, and with it the digest computed before.
+            HashSet<long> changed = upserts.Select(x => x.AntennaEntityId).ToHashSet();
+            merged = next
+                .Values.Select(x =>
+                    changed.Contains(x.AntennaEntityId) ? x : previous[x.AntennaEntityId]
+                )
+                .OrderBy(x => x.AntennaEntityId)
+                .ToArray();
             long revision = m_revision + 1;
             // A delta that rewrites most of the set is not smaller than the set.
             full = upserts.Count + removed.Count >= Math.Max(8, merged.Length / 2);

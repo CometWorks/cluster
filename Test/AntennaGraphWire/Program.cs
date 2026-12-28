@@ -2,6 +2,7 @@
 // the whole graph again without end. Those snapshots filled the World Authority's ordered queue, and chat waited in it.
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
 using ClusterPlugin;
@@ -82,6 +83,22 @@ var small = before.ToDictionary(x => x.AntennaEntityId);
 Check(
     AntennaGraphCodec.Fit(small, new HashSet<long>()) == 0 && small.Count == before.Length,
     "a graph with room keeps every antenna"
+);
+
+// A change of one antenna must not hash the text of all the others again.
+AntennaGraphCodec.Digest(world);
+var clock = Stopwatch.StartNew();
+long digest = AntennaGraphCodec.Digest(world);
+double again = clock.Elapsed.TotalMilliseconds;
+clock.Restart();
+long fresh = world.Aggregate(0L, (sum, x) => unchecked(sum + AntennaGraphCodec.EntryDigest(x)));
+double hashed = clock.Elapsed.TotalMilliseconds;
+Check(digest == fresh, "the remembered digest is the computed one");
+Check(again * 4 < hashed, $"digest of known antennas: {again:F2} ms, hashing them: {hashed:F2} ms");
+Check(
+    AntennaGraphCodec.Digest(new[] { world[0] with { Builder = "B" } })
+        != AntennaGraphCodec.Digest(new[] { world[0] }),
+    "a changed copy of an antenna gets its own digest"
 );
 
 Console.WriteLine(failures == 0 ? "PASS" : $"FAIL: {failures}");
