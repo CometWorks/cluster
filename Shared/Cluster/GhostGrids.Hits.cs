@@ -203,21 +203,31 @@ internal static partial class GhostGrids
     private static void SendHit(GhostShot shot, float damage, string ammo, long attacker)
     {
         Ghost ghost = shot.Ghost;
-        string body = JsonSerializer.Serialize(
-            new HitMessage
-            {
-                Grid = ghost.SourceGrid,
-                Source = NodeId,
-                From = Vec(shot.Line.From),
-                To = Vec(shot.Line.To),
-                Hit = Vec(shot.Hit),
-                Displayed = Mat(shot.Displayed),
-                WallTicks = shot.WallTicks,
-                Damage = damage,
-                Ammo = ammo,
-                Attacker = attacker,
-            }
-        );
+        var message = new HitMessage
+        {
+            Grid = ghost.SourceGrid,
+            Source = NodeId,
+            From = Vec(shot.Line.From),
+            To = Vec(shot.Line.To),
+            Hit = Vec(shot.Hit),
+            Displayed = Mat(shot.Displayed),
+            WallTicks = shot.WallTicks,
+            Damage = damage,
+            Ammo = ammo,
+            Attacker = attacker,
+        };
+        string body;
+        try
+        {
+            body = JsonSerializer.Serialize(message);
+        }
+        catch (ArgumentException exception)
+        {
+            // A number JSON has no form for (NaN, infinity) costs only this hit
+            Interlocked.Increment(ref m_hitsFailed);
+            Log("hit on the ghost of " + ghost.SourceGrid + " left out: " + exception.Message);
+            return;
+        }
         Interlocked.Increment(ref m_hitsSent);
         string node = ghost.Source;
         long source = ghost.SourceGrid;

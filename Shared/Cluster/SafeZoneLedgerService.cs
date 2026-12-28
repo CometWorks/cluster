@@ -93,12 +93,14 @@ public static class SafeZoneLedgerService
         internal Vector3D? Center => X is { } x && Y is { } y && Z is { } z ? new(x, y, z) : null;
 
         internal Zone At(Vector3D center) =>
-            this with
-            {
-                X = Math.Round(center.X),
-                Y = Math.Round(center.Y),
-                Z = Math.Round(center.Z),
-            };
+            center.IsValid()
+                ? this with
+                {
+                    X = Math.Round(center.X),
+                    Y = Math.Round(center.Y),
+                    Z = Math.Round(center.Z),
+                }
+                : this;
 
         /// <summary>The row of a block whose zone is on. The game centers the zone on the block.</summary>
         internal static Zone Of(MySafeZoneBlock block) =>

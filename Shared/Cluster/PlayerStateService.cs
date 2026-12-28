@@ -452,15 +452,20 @@ public static class PlayerStateService
         session
             .Players.GetOnlinePlayers()
             .Where(player => player.IsRealPlayer && player.Identity != null)
-            .Select(player => new PlayerStateEntry(
-                player.Identity.IdentityId,
-                player.Controller?.ControlledEntity?.Entity?.EntityId ?? 0,
-                EffectiveDead(player.Identity),
-                player.Identity.LastDeathPosition.HasValue,
-                player.Identity.LastDeathPosition?.X ?? 0,
-                player.Identity.LastDeathPosition?.Y ?? 0,
-                player.Identity.LastDeathPosition?.Z ?? 0
-            ))
+            .Select(player =>
+            {
+                Vector3D? death =
+                    player.Identity.LastDeathPosition is { } at && at.IsValid() ? at : null;
+                return new PlayerStateEntry(
+                    player.Identity.IdentityId,
+                    player.Controller?.ControlledEntity?.Entity?.EntityId ?? 0,
+                    EffectiveDead(player.Identity),
+                    death.HasValue,
+                    death?.X ?? 0,
+                    death?.Y ?? 0,
+                    death?.Z ?? 0
+                );
+            })
             .OrderBy(entry => entry.IdentityId)
             .Take(MaxEntries)
             .ToArray();

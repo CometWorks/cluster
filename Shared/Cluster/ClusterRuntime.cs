@@ -1901,16 +1901,46 @@ public static class ClusterRuntime
         }
     }
 
+    private static readonly Dictionary<string, long> NextUpdateError = new();
+
+    /// <summary>
+    /// One service of <see cref="Update"/> that reports to the World Authority or applies its answers. An exception out
+    /// of Update stops the server, so a failure here costs this call only: the service runs again on its next turn, and
+    /// nothing after it relies on it. The ledgers (money, contracts, factions, identities, storage), the unit saves and
+    /// <see cref="CharacterUnits"/> stay unguarded: going on after one of those stopped halfway could lose or
+    /// duplicate what they keep.
+    /// </summary>
+    internal static void Guarded(string name, Action update)
+    {
+        try
+        {
+            update();
+        }
+        catch (Exception exception)
+        {
+            long now = Environment.TickCount64;
+            if (NextUpdateError.TryGetValue(name, out long next) && now < next)
+                return;
+            NextUpdateError[name] = now + 60_000;
+            MyLog.Default?.WriteLineAndConsole(
+                "[ClusterPlugin] update failed at "
+                    + name
+                    + " (logged once a minute): "
+                    + SecretRedactor.Redact(exception.ToString())
+            );
+        }
+    }
+
     public static void Update()
     {
         Interlocked.Exchange(ref m_lastGameThreadUpdate, Environment.TickCount64);
         AccountingClock.Update();
         if (IsClustered)
-            ClientDiagnostics.Update();
-        GridListCommand.Update();
-        LobbyCommand.Update();
-        AdminMenuService.Update();
-        JumpObstacleService.Update();
+            Guarded("ClientDiagnostics", ClientDiagnostics.Update);
+        Guarded("GridListCommand", GridListCommand.Update);
+        Guarded("LobbyCommand", LobbyCommand.Update);
+        Guarded("AdminMenuService", AdminMenuService.Update);
+        Guarded("JumpObstacleService", JumpObstacleService.Update);
         WatchGameThreadExit();
         UpdateDormancy();
         ApplyPendingAuthorityGeneration();
@@ -1947,7 +1977,7 @@ public static class ClusterRuntime
                 m_persistence?.Update();
             return;
         }
-        GpsAuthorityPatch.Update();
+        Guarded("GpsAuthorityPatch", GpsAuthorityPatch.Update);
         MyPlayerCollectionPatch.Update();
         MyBankingSystemPatch.Update();
         StorePaymentHolds.Update(); // SE-1525
@@ -1957,7 +1987,7 @@ public static class ClusterRuntime
         MyFactionCollectionPatch.Update();
         EconomyStations.Update();
         ResearchAuthority.Update();
-        PositionRegistryService.Update();
+        Guarded("PositionRegistryService", PositionRegistryService.Update);
         OfflineUnitService.Update(); // SE-2941: offline units' ledgers, reported by their owners, read by the World Authority
         OfflineUnitGrids.Update(); // SE-2945: the offline units' grid rows a park didn't report, read from their saves
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s
@@ -1981,33 +2011,33 @@ public static class ClusterRuntime
         ClientChildRepair.Update(); // T-0225, re-sends block child replicables a client lacks; CLUSTER_CHILD_REPAIR_SECONDS (default 5)
         VoxelRegionService.Update(); // SE-2534, edited planet regions for clients with OctahedronMod
         ClientLayerRefresh.Update(); // T-0300, early update-layer refresh on motion (CLUSTER_LAYER_REFRESH_METERS, default 500)
-        AntennaGraphService.Update();
+        Guarded("AntennaGraphService", AntennaGraphService.Update);
         RemoteTakes.Update(); // SE-3034
         LaserCallUpService.Update();
         OfflineRateCache.Update();
         OfflineCompensation.UpdateObservations();
         ShipAntennaService.Update(); // T-0186, no-op unless CLUSTER_SHIP_ANTENNA_RULE is set (default off)
         RespawnRegistryService.Update();
-        IgcEndpointRegistryService.Update();
-        IgcDeliveryService.Update();
-        PcuLedgerService.Update();
-        SafeZoneLedgerService.Update();
-        RespawnCooldownService.Update();
+        Guarded("IgcEndpointRegistryService", IgcEndpointRegistryService.Update);
+        Guarded("IgcDeliveryService", IgcDeliveryService.Update);
+        Guarded("PcuLedgerService", PcuLedgerService.Update);
+        Guarded("SafeZoneLedgerService", SafeZoneLedgerService.Update);
+        Guarded("RespawnCooldownService", RespawnCooldownService.Update);
         ShipStorageService.Update();
-        AdminSafeZones.Update();
-        PromotionService.Update();
-        OnlinePlayersService.Update();
-        RemotePlayerMirrorService.Update();
-        AdminPlayerMarkers.Update(); // SE-1596: Alt-F10 Show players for players on other nodes; CLUSTER_ADMIN_SHOW_PLAYERS=0 turns it off
-        PlayerStateService.Update();
-        CharacterRegistryService.Update();
-        PlayerProfileService.Update();
+        Guarded("AdminSafeZones", AdminSafeZones.Update);
+        Guarded("PromotionService", PromotionService.Update);
+        Guarded("OnlinePlayersService", OnlinePlayersService.Update);
+        Guarded("RemotePlayerMirrorService", RemotePlayerMirrorService.Update);
+        Guarded("AdminPlayerMarkers", AdminPlayerMarkers.Update); // SE-1596: Alt-F10 Show players for players on other nodes; CLUSTER_ADMIN_SHOW_PLAYERS=0 turns it off
+        Guarded("PlayerStateService", PlayerStateService.Update);
+        Guarded("CharacterRegistryService", CharacterRegistryService.Update);
+        Guarded("PlayerProfileService", PlayerProfileService.Update);
         BroadcasterLatchProbe.Update();
         ControlReassertService.Update();
         JetpackResyncService.Update();
-        TimeOfDayService.Update();
-        TrashSettingsService.Update();
-        WeatherAuthorityService.Update();
+        Guarded("TimeOfDayService", TimeOfDayService.Update);
+        Guarded("TrashSettingsService", TrashSettingsService.Update);
+        Guarded("WeatherAuthorityService", WeatherAuthorityService.Update);
         AsteroidSpawnService.Update();
         AsteroidStorageWarmup.Update(); // once per node process: procedural asteroid storages cached off the game thread
         SpawnDirectorService.Update();

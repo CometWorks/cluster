@@ -297,6 +297,13 @@ public static class WeatherAuthorityService
     private static string Serialize(List<MyObjectBuilder_WeatherPlanetData> data) =>
         JsonSerializer.Serialize(States(data));
 
+    private static bool Finite(MyObjectBuilder_WeatherEffect effect) =>
+        ((Vector3D)effect.Position).IsValid()
+        && ((Vector3D)effect.Velocity).IsValid()
+        && ((Vector3D)effect.StartPoint).IsValid()
+        && float.IsFinite(effect.Radius)
+        && float.IsFinite(effect.Intensity);
+
     internal static List<PlanetWeatherState> States(List<MyObjectBuilder_WeatherPlanetData> data) =>
         (data ?? new List<MyObjectBuilder_WeatherPlanetData>())
             .Where(planet => planet != null)
@@ -304,6 +311,7 @@ public static class WeatherAuthorityService
                 planet.PlanetId,
                 planet.NextWeather,
                 (planet.Weathers ?? new List<MyObjectBuilder_WeatherEffect>())
+                    .Where(Finite)
                     .Select(effect => new WeatherEffectState(
                         effect.Weather,
                         effect.Position.X,

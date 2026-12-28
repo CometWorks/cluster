@@ -291,10 +291,14 @@ public static class CharacterRegistryService
             character.JetpackComp?.TurnedOn ?? false,
             character.JetpackComp?.DampenersTurnedOn ?? false,
             character.ModelName ?? string.Empty,
-            character.StatComp?.HealthRatio ?? 1f,
-            character.SuitEnergyLevel,
-            character.OxygenComponent?.SuitOxygenLevel ?? 1f
+            FiniteOr1(character.StatComp?.HealthRatio),
+            FiniteOr1(character.SuitEnergyLevel),
+            FiniteOr1(character.OxygenComponent?.SuitOxygenLevel)
         );
+
+    // The report has no form for NaN or an infinity
+    private static float FiniteOr1(float? ratio) =>
+        ratio is { } value && float.IsFinite(value) ? value : 1f;
 
     /// <summary>
     /// Acts on this node's copy of the registry: carry out despawn orders addressed here, and settle a body the first
