@@ -51,6 +51,10 @@ copies a 32 MB index from a local HTTP server into a file five times and checks 
 allocated and how much stays on the heap, then a cut-off and a stalled body. With `-- old` it copies the way
 nodes did before, through a string and a JSON document, and the two memory checks fail. A few seconds, no game files.
 
+The antenna graph of a large world (SE-3306): `dotnet run -c Release --project Test/AntennaGraphWire` checks that
+snapshots and deltas past 4096 antennas are accepted, and that the World Authority leaves out what its receivers
+would refuse, antennas of offline units first. A few seconds, no game files.
+
 The projector remap of a staged handover import (SE-1231) is checked the same way:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ProjectorRemap/ProjectorRemapChecks.csproj`
 calls `EntityIdProjectorPatch.RemapPrefix` from 16 threads at once and prints PASS when every
@@ -383,6 +387,10 @@ the ghost of another node's station, where nothing may change. `--expect-old` pr
 an offline station with a safe zone and two bags must load with all of them. `back_scenario.py` does the same with a client
 in a ship. `OLD_PACKAGE=folder python Test/mix_refused_scenario.py` checks that a node of another release is refused, both
 ways round.
+
+`python Test/antenna_cap_scenario.py` (SE-3306) has one client at the end. With 5000 antennas on offline
+stations no node may refuse the antenna graph, both have all of it, and chat lines arrive within 2 s. It also restarts a
+node with that graph; until the node has it, chat may take 5 s.
 
 `python Test/start_stall_scenario.py` (P2-START-STALL, SE-3181) needs no client. A step of 80 s in a node's start is no
 stall; once the node has started, the Registry closes it for a step of 70 s.
