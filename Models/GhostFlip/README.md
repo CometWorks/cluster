@@ -192,7 +192,8 @@ Where the code differs from the model:
 - Placement (SE-2881, `ClusterRegistry/UnitPlacement.cs`) only takes the model's placement actions: `RegLoad`,
   `RegGrant`, `RegWithdraw`, `RegUnload` and `RegKeep`, which the model lets happen at any time, so its rule needs
   no model of its own. The players' meeting rule (SE-3020, `UnitRestPlacement.MeetPairs`) is one more reason for
-  a `RegGrant`, and so is the contact course rule (SE-3026, `UnitContactCourse`). That rule also keeps the other
+  a `RegGrant`, and so are the group moves (SE-3293, `ClusterRegistry/UnitGroupMoves.cs`) and the contact course
+  rule (SE-3026, `UnitContactCourse`). The contact course rule also keeps the other
   rules from granting a unit for a quiet time, and every rule from granting a unit to the node of one it touches
   before the takeover would be over (SE-3029); both only withhold a `RegGrant`. A unit that stays in the home region
   (SE-3063, `ClusterRegistry/UnitStayHome.cs`) gets its `RegLoad` or `RegGrant` for a home node in place of another. It reads the reports the nodes send
