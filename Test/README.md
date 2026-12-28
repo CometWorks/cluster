@@ -404,6 +404,9 @@ an offline station with a safe zone and two bags must load with all of them. `ba
 in a ship. `OLD_PACKAGE=folder python Test/mix_refused_scenario.py` checks that a node of another release is refused, both
 ways round.
 
+`python Test/antenna_cap_scenario.py` (SE-3306) needs no client. With 5000 antennas on offline stations no node may refuse
+the antenna graph, both have all of it, and chat lines arrive within 2 s. It also restarts a node with that graph.
+
 `python Test/start_stall_scenario.py` (P2-START-STALL, SE-3181) needs no client. A step of 80 s in a node's start is no
 stall; once the node has started, the Registry closes it for a step of 70 s.
 

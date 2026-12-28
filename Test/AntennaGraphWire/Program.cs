@@ -79,6 +79,43 @@ foreach ((int count, int builder) in new[] { (20000, 1000), (16000, 6000) })
         "its envelope fits a global frame"
     );
 }
+
+// Builders as the game writes them, with a hud entry per block of a big ship: Base64 of XML, whose '+' JSON escapes.
+string hud = string.Concat(
+    Enumerable
+        .Range(0, 40)
+        .Select(i =>
+            "    <MyObjectBuilder_HudEntityParams>\n      <Position>\n        <X>158737.21875</X>\n        "
+            + "<Y>-67251.33203125</Y>\n        <Z>1234.5078125</Z>\n      </Position>\n      "
+            + $"<EntityId>{72057632155762700 + i}</EntityId>\n      <Text>&gt;&gt;&gt; Block {i} >>></Text>\n      "
+            + "<FlagsEnum>NONE</FlagsEnum>\n      <Owner>144115188075855873</Owner>\n      <Share>None</Share>\n"
+            + "    </MyObjectBuilder_HudEntityParams>\n"
+        )
+);
+string xml =
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<MyObjectBuilder_ProxyAntenna>\n  <HudParams>\n"
+    + hud
+    + "  </HudParams>\n  <InfoName>Ship</InfoName>\n</MyObjectBuilder_ProxyAntenna>";
+string real = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(xml));
+foreach (
+    (string name, string builder) in new[] { ("XML", real), ("only '+'", new string('+', 3000)) }
+)
+{
+    var graph = Antennas(16000, 1)
+        .Select(x => x with { Builder = builder })
+        .ToDictionary(x => x.AntennaEntityId);
+    AntennaGraphCodec.Fit(graph, new HashSet<long>());
+    string full = AntennaGraphCodec.WriteFull(graph.Values, 1);
+    Check(
+        Accepts(() => AntennaGraphCodec.ReadMessage(full)),
+        $"builders of {name}, {builder.Count(c => c == '+')} '+' in {builder.Length}: {graph.Count} sent, "
+            + $"{full.Length / 1048576.0:F1} of 48 MB"
+    );
+    Check(
+        JsonSerializer.SerializeToUtf8Bytes(new { Payload = full }).Length < 64 * 1024 * 1024,
+        "its envelope fits a global frame"
+    );
+}
 var small = before.ToDictionary(x => x.AntennaEntityId);
 Check(
     AntennaGraphCodec.Fit(small, new HashSet<long>()) == 0 && small.Count == before.Length,

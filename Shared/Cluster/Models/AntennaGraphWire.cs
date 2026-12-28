@@ -81,7 +81,9 @@ public static partial class AntennaGraphCodec
     /// </summary>
     internal static int Fit(Dictionary<long, AntennaGraphEntry> antennas, ISet<long> live)
     {
-        static long Size(AntennaGraphEntry entry) => entry.Builder.Length + EntryOverhead;
+        // The builder is Base64, and JSON writes its '+' as the 6 characters of \u002B.
+        static long Size(AntennaGraphEntry entry) =>
+            entry.Builder.Length + 5L * entry.Builder.AsSpan().Count('+') + EntryOverhead;
         if (antennas.Count <= MaxAntennas && antennas.Values.Sum(Size) <= MaxPayload)
             return 0;
         int kept = 0;
