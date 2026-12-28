@@ -55,6 +55,9 @@ The antenna graph of a large world (SE-3306): `dotnet run -c Release --project T
 snapshots and deltas past 4096 antennas are accepted, and that the World Authority leaves out what its receivers
 would refuse, antennas of offline units first. A few seconds, no game files.
 
+The directory of programmable blocks (SE-3307): `dotnet run -c Release --project Test/IgcEndpoints` checks that a bad
+endpoint in a node's report is dropped alone, with the name of the failed check. A few seconds, no game files.
+
 The projector remap of a staged handover import (SE-1231) is checked the same way:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ProjectorRemap/ProjectorRemapChecks.csproj`
 calls `EntityIdProjectorPatch.RemapPrefix` from 16 threads at once and prints PASS when every
