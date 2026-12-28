@@ -972,6 +972,10 @@ public static class AntennaGraphService
             return false;
         if (proxy.Broadcaster is not MyRadioBroadcaster radio)
             return false;
+        // SE-3262: a client keeps the grid name its far-broadcaster replicable was created with, and vanilla has no
+        // message for a later change. A renamed, paused or resumed grid needs a new one.
+        if (proxy.Info.Name != builder.InfoName)
+            return false;
         proxy.PositionComp.SetPosition(builder.Position);
         radio.BroadcastRadius = builder.BroadcastRadius;
         radio.IsBeacon = builder.IsBeacon;
