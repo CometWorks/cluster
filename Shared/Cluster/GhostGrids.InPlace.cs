@@ -19,6 +19,7 @@ using VRage.Game.Entity.EntityComponents.Interfaces;
 using VRage.Game.ObjectBuilders.ComponentSystem;
 using VRage.ModAPI;
 using VRage.ObjectBuilders;
+using VRage.Serialization;
 using VRage.Sync;
 
 namespace ClusterPlugin;
@@ -208,6 +209,70 @@ internal static partial class GhostGrids
                     return key.ToString();
             return null;
         }
+    }
+
+    /// <summary>SE-3074: the values of <c>flip.liveStorageKeys</c> in the grid and its blocks count as unchanged:
+    /// <paramref name="old"/> gets those of <paramref name="next"/> (both have the same blocks). Their plugins read them from
+    /// the entity each time, so the shadow takes them in place (<see cref="SetStorage(MyCubeGrid, MyObjectBuilder_CubeGrid)"/>).
+    /// </summary>
+    /// <returns>Whether one differed.</returns>
+    internal static bool FollowLiveStorage(
+        MyObjectBuilder_CubeGrid old,
+        MyObjectBuilder_CubeGrid next
+    )
+    {
+        HashSet<Guid> live = ClusterConfig
+            .Get("flip.liveStorageKeys")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(Guid.Parse)
+            .ToHashSet();
+        bool any = Follow(ref old.ComponentContainer, next.ComponentContainer);
+        for (int i = 0; i < old.CubeBlocks.Count; i++)
+            any |= Follow(
+                ref old.CubeBlocks[i].ComponentContainer,
+                next.CubeBlocks[i].ComponentContainer
+            );
+        return any;
+
+        bool Follow(
+            ref MyObjectBuilder_ComponentContainer container,
+            MyObjectBuilder_ComponentContainer from
+        )
+        {
+            Dictionary<Guid, string> was = StorageOf(container),
+                now = StorageOf(from);
+            if (live.All(key => was.GetValueOrDefault(key) == now.GetValueOrDefault(key)))
+                return false;
+            // In the order of the next state, which the comparison goes by.
+            var values = new SerializableDictionary<Guid, string>();
+            foreach (Guid key in now.Keys.Union(was.Keys))
+                if ((live.Contains(key) ? now : was).TryGetValue(key, out string value))
+                    values[key] = value;
+            // Without a value there is no component, and without a component no container.
+            int at = from?.Components.FindIndex(IsStorage) ?? -1;
+            container ??= new MyObjectBuilder_ComponentContainer();
+            int had = container.Components.FindIndex(IsStorage);
+            if (had >= 0 && at < 0 && values.Dictionary.Count == 0)
+                container.Components.RemoveAt(had);
+            else if (had >= 0)
+                ((MyObjectBuilder_ModStorageComponent)container.Components[had].Component).Storage =
+                    values;
+            else
+                container.Components.Insert(
+                    Math.Min(at, container.Components.Count),
+                    new()
+                    {
+                        TypeId = from.Components[at].TypeId,
+                        Component = new MyObjectBuilder_ModStorageComponent { Storage = values },
+                    }
+                );
+            if (from == null && container.Components.Count == 0)
+                container = null;
+            return true;
+        }
+
+        static bool IsStorage(MyObjectBuilder_ComponentContainer.ComponentData data) =>
+            data.Component is MyObjectBuilder_ModStorageComponent;
     }
 
     private static readonly Dictionary<Guid, string> NoStorage = new();

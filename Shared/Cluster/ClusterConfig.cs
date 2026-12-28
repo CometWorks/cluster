@@ -184,6 +184,11 @@ public static class ClusterConfig
         // starts anew on the grids that are there, and only a grid that can't be kept is built again (GhostGrids.InPlace).
         // false: a unit with several grids, a pilot or a mod's logic is built again as a whole.
         ["flip.keepParts"] = "true",
+        // SE-3074: mod storage keys (GUIDs, a comma list) whose plugins read the value from the grid or block each time and
+        // keep no copy of it. A change of one goes to a shadow in place; any other key's builds the grid again at the start.
+        // Octahedron's cleanup rules of a grid and its wreck timer.
+        ["flip.liveStorageKeys"] =
+            "6b2e8f14-3c7a-4d95-b1e0-7f4a2c9d5e31,8c1f4e27-5b3a-4d60-9e7f-2a6b0c9d1e58",
         // SE-3029: a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated
         // (GhostGrids.ResumeInPlace; one grid, ghost.keepEntity on). false: it is built again from its final state.
         ["flip.resumeInPlace"] = "true",
@@ -944,6 +949,19 @@ public static class ClusterConfig
                         + ", got "
                         + value
                 );
+        if (key == "flip.liveStorageKeys")
+            return string.Join(
+                ",",
+                (value ?? string.Empty)
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(raw =>
+                        Guid.TryParse(raw, out Guid id)
+                            ? id.ToString()
+                            : throw new ArgumentException(
+                                "Config key " + key + " expects a comma list of GUIDs, got " + raw
+                            )
+                    )
+            );
         // SE-2000: GPS names, a comma list; a name holds no comma and is at most as long as the game allows (32).
         if (key == "gps.cappedNames")
         {
