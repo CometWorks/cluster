@@ -56,7 +56,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
   outdated   A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks, there and back with nothing changed, with a value
              that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
-             same,storage,fuel): the steps of each change, and what the target built again (SE-3074, ask for it)
+             same,storage,fuel): the steps of each change, what the target built again, and how long the
+             Gateway doesn't know that the ship runs there (SE-3074, ask for it)
   streamed   blocks are damaged while a big station is on its way to the clients, and while the clients stand still for a
              second, which is only counted. Nobody changes the node (SE-3106, ask for it)
   panels     a player and a script add to a text panel's text between the changes of its grid's node (SE-3107)
@@ -91,6 +92,7 @@ import os
 import re
 import shutil
 import signal
+import statistics
 import threading
 import time
 from collections import Counter
@@ -839,6 +841,8 @@ class Rig:
         self.node(self.owner(ship), f"{storage}&key={PLUGIN_KEY}")
         self.node(N2, f"/keep-view-storage?grid={self.rest['grid']}&key={PLUGIN_KEY}")
         started = rf"unit {ship} simulated here from its shadow"
+        stopped = rf"unit {ship} stopped at T for"
+        waits: list[int] = []
         for number, how, target in [
             (number, how, target)
             for how in kinds.split(",")
@@ -853,18 +857,27 @@ class Rig:
                 fuel -= 2_000 * (target == N1)
                 self.node(self.owner(ship), f"{engine}&fuel={fuel}", "POST")
             time.sleep(3)
+            source = self.owner(ship)
             line = self.leg(f"outdated {how}", ship, target)["follow"][-1]
             steps = {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", line)}
             start = _lines(bench, target, started)[-1]
             blocks, ms = re.search(
                 r"built again with (\d+) blocks.* \+ (\d+) ms", start
             ).groups()
+            # The follow begins when the source stops the ship.
+            stop = _lines(bench, source, stopped)[-1]
+            stop_at, start_at = (
+                datetime.strptime(x[:23], "%Y-%m-%d %H:%M:%S.%f") for x in (stop, start)
+            )
+            ran = start_at - stop_at
+            waits.append(round(steps["startedMs"] - ran.total_seconds() * 1000))
             why = _lines(bench, target, f"unit {ship}: grid .* is built again")
             row = {
                 "how": how,
                 "to": target,
                 "totalMs": steps["totalMs"],
                 "startMs": steps["startedMs"],
+                "reportMs": waits[-1],
                 "afterStartMs": steps["totalMs"] - max(0, steps["startedMs"]),
                 "releaseMs": steps["releasedMs"] - max(0, steps["startedMs"]),
                 "adoptMs": steps["switchedMs"] - steps["detachedMs"],
@@ -897,6 +910,12 @@ class Rig:
                     len(there) == 1 and there[0] >= fuel - 1_500,
                     json.dumps(there),
                 )
+        # A heartbeat a second gives some 600 ms. What is left is the way to the Gateway and a heartbeat under way.
+        bench.check(
+            "outdated: the Gateway hears of a start at once",
+            statistics.median(waits) < 350,
+            f"ms after the ship ran on the target: {waits}",
+        )
 
     def sender(self) -> None:
         """As seated, while the nodes send what they queued only every 60 ms: the removals a node queues last still reach

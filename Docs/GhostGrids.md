@@ -171,7 +171,8 @@ the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings")
    the simulated grids. The end marker has a checksum over the unit's whole state (SE-3168). A target whose state has
    another one doesn't start; it answers 409 `base`, and the owner sends the whole final state at once
    (`stateMismatches` in `GET /cluster/unit-flips`). It tells the owner in its answer, and the Registry by reporting the role `sim` at the grant's
-   epoch, which commits the grant.
+   epoch, which commits the grant. The heartbeat with that report goes out as soon as the unit has started, not at the
+   next full second, since the players aboard move only then (SE-3074, `ClusterRuntime.WakeHeartbeat`).
 5. The owner drops its final state once the target started and the state is saved (decision 2). The ghosts it made at
    T follow the new owner's feed from then on.
 
