@@ -22,6 +22,7 @@ import time
 from datetime import datetime, timezone
 
 import bench as bench_module
+from keep_view_hops_scenario import _without_spawns
 from cluster import wait_until
 from rotation_aboard_scenario import node_at, owner, row, session, setup
 from scenarios_core import CLIENT_ID, _lines
@@ -144,6 +145,9 @@ def settled_with_drones(
 
 
 def scenario(bench, on_foot: bool, drones: int = 0) -> None:
+    if drones:
+        # A cargo ship of the game's would add as much load as the drones have.
+        bench.cluster.config.world_template = _without_spawns(bench)
     _, ship = setup(bench)
     bench.record("config-groups", bench.cluster.handover_config(CONFIG))
     node = owner(bench, ship)

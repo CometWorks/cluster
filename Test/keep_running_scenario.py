@@ -160,6 +160,8 @@ class Fleet:
 
     def check_running(self, label: str) -> None:
         """The scripts of the loaded drones go on."""
+        # A drone just granted is on its node a few seconds later.
+        wait_until(lambda: len(self.runs()) == len(self.loaded()), 30, "each is there")
         before = self.runs()
         time.sleep(5)
         after = self.runs()
