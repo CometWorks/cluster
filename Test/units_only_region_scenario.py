@@ -16,6 +16,9 @@ Cases, in this order, each ending with a ``CASE <name>: PASS|FAIL`` line:
 
 - ``region``: both clients join through the far relay. Client 1's ship loads on a home node for the join; the region
   tier moves the ship with client 1 aboard, and client 2's body alone, to far nodes.
+- ``keep`` (SE-3262, only when named in ``SE2943_CASES``, after ``region``): client 1 owns two drones far from everyone,
+  one in each region. Both run on with nobody near. A limit of 0 unloads them, and without it each loads again in the
+  region it was in, its script running.
 - ``rotate``: the ship, client 2's body and two stations end on one far node, which is recycled. The ship with
   client 1 and the stations are granted to the drain's receiver, a far node, client 2's body is sent there
   (``character_send``), and the recycled node closes.
@@ -334,6 +337,46 @@ def case_region(run: Run) -> None:
                                          "regionMove": sent[-1:] if sent else None}))
     bench.record("region", {"ship": run.ship, "shipFrom": home, "shipTo": target, "bodyJoined": first2,
                             "bodyTo": alone, "bodyRegionMove": bool(sent), "timings": run.timings})
+
+
+def case_keep(run: Run) -> None:
+    bench = run.bench
+    owner = run.row(SHIP_CLIENT)["Identity"]
+    drones = {}
+    for i, region in enumerate((multiregion.MAIN_REGION, multiregion.REMOTE_REGION)):
+        path = f"/shadow-test-spawn?x={i * 100000}&y=300000&z=0&owner={owner}&static=0&name=drone-{region}"
+        drones[region] = bench.cluster.node(run.active(region)[0], path, "POST")["grid"]
+
+    def places() -> dict:
+        return {region: run.region(run.owner(drone)) for region, drone in drones.items()}
+
+    def runs() -> dict:
+        states = {region: _try(bench.cluster.node, run.owner(drone), f"/shadow-test-state?grid={drone}") or {}
+                  for region, drone in drones.items()}
+        return {region: int((state.get("runs") or "n=0").rpartition("=")[2]) for region, state in states.items()}
+
+    def own_region() -> bool:
+        return all(region == at for region, at in places().items())
+
+    def check_running(label: str) -> None:
+        before = runs()
+        time.sleep(5)
+        after = runs()
+        bench.check(f"keep: {label}, each in its region, their scripts running",
+                    own_region() and all(after[r] > before[r] for r in drones),
+                    json.dumps({"at": places(), "runs": [before, after]}))
+
+    wait_until(own_region, 90, "the drones are units")
+    bench.cluster.handover_config({"unit.idleSeconds": "15", "unit.keepWindowSeconds": "20", "unit.keepStepSeconds": "5"})
+    time.sleep(60)
+    check_running("both drones run on with nobody near")
+    bench.cluster.handover_config({"unit.keepPerPlayer": "0"})
+    gone = _try(wait_until, lambda: all(run.owner(d) is None for d in drones.values()), 330, "the drones to unload")
+    bench.check("keep: a limit of 0 unloads both", bool(gone), json.dumps(places()))
+    bench.cluster.handover_config({"unit.keepPerPlayer": "9999"})
+    _try(wait_until, own_region, 120, "the drones to load again")
+    check_running("both load again")
+    bench.cluster.handover_config({"unit.idleSeconds": CONFIG["unit.idleSeconds"]})
 
 
 def case_rotate(run: Run) -> None:
