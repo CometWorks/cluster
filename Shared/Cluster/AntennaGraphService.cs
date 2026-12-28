@@ -74,6 +74,7 @@ public static class AntennaGraphService
     private const double ReportCutoffMilliseconds = 30000;
     private const double PublishMilliseconds = 5000;
     private static double m_nextPublish;
+    private static double m_nextLeftOutLog;
 
     // Observability for /cluster/antenna-graph: how the protocol is doing, as counters, so a
     // mismatch storm or a delta that never shrinks is a reading and not a guess.
@@ -612,6 +613,20 @@ public static class AntennaGraphService
                     .SelectMany(x => x.Value.Antennas.Values)
             )
                 next[entry.AntennaEntityId] = entry;
+            int leftOut = AntennaGraphCodec.Fit(
+                next,
+                Reports.Values.SelectMany(x => x.Antennas.Keys).ToHashSet()
+            );
+            if (leftOut != 0 && now >= m_nextLeftOutLog)
+            {
+                m_nextLeftOutLog = now + 60000;
+                Console.WriteLine(
+                    "[ClusterPlugin] antenna_graph full=true sent="
+                        + next.Count
+                        + " leftOut="
+                        + leftOut
+                );
+            }
             Diff(
                 m_entries.ToDictionary(x => x.AntennaEntityId),
                 next,
