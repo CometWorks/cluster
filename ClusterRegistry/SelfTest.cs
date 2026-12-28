@@ -89,6 +89,7 @@ internal static partial class SelfTest
         ("roll-gate-units", TestRollGateUnits),
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),
+        ("activated-during-pass", TestActivatedDuringPass),
         ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
         ("retiring-bodyless", TestRetiringBodyless),
         ("retiring-offline-body", TestRetiringOfflineBody),
