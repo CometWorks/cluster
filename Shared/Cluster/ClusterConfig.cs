@@ -271,6 +271,28 @@ public static class ClusterConfig
         // unit.groupMoveQuietSeconds before the next one.
         ["unit.groupMoves"] = "true",
         ["unit.groupMoveQuietSeconds"] = "180",
+        // SE-3262: a player's unit with power and a working programmable block, remote control or antenna loads, and stays
+        // loaded, with nobody near while its owner is online: at most keepPerHost on the nodes of a host and
+        // keepPerPlayer of a player, 0 in either for none. Those with keepWord in a grid's name come first; a player can
+        // set another word. Next come those with a programmable block or remote control, last those with only an
+        // antenna. A node takes one only up to keepStartShare of unit.nodeLoadUs. It counts as slow while its
+        // simulation speed is under keepSlowSim. Slow for more than keepSlowShare of the last keepWindowSeconds, it
+        // pauses keepStepUnits of them per keepStepSeconds; it takes new ones, as many per step, at keepSteadyShare or
+        // less. A paused unit waits keepCooldownSeconds or longer. A host with less free memory than keepStartFreeMb
+        // takes none, one with less than keepStopFreeMb pauses some.
+        ["unit.keepPerHost"] = "9999",
+        ["unit.keepPerPlayer"] = "9999",
+        ["unit.keepWord"] = "Online",
+        ["unit.keepStartShare"] = "0.85",
+        ["unit.keepSlowSim"] = "0.95",
+        ["unit.keepSlowShare"] = "0.5",
+        ["unit.keepSteadyShare"] = "0.1",
+        ["unit.keepWindowSeconds"] = "300",
+        ["unit.keepStepSeconds"] = "10",
+        ["unit.keepStepUnits"] = "2",
+        ["unit.keepCooldownSeconds"] = "600",
+        ["unit.keepStartFreeMb"] = "16384",
+        ["unit.keepStopFreeMb"] = "8192",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
         // SE-2939: every grid is a unit. Once a unit.lifecycleMs the node gives each new grid a unit, merges the units
@@ -851,6 +873,10 @@ public static class ClusterConfig
         "cleanup.unownedVisitRadius",
         "cleanup.wreckAggressiveSimSpeed",
         "cleanup.wreckTouchMeters",
+        "unit.keepStartShare",
+        "unit.keepSlowSim",
+        "unit.keepSlowShare",
+        "unit.keepSteadyShare",
     };
 
     // #1379: comma lists of faction tags (letters, digits, '-' and '_'); order is kept, blanks dropped, empty allowed.
@@ -963,6 +989,16 @@ public static class ClusterConfig
                 names.Add(name);
             }
             return string.Join(",", names);
+        }
+        // SE-3262: a part of a grid's name; empty for none.
+        if (key == "unit.keepWord")
+        {
+            string word = (value ?? string.Empty).Trim();
+            return word.Length <= 64
+                ? word
+                : throw new ArgumentException(
+                    "Config key " + key + " expects at most 64 characters, got " + value
+                );
         }
         // SE-1893: the voxel compaction's time of day (empty = no daily run) and time zone.
         if (key == "voxel.compactAt")

@@ -55,7 +55,95 @@ def near(rows: list[dict], at) -> dict[int, dict]:
     return {int(r["unit"]): r for r in rows if gap(r["place"]) < 4000}
 
 
-def scenario(bench, on_foot: bool) -> None:
+def settled_with_drones(
+    bench, node: str, first: dict, second: dict, count: int
+) -> None:
+    """SE-3262: both rules at once. COUNT drones of the first player, 300 km away, are on the same node when it gets over its
+    budget. Drones may leave it as well as a group, and then nothing moves any more."""
+    identity = row(bench, CLIENT_ID)["Identity"]
+    drones = [
+        bench.cluster.node(
+            node,
+            f"/shadow-test-spawn?x={i * 2000.0}&y=300000&z=0&owner={identity}&static=0&name=drone-{i}",
+            "POST",
+        )["grid"]
+        for i in range(count)
+    ]
+    wait_until(lambda: all(owner(bench, d) == node for d in drones), 60, "the drones")
+    time.sleep(20)
+
+    def loads() -> dict[str, float]:
+        sums: dict[str, float] = {}
+        for r in units(bench):
+            sums[r["owner"]] = round(sums.get(r["owner"], 0) + (r.get("loadUs") or 0))
+        return sums
+
+    # The load of so few small ships is uneven: the most seen in a minute, or the two nodes may not hold it.
+    rest = []
+    for _ in range(60):
+        rest.append(sum(loads().values()))
+        time.sleep(1)
+    budget = 0.7 * max(rest)
+    bench.cluster.handover_config(
+        {
+            "unit.keepWindowSeconds": "20",
+            "unit.keepStepSeconds": "5",
+            "unit.idleSeconds": "15",
+            "unit.groupMoves": "true",
+            "unit.nodeLoadUs": str(int(budget)),
+        }
+    )
+    series, course, start = [], [], time.monotonic()
+    while time.monotonic() - start < 300:
+        now = {int(r["unit"]): r["owner"] for r in units(bench)}
+        if not series or series[-1][1] != now:
+            series.append((round(time.monotonic() - start, 1), now))
+        course.append((round(time.monotonic() - start, 1), loads()))
+        time.sleep(1)
+    late = [seen for at, seen in course if at >= 210]
+    totals = {n: round(sum(x.get(n, 0) for x in late) / len(late)) for n in late[-1]}
+    bench.record(
+        "drones",
+        {
+            "budget": budget,
+            "series": series,
+            "loads": totals,
+            "rest": rest,
+            "course": course,
+        },
+    )
+    seen = json.dumps(
+        {
+            "budget": round(budget),
+            "loads": totals,
+            "last": series[-1][0],
+            "rest": [min(rest), max(rest)],
+        }
+    )
+    now = series[-1][1]
+    moved = [
+        sum(a.get(u) != b.get(u) for (_, a), (_, b) in zip(series, series[1:]))
+        for u in now
+    ]
+    bench.check(
+        "both nodes are within the budget",
+        len(totals) == 2 and max(totals.values()) <= budget,
+        seen,
+    )
+    bench.check("no unit moves in the last 90 s", series[-1][0] < 210, seen)
+    bench.check("no unit moved twice", max(moved) <= 1, json.dumps(moved))
+    bench.check("every drone stays loaded", all(now.get(d) for d in drones), seen)
+    for client, group in ((CLIENT_ID, first), (SECOND, second)):
+        homes = {now.get(u) for u in group} | {row(bench, client).get("Node")}
+        bench.check(
+            f"client {client} and the units around it are on one node",
+            len(homes) == 1,
+            str(homes),
+        )
+    bench.exercised(drones=count, budget=budget)
+
+
+def scenario(bench, on_foot: bool, drones: int = 0) -> None:
     _, ship = setup(bench)
     bench.record("config-groups", bench.cluster.handover_config(CONFIG))
     node = owner(bench, ship)
@@ -131,6 +219,9 @@ def scenario(bench, on_foot: bool) -> None:
         and min(load.values()) > 0,
         json.dumps({"load": load, "units": [len(first), len(second)]}),
     )
+    if drones:
+        settled_with_drones(bench, node, first, second, drones)
+        return
     # The node is over it, and either group alone fits into 85% of it.
     budget = max(1.25 * max(load.values()), 0.7 * sum(load.values()))
     forced = r"Force reconnect client "
@@ -214,14 +305,15 @@ def scenario(bench, on_foot: bool) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--on-foot", action="store_true")
+    parser.add_argument("--drones", type=int, default=0)
     args = parser.parse_args()
-    case = "on-foot" if args.on_foot else "aboard"
+    case = "drones" if args.drones else "on-foot" if args.on_foot else "aboard"
     results = bench_module.HOST.results / datetime.now(timezone.utc).strftime(
         f"%Y%m%d-%H%M%SZ-group-move-{case}"
     )
     results.mkdir(parents=True, exist_ok=True)
     outcome = bench_module.run_scenario(
-        lambda bench: scenario(bench, args.on_foot),
+        lambda bench: scenario(bench, args.on_foot, args.drones),
         "P2-GROUP-MOVE",
         f"SE-3293: an overloaded node hands over a group of players ({case})",
         "2",
