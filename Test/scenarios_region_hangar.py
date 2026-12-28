@@ -115,22 +115,24 @@ def p2_region_hangar(bench) -> None:
     bench.check("the player plays on node-2, on the remote host", (character_place() or ("",))[0] == "node-2",
                 str(character_place()))
 
-    def hud() -> set:
-        return {(m.get("sender"), m.get("text"), m.get("timestamp")) for m in api.get_chat_messages().get("hud") or []}
+    def chat() -> set:
+        # The received messages: the HUD list stays empty in a client that doesn't render
+        return {(m.get("Sender"), m.get("Text"), m.get("Sequence")) for m in api.get_chat_messages().get("messages") or []}
 
     def hangar(args: str, timeout: float = 60) -> tuple[str, float]:
         """The plugin's reply to a command and how long it took to arrive at the client."""
-        before, sent = hud(), time.monotonic()
+        before, sent = chat(), time.monotonic()
         api.send_chat(f"!hangar {args}")
         while time.monotonic() - sent < timeout:
-            found = [t for _, t, _ in hud() - before if t and not t.startswith("!hangar")]
+            found = [t for _, t, _ in chat() - before if t and not t.startswith("!hangar")]
             if found:
                 return "\n".join(found), round(time.monotonic() - sent, 2)
             time.sleep(0.1)
         raise ClusterError(f"no reply to !hangar {args}")
 
     def records() -> list[str]:
-        return [path.read_text(errors="replace") for path in shared.glob(f"plugins/{PLUGIN_ID}*/Players/*.xml")]
+        # Without <LastLoad>, the note for !hangar undo: it names the ship after it left the store
+        return [path.read_text(errors="replace").split("<LastLoad>")[0] for path in shared.glob(f"plugins/{PLUGIN_ID}*/Players/*.xml")]
 
     def blobs() -> list[Path]:
         return sorted(shared.glob(f"plugins/{PLUGIN_ID}*/GridBlobs/*/*.sbc"))

@@ -83,7 +83,7 @@ internal static partial class SelfTest
             using var response = http.PostAsync(
                 root + "/registry/units/offline/grids",
                 new StringContent(
-                    $$"""{"unit":{{unit}},"stamp":{{stamp}},"grids":{{grids}},"bags":[]}""",
+                    $$"""{"keep":{},"unit":{{unit}},"stamp":{{stamp}},"grids":{{grids}},"bags":[]}""",
                     Encoding.UTF8,
                     "application/json"
                 )

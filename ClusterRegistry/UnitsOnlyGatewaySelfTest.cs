@@ -38,6 +38,9 @@ internal static partial class SelfTest
         /// <summary>What the nodes answer to GET /cluster/keep-view; null: nothing at all, as one that stands still.</summary>
         public Func<(int Status, string Body)?> KeepView = () => (404, "{}");
 
+        /// <summary>Runs before a node's answer to GET /cluster/partitions.</summary>
+        public Action? Reporting;
+
         public UnitsOnlyGatewayBed()
         {
             Console.SetOut(TextWriter.Null);
@@ -141,6 +144,8 @@ internal static partial class SelfTest
                     return;
                 }
                 string[] path = context.Request.Url!.AbsolutePath.Trim('/').Split('/');
+                if (path is [_, "cluster", "partitions"])
+                    Reporting?.Invoke();
                 string json =
                     path is [var node, "cluster", "partitions"]
                     && Reports.TryGetValue(node, out var report)
@@ -273,5 +278,41 @@ internal static partial class SelfTest
             paused != null && paused == (string?)bed.Field("_unitPauseText"),
             "the unit region tier's pause is shown: " + paused
         );
+    }
+
+    /// <summary>SE-3231: a spare activated for a retiring node while a pass collects the reports is in none of them. That
+    /// pass gave the node's first units to another node. The next one gives them to the spare.</summary>
+    private static void TestActivatedDuringPass()
+    {
+        using var bed = new UnitsOnlyGatewayBed();
+        bed.OneRegion();
+        GatewayRegistry registry = bed.Registry;
+        NodeRegistration two = registry.Nodes().Single(x => x.Node == "two");
+        registry.SetNodeSpare("spare", true);
+        NodeRegistration spare = registry.RegisterNode(
+            Join("spare", "127.0.0.1:28490", Guid.NewGuid()) with
+            {
+                ControlEndpoint = two.ControlEndpoint!.Replace("/two", "/spare"),
+            }
+        );
+        registry.Heartbeat(spare.Node, spare.Epoch, serving: true);
+        bed.Reports["spare"] = (1.0, 0);
+        registry.CreateUnit(9101, "one");
+        registry.UnitHeartbeat(
+            "one",
+            registry.Nodes().Single(x => x.Node == "one").Epoch,
+            [new UnitReport(9101, UnitReport.Sim, 1, Place: new UnitPlace(90000, 0, 0, 50, false))]
+        );
+        bed.Reporting = () =>
+        {
+            bed.Reporting = null;
+            registry.SetNodeSpare("spare", false);
+            registry.BeginRetiring(["one"], "rotation");
+        };
+        string? Granted() => registry.Units().Single(x => x.Unit == 9101).Grant?.Target.Node;
+        bed.Pass();
+        UnitsOnlyAssert(Granted() == null, "the pass that missed the spare gives no unit away");
+        bed.Pass();
+        UnitsOnlyAssert(Granted() == "spare", $"the spare gets the unit, not '{Granted()}'");
     }
 }

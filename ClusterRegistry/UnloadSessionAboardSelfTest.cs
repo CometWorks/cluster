@@ -30,7 +30,8 @@ internal static partial class SelfTest
                 throw new InvalidOperationException("unload-session-aboard: " + what);
         }
 
-        // The rule. The ship is on "one", which retires; "two" is the drain's receiver.
+        // The rule. The ship is on "one", which retires; "two" is the drain's receiver. It did not take the ship without
+        // a player (SE-3231), so the ship unloads.
         var served = new HashSet<string> { "one", "two" };
         var here = new UnitPlace(0, 0, 0, 50, false);
         DirectGateway.UnitDecision Placed(
@@ -47,7 +48,8 @@ internal static partial class SelfTest
                 null,
                 TimeSpan.FromSeconds(120),
                 ownerRetiring: true,
-                drainTo: "two"
+                drainTo: "two",
+                drainRefused: true
             );
         DirectGateway.UnitDecision Aboard(
             UnitRow row,
@@ -295,6 +297,11 @@ internal static partial class SelfTest
         // connected yet.
         object loaderSession = Connect(loader);
         registry.BeginRetiring(["three"], "self-test rotation");
+        // SE-3231: a unit nobody is near goes to the drain's receiver, and unloads only when that one did not take it.
+        (
+            (HashSet<long>)
+                typeof(DirectGateway).GetField("_unitDrainFailed", flags)!.GetValue(gateway)!
+        ).UnionWith(at.Keys);
         Pass();
         Pass();
         long asked = Row(early).Unload;
