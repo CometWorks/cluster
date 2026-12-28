@@ -84,8 +84,7 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// GET /admin/v1/regions (SE-2198's contract on SE-2194): per region the players online by ingress region, those
     /// playing on a node of another region, the region moves of the last hour, and its relay; per region relay its
-    /// link. Fields the cluster does not measure yet are null: the IPC round trip
-    /// (Plan/MultiRegion.md §4.2).
+    /// link, with the round trip of the relay IPC's heartbeats (null without samples, SE-2273).
     /// </summary>
     internal object RegionsStatus()
     {
@@ -171,12 +170,13 @@ internal sealed partial class DirectGateway
                         state != "hold" ? null
                         : window?.State == "held" ? WholeSeconds(window.HoldSecondsLeft)
                         : HoldSecondsLeft(relay, now);
+                    var roundTrip = relay.Server.RoundTrip;
                     return new
                     {
                         hostA = gatewayHost,
                         hostB = relay.Id,
-                        rttP50Ms = (double?)null,
-                        rttP99Ms = (double?)null,
+                        rttP50Ms = roundTrip?.P50,
+                        rttP99Ms = roundTrip?.P99,
                         state,
                         holdSecondsLeft = left,
                     };

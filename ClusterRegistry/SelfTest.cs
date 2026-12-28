@@ -89,6 +89,7 @@ internal static partial class SelfTest
         ("roll-gate-units", TestRollGateUnits),
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),
+        ("activated-during-pass", TestActivatedDuringPass),
         ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
         ("retiring-bodyless", TestRetiringBodyless),
         ("retiring-offline-body", TestRetiringOfflineBody),
@@ -143,6 +144,7 @@ internal static partial class SelfTest
         ("region-relay-rejoin-steam", TestRegionRelayRejoinSteam),
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
         ("region-link-continuation", TestRegionLinkContinuation),
+        ("relay-round-trip", TestRelayRoundTrip), // SE-2273
         ("region-relay-steam", TestRegionRelaySteam),
         ("region-relay-same-players", TestRegionRelaySamePlayers),
         ("player-regions", TestPlayerRegions),
@@ -298,6 +300,8 @@ internal static partial class SelfTest
         ("unit-offline-lost-owner", TestUnitOfflineLostOwner),
         ("unit-keep", TestUnitKeep), // SE-2969
         ("unload-session-aboard", TestUnloadSessionAboard), // SE-3019
+        ("unit-drain-idle", TestUnitDrainIdle), // SE-3231
+        ("unit-keeper", TestUnitKeeper), // SE-3262
         ("unit-grant", TestUnitGrant),
         ("unit-grant-refused", TestUnitGrantToOwner),
         ("unit-abandon", TestUnitAbandon),

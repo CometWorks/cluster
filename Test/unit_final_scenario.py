@@ -20,19 +20,19 @@ and starts again:
            pass has to save the top: before SE-2947 it saved nothing, the stop hung and the old save brought the base
            back.
 
-Then two cases with the unit pass held off (unit.lifecycleMs), and a second stop and start (SE-2968):
-
-  park     the base of a rotor goes and the unit is unloaded before the next unit pass. The parked state has to hold the
-           rotor's top, which is there after the load; the base is not.
-  split    a bar loses its middle block right before the stop, so the part split off is in no unit. The final pass has
-           to give it one: after the restart both parts are there, each once and with their blocks.
-
 Then a stop of its own (SE-3243), which ``--only late`` runs alone:
 
   late     a station unit goes to node-2 and back to node-1, and the stop begins as soon as node-1 simulates it again. The
            Registry hears that LATE_MS later, so node-1's final save of the unit comes before the flip is committed. The
            Registry has to refuse it and take it when it comes again. Before SE-3243 it took the save at the old epoch,
            refused node-1's Empty for good, and the stop ran into its limit (LATE_LIMIT seconds).
+
+Then two cases with the unit pass held off (unit.lifecycleMs), and another stop and start (SE-2968):
+
+  park     the base of a rotor goes and the unit is unloaded before the next unit pass. The parked state has to hold the
+           rotor's top, which is there after the load; the base is not.
+  split    a bar loses its middle block right before the stop, so the part split off is in no unit. The final pass has
+           to give it one: after the restart both parts are there, each once and with their blocks.
 
 The start after each stop must be Warm. Prints a line per check and PASS or FAIL.
 """
@@ -617,11 +617,14 @@ def main() -> int:
     def scenario(bench):
         if only != "late":
             run(bench)
-            run_unplaced(bench)
         else:
             bench.start_cluster()
         bench.cluster.handover_config(CONFIG)
         run_late(bench)
+        if only != "late":
+            # last: a unit pass right after its restart, before the interval is short again, is the only one for 10 min
+            bench.cluster.handover_config(CONFIG)
+            run_unplaced(bench)
 
     scenario.regular_nodes = 2
     outcome = bench_module.run_scenario(

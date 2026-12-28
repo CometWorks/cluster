@@ -20,7 +20,7 @@ ship **precompiled** in `plugins/` and are installed by the CLI as Magnetar *loc
 into every node's config directory, so they are always the same build as the Gateway, tools
 and CLI of this package (they are not published to the MagnetarHub). Direct Transport is
 taken from the MagnetarHub pin (T-0157; the hub caught up on 2026-09-18, and the game clients get
-the matching `ClientPlugin` half from StarCpt/PluginHub at the same commit,
+the matching `ClientPlugin` half from CometWorks/se1-pulsar-hub at the same commit,
 `DIRECT_TRANSPORT_SOURCE=hub` selects it once it is updated). Magnetar's compatibility plugins
 (dotnet-compat, linux-compat) are fetched from the MagnetarHub on first start, so the host needs
 network access to GitHub once per node config directory.

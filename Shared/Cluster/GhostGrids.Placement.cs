@@ -2,7 +2,15 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Definitions;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.Multiplayer;
+using Sandbox.Game.World;
+using SpaceEngineers.Game.Entities.Blocks;
+using VRage.Game;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -30,7 +38,8 @@ internal static partial class GhostGrids
         bool Static,
         string BlockedBy = null,
         bool? StayHome = null,
-        bool BagsTold = false
+        bool BagsTold = false,
+        UnitKeep Keep = null
     );
 
     /// <summary>SE-2943: what placement needs to keep units that rest on each other on one node: the unit's world box
@@ -130,6 +139,119 @@ internal static partial class GhostGrids
         }
     }
 
+    /// <summary>SE-3262: whom the Registry keeps a unit loaded for while they are online, the players among its big
+    /// owners, and its grids' names. Owners is empty for a unit without power or without a working programmable block,
+    /// remote control or antenna, and for one of NPCs alone. Script: it has a programmable block or remote control.</summary>
+    internal sealed record UnitKeep(long[] Owners, string[] Names, bool Script);
+
+    private static readonly UnitKeep NoKeep = new UnitKeep(
+        Array.Empty<long>(),
+        Array.Empty<string>(),
+        false
+    );
+
+    private const long KeepMs = 15000;
+    private static readonly Dictionary<long, (long Next, int Grids, UnitKeep Keep)> m_keep =
+        new Dictionary<long, (long Next, int Grids, UnitKeep Keep)>();
+
+    // Looked up every 15 s, and at once when a grid joins or leaves.
+    private static UnitKeep KeepOf(long unit, long nowMs)
+    {
+        List<MyCubeGrid> grids = UnitGrids(unit);
+        if (
+            m_keep.TryGetValue(unit, out var known)
+            && nowMs < known.Next
+            && known.Grids == grids.Count
+        )
+            return known.Keep;
+        UnitKeep keep = KeepOf(grids);
+        m_keep[unit] = (nowMs + KeepMs, grids.Count, keep);
+        return keep;
+    }
+
+    /// <summary>Game thread: of a unit's live grids.</summary>
+    internal static UnitKeep KeepOf(IReadOnlyCollection<MyCubeGrid> grids)
+    {
+        bool script = false,
+            antenna = false;
+        foreach (MyCubeBlock block in grids.SelectMany(grid => grid.GetFatBlocks()))
+        {
+            script |= block is MyProgrammableBlock or MyRemoteControl && block.IsWorking;
+            antenna |= block is MyRadioAntenna or MyLaserAntenna && block.IsWorking;
+        }
+        return (script || antenna) && grids.Any(WreckageCleaner.IsWorking)
+            ? KeepFor(
+                grids.SelectMany(grid => grid.BigOwners),
+                grids.Select(grid => grid.DisplayName),
+                script
+            )
+            : NoKeep;
+    }
+
+    /// <summary>Any thread: the same from a save. Whether its batteries hold anything decides about the power, and
+    /// any reactor, engine, solar panel or turbine counts.</summary>
+    internal static UnitKeep KeepOf(IReadOnlyCollection<MyObjectBuilder_CubeGrid> grids)
+    {
+        bool powered = false,
+            script = false,
+            antenna = false;
+        foreach (MyObjectBuilder_CubeBlock block in grids.SelectMany(grid => grid.CubeBlocks))
+        {
+            if (
+                !MyDefinitionManager.Static.TryGetCubeBlockDefinition(
+                    block.GetId(),
+                    out MyCubeBlockDefinition definition
+                )
+                || !new MyComponentStack(
+                    definition,
+                    block.IntegrityPercent,
+                    block.BuildPercent
+                ).IsFunctional
+            )
+                continue;
+            powered |= block is MyObjectBuilder_BatteryBlock battery
+                ? battery.CurrentStoredPower > 0
+                : definition is MyPowerProducerDefinition;
+            script |=
+                block
+                    is MyObjectBuilder_RemoteControl
+                        or MyObjectBuilder_MyProgrammableBlock { Enabled: true };
+            antenna |=
+                block
+                    is MyObjectBuilder_RadioAntenna { Enabled: true }
+                        or MyObjectBuilder_LaserAntenna { Enabled: true };
+        }
+        return powered && (script || antenna)
+            ? KeepFor(
+                grids.SelectMany(OfflineGridRows.BigOwners),
+                grids.Select(grid => grid.DisplayName),
+                script
+            )
+            : NoKeep;
+    }
+
+    private static UnitKeep KeepFor(
+        IEnumerable<long> owners,
+        IEnumerable<string> names,
+        bool script
+    )
+    {
+        MyPlayerCollection players = MySession.Static.Players;
+        SteamIdRanges bots = BotShipCleaner.Bots();
+        long[] mine = owners
+            .Distinct()
+            .Where(owner =>
+                owner != 0
+                && !players.IdentityIsNpc(owner)
+                && bots?.Contains(players.TryGetSteamId(owner)) != true
+            )
+            .OrderBy(owner => owner)
+            .ToArray();
+        return mine.Length == 0
+            ? NoKeep
+            : new UnitKeep(mine, names.OfType<string>().ToArray(), script);
+    }
+
     /// <summary>Any thread: the last measured place of a unit simulated here.</summary>
     internal static UnitPlace? PlaceOf(long unit) =>
         Places.TryGetValue(unit, out UnitPlace place) ? place : null;
@@ -178,12 +300,16 @@ internal static partial class GhostGrids
                 rest.Static,
                 UnitBlocker(unit),
                 StayHomeOf(unit),
-                RidersTold.ContainsKey(unit)
+                RidersTold.ContainsKey(unit),
+                KeepOf(unit, nowMs)
             );
             simulated.Add(unit);
         }
         foreach (long unit in Places.Keys)
             if (!simulated.Contains(unit))
+            {
                 Places.TryRemove(unit, out _);
+                m_keep.Remove(unit);
+            }
     }
 }

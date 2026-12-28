@@ -20,8 +20,9 @@ internal static class AntennaStationRoutes
 
     public static void Register()
     {
-        // POST /antenna-station-spawn?x=&y=&z=[&size=6][&owner=][&remote=1][&laser=1] -> {grid, blocks}: a static armor
+        // POST /antenna-station-spawn?x=&y=&z=[&size=6][&owner=][&remote=1][&laser=1][&more=0] -> {grid, blocks}: a static armor
         // cube with a battery and a radio antenna on top, and optionally a remote control and a laser antenna
+        // and more radio antennas in rows behind them
         TestRoutes.Add(
             "POST",
             "/antenna-station-spawn",
@@ -35,11 +36,12 @@ internal static class AntennaStationRoutes
                 int size = Math.Max(5, int.Parse(TestRoutes.Query(context, "size", "6")));
                 long owner = long.Parse(TestRoutes.Query(context, "owner", "0"));
                 bool remote = TestRoutes.Query(context, "remote", "0") == "1";
+                int more = int.Parse(TestRoutes.Query(context, "more", "0"));
                 bool laser = TestRoutes.Query(context, "laser", "0") == "1";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(at, size, owner, remote, laser))
+                    TestRoutes.OnGameThread(() => Spawn(at, size, owner, remote, laser, more))
                 );
             }
         );
@@ -51,7 +53,14 @@ internal static class AntennaStationRoutes
         );
     }
 
-    private static object Spawn(Vector3D at, int size, long owner, bool remote, bool laser)
+    private static object Spawn(
+        Vector3D at,
+        int size,
+        long owner,
+        bool remote,
+        bool laser,
+        int more
+    )
     {
         // No player is near: the game's trash removal would close most of the stations within a minute.
         MySession.Static.Settings.TrashRemovalEnabled = false;
@@ -89,6 +98,20 @@ internal static class AntennaStationRoutes
         );
         antenna.BroadcastRadius = 1000;
         antenna.EnableBroadcasting = true;
+        // An antenna is one block wide and two deep.
+        for (int n = 0; n < more; n++)
+        {
+            var extra = Add<MyObjectBuilder_RadioAntenna>(
+                builder,
+                "LargeBlockRadioAntenna",
+                n % size,
+                size,
+                2 + n / size * 2,
+                owner
+            );
+            extra.BroadcastRadius = 1000;
+            extra.EnableBroadcasting = true;
+        }
         if (remote)
             Add<MyObjectBuilder_RemoteControl>(
                 builder,

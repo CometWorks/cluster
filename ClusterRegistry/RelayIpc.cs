@@ -125,6 +125,7 @@ internal sealed class RelayIpcServer : IDisposable
     private readonly byte[] _sendBuffer = new byte[FragmentAbove];
     private long _heartbeatSeq;
     private long _lastReceivedTicks;
+    private readonly RoundTripWindow _roundTrips = new();
 
     public string? PeerBuild { get; private set; }
 
@@ -141,6 +142,11 @@ internal sealed class RelayIpcServer : IDisposable
         Interlocked.Read(ref _lastReceivedTicks) is var t and > 0
             ? new DateTimeOffset(t, TimeSpan.Zero)
             : null;
+
+    /// <summary>SE-2273: the heartbeat round trip in ms over the last two minutes; null while the link is down, without
+    /// samples, or with a relay that does not echo.</summary>
+    public (double P50, double P99)? RoundTrip =>
+        Connected ? _roundTrips.Percentiles(RoundTripWindow.Now) : null;
     public long MessagesReceived,
         MessagesSent,
         PeerLosses,
@@ -242,6 +248,7 @@ internal sealed class RelayIpcServer : IDisposable
                 // connection is dropped, at the latest after the dead time.
             }
             int connection = Interlocked.Increment(ref _connection);
+            _roundTrips.Clear();
             _peer = peer;
             PeerBuild = null;
             Interlocked.Exchange(ref _lastReceivedTicks, DateTimeOffset.UtcNow.UtcTicks);
@@ -403,6 +410,8 @@ internal sealed class RelayIpcServer : IDisposable
                 PeerReady?.Invoke();
                 return;
             case RelayIpcType.Heartbeat:
+                if (message.Json.TryGetProperty("echo", out JsonElement echo))
+                    _roundTrips.Echoed(echo.GetInt64(), RoundTripWindow.Now);
                 return;
         }
         if (
@@ -462,7 +471,9 @@ internal sealed class RelayIpcServer : IDisposable
         }
         try
         {
-            Send(RelayIpcType.Heartbeat, 0, new { seq = Interlocked.Increment(ref _heartbeatSeq) });
+            long seq = Interlocked.Increment(ref _heartbeatSeq);
+            _roundTrips.Sent(seq, RoundTripWindow.Now);
+            Send(RelayIpcType.Heartbeat, 0, new { seq });
         }
         catch (Exception) { }
     }
