@@ -1167,6 +1167,7 @@ internal static partial class CharacterUnits
                     or "character-bodyless"
                     or "character-late-room"
                     or "character-release"
+                    or "character-view"
                     or "character-arrive"
                     or "character-bind"
                     or "character-die"
@@ -1295,6 +1296,22 @@ internal static partial class CharacterUnits
                 answer = JsonSerializer.Serialize(new { preview = late, respawn = lateRespawn });
                 break;
             }
+            case "character-view":
+            {
+                // SE-3074: the Gateway needs the view that this node sent to the target itself.
+                ClientHandoverState copy = ViewTransfers.Take(
+                    client,
+                    context.Request.QueryString["change"]
+                );
+                if (copy != null)
+                {
+                    WriteView(context, "{}", ClientHandoverCodec.WriteSmall(copy));
+                    return true;
+                }
+                status = 410;
+                answer = "{\"error\":\"the view is no longer held\"}";
+                break;
+            }
             case "character-release":
             {
                 bool online = context.Request.QueryString["online"] == "true";
@@ -1381,20 +1398,39 @@ internal static partial class CharacterUnits
                         $"client {client} takes a state of {small?.Length ?? state.Length} bytes along, encoded in {watch.ElapsedMilliseconds} ms, {ClientHandoverCodec.IdsOf(kept)}"
                     );
                 }
-                answer = JsonSerializer.Serialize(
-                    new
-                    {
-                        state,
-                        body,
-                        death,
-                    }
-                );
+                // SE-3074: named by the Gateway when the target is in this node's region, and the Gateway isn't.
+                string to = context.Request.QueryString["to"],
+                    change = context.Request.QueryString["change"];
+                Task<string> sending = null;
+                if (small != null && to != null && ClusterConfig.GetBool("flip.directView"))
+                {
+                    ViewTransfers.Hold(client, change, kept);
+                    sending = ViewTransfers.Send(to, client, change, small);
+                }
                 if (online)
                 {
                     Leaving[client] = WallMs;
                     if (!WaitQueuedPacketsSent())
                         Log("client " + client + " leaves before its view's removals are out");
                 }
+                int sent = 0;
+                if (sending != null)
+                    if (sending.GetAwaiter().GetResult() is { } why)
+                        Log($"client {client}: its view goes through the Gateway, {to}: {why}");
+                    else
+                    {
+                        sent = small.Length;
+                        small = null;
+                    }
+                answer = JsonSerializer.Serialize(
+                    new
+                    {
+                        state,
+                        body,
+                        death,
+                        sent, // bytes of the view the target has already
+                    }
+                );
                 if (small != null)
                 {
                     WriteView(context, answer, small);

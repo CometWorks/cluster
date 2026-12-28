@@ -11,8 +11,35 @@ namespace ClusterRegistry;
 internal sealed partial class DirectGateway
 {
     /// <summary>The state as the source gave it: <paramref name="Bytes"/> when the target takes it as it is, else
-    /// the Base64 of every node before SE-3241.</summary>
-    internal sealed record PlayerView(string? Text, byte[]? Bytes = null);
+    /// the Base64 of every node before SE-3241. SE-3074: neither while the target has it already, from
+    /// <paramref name="Source"/> and under the name <paramref name="Change"/>.</summary>
+    internal sealed record PlayerView(
+        string? Text,
+        byte[]? Bytes = null,
+        NodeRegistration? Source = null,
+        string? Change = null
+    );
+
+    /// <summary>SE-3074: both nodes are in one region and the Gateway is in another one: the view stays there. The source
+    /// sends it to the target, or answers with it when that fails.</summary>
+    private bool KeepsViewInRegion(string source, string target) =>
+        RegionOfNode(source) is { } region
+        && region == RegionOfNode(target)
+        && region != _options.Region;
+
+    /// <summary>The view itself: from the source's copy when it went straight to the target.</summary>
+    private async Task<PlayerView> InHand(PlayerView view, ulong client) =>
+        view.Source == null
+            ? view
+            : new PlayerView(
+                null,
+                (
+                    await FetchView(
+                        view.Source,
+                        $"character-view?client={client}&change={view.Change}"
+                    )
+                ).View
+            );
 
     /// <summary>How long a node may take to answer, as in any other call. While a view is under way: to go on sending it, or
     /// to answer something else.</summary>
@@ -163,6 +190,15 @@ internal static partial class SelfTest
                         await Task.Delay(stops ? 60_000 : 250);
                     }
                     break;
+                case "character-view" when context.Request.QueryString["change"] == "gone":
+                    context.Response.StatusCode = 410;
+                    break;
+                case "character-view":
+                    byte[] copy = [.. "{}\n"u8, .. view];
+                    context.Response.ContentType = "application/octet-stream";
+                    context.Response.ContentLength64 = copy.Length;
+                    await context.Response.OutputStream.WriteAsync(copy);
+                    break;
                 case "adopt-ready":
                     var body = new MemoryStream();
                     await context.Request.InputStream.CopyToAsync(body);
@@ -205,6 +241,22 @@ internal static partial class SelfTest
         Task<(JsonElement, byte[]?)> Fetch() =>
             (Task<(JsonElement, byte[]?)>)
                 bed.Call("FetchView", row, "character-release?client=1&small=true")!;
+        // SE-3074: the target lost a view that went to it straight from the source, or the client goes elsewhere.
+        DirectGateway.PlayerView InHand(string change) =>
+            (
+                (Task<DirectGateway.PlayerView>)
+                    bed.Call("InHand", new DirectGateway.PlayerView(null, null, row, change), 1UL)!
+            )
+                .GetAwaiter()
+                .GetResult();
+        Assert(InHand("a").Bytes!.SequenceEqual(view));
+        try
+        {
+            InHand("gone");
+            Assert(false);
+        }
+        catch (InvalidOperationException e)
+            when (e.Message.Contains("answered 410", StringComparison.Ordinal)) { }
         Task Send() =>
             (Task)
                 bed.Call("SendView", row, "adopt-ready?client=1", view, "character-bind?client=1")!;

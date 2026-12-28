@@ -235,6 +235,10 @@ public static class ClusterConfig
         // while the key was off.
         ["flip.keepView"] = "true",
         ["flip.keepViewSeconds"] = "10",
+        // SE-3074: between two nodes of a region other than the Gateway's, the source sends the state of a player's view
+        // straight to the target. false: it goes through the Gateway, twice across the link between the regions. The source
+        // reads it at each change.
+        ["flip.directView"] = "true",
         // SE-3072: the floating objects and bags near a unit go with it in a flip, and the clients that go along keep them.
         // false: they stay on the old node, and those clients lose them. The node the unit leaves reads it at each flip,
         // the new one when it answers the announcement: the old way unless both have it on.

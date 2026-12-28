@@ -975,6 +975,27 @@ internal sealed partial class ClusterControlServer
                 return;
             }
 
+            // SE-3074: the source of a change in this region gives this node the view before the Gateway asks for the adoption.
+            if (
+                context.Request.HttpMethod == "POST"
+                && path.EndsWith("/view-hold", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                ulong client = ulong.Parse(
+                    context.Request.QueryString["client"]
+                        ?? throw new ArgumentException("Missing client query parameter")
+                );
+                string change =
+                    context.Request.QueryString["change"]
+                    ?? throw new ArgumentException("Missing change query parameter");
+                ClientHandoverState view = ReadView(context);
+                string fails = ClusterSeams.FailViewHold;
+                if (fails == null)
+                    ViewTransfers.Hold(client, change, view);
+                WriteText(context, fails == "refuse" ? 503 : 200, "\n");
+                return;
+            }
+
             if (
                 context.Request.HttpMethod == "POST"
                 && path.EndsWith("/adopt-ready", StringComparison.OrdinalIgnoreCase)
