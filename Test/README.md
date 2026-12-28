@@ -51,6 +51,10 @@ copies a 32 MB index from a local HTTP server into a file five times and checks 
 allocated and how much stays on the heap, then a cut-off and a stalled body. With `-- old` it copies the way
 nodes did before, through a string and a JSON document, and the two memory checks fail. A few seconds, no game files.
 
+The antenna graph of a large world (SE-3306): `dotnet run -c Release --project Test/AntennaGraphWire` checks that
+snapshots and deltas past 4096 antennas are accepted, and that the World Authority leaves out what its receivers
+would refuse, antennas of offline units first. A few seconds, no game files.
+
 The projector remap of a staged handover import (SE-1231) is checked the same way:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ProjectorRemap/ProjectorRemapChecks.csproj`
 calls `EntityIdProjectorPatch.RemapPrefix` from 16 threads at once and prints PASS when every

@@ -76,6 +76,7 @@ public static class AntennaGraphService
     private const double ReportCutoffMilliseconds = 30000;
     private const double PublishMilliseconds = 5000;
     private static double m_nextPublish;
+    private static double m_nextLeftOutLog;
 
     // Observability for /cluster/antenna-graph: how the protocol is doing, as counters, so a
     // mismatch storm or a delta that never shrinks is a reading and not a guess.
@@ -650,15 +651,32 @@ public static class AntennaGraphService
                     .SelectMany(x => x.Value.Antennas.Values)
             )
                 next[entry.AntennaEntityId] = entry;
-            Diff(
-                m_entries.ToDictionary(x => x.AntennaEntityId),
+            int leftOut = AntennaGraphCodec.Fit(
                 next,
-                out List<AntennaGraphEntry> upserts,
-                out List<long> removed
+                Reports.Values.SelectMany(x => x.Antennas.Keys).ToHashSet()
             );
+            if (leftOut != 0 && now >= m_nextLeftOutLog)
+            {
+                m_nextLeftOutLog = now + 60000;
+                Console.WriteLine(
+                    "[ClusterPlugin] antenna_graph full=true sent="
+                        + next.Count
+                        + " leftOut="
+                        + leftOut
+                );
+            }
+            var previous = m_entries.ToDictionary(x => x.AntennaEntityId);
+            Diff(previous, next, out List<AntennaGraphEntry> upserts, out List<long> removed);
             if (upserts.Count == 0 && removed.Count == 0)
                 return;
-            merged = next.Values.OrderBy(x => x.AntennaEntityId).ToArray();
+            // An unchanged antenna keeps its entry, and with it the digest computed before.
+            HashSet<long> changed = upserts.Select(x => x.AntennaEntityId).ToHashSet();
+            merged = next
+                .Values.Select(x =>
+                    changed.Contains(x.AntennaEntityId) ? x : previous[x.AntennaEntityId]
+                )
+                .OrderBy(x => x.AntennaEntityId)
+                .ToArray();
             long revision = m_revision + 1;
             // A delta that rewrites most of the set is not smaller than the set.
             full = upserts.Count + removed.Count >= Math.Max(8, merged.Length / 2);
