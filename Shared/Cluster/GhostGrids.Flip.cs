@@ -979,25 +979,7 @@ internal static partial class GhostGrids
             CarriesLoose && Volatile.Read(ref flip.TakesLoose) == flip.Attempt
                 ? TakeLoose(flip.Unit, grids)
                 : [];
-        // A block's safe zone is a separate entity. Closing the block removes it at the source.
-        List<(MyCubeGrid, int)> kept = null;
-        if (
-            KeepEntity
-            && !builders.Any(grid =>
-                grid.CubeBlocks.Any(block =>
-                    block is ObjectBuilders.SafeZone.MyObjectBuilder_SafeZoneBlock
-                )
-            )
-        )
-        {
-            ToGhosts(flip.Unit, flip.Target, grids, builders);
-            kept = grids
-                .Where(grid => Ghosts.ContainsKey(grid.EntityId))
-                .Select(grid => (grid, Ghosts[grid.EntityId].Revision))
-                .ToList();
-        }
-        else
-            CloseNow(grids, returns: true);
+        List<(MyCubeGrid, int)> kept = Leave(flip.Unit, flip.Target, grids, builders);
         StoppedUnit stopped = new StoppedUnit
         {
             Unit = flip.Unit,
@@ -1048,6 +1030,27 @@ internal static partial class GhostGrids
                 pluginStates: stopped.PluginStates
             );
         stopped.NextEndMs = nowMs;
+    }
+
+    /// <summary>Game thread, the stop at T: the unit's grids become ghosts, or close with ghost.keepEntity off. The
+    /// ghosts with their revisions, null when the grids closed.</summary>
+    private static List<(MyCubeGrid, int)> Leave(
+        long unit,
+        string target,
+        List<MyCubeGrid> grids,
+        MyObjectBuilder_CubeGrid[] builders
+    )
+    {
+        if (!KeepEntity)
+        {
+            CloseNow(grids, returns: true);
+            return null;
+        }
+        ToGhosts(unit, target, grids, builders);
+        return grids
+            .Where(grid => Ghosts.ContainsKey(grid.EntityId))
+            .Select(grid => (grid, Ghosts[grid.EntityId].Revision))
+            .ToList();
     }
 
     /// <summary>The final state with the end marker, repeated until the target answers.</summary>

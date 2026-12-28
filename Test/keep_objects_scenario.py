@@ -52,6 +52,7 @@ LEGS = (
     "refused",
     "zone",
     "inside",
+    "seated",
     "changes",
     "waits",
     "resized",
@@ -422,6 +423,132 @@ class ObjectRig(Rig):
             self.watch(
                 f"inside>{target}", lambda: self.go(self.zoned["grid"], target), {}
             )
+
+    def leg_seated(self) -> None:
+        """SE-3261: A sits on the station while it changes its node and comes back, with its zone on and then without
+        power. A stays in the seat, and only the station's node has the zone itself.
+        """
+        check, station, block = (
+            self.bench.check,
+            self.zoned["grid"],
+            self.zoned["safezone"],
+        )
+        self.on_station()
+        # The zone lets nobody build. The seat goes into the room with A.
+        self.node(N1, f"/block-test-safezone-off?block={block}", "POST")
+        time.sleep(2)
+        at = f"/keep-view-passenger-seat?grid={station}&x=12&y=1&z=0"
+        seat = self.node(N1, at, "POST")["block"]
+        self.switch_on(N1)
+        for client in self.clients:
+            self.sees_zone(client)
+        sat = self.node(N1, f"/keep-view-seat?client={A}&block={seat}", "POST")
+        time.sleep(5)
+
+        def shows() -> dict:
+            events = self.seen[A].events()
+            return next((e for e in reversed(events) if e["e"] == "control"), {})
+
+        check(
+            "seated: A sits in the seat",
+            seat != 0 and shows().get("camera") == "MyCockpit",
+            json.dumps([seat, sat, shows()]),
+        )
+
+        def own(node: str) -> list[bool]:
+            """The block's own zone; a copy of another node's has an id of its own."""
+            return [
+                z["enabled"] for z in self.zones(node) if z["entityId"] == self.zone
+            ]
+
+        def move(name: str, target: str, zone: bool) -> None:
+            before, begin = shows(), time.time() * 1000
+            self.watch(name, lambda: self.go(station, target), {}, zone=zone)
+            during = [
+                e["camera"]
+                for e in self.seen[A].events()
+                if e["e"] == "control" and e["t"] >= begin
+            ]
+            after = shows()
+            check(
+                f"{name}: A stays in the seat",
+                before.get("camera") == after.get("camera") == "MyCockpit"
+                and set(during) <= {"MyCockpit"}
+                and before["body"] == after["body"]
+                and before["uses"] == after["uses"],
+                json.dumps([before, during, after])[:1200],
+            )
+            here = [own(target), own(self.other(target))]
+            check(
+                f"{name}: "
+                + (
+                    "the zone is on, once, on the station's node only"
+                    if zone
+                    else "no node has a zone"
+                ),
+                here == [[True] if zone else [], []],
+                json.dumps([here, self.zones(target), self.zones(self.other(target))]),
+            )
+
+        for target in (N2, N1):
+            move(f"seated>{target}", target, True)
+
+        def without_power(name: str, away, after=None) -> None:
+            """The zone goes with the power, and comes on again with it, after the game's own countdown."""
+            self.node(N1, f"/keep-view-power?grid={station}&on=false", "POST")
+            check(
+                f"{name}: the zone goes with the power",
+                bool(_poll(lambda: not self.zones(N1) and not self.zones(N2), 20)),
+                json.dumps([self.zones(N1), self.zones(N2)]),
+            )
+            away()
+            on = f"/keep-view-power?grid={station}&on=true&countdown=20"
+            self.node(N1, on, "POST")
+            begin, seen, after = time.monotonic(), [], after or (lambda: N1)
+            home = after()
+            while time.monotonic() - begin < 90:
+                now = [[z["enabled"] for z in self.zones(node)] for node in (N1, N2)]
+                if not seen or seen[-1][1] != now:
+                    seen.append([round(time.monotonic() - begin, 1), now])
+                if now == [[True], [True]]:
+                    break
+                time.sleep(0.5)
+            there = [self.zones(node) for node in (home, self.other(home))]
+            self.zone = next((z["entityId"] for z in there[0]), 0)
+            self.bench.record(name, seen)
+            print(f"POWERBACK {name} {json.dumps(seen)}", flush=True)
+            check(
+                f"{name}: with power the zone comes back on, once, on the station's node",
+                [z["enabled"] for z in there[0]] == [True]
+                and len(there[1]) <= 1
+                and own(self.other(home)) == [],
+                json.dumps([seen, there]),
+            )
+
+        # The game alone first: what the station does whose node stays the same.
+        without_power("power, no change", lambda: time.sleep(20))
+        without_power(
+            "power, there and back",
+            lambda: [
+                move(f"seated, no power>{target}", target, False) for target in (N2, N1)
+            ],
+        )
+
+        def move_in_countdown() -> str:
+            time.sleep(5)
+            self.go(station, N2)
+            return N2
+
+        without_power(
+            "power, to node-2 in the countdown", lambda: None, move_in_countdown
+        )
+        self.go(station, N1)
+        self.node(N1, f"/keep-view-seat?client={A}", "POST")
+        self.node(N1, f"/block-test-safezone-off?block={block}", "POST")
+        time.sleep(2)
+        self.switch_on(N1)
+        for client in self.clients:
+            self.sees_zone(client)
 
     def leg_changes(self) -> None:
         loose = self.scatter()

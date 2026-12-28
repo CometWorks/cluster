@@ -15,6 +15,7 @@ using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
 using SpaceEngineers.Game.Entities.Blocks;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage;
 using VRage.Game;
 using VRage.Game.Components;
@@ -170,6 +171,9 @@ internal static partial class GhostGrids
                 if (entity is MyProgrammableBlock pb)
                     StopScript(pb);
             }
+            // SE-3261: closing the grid would do it too, but it puts who sits in it out of the seat.
+            foreach (MySafeZoneBlock block in tree.OfType<MySafeZoneBlock>())
+                BlockSafeZones.Leaves(block);
             grid.Save = false;
             grid.DestructibleBlocks = false;
             grid.Editable = false;
@@ -242,6 +246,10 @@ internal static partial class GhostGrids
         )
             throw new Exception("the shadow didn't take the change: " + cause);
     }
+
+    /// <summary>SE-3261: the grid leaves this node, as at the stop of its unit.</summary>
+    internal static void LeaveSelfTest(MyCubeGrid grid) =>
+        Leave(grid.EntityId, "self-test", [grid], []);
 
     internal static void EndSelfTest(MyCubeGrid grid)
     {
@@ -481,6 +489,9 @@ internal static partial class GhostGrids
             foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
                 switch (block)
                 {
+                    // Its zone closed at the stop.
+                    case MyObjectBuilder_SafeZoneBlock:
+                        return "safe zone block";
                     case MyObjectBuilder_LandingGear { IsLocked: true }:
                         return "landing gear locked";
                     case MyObjectBuilder_ShipConnector { Connected: true }:

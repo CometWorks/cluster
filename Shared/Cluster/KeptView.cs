@@ -1660,9 +1660,10 @@ internal static partial class KeptView
         Destroy(server, clientId, state.NetworkId);
         view.Report?.Lost(key, reason, Environment.TickCount64);
         Count((root ? "droppedRoot:" : "droppedPart:") + reason);
-        if (root)
+        // A seated player is a part of the grid (SE-3261).
+        if (root || state.IsBody)
             Log(
-                $"kept_view_drop client={clientId} networkId={state.NetworkId} body={state.IsBody} reason={reason}"
+                $"kept_view_drop client={clientId} networkId={state.NetworkId} body={state.IsBody} root={root} reason={reason}"
             );
     }
 

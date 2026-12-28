@@ -149,6 +149,19 @@ internal static partial class BlockSafeZones
         MySandboxGame.Static?.Invoke(() => Restore(block), "SE1-0231 safe zone");
     }
 
+    /// <summary>Game thread: the block's grid is simulated elsewhere from now on and stays here as a ghost. Its zone goes,
+    /// and the clients keep theirs until the other node's is there. The block still names the zone, as a ghost built from
+    /// its state does.</summary>
+    internal static void Leaves(MySafeZoneBlock block)
+    {
+        // Else the ghost's block makes a new zone when it gets power.
+        block.m_readyToRecieveEvents = false;
+        if (Zone(block, block.m_safeZoneManager?.SafeZoneEntityId ?? 0) is not { } zone)
+            return;
+        KeptView.HoldWhole(zone);
+        ClusterCloseScope.Run(zone.Close);
+    }
+
     private static void Restore(MySafeZoneBlock block)
     {
         if (block.MarkedForClose || block.Closed || GhostGrids.IsGhost(block.CubeGrid))

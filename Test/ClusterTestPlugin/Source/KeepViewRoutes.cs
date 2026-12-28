@@ -12,6 +12,7 @@ using Sandbox.Game.Replication;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage;
 using VRage.Game;
 using VRage.Game.Components;
@@ -629,6 +630,78 @@ internal static class KeepViewRoutes
             {
                 long grid = TestRoutes.Long(context, "grid");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Seats(grid)));
+            }
+        );
+        // POST /keep-view-passenger-seat?grid=&x=&y=&z=: a passenger seat in that cell.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-passenger-seat",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                var at = new Vector3I(
+                    int.Parse(TestRoutes.Query(context, "x", "0")),
+                    int.Parse(TestRoutes.Query(context, "y", "0")),
+                    int.Parse(TestRoutes.Query(context, "z", "0"))
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var on = (MyCubeGrid)MyEntities.GetEntityById(grid);
+                        Build(
+                            on,
+                            at,
+                            new(typeof(MyObjectBuilder_Cockpit), "PassengerSeatLarge"),
+                            Vector3.Up
+                        );
+                        return new { block = on.GetCubeBlock(at)?.FatBlock?.EntityId ?? 0 };
+                    })
+                );
+            }
+        );
+        // POST /keep-view-power?grid=&on=[&countdown=]: its batteries on or off. countdown: the seconds a safe zone
+        // block takes on this node from its power to its zone, 120 in the game.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-power",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                bool on = TestRoutes.Query(context, "on", "") == "true";
+                uint countdown = uint.Parse(TestRoutes.Query(context, "countdown", "0"));
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        if (countdown > 0)
+                            foreach (
+                                MySafeZoneBlock block in (
+                                    (MyCubeGrid)MyEntities.GetEntityById(grid)
+                                ).GetFatBlocks<MySafeZoneBlock>()
+                            )
+                                block.Definition.SafeZoneActivationTimeS = countdown;
+                        MyBatteryBlock[] all = ((MyCubeGrid)MyEntities.GetEntityById(grid))
+                            .GetFatBlocks<MyBatteryBlock>()
+                            .ToArray();
+                        foreach (MyBatteryBlock battery in all)
+                            battery.Enabled = on;
+                        return new { batteries = all.Length };
+                    })
+                );
+            }
+        );
+        // POST /keep-view-zone-block?grid=: a safe zone block beside the floor of a ship from /keep-view-spawn. A ship has no
+        // zone, only the block.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-zone-block",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => ZoneBlock(grid)));
             }
         );
         // POST /keep-view-seat?client=[&block=]: puts the client's body into that seat, or without one out of its seat.
@@ -1891,6 +1964,33 @@ internal static class KeepViewRoutes
                 free,
                 new MyDefinitionId(typeof(MyObjectBuilder_CryoChamber), "LargeBlockCryoChamber")
             ),
+        };
+    }
+
+    private static object ZoneBlock(long id)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        for (int x = -5; x <= -4; x++)
+        for (int z = -1; z <= 1; z++)
+            Build(grid, new Vector3I(x, 0, z));
+        var at = new Vector3I(-5, 1, -1);
+        Build(
+            grid,
+            at,
+            new MyDefinitionId(
+                typeof(ObjectBuilders.SafeZone.MyObjectBuilder_SafeZoneBlock),
+                "SafeZoneBlock"
+            ),
+            Vector3.Up,
+            at + new Vector3I(1, 1, 2)
+        );
+        return new
+        {
+            block = (
+                grid.GetCubeBlock(at)?.FatBlock
+                as SpaceEngineers.Game.Entities.Blocks.SafeZone.MySafeZoneBlock
+            )?.EntityId
+                ?? throw new InvalidOperationException("No safe zone block at " + at),
         };
     }
 

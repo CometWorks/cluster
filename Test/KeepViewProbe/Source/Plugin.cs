@@ -731,3 +731,57 @@ internal static class DestroyPatch
         return true;
     }
 }
+
+/// <summary>SE-3261: when a player's body arrives and goes again, in the order the client gets it. A body that is removed
+/// while it is still loading ends up in the world without belonging to its player.</summary>
+[HarmonyPatch(typeof(MyReplicationClient))]
+internal static class BodyPatch
+{
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        NetworkId,
+        byte
+    > Bodies = new();
+
+    private static readonly System.Reflection.MethodInfo TypeOf = AccessTools.Method(
+        typeof(MyReplicationLayer),
+        "GetTypeByTypeId"
+    );
+
+    /// <summary>The client still loads this object: the table's type is private to the game.</summary>
+    private static bool Loads(object pending, NetworkId id) =>
+        (bool)
+            AccessTools
+                .Method(pending.GetType(), "ContainsKey")
+                .Invoke(pending, new object[] { id });
+
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(MyReplicationClient.ProcessReplicationCreate))]
+    private static void Create(MyReplicationClient __instance, MyPacket packet)
+    {
+        long position = packet.BitStream.BitPosition;
+        TypeId type = packet.BitStream.ReadTypeId();
+        NetworkId id = packet.BitStream.ReadNetworkId();
+        packet.BitStream.SetBitPositionRead(position);
+        if (
+            (TypeOf.Invoke(__instance, new object[] { type }) as Type)?.Name
+            != "MyCharacterReplicable"
+        )
+            return;
+        Bodies[id] = 0;
+        Plugin.Write("bodycreate", $",\"id\":{id}");
+    }
+
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(MyReplicationClient.ProcessReplicationDestroy))]
+    private static void Destroy(object ___m_pendingReplicables, MyPacket packet)
+    {
+        long position = packet.BitStream.BitPosition;
+        NetworkId id = packet.BitStream.ReadNetworkId();
+        packet.BitStream.SetBitPositionRead(position);
+        if (Bodies.ContainsKey(id))
+            Plugin.Write(
+                "bodydestroy",
+                $",\"id\":{id},\"loading\":{(Loads(___m_pendingReplicables, id) ? "true" : "false")}"
+            );
+    }
+}
