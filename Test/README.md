@@ -180,6 +180,10 @@ ship, so its node takes it back, goes on with the script's memory and docks the 
 survive that. `rebuilt` is the same without the ship that is taken back in place, `pilot` with a client flying the ship.
 `crash`: the ship's node is killed, and the ship has to brake where the other node loads it. `player`: the node is
 recycled with a player beside the ships. One case per run, 2 to 7 minutes each.
+`python Test/group_move_scenario.py [--on-foot]` (P2-GROUP-MOVE, SE-3293): two clients on one node, 20 km apart, each
+with stations around it, and a load budget below the node's measured load. With `unit.groupMoves` false both stay;
+with it on, one player and every unit near it end up on the other node, no client is reconnected and nothing comes
+back.
 `python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
 the test station spawned as a dynamic grid and pushed at a set velocity. The first three cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a

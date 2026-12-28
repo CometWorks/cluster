@@ -30,7 +30,13 @@ internal sealed partial class DirectGateway
     );
 
     /// <summary>A group on its way: its units are held on the target like summoned ones until <c>Until</c>.</summary>
-    private sealed record GroupMove(string Source, string Target, ulong[] Clients, DateTime Until);
+    private sealed record GroupMove(
+        string Source,
+        string Target,
+        ulong[] Clients,
+        long[] Units,
+        DateTime Until
+    );
 
     private readonly List<GroupMove> _groupMoves = [];
 
@@ -159,13 +165,21 @@ internal sealed partial class DirectGateway
         _groupMoves.RemoveAll(move =>
             move.Until <= now || !served.Contains(move.Target) || retiring.Contains(move.Target)
         );
+        var online = rows.Where(x => !x.Offline).ToDictionary(x => x.Unit);
         foreach (GroupMove move in _groupMoves)
-        foreach (
-            CharacterPlace body in characters.Where(x =>
-                x.Carrier == 0 && x.Node == move.Source && move.Clients.Contains(x.Client)
+        {
+            foreach (
+                CharacterPlace body in characters.Where(x =>
+                    x.Carrier == 0 && x.Node == move.Source && move.Clients.Contains(x.Client)
+                )
             )
-        )
-            SendBodyAlone(body.Client, move.Source, move.Target, "its group moves");
+                SendBodyAlone(body.Client, move.Source, move.Target, "its group moves");
+            // The rest of the group counts on the target already, so the spread sends nothing else there for it.
+            double rest = move
+                .Units.Where(x => online.GetValueOrDefault(x)?.Owner.Node == move.Source)
+                .Sum(x => registry.UnitPlaceOf(x)?.LoadUs ?? 0);
+            CountMoved(move.Source, move.Target, rest);
+        }
 
         foreach (string node in _overloadedSince.Keys.Where(x => !spread.Overloaded(x)).ToArray())
             _overloadedSince.Remove(node);
@@ -238,17 +252,24 @@ internal sealed partial class DirectGateway
                 is not var (group, target)
             )
                 continue;
-            foreach (long unit in group.Units)
-                _unitSummons[unit] = (target, now + GroupMoveHold);
-            _groupMoves.Add(new(source, target, group.Clients, now + GroupMoveHold));
-            _groupMovedAt[source] = _groupMovedAt[target] = now;
             Console.WriteLine(
                 $"Unit placement: {source} is over its load budget ({load:F0} us/s) with {groups.Count} groups of players; "
                     + $"the one at {group.At[0]:F0}, {group.At[1]:F0}, {group.At[2]:F0} moves to {target} "
                     + $"({_spreadLoad.GetValueOrDefault(target):F0} us/s): {group.Clients.Length} players, "
                     + $"{group.Units.Length} units, {group.LoadUs:F0} us/s"
             );
+            foreach (long unit in group.Units)
+                _unitSummons[unit] = (target, now + GroupMoveHold);
+            _groupMoves.Add(new(source, target, group.Clients, group.Units, now + GroupMoveHold));
+            _groupMovedAt[source] = _groupMovedAt[target] = now;
+            CountMoved(source, target, group.LoadUs);
             return;
         }
+    }
+
+    private void CountMoved(string source, string target, double load)
+    {
+        _spreadLoad[source] = _spreadLoad.GetValueOrDefault(source) - load;
+        _spreadLoad[target] = _spreadLoad.GetValueOrDefault(target) + load;
     }
 }
