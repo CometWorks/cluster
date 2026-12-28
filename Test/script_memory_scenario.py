@@ -178,7 +178,14 @@ class Drones:
             lambda: all(self.looks().values()), 240, "the ships are loaded again"
         )
         time.sleep(3)
-        return self.looks()
+        # A ship on its way to its owner's node is on neither for a moment.
+        found = self.looks()
+        for _ in range(20):
+            if all(found.values()):
+                break
+            time.sleep(0.5)
+            found = self.looks()
+        return found
 
     def judge(self, case: str, before: dict, after: dict) -> None:
         def check(label, ok, detail) -> None:
