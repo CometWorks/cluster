@@ -58,7 +58,9 @@ def run(bench, encounters: int, limit: int) -> None:
             "unit.saveSeconds": "2",
         }
     )
-    owner = {tag: bench.cluster.node(N1, f"/faction-test-status?tag={tag}")["founderId"] for tag in ("SPRT", "GCMU", "FCTM")}
+    owner = {
+        tag: bench.cluster.node(N1, f"/faction-test-status?tag={tag}")["founderId"] for tag in ("SPRT", "GCMU", "FCTM")
+    }
     player = bench.cluster.node(N1, "/identity-test-create?name=se2130-player", "POST")["identityId"]
     made = bench.cluster.node(N1, f"/faction-test-create?founderId={player}&tag=CCP&name=se2130-players", "POST")
     bench.check("a player founded a faction", made["accepted"] is True, made)
@@ -142,6 +144,8 @@ def run(bench, encounters: int, limit: int) -> None:
         "abandoned": spawn("abandoned", 110_000, "20261229020501001-14:Kept", by="FCTM"),
         "player faction": spawn("player faction", 112_000, "20261229020601001-15:Kept", by="CCP"),
         "no record": spawn("no record", 106_000),
+        "emptied, abandoned": spawn("emptied, abandoned", 114_000, ":", by="FCTM"),
+        "emptied, player": spawn("emptied, player", 116_000, ":", f"&builtBy={player}"),
         "contract": spawn("contract", 108_000, "20261229020401001-13:Kept"),
     }
     bench.cluster.node("wa-1", f"/kept-grids-test?source=test&grids={kept['contract']}", "POST")
@@ -153,6 +157,8 @@ def run(bench, encounters: int, limit: int) -> None:
         )
         for i in range(encounters)
     ]
+    # MES's blank record, which names no spawn: an encounter each.
+    emptied = [spawn("emptied", 400_000 + 2_000 * i, ":") for i in range(6)]
     wait_until(lambda: len(rows()) == len(names), 90, "every probe is a unit")
     bench.cluster.handover_config({"unit.placement": "true"})
     wait_until(
@@ -181,19 +187,23 @@ def run(bench, encounters: int, limit: int) -> None:
     )
     bench.record("dry-run", dry)
     print("ROW dry-run " + json.dumps(dry), flush=True)
-    total = len(plain) + 5 + 4  # the pair, border and full ones, and four kept encounters
+    # the pair, border and full ones, and the kept encounters: four with a spawn, two emptied
+    total = len(plain) + len(emptied) + 5 + 6
     bench.check(
-        "the dry run counts the encounter units and names why four stay",
+        "the dry run counts the encounter units and names why six stay",
         dry["units"] == total
         and dry["encounters"] == total - 1
         and dry["globalEncounters"] == 1
         and dry["otherNpc"] == 1
         and dry["kept"]
         == {
-            "player or pilot blocks": 1,
-            "kept faction or station": 2,
+            "player or pilot blocks": 2,
+            "kept faction or station": 3,
             "contract target": 1,
         }
+        and dry["emptied"] == len(emptied) + 2
+        and dry["emptiedSplit"]["byFaction"]
+        == {"FCTM": {"units": 1, "removable": 0}, "SPRT": {"units": 7, "removable": 6}}
         and dry["other"]["removable"] == 1
         and dry["other"]["byFaction"] == {"SPRT": {"units": 1, "removable": 1}}
         and dry["other"]["byOffline"] == {"0-1 days": {"units": 1, "removable": 1}}
@@ -271,6 +281,11 @@ def run(bench, encounters: int, limit: int) -> None:
         len(gone & set(pair)) in (0, 2),
         sorted(gone & set(pair)),
     )
+    bench.check(
+        "emptied ones go like the others",
+        0 < end["emptied"] < dry["emptied"] and end["emptied"] == dry["emptied"] - len(gone & set(emptied)),
+        end["emptied"],
+    )
     order = [plain.index(g) for g in gone if g in plain]
     bench.check(
         "the picks are random, not the first or the last ones",
@@ -287,7 +302,7 @@ def run(bench, encounters: int, limit: int) -> None:
         not census & gone,
         len(census & gone),
     )
-    back = sorted(gone)[0]
+    back = sorted(gone & set(emptied))[0]
     bench.cluster.handover_config({"npc.offlineMax": "0"})
     time.sleep(3)
     post(f"/registry/units/restore?unit={back}")
@@ -295,6 +310,16 @@ def run(bench, encounters: int, limit: int) -> None:
         "a removed unit comes back from its kept save",
         rows().get(back, {}).get("Offline") is True,
         back,
+    )
+    # The removal dropped its census row, so a node now reads the emptied record from the save, as for a unit parked by an
+    # older build.
+    again = wait_until(
+        lambda: (lambda p: p if p["emptied"] == end["emptied"] + 1 else None)(plan()),
+        60,
+        "the restored unit's emptied record, read from its save",
+    )
+    bench.check(
+        "the restored unit counts as an emptied one again", again["units"] == end["units"] + 1, json.dumps(again)
     )
     loaded = post(f"/registry/units/load?unit={back}&node={N1}")
     wait_until(

@@ -25,6 +25,13 @@ namespace ClusterPlugin;
 /// </summary>
 internal static class MesUnits
 {
+    /// <summary>
+    /// In place of a spawn: a record without an identifier. MES writes a blank one onto every grid of an NPC or of nobody
+    /// that it didn't spawn on this server, so also over its own record after a handover. It tells that MES watched the
+    /// grid as an NPC's, not that MES spawned it. The Registry knows this value too (NpcEncounters.Emptied).
+    /// </summary>
+    internal const string Emptied = "emptied";
+
     /// <summary>MES's storage keys, today's and the one from before.</summary>
     internal static readonly Guid[] RecordKeys =
     {
@@ -40,8 +47,8 @@ internal static class MesUnits
     /// record. Faction = the tag of the faction that owns most of its blocks.</summary>
     internal sealed record Facts(string Stay, Dictionary<long, string> Spawns, string Faction);
 
-    /// <summary>The spawn a record names, <c>milliseconds:N:group</c>; empty without a record or without an identifier,
-    /// which MES gives only to the grids it spawned.</summary>
+    /// <summary>The spawn a record names, <c>milliseconds:N:group</c>, or <see cref="Emptied"/> without an identifier,
+    /// which MES gives only to the grids it spawned; empty without a record or with a damaged one.</summary>
     internal static string SpawnOf(string record)
     {
         if (string.IsNullOrEmpty(record))
@@ -69,7 +76,9 @@ internal static class MesUnits
         {
             return "";
         }
-        int dash = identifier?.IndexOf('-') ?? -1;
+        if (string.IsNullOrEmpty(identifier))
+            return Emptied;
+        int dash = identifier.IndexOf('-');
         return
             dash > 0
             // MES formats the hour with hh: the 12-hour clock.
@@ -104,9 +113,11 @@ internal static class MesUnits
     }
 
     internal static string SpawnOf(MyObjectBuilder_CubeGrid grid) =>
-        RecordKeys
-            .Select(key => SpawnOf(BlockBuilderEntry.Read(grid, key)))
-            .FirstOrDefault(spawn => spawn != "")
+        Best(RecordKeys.Select(key => SpawnOf(BlockBuilderEntry.Read(grid, key))));
+
+    /// <summary>The first spawn, else <see cref="Emptied"/> when one of them is.</summary>
+    internal static string Best(IEnumerable<string> spawns) =>
+        spawns.Where(spawn => spawn != "").OrderBy(spawn => spawn == Emptied).FirstOrDefault()
         ?? "";
 
     /// <summary>
@@ -118,13 +129,10 @@ internal static class MesUnits
         IReadOnlySet<long> rows
     )
     {
-        string subgrid = spawns
-            .Where(x => x.Value != "" && !rows.Contains(x.Key))
-            .OrderBy(x => x.Key)
-            .Select(x => x.Value)
-            .FirstOrDefault();
-        return grid =>
-            spawns.GetValueOrDefault(grid, "") is { Length: > 0 } own ? own : subgrid ?? "";
+        string subgrid = Best(
+            spawns.Where(x => !rows.Contains(x.Key)).OrderBy(x => x.Key).Select(x => x.Value)
+        );
+        return grid => Best([spawns.GetValueOrDefault(grid, ""), subgrid]);
     }
 
     /// <summary>

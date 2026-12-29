@@ -23,6 +23,11 @@ internal sealed record NpcEncounterReserve(double[]? Box, int Limit);
 /// </summary>
 internal static class NpcEncounters
 {
+    /// <summary>In place of a spawn: MES's record is there but names none (MesUnits.Emptied in Shared/Cluster).</summary>
+    internal const string Emptied = "emptied";
+
+    internal static bool IsSpawn(string? spawn) => !string.IsNullOrEmpty(spawn) && spawn != Emptied;
+
     /// <summary>A number per encounter for each of <paramref name="spawns"/>, -1 for a grid that is none (""). A null
     /// comes from a node or a save that predates the field, and counts as an encounter of its own.</summary>
     internal static int[] Number(IReadOnlyList<string?> spawns)
@@ -83,10 +88,14 @@ internal sealed partial class GatewayRegistry
             return null;
         if (grid.Kind == "unowned")
             return "";
-        return facts.Spawns?.TryGetValue(grid.Id, out string? own) == true
-            ? own
-            // The record is on a subgrid.
-            : facts.Spawns?.OrderBy(x => x.Key).Select(x => x.Value).FirstOrDefault() ?? "";
+        // Its own spawn, else that of a subgrid, else an emptied record of either.
+        return facts
+                .Spawns?.OrderBy(x => !NpcEncounters.IsSpawn(x.Value))
+                .ThenBy(x => x.Key != grid.Id)
+                .ThenBy(x => x.Key)
+                .Select(x => x.Value)
+                .FirstOrDefault()
+            ?? "";
     }
 
     /// <summary>

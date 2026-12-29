@@ -1383,6 +1383,17 @@ The cluster services see units (SE-2941):
   Units of live global encounters stay and don't count toward the limit. The dry run shows them as `globalEncounters`.
   Every other encounter unit that has to stay does count.
 
+  A unit whose MES record is emptied counts and goes like the others, as an encounter of its own. MES writes a blank
+  record onto every grid of an NPC or of nobody that it didn't spawn on this server: over its own one after a handover,
+  and onto NPC grids that a plugin or another mod made. The record therefore doesn't prove that MES spawned the grid.
+  Put the factions whose grids must stay into `npc.offlineKeepFactions`. The dry run counts these units as `emptied`
+  and splits them under `emptiedSplit` like `other` below, so look at its factions before you set a limit. What came
+  with such a unit is unknown: an escort can go while its ship stays, unless one rests on the other. An emptied record
+  takes no place in a cube of the spawn limit.
+
+  Blocks of a player whose identity the world has deleted (`RemoveOldIdentitiesH`) count as a player's while the player
+  still owns them. A deleted builder alone doesn't keep a unit, since prefabs carry the ids of their authors.
+
   A unit stays when a player or an NPC pilot owns or built a block in it, when a kept or custom faction or a trade
   station does, when a faction of `npc.offlineKeepFactions` (`OAB`, the abandoned player ships) owns or built a block in
   it, when a grid in it has no owner, when a contract points at it, when a body or a bag is in it, when it is the lobby,
@@ -1394,7 +1405,7 @@ The cluster services see units (SE-2941):
 
   The World Authority tells the Registry which grids contracts point at (`ContractTargets.cs`): the game's active
   contracts, and a plugin's own through the slot `CometWorks.Cluster.KeptGrids.v1` there, an `Action<string, long[]>` of
-  a source name and its whole list. Nothing is removed before the first report. NPC units without a record of MES are
+  a source name and its whole list. Nothing is removed before the first report. NPC units without any record of MES are
   never removed. The dry run counts them as `otherNpc` and splits them under `other`: how many would pass all these rules,
   by the faction that owns most blocks and by how long they have been offline.
 - Proxy antenna scan throttle and co-location hide (SE-2941). A node publishes the places of the units it simulates,

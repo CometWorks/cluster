@@ -23,7 +23,13 @@ internal sealed partial class GatewayRegistry
                     grids.Add(grid with { Offline = row.Offline, Spawn = null });
                     // A kept grid of an unknown spawn is a station rather than an encounter.
                     string? spawn = SpawnOf(row.Unit, grid);
-                    spawns.Add(spawn == null && grid.Kind is "keep" or "unowned" ? "" : spawn);
+                    // An emptied record names no spawn, so it takes no place in a cube either.
+                    spawns.Add(
+                        spawn == null && grid.Kind is "keep" or "unowned"
+                        || spawn == NpcEncounters.Emptied
+                            ? ""
+                            : spawn
+                    );
                 }
                 foreach ((long id, long deadline) in ledger.Encounters ?? [])
                     DirectGateway.MergeEncounter(encounters, id, deadline);

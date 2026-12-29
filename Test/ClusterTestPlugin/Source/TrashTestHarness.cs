@@ -190,12 +190,18 @@ public static class TrashTestHarness
             spawned.Storage ??= new MyModStorageComponent();
             spawned.Storage[MesNpcDataKey] = "cluster-test";
         }
-        // SE-2130: MES's record with the spawn's identifier (yyyyMMddhhmmssfff-N) and group, as "identifier:group".
+        // SE-2130: MES's record with the spawn's identifier (yyyyMMddhhmmssfff-N) and group, as "identifier:group", or
+        // ":" for the blank one MES writes onto a grid it didn't spawn on this server.
         if (mesSpawn?.Split(':', 2) is [var identifier, var group])
         {
+            KeepViewRoutes.ClaimStorage(MesNpcDataKey); // as MES does, or the save has no record
             using var record = new System.IO.MemoryStream();
-            WriteField(record, 4, group);
-            WriteField(record, 28, identifier);
+            record.Write([3 << 3, 5]); // SpawnType OtherNPC
+            if (identifier != "")
+            {
+                WriteField(record, 4, group);
+                WriteField(record, 28, identifier);
+            }
             spawned.Storage ??= new MyModStorageComponent();
             spawned.Storage[MesNpcDataKey] = Convert.ToBase64String(record.ToArray());
         }

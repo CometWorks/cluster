@@ -101,7 +101,7 @@ internal sealed partial class GatewayRegistry
     /// </summary>
     private NpcGrid[] KeepSpawns(long unit, NpcGrid[]? before, NpcGrid[] now)
     {
-        if (before is not { Length: > 0 } || now.All(grid => !string.IsNullOrEmpty(grid.Spawn)))
+        if (before is not { Length: > 0 } || now.All(grid => NpcEncounters.IsSpawn(grid.Spawn)))
             return now;
         Dictionary<long, string?> known = before.ToDictionary(
             grid => grid.Id,
@@ -110,7 +110,7 @@ internal sealed partial class GatewayRegistry
         return
         [
             .. now.Select(grid =>
-                string.IsNullOrEmpty(grid.Spawn)
+                !NpcEncounters.IsSpawn(grid.Spawn)
                 && known.GetValueOrDefault(grid.Id) is { Length: > 0 } spawn
                     ? grid with
                     {

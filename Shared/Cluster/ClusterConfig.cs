@@ -535,8 +535,9 @@ public static class ClusterConfig
         ["npc.sweepMaxRemovals"] = "50",
         // SE-2130, the Gateway's: the sweep above only sees grids that a node simulates. While offlineMax or more offline
         // units hold an MES encounter, encounters picked at random are removed, up to offlineCleanupBatch units every
-        // offlineCleanupSeconds; 0 = off. Live global encounters stay and don't count. The grids the sweep keeps stay, and so does a unit with anything of a player or
-        // a pilot in it. GET /registry/npc-offline-cleanup?limit= tells what a limit would remove.
+        // offlineCleanupSeconds; 0 = off. Live global encounters stay and don't count. The grids the sweep keeps stay, and
+        // so does a unit with anything of a player or a pilot in it. A blank MES record counts as an encounter, and MES
+        // writes one onto any NPC grid: check the factions in GET /registry/npc-offline-cleanup?limit= before setting this.
         // offlineKeepFactions: a unit with a block one of these factions owns or built stays too. OAB has the ships players
         // abandoned, and a captured encounter among them still has its MES record. The sweep above doesn't use this list.
         ["npc.offlineMax"] = "0",

@@ -84,13 +84,16 @@ internal static partial class ClusterSelfTest
             "MES's record gives the spawn's time, number and group"
         );
         Check(
-            MesUnits.SpawnOf(Record("X", null)) == ""
-                && MesUnits.SpawnOf(Record("X", "")) == ""
-                && MesUnits.SpawnOf(Record("X", "bad-1")) == ""
+            MesUnits.SpawnOf(Record("X", null)) == MesUnits.Emptied
+                && MesUnits.SpawnOf(Record("X", "")) == MesUnits.Emptied,
+            "a record without an identifier is an emptied one"
+        );
+        Check(
+            MesUnits.SpawnOf(Record("X", "bad-1")) == ""
                 && MesUnits.SpawnOf("????") == ""
                 && MesUnits.SpawnOf("IgU=") == ""
                 && MesUnits.SpawnOf((string)null) == "",
-            "a grid MES only watches, a damaged record and no record give no spawn"
+            "a damaged record and no record give no spawn"
         );
         var rows = MesUnits.SpawnsOfRows(
             new System.Collections.Generic.Dictionary<long, string>

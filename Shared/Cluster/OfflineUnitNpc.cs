@@ -148,7 +148,7 @@ internal static class OfflineUnitNpc
         var rows = new List<object>();
         // SE-2130: the record of a spawn may be on a subgrid. The rows with a big owner take it over.
         var spawns = grids.ToDictionary(grid => grid.EntityId, MesUnits.SpawnOf);
-        string any = spawns.Values.FirstOrDefault(spawn => spawn != "") ?? "";
+        string any = MesUnits.Best(spawns.Values);
         foreach (MyObjectBuilder_CubeGrid grid in grids)
         {
             if (
@@ -185,9 +185,9 @@ internal static class OfflineUnitNpc
                     k = NpcCensusService.Name(kind),
                     d = drop,
                     e = 0L,
-                    m = kind == NpcCensusService.GridKind.Unowned ? ""
-                    : spawns[grid.EntityId] != "" ? spawns[grid.EntityId]
-                    : any,
+                    m = kind == NpcCensusService.GridKind.Unowned
+                        ? ""
+                        : MesUnits.Best([spawns[grid.EntityId], any]),
                 }
             );
         }

@@ -166,6 +166,11 @@ internal static partial class SelfTest
                 == bed.Registry.UnitNpcCensus().Grids.Single(grid => grid.Id == 50010).Encounter,
             "a grid whose record MES emptied on another node keeps its spawn"
         );
+        Report(5002, 100, "emptied");
+        Check(
+            bed.Registry.UnitNpcCensus().Grids.Single(grid => grid.Id == 50020).Encounter >= 0,
+            "an emptied record doesn't replace a known spawn"
+        );
 
         // ---- the cleanup: 5001 has a sister online
         var stays = new Dictionary<long, string> { [5001] = "part of an online encounter" };
@@ -192,6 +197,18 @@ internal static partial class SelfTest
         Report(6012, 36_000, "85000:1:A");
         GoOffline(6012, new UnitNpcFacts("", Spawns(6012, "85000:1:A")), letGo: false);
         Stays(6012, "just unloaded");
+        // Emptied records: each unit alone, under the same rules. One stands on a player's ship.
+        Park(6015, 45_000, "emptied", "kept faction or station");
+        Stays(6015, "kept faction or station");
+        Park(6016, 46_000, "emptied");
+        Park(6017, 46_020, "", "player or pilot blocks");
+        Stays(6016, "tied to a unit that stays");
+        for (int i = 0; i < 4; i++)
+            Park(7200 + i, 250_000 + 1000 * i, "emptied");
+        // As live's old units: no spawn in the census row, the emptied record only in the save.
+        bed.Registry.CreateUnit(7204, "one");
+        Report(7204, 254_000, null);
+        GoOffline(7204, new UnitNpcFacts("", Spawns(7204, "emptied"), "PIRT"));
         // Not encounters: an NPC grid without a record, one nobody has read, and an ownerless wreck.
         Park(6009, 40_000, "");
         Park(6013, 43_000, "86000:1:A");
@@ -232,24 +249,39 @@ internal static partial class SelfTest
                 && dry.Other.Removable == 1
                 && dry.Other.Kept.GetValueOrDefault("contract target") == 1
                 && dry.Other.Kept.Values.Sum() == dry.OtherNpc - 1
-                && dry.Other.ByFaction["PIRT"] is { Units: 3, Removable: 1 }
-                && dry.Other.ByOffline["0-1 days"] is { Units: 3, Removable: 1 },
+                && dry.Other.ByFaction["PIRT"] is { Units: 4, Removable: 1 }
+                && dry.Other.ByOffline["0-1 days"] is { Units: 4, Removable: 1 },
             "the units without a record are split: "
                 + System.Text.Json.JsonSerializer.Serialize(dry.Other)
         );
         Check(
-            dry.Units == stays.Count + 22
-                && dry.Removable == 22
+            dry.Units == stays.Count + 27
+                && dry.Removable == 27
                 && dry.GlobalEncounters == globals.Length
                 && dry.Unknown == 1
-                && dry.OtherNpc == 3
+                && dry.OtherNpc == 4
                 && dry.Kept.Values.Sum() == stays.Count
                 && stays
                     .Values.GroupBy(x => x)
                     .All(x => dry.Kept.GetValueOrDefault(x.Key) == x.Count())
                 && dry.Size.Antennas == 2 * dry.Units
-                && dry.Removal.Units is 13 or 14,
+                && dry.Removal.Units - (dry.Units - 19) is 0 or 1,
             "the dry run counts: " + System.Text.Json.JsonSerializer.Serialize(dry)
+        );
+        Check(
+            dry.Emptied == 7
+                && dry.EmptiedSplit.Removable == 5
+                && dry.EmptiedSplit.Kept.Values.Sum() == 2
+                && dry.EmptiedSplit.ByFaction["PIRT"] is { Units: 7, Removable: 5 }
+                && dry.Encounters == dry.Units - 2,
+            "the emptied ones have their own split and are an encounter each: "
+                + System.Text.Json.JsonSerializer.Serialize(dry.EmptiedSplit)
+        );
+        Check(
+            bed.Registry.UnitNpcCensus()
+                .Grids.Where(grid => grid.Id is 72000 or 72040)
+                .All(grid => grid.Encounter == -1),
+            "an emptied record takes no place in a cube"
         );
         Check(
             Clean(20, remove: false, held: 6004).Units == dry.Units && There(8000),
@@ -285,6 +317,7 @@ internal static partial class SelfTest
             There(loaded)
                 && stays
                     .Keys.Append(6007)
+                    .Append(6017)
                     .Append(6009)
                     .Append(6010)
                     .Append(6011)
