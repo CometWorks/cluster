@@ -597,10 +597,9 @@ public static class ClusterRuntime
         GridAddTrace.Install();
         AntennaGraphService.Install();
         OfflineUnitService.Install(); // SE-2941
-        if (IsClustered)
-            if (IsWorldAuthority)
-                ContractTargets.Install(); // SE-2130
-        NpcCensusService.Install(); // #1354: the census slots for mod-mes; unset on a plain server
+        NpcCensusService.Install(); // #1354: the census slots for mod-mes; unset without a registry
+        if (IsClustered && IsWorldAuthority)
+            ContractTargets.Install(); // SE-2130
         RemotePullService.Install();
         OfflineRateCache.Install();
         AccountingClock.Install();

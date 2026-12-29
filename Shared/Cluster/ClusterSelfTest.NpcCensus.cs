@@ -313,13 +313,22 @@ internal static partial class ClusterSelfTest
             refused = true;
         }
         Check(refused, "npc.unvisitedMinutes is whole minutes");
+        var slots = new System.Collections.Generic.Dictionary<string, object>();
+        NpcCensusService.Publish(clustered: false, slots.Add);
+        Check(slots.Count == 0, "a server without a registry publishes no census slot");
+        NpcCensusService.Publish(clustered: true, slots.Add);
+        Check(slots.Count == 5, "a cluster node publishes five");
         if (ClusterRuntime.IsClustered)
             Check(
                 AppDomain.CurrentDomain.GetData(NpcCensusService.CountSlot)
                     is Func<double, double, double, double, int>
                     && AppDomain.CurrentDomain.GetData(NpcCensusService.AgeSlot) is Func<double>
                     && AppDomain.CurrentDomain.GetData(NpcCensusService.OnlineCountSlot)
-                        is Func<double, double, double, double, int>,
+                        is Func<double, double, double, double, int>
+                    && AppDomain.CurrentDomain.GetData(NpcCensusService.EncountersSlot)
+                        is Func<double[], int>
+                    && AppDomain.CurrentDomain.GetData(NpcCensusService.ReserveSlot)
+                        is Func<double[], int, System.Threading.Tasks.Task<int>>,
                 "a cluster node publishes the census slots"
             );
     }

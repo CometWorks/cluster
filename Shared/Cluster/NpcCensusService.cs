@@ -139,21 +139,22 @@ public static class NpcCensusService
 
     public static void Install()
     {
-        ClusterRuntime.AuthorizeRegistryClient(Gateway);
-        AppDomain.CurrentDomain.SetData(
-            CountSlot,
-            (Func<double, double, double, double, int>)Count
-        );
-        AppDomain.CurrentDomain.SetData(AgeSlot, (Func<double>)AgeSeconds);
-        AppDomain.CurrentDomain.SetData(
-            OnlineCountSlot,
-            (Func<double, double, double, double, int>)CountOnline
-        );
-        AppDomain.CurrentDomain.SetData(EncountersSlot, (Func<double[], int>)CountEncounters);
-        AppDomain.CurrentDomain.SetData(
-            ReserveSlot,
-            (Func<double[], int, Task<int>>)ReserveEncounter
-        );
+        if (ClusterRuntime.IsClustered)
+            ClusterRuntime.AuthorizeRegistryClient(Gateway);
+        Publish(ClusterRuntime.IsClustered, AppDomain.CurrentDomain.SetData);
+    }
+
+    /// <summary>The slots, only in a cluster: a set slot with no census behind it answers "unknown", and the plugins that
+    /// read it then refuse every encounter.</summary>
+    internal static void Publish(bool clustered, Action<string, object> set)
+    {
+        if (!clustered)
+            return;
+        set(CountSlot, (Func<double, double, double, double, int>)Count);
+        set(AgeSlot, (Func<double>)AgeSeconds);
+        set(OnlineCountSlot, (Func<double, double, double, double, int>)CountOnline);
+        set(EncountersSlot, (Func<double[], int>)CountEncounters);
+        set(ReserveSlot, (Func<double[], int, Task<int>>)ReserveEncounter);
     }
 
     public static int CountEncounters(double[] box) =>

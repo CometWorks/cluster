@@ -246,7 +246,7 @@ internal static partial class SelfTest
         OfflineNpcCleanup dry = Clean(20, remove: false, held: 6004);
         Check(
             dry.ContractGrids == 2
-                && dry.Other.Removable == 1
+                && dry.Other!.Removable == 1
                 && dry.Other.Kept.GetValueOrDefault("contract target") == 1
                 && dry.Other.Kept.Values.Sum() == dry.OtherNpc - 1
                 && dry.Other.ByFaction["PIRT"] is { Units: 4, Removable: 1 }
@@ -264,13 +264,13 @@ internal static partial class SelfTest
                 && stays
                     .Values.GroupBy(x => x)
                     .All(x => dry.Kept.GetValueOrDefault(x.Key) == x.Count())
-                && dry.Size.Antennas == 2 * dry.Units
+                && dry.Size!.Antennas == 2 * dry.Units
                 && dry.Removal.Units - (dry.Units - 19) is 0 or 1,
             "the dry run counts: " + System.Text.Json.JsonSerializer.Serialize(dry)
         );
         Check(
             dry.Emptied == 7
-                && dry.EmptiedSplit.Removable == 5
+                && dry.EmptiedSplit!.Removable == 5
                 && dry.EmptiedSplit.Kept.Values.Sum() == 2
                 && dry.EmptiedSplit.ByFaction["PIRT"] is { Units: 7, Removable: 5 }
                 && dry.Encounters == dry.Units - 2,
@@ -289,7 +289,8 @@ internal static partial class SelfTest
         );
         Check(Clean(0, held: 6004).Removal.Units == 0, "0 is off");
         Check(
-            Clean(dry.Units + 1, held: 6004).Removal.Units == 0,
+            Clean(dry.Units + 1, held: 6004) is { Removal.Units: 0 } below
+                && below.Units == dry.Units,
             "fewer than the limit: nothing goes"
         );
         Check(

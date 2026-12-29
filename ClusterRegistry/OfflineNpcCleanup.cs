@@ -5,7 +5,8 @@ using System.Text.Json.Serialization;
 namespace ClusterRegistry;
 
 /// <summary>What the cleanup found, and what it removed or would remove. Sizes are characters of the Registry's
-/// store.</summary>
+/// store. The parts that only describe (the splits and Size) are null outside a dry run, and a removal pass below the
+/// limit counts without looking for reasons to stay.</summary>
 internal sealed record OfflineNpcCleanup(
     [property: JsonPropertyName("limit")] int Limit,
     // The offline units with a grid of a MES spawn that an NPC still owns, and those with an emptied MES record: what
@@ -16,7 +17,7 @@ internal sealed record OfflineNpcCleanup(
     [property: JsonPropertyName("kept")] SortedDictionary<string, int> Kept,
     // Those of Units whose MES records all are emptied: a count, and the same split as Other.
     [property: JsonPropertyName("emptied")] int Emptied,
-    [property: JsonPropertyName("emptiedSplit")] OfflineNpcOther EmptiedSplit,
+    [property: JsonPropertyName("emptiedSplit")] OfflineNpcOther? EmptiedSplit,
     // Offline units of live global encounters, with a MES record or not. Not counted anywhere else and not removed.
     [property: JsonPropertyName("globalEncounters")] int GlobalEncounters,
     // Offline units with NPC grids that no node has read for the facts yet. Not counted and not removed.
@@ -24,10 +25,10 @@ internal sealed record OfflineNpcCleanup(
     // Offline units with NPC grids and no MES record. Not counted and not removed.
     [property: JsonPropertyName("otherNpc")] int OtherNpc,
     // The same units in detail, to decide whether they should go too.
-    [property: JsonPropertyName("other")] OfflineNpcOther Other,
+    [property: JsonPropertyName("other")] OfflineNpcOther? Other,
     // The grids contracts point at; null until the World Authority has told them, and nothing is removed before that.
     [property: JsonPropertyName("contractGrids")] int? ContractGrids,
-    [property: JsonPropertyName("size")] OfflineNpcSize Size,
+    [property: JsonPropertyName("size")] OfflineNpcSize? Size,
     [property: JsonPropertyName("removal")] OfflineNpcSize Removal
 );
 
@@ -130,13 +131,6 @@ internal sealed partial class GatewayRegistry
                 else
                     others.Add(ledger.Unit);
             }
-            int[] numbers = NpcEncounters.Number([.. spawns.Select(x => x.Spawn)]);
-            ILookup<int, long> unitsOf = spawns
-                .Zip(numbers)
-                .ToLookup(x => x.Second, x => x.First.Unit);
-            ILookup<long, int> encountersOf = spawns
-                .Zip(numbers)
-                .ToLookup(x => x.First.Unit, x => x.Second);
             long[] units =
             [
                 .. spawns
@@ -144,7 +138,37 @@ internal sealed partial class GatewayRegistry
                     .Select(x => x.Unit)
                     .Distinct(),
             ];
-
+            // Handovers wait for this lock, and most passes end here.
+            if (remove && units.Length < limit)
+            {
+                int before = _state.UnitSavesKept.Count;
+                DropOldKeptSaves();
+                if (before != _state.UnitSavesKept.Count)
+                    Persist();
+                return new(
+                    limit,
+                    units.Length,
+                    Encounters: 0,
+                    Removable: 0,
+                    kept,
+                    emptied.Count,
+                    EmptiedSplit: null,
+                    global.Count,
+                    unknown,
+                    others.Count,
+                    Other: null,
+                    ContractGrids: null,
+                    Size: null,
+                    Removal: SizeOf([])
+                );
+            }
+            int[] numbers = NpcEncounters.Number([.. spawns.Select(x => x.Spawn)]);
+            ILookup<int, long> unitsOf = spawns
+                .Zip(numbers)
+                .ToLookup(x => x.Second, x => x.First.Unit);
+            ILookup<long, int> encountersOf = spawns
+                .Zip(numbers)
+                .ToLookup(x => x.First.Unit, x => x.Second);
             HashSet<long> aboard =
             [
                 .. _state.CharacterUnits.Values.Select(x => x.Carrier),
@@ -152,7 +176,8 @@ internal sealed partial class GatewayRegistry
             ];
             HashSet<long> contracts = [.. _state.NpcKeptGrids.Values.SelectMany(x => x)];
             var stay = new Dictionary<long, string>();
-            foreach (long unit in units.Concat(others))
+            // The units without a record are only looked at to describe them.
+            foreach (long unit in remove ? units : units.Concat(others))
                 if (StayReason(unit, aboard, contracts, held) is { } reason)
                     stay[unit] = reason;
             // What goes together or not at all: the units of one encounter, and units that rest on each other, since the
@@ -173,7 +198,8 @@ internal sealed partial class GatewayRegistry
                 )
                 .ToLookup(x => x.A, x => x.B);
             List<long[]> groups = Groups(units);
-            Groups(others);
+            if (!remove)
+                Groups(others);
             List<long[]> Groups(IReadOnlyCollection<long> from)
             {
                 HashSet<long> free = [.. from.Where(unit => !stay.ContainsKey(unit))];
@@ -225,13 +251,13 @@ internal sealed partial class GatewayRegistry
                 units.Count(unit => !stay.ContainsKey(unit)),
                 kept,
                 emptied.Count,
-                Split(emptied, stay),
+                remove ? null : Split(emptied, stay),
                 global.Count,
                 unknown,
                 others.Count,
-                Split(others, stay),
+                remove ? null : Split(others, stay),
                 told ? contracts.Count : null,
-                SizeOf(units),
+                remove ? null : SizeOf(units),
                 SizeOf(picked)
             );
             if (!remove)
@@ -379,6 +405,7 @@ internal sealed partial class GatewayRegistry
 internal sealed partial class DirectGateway
 {
     private DateTime _offlineNpcNext;
+    private static readonly TimeSpan OfflineNpcIdle = TimeSpan.FromMinutes(1);
 
     private OfflineNpcCleanup CleanOfflineNpc(int limit, int max, bool remove, DateTime now) =>
         _registry!.CleanOfflineNpc(
@@ -408,6 +435,9 @@ internal sealed partial class DirectGateway
             remove: true,
             now
         );
+        // Everything left has to stay for now, and only a full pass can tell when that changes.
+        if (done.Units >= limit && done.Removal.Units == 0)
+            _offlineNpcNext = now + OfflineNpcIdle;
         if (done.Removal.Units > 0)
             Console.WriteLine(
                 $"Offline NPC cleanup: {done.Removal.Units} units removed ({done.Removal.Grids} grids), "

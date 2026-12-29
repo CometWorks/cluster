@@ -1379,17 +1379,19 @@ The cluster services see units (SE-2941):
   Registry removes encounters picked at random until fewer are left: at most `npc.offlineCleanupBatch` (10) units every
   `npc.offlineCleanupSeconds` (10). The pick and the end of the row are one step under the Registry's lock, so a unit
   that is called up at that moment is either gone or loaded. After a restart the next pass counts again.
+  Handovers wait for that lock: with 8,000 units a pass takes about 1 ms below the limit and 8 ms above it. Above the
+  limit with nothing left to remove, the next pass comes after a minute.
 
   Units of live global encounters stay and don't count toward the limit. The dry run shows them as `globalEncounters`.
   Every other encounter unit that has to stay does count.
 
   A unit whose MES record is emptied counts and goes like the others, as an encounter of its own. MES writes a blank
-  record onto every grid of an NPC or of nobody that it didn't spawn on this server: over its own one after a handover,
-  and onto NPC grids that a plugin or another mod made. The record therefore doesn't prove that MES spawned the grid.
-  Put the factions whose grids must stay into `npc.offlineKeepFactions`. The dry run counts these units as `emptied`
-  and splits them under `emptiedSplit` like `other` below, so look at its factions before you set a limit. What came
-  with such a unit is unknown: an escort can go while its ship stays, unless one rests on the other. An emptied record
-  takes no place in a cube of the spawn limit.
+  record onto every grid of an NPC or of nobody that it didn't spawn on this server: over its own one after a
+  handover, and onto NPC grids that a plugin or another mod made. **A blank record therefore doesn't prove that MES
+  spawned the grid.** Before the first removal, read `emptiedSplit` in the dry run (`emptied` is the count): it splits
+  these units by faction, like `other` below. Put every faction whose grids must stay into `npc.offlineKeepFactions`,
+  then set a limit. What came with such a unit is unknown: an escort can go while its ship stays, unless one rests on
+  the other. An emptied record takes no place in a cube of the spawn limit.
 
   Blocks of a player whose identity the world has deleted (`RemoveOldIdentitiesH`) count as a player's while the player
   still owns them. A deleted builder alone doesn't keep a unit, since prefabs carry the ids of their authors.
