@@ -176,6 +176,27 @@ internal static class TrashRoutes
                 TestRoutes.Json(context, 200, new { count = count(box), granted });
             }
         );
+        // POST /kept-grids-test?source=&grids=1,2 - SE-2130, World Authority: what a plugin with contracts of its own does.
+        TestRoutes.Add(
+            "POST",
+            "/kept-grids-test",
+            context =>
+            {
+                var keep =
+                    (Action<string, long[]>)
+                        AppDomain.CurrentDomain.GetData("CometWorks.Cluster.KeptGrids.v1");
+                keep(
+                    TestRoutes.Query(context, "source"),
+                    [
+                        .. TestRoutes
+                            .Query(context, "grids")
+                            .Split(',')
+                            .Select(id => long.Parse(id, CultureInfo.InvariantCulture)),
+                    ]
+                );
+                TestRoutes.Json(context, 200, new { });
+            }
+        );
         // POST /encounter-test-timer?encounter=&minutes= - SE-2152: the minutes left on a global encounter's vanilla
         // removal timer.
         TestRoutes.Add(

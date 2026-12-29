@@ -43,7 +43,10 @@ internal static partial class SelfTest
         {
             bed.Registry.CreateUnit(unit, "one");
             Report(unit, x, spawn, kind);
-            GoOffline(unit, stay == null ? null : new UnitNpcFacts(stay, Spawns(unit, spawn)));
+            GoOffline(
+                unit,
+                stay == null ? null : new UnitNpcFacts(stay, Spawns(unit, spawn), "PIRT")
+            );
         }
         static Dictionary<long, string> Spawns(long unit, string? spawn) =>
             string.IsNullOrEmpty(spawn) ? [] : new() { [unit * 10] = spawn };
@@ -184,6 +187,9 @@ internal static partial class SelfTest
         Stays(6012, "just unloaded");
         // Not encounters: an NPC grid without a record, one nobody has read, and an ownerless wreck.
         Park(6009, 40_000, "");
+        Park(6013, 43_000, "86000:1:A");
+        Park(6014, 44_000, "");
+        Stays(6013, "contract target");
         Park(6010, 41_000, null, stay: null);
         Park(6011, 42_000, "", kind: "unowned");
         for (int i = 0; i < 20; i++)
@@ -192,18 +198,35 @@ internal static partial class SelfTest
         Park(7100, 200_000, "900000:1:D");
         Park(7101, 200_500, "900000:2:D");
 
+        Check(
+            Clean(20, held: 6004) is { ContractGrids: null, Removal.Units: 0 },
+            "nothing goes before the World Authority has told which grids contracts point at"
+        );
+        bed.Registry.KeepNpcGrids(new("contracts", []));
+        bed.Registry.KeepNpcGrids(new("plugin", [60130, 60140]));
+
         OfflineNpcCleanup dry = Clean(20, remove: false, held: 6004);
+        Check(
+            dry.ContractGrids == 2
+                && dry.Other.Removable == 1
+                && dry.Other.Kept.GetValueOrDefault("contract target") == 1
+                && dry.Other.Kept.Values.Sum() == dry.OtherNpc - 1
+                && dry.Other.ByFaction["PIRT"] is { Units: 3, Removable: 1 }
+                && dry.Other.ByOffline["0-1 days"] is { Units: 3, Removable: 1 },
+            "the units without a record are split: "
+                + System.Text.Json.JsonSerializer.Serialize(dry.Other)
+        );
         Check(
             dry.Units == stays.Count + 22
                 && dry.Removable == 22
                 && dry.Unknown == 1
-                && dry.OtherNpc == 2
+                && dry.OtherNpc == 3
                 && dry.Kept.Values.Sum() == stays.Count
                 && stays
                     .Values.GroupBy(x => x)
                     .All(x => dry.Kept.GetValueOrDefault(x.Key) == x.Count())
                 && dry.Size.Antennas == 2 * dry.Units
-                && dry.Removal.Units is >= 11 and <= 12,
+                && dry.Removal.Units is 13 or 14,
             "the dry run counts: " + System.Text.Json.JsonSerializer.Serialize(dry)
         );
         Check(
@@ -238,7 +261,13 @@ internal static partial class SelfTest
         OfflineNpcCleanup all = Clean(1, held: 6004);
         Check(
             There(loaded)
-                && stays.Keys.Append(6007).Append(6009).Append(6010).Append(6011).All(There)
+                && stays
+                    .Keys.Append(6007)
+                    .Append(6009)
+                    .Append(6010)
+                    .Append(6011)
+                    .Append(6014)
+                    .All(There)
                 && all.Removable == all.Removal.Units
                 && Clean(1, held: 6004).Units == stays.Count,
             "at a limit of 1 only what must stay is left: "

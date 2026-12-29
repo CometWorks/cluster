@@ -37,8 +37,8 @@ internal static class MesUnits
 
     /// <summary>What the Registry keeps of a unit's save. Stay = why the unit has to stay, empty when nothing in it
     /// speaks against its removal. Spawns = the spawn (<see cref="SpawnOf(string)"/>) of each grid that has a
-    /// record.</summary>
-    internal sealed record Facts(string Stay, Dictionary<long, string> Spawns);
+    /// record. Faction = the tag of the faction that owns most of its blocks.</summary>
+    internal sealed record Facts(string Stay, Dictionary<long, string> Spawns, string Faction);
 
     /// <summary>The spawn a record names, <c>milliseconds:N:group</c>; empty without a record or without an identifier,
     /// which MES gives only to the grids it spawned.</summary>
@@ -140,7 +140,19 @@ internal static class MesUnits
             .Select(grid => (grid.EntityId, Spawn: SpawnOf(grid)))
             .Where(x => x.Spawn != "")
             .ToDictionary(x => x.EntityId, x => x.Spawn);
-        return new Facts(StayOf(grids, loose), spawns);
+        long owner =
+            grids
+                .SelectMany(grid => grid.CubeBlocks)
+                .Where(block => block.Owner != 0)
+                .GroupBy(block => block.Owner)
+                .MaxBy(blocks => blocks.Count())
+                ?.Key
+            ?? 0;
+        return new Facts(
+            StayOf(grids, loose),
+            spawns,
+            MySession.Static.Factions.TryGetPlayerFaction(owner)?.Tag ?? "none"
+        );
     }
 
     private static string StayOf(

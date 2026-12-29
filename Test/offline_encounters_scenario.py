@@ -56,18 +56,11 @@ def run(bench, encounters: int, limit: int) -> None:
             "unit.saveSeconds": "2",
         }
     )
-    owner = {
-        tag: bench.cluster.node(N1, f"/faction-test-status?tag={tag}")["founderId"]
-        for tag in ("SPRT", "GCMU")
-    }
-    player = bench.cluster.node(N1, "/identity-test-create?name=se2130-player", "POST")[
-        "identityId"
-    ]
+    owner = {tag: bench.cluster.node(N1, f"/faction-test-status?tag={tag}")["founderId"] for tag in ("SPRT", "GCMU")}
+    player = bench.cluster.node(N1, "/identity-test-create?name=se2130-player", "POST")["identityId"]
     names: dict[int, str] = {}
 
-    def spawn(
-        name: str, x: float, spawned: str = "", query: str = "", by: str = "SPRT"
-    ) -> int:
+    def spawn(name: str, x: float, spawned: str = "", query: str = "", by: str = "SPRT") -> int:
         made = bench.cluster.node(
             N1,
             f"/trash-test-spawn?x={x}&y=5000&z=5000&blocks=8&npc=true&owner={owner[by]}"
@@ -110,8 +103,7 @@ def run(bench, encounters: int, limit: int) -> None:
         spawn("full", 5 * CUBE + 9000, "20261229010401001-9:Full"),
     ]
     wait_until(
-        lambda: {*pair, border, *full}
-        <= {int(g["id"]) for g in get("/registry/npc-census")["grids"]}
+        lambda: {*pair, border, *full} <= {int(g["id"]) for g in get("/registry/npc-census")["grids"]}
         and all(ask(n, 5, None)["count"] == 2 for n in (N1, N2)),
         90,
         "the encounters in both nodes' census",
@@ -139,15 +131,13 @@ def run(bench, encounters: int, limit: int) -> None:
 
     # ---- 2. the cleanup
     kept = {
-        "player": spawn(
-            "player", 100_000, "20261229020101001-10:Kept", f"&builtBy={player}"
-        ),
+        "player": spawn("player", 100_000, "20261229020101001-10:Kept", f"&builtBy={player}"),
         "faction": spawn("faction", 102_000, "20261229020201001-11:Kept", by="GCMU"),
-        "global": spawn(
-            "global", 104_000, "20261229020301001-12:Kept", "&encounter=-1"
-        ),
+        "global": spawn("global", 104_000, "20261229020301001-12:Kept", "&encounter=-1"),
         "no record": spawn("no record", 106_000),
+        "contract": spawn("contract", 108_000, "20261229020401001-13:Kept"),
     }
+    bench.cluster.node("wa-1", f"/kept-grids-test?source=test&grids={kept['contract']}", "POST")
     plain = [
         spawn(
             "plain",
@@ -165,8 +155,7 @@ def run(bench, encounters: int, limit: int) -> None:
     )
     bench.check(
         "the full cube has no place while its encounters are offline",
-        (n := ask_both(5)) == 0
-        and all(ask(x, 5, None)["count"] == 2 for x in (N1, N2)),
+        (n := ask_both(5)) == 0 and all(ask(x, 5, None)["count"] == 2 for x in (N1, N2)),
         n,
     )
     dry = wait_until(
@@ -176,6 +165,7 @@ def run(bench, encounters: int, limit: int) -> None:
                 if p["kept"].get("not read yet", 0) == 0
                 and p["unknown"] == 0
                 and "just unloaded" not in p["kept"]
+                and p["contractGrids"] == 1
                 else None
             )
         )(plan()),
@@ -184,11 +174,9 @@ def run(bench, encounters: int, limit: int) -> None:
     )
     bench.record("dry-run", dry)
     print("ROW dry-run " + json.dumps(dry), flush=True)
-    total = (
-        len(plain) + 5 + 3
-    )  # the pair, border and full ones, and the three kept encounters
+    total = len(plain) + 5 + 4  # the pair, border and full ones, and the four kept encounters
     bench.check(
-        "the dry run counts the encounter units and names why three stay",
+        "the dry run counts the encounter units and names why four stay",
         dry["units"] == total
         and dry["encounters"] == total - 1
         and dry["otherNpc"] == 1
@@ -197,7 +185,11 @@ def run(bench, encounters: int, limit: int) -> None:
             "player or pilot blocks": 1,
             "kept faction or station": 1,
             "global encounter": 1,
+            "contract target": 1,
         }
+        and dry["other"]["removable"] == 1
+        and dry["other"]["byFaction"] == {"SPRT": {"units": 1, "removable": 1}}
+        and dry["other"]["byOffline"] == {"0-1 days": {"units": 1, "removable": 1}}
         and dry["removal"]["units"] >= total - limit + 1
         and len(rows()) == len(names),
         json.dumps(dry),
@@ -299,10 +291,7 @@ def run(bench, encounters: int, limit: int) -> None:
     )
     loaded = post(f"/registry/units/load?unit={back}&node={N1}")
     wait_until(
-        lambda: any(
-            u["unit"] == back and u["role"] == "sim"
-            for u in bench.cluster.node(N1, "/units")
-        ),
+        lambda: any(u["unit"] == back and u["role"] == "sim" for u in bench.cluster.node(N1, "/units")),
         60,
         f"the restored unit runs on {N1}: {loaded}",
     )
@@ -311,7 +300,7 @@ def run(bench, encounters: int, limit: int) -> None:
         for path in bench.run_root.glob("*.log")
         for line in path.read_text(errors="replace").splitlines()
         if re.search(
-            r"Offline NPC cleanup.*(Exception|failed)|npc.?encounter.*Exception", line
+            r"Offline NPC cleanup.*(Exception|failed)|npc.?encounter.*Exception|not told to the Registry", line
         )
     ]
     bench.check("no error in the logs", not errors, errors[:3])
@@ -338,11 +327,7 @@ def main() -> int:
         results,
     )
     for item in outcome.checks:
-        print(
-            ("ok     " if item.passed else "FAILED ")
-            + item.label
-            + (f" - {item.detail}" if item.detail else "")
-        )
+        print(("ok     " if item.passed else "FAILED ") + item.label + (f" - {item.detail}" if item.detail else ""))
     print("PASS" if outcome.passed else f"FAIL {outcome.error or ''}")
     return 0 if outcome.passed else 1
 

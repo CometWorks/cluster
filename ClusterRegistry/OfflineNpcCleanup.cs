@@ -17,9 +17,32 @@ internal sealed record OfflineNpcCleanup(
     [property: JsonPropertyName("unknown")] int Unknown,
     // Offline units with NPC grids and no MES record. Not counted and not removed.
     [property: JsonPropertyName("otherNpc")] int OtherNpc,
+    // The same units in detail, to decide whether they should go too.
+    [property: JsonPropertyName("other")] OfflineNpcOther Other,
+    // The grids contracts point at; null until the World Authority has told them, and nothing is removed before that.
+    [property: JsonPropertyName("contractGrids")] int? ContractGrids,
     [property: JsonPropertyName("size")] OfflineNpcSize Size,
     [property: JsonPropertyName("removal")] OfflineNpcSize Removal
 );
+
+/// <summary>The offline NPC units that no MES record names: those that pass every rule an encounter has to pass, and why
+/// the others would stay.</summary>
+internal sealed record OfflineNpcOther(
+    [property: JsonPropertyName("removable")] int Removable,
+    [property: JsonPropertyName("kept")] SortedDictionary<string, int> Kept,
+    [property: JsonPropertyName("byFaction")] SortedDictionary<string, OfflineNpcShare> ByFaction,
+    // By the time since the unit's last save, which is how long it has been offline. Its age isn't stored.
+    [property: JsonPropertyName("byOffline")] SortedDictionary<string, OfflineNpcShare> ByOffline,
+    [property: JsonPropertyName("removableSize")] OfflineNpcSize RemovableSize
+);
+
+internal sealed record OfflineNpcShare(
+    [property: JsonPropertyName("units")] int Units,
+    [property: JsonPropertyName("removable")] int Removable
+);
+
+/// <summary>Source wants these grids kept, in place of its last list.</summary>
+internal sealed record NpcKeepRequest(string? Source, long[]? Grids);
 
 /// <summary>Units with their saves, antennas and ledgers (the antennas' part included).</summary>
 internal sealed record OfflineNpcSize(
@@ -59,8 +82,8 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             var kept = new SortedDictionary<string, int>(StringComparer.Ordinal);
-            int unknown = 0,
-                other = 0;
+            int unknown = 0;
+            var others = new List<long>();
             var spawns = new List<(long Unit, bool Offline, string Spawn)>();
             foreach (UnitLedger ledger in _state.UnitLedgers.Values)
             {
@@ -82,7 +105,7 @@ internal sealed partial class GatewayRegistry
                 if (own.Contains(null))
                     unknown++;
                 else
-                    other++;
+                    others.Add(ledger.Unit);
             }
             int[] numbers = NpcEncounters.Number([.. spawns.Select(x => x.Spawn)]);
             ILookup<int, long> unitsOf = spawns
@@ -98,9 +121,10 @@ internal sealed partial class GatewayRegistry
                 .. _state.CharacterUnits.Values.Select(x => x.Carrier),
                 LobbyUnit(),
             ];
+            HashSet<long> contracts = [.. _state.NpcKeptGrids.Values.SelectMany(x => x)];
             var stay = new Dictionary<long, string>();
-            foreach (long unit in units)
-                if (StayReason(unit, aboard, held) is { } reason)
+            foreach (long unit in units.Concat(others))
+                if (StayReason(unit, aboard, contracts, held) is { } reason)
                     stay[unit] = reason;
             // What goes together or not at all: the units of one encounter, and units that rest on each other, since the
             // upper one would fall when it loads.
@@ -119,35 +143,42 @@ internal sealed partial class GatewayRegistry
                     }
                 )
                 .ToLookup(x => x.A, x => x.B);
-            HashSet<long> free = [.. units.Where(unit => !stay.ContainsKey(unit))];
-            var groups = new List<long[]>();
-            var seen = new HashSet<long>();
-            foreach (long first in units)
+            List<long[]> groups = Groups(units);
+            Groups(others);
+            List<long[]> Groups(IReadOnlyCollection<long> from)
             {
-                if (!seen.Add(first))
-                    continue;
-                var group = new List<long> { first };
-                for (int i = 0; i < group.Count; i++)
-                    foreach (
-                        long tied in encountersOf[group[i]]
-                            .SelectMany(encounter => unitsOf[encounter])
-                            .Concat(rests[group[i]])
-                    )
-                        if (seen.Add(tied))
-                            group.Add(tied);
-                if (group.All(free.Contains))
-                    groups.Add([.. group]);
-                else
-                    foreach (long unit in group.Where(free.Contains))
-                        stay[unit] = group.Any(x => !_state.Units[x].Offline)
-                            ? "part of an online encounter"
-                            : "tied to a unit that stays";
+                HashSet<long> free = [.. from.Where(unit => !stay.ContainsKey(unit))];
+                var groups = new List<long[]>();
+                var seen = new HashSet<long>();
+                foreach (long first in from)
+                {
+                    if (!seen.Add(first))
+                        continue;
+                    var group = new List<long> { first };
+                    for (int i = 0; i < group.Count; i++)
+                        foreach (
+                            long tied in encountersOf[group[i]]
+                                .SelectMany(encounter => unitsOf[encounter])
+                                .Concat(rests[group[i]])
+                        )
+                            if (seen.Add(tied))
+                                group.Add(tied);
+                    if (group.All(free.Contains))
+                        groups.Add([.. group]);
+                    else
+                        foreach (long unit in group.Where(free.Contains))
+                            stay[unit] = group.Any(x => !_state.Units[x].Offline)
+                                ? "part of an online encounter"
+                                : "tied to a unit that stays";
+                }
+                return groups;
             }
-            foreach (string reason in stay.Values)
-                kept[reason] = kept.GetValueOrDefault(reason) + 1;
+            foreach (long unit in units.Where(stay.ContainsKey))
+                kept[stay[unit]] = kept.GetValueOrDefault(stay[unit]) + 1;
 
             var picked = new List<long>();
-            int excess = limit > 0 ? units.Length - limit + 1 : 0;
+            bool told = _state.NpcKeptGrids.ContainsKey(GameContracts);
+            int excess = limit > 0 && (told || !remove) ? units.Length - limit + 1 : 0;
             long[][] order = [.. groups];
             random.Shuffle(order);
             foreach (long[] group in order)
@@ -162,10 +193,12 @@ internal sealed partial class GatewayRegistry
                 limit,
                 units.Length,
                 units.SelectMany(unit => encountersOf[unit]).Distinct().Count(),
-                units.Length - stay.Count,
+                units.Count(unit => !stay.ContainsKey(unit)),
                 kept,
                 unknown,
-                other,
+                others.Count,
+                Split(others, stay),
+                told ? contracts.Count : null,
                 SizeOf(units),
                 SizeOf(picked)
             );
@@ -190,7 +223,12 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>Why the offline encounter unit stays, null when it may go. Under the lock.</summary>
-    private string? StayReason(long unit, HashSet<long> aboard, Func<long, bool> held)
+    private string? StayReason(
+        long unit,
+        HashSet<long> aboard,
+        HashSet<long> contracts,
+        Func<long, bool> held
+    )
     {
         UnitLedger ledger = _state.UnitLedgers[unit];
         if (!_state.UnitSaves.TryGetValue(unit, out UnitSave? save))
@@ -206,6 +244,11 @@ internal sealed partial class GatewayRegistry
             return ledger.Npc!.Any(grid => grid.Kind == "unowned")
                 ? "ownerless grid aboard"
                 : "kept faction or station";
+        if (
+            ledger.Npc!.Any(grid => contracts.Contains(grid.Id))
+            || CurrentGridRows(unit)!.Grids.Any(grid => contracts.Contains(grid.Id))
+        )
+            return "contract target";
         if (ledger.Encounters is { Count: > 0 })
             return "global encounter";
         if (
@@ -215,6 +258,66 @@ internal sealed partial class GatewayRegistry
         )
             return "body or bag aboard";
         return held(unit) ? "asked for" : null;
+    }
+
+    /// <summary>The source of the game's own contracts (Shared/Cluster/ContractTargets.cs), told even when empty.</summary>
+    internal const string GameContracts = "contracts";
+
+    /// <summary>The World Authority tells which grids contracts point at.</summary>
+    internal void KeepNpcGrids(NpcKeepRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Source) || request.Grids is not { } grids)
+            throw new ArgumentException("a source and its grids are needed");
+        lock (_lock)
+        {
+            if (
+                _state.NpcKeptGrids.TryGetValue(request.Source, out long[]? known)
+                && known.SequenceEqual(grids)
+            )
+                return;
+            _state.NpcKeptGrids[request.Source] = grids;
+            Persist();
+        }
+    }
+
+    private OfflineNpcOther Split(List<long> units, Dictionary<long, string> stay)
+    {
+        var kept = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        foreach (long unit in units.Where(stay.ContainsKey))
+            kept[stay[unit]] = kept.GetValueOrDefault(stay[unit]) + 1;
+        long now = _clock().UtcTicks;
+        SortedDictionary<string, OfflineNpcShare> By(Func<long, string> key) =>
+            new(
+                units
+                    .GroupBy(key)
+                    .ToDictionary(
+                        x => x.Key,
+                        x => new OfflineNpcShare(
+                            x.Count(),
+                            x.Count(unit => !stay.ContainsKey(unit))
+                        )
+                    ),
+                StringComparer.Ordinal
+            );
+        long[] free = [.. units.Where(unit => !stay.ContainsKey(unit))];
+        return new(
+            free.Length,
+            kept,
+            By(unit => CurrentGridRows(unit)?.Npc?.Faction ?? "not read yet"),
+            By(unit =>
+                _state.UnitSaves.GetValueOrDefault(unit) is not { WallTicks: > 0 } save
+                    ? "unknown"
+                    : TimeSpan.FromTicks(now - save.WallTicks).TotalDays switch
+                    {
+                        < 1 => "0-1 days",
+                        < 3 => "1-3 days",
+                        < 7 => "3-7 days",
+                        < 30 => "7-30 days",
+                        _ => "over 30 days",
+                    }
+            ),
+            SizeOf(free)
+        );
     }
 
     private OfflineNpcSize SizeOf(IReadOnlyCollection<long> units)
@@ -281,6 +384,13 @@ internal sealed partial class DirectGateway
                     + $"{done.Units - done.Removal.Units} offline encounter units left, limit {limit}; kept: "
                     + string.Join(", ", done.Kept.Select(x => $"{x.Key} {x.Value}"))
             );
+    }
+
+    /// <summary>SE-2130: POST /registry/npc-offline-cleanup/keep (NpcKeepRequest JSON).</summary>
+    private void HandleKeepNpcGrids(HttpListenerContext context)
+    {
+        _registry!.KeepNpcGrids(ReadJson<NpcKeepRequest>(context));
+        WriteJson(context, 200, new { });
     }
 
     /// <summary>SE-2130: GET /registry/npc-offline-cleanup?limit= : what the cleanup would do at that limit

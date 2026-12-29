@@ -1381,11 +1381,17 @@ The cluster services see units (SE-2941):
   that is called up at that moment is either gone or loaded. After a restart the next pass counts again.
 
   A unit stays when a player or an NPC pilot owns or built a block in it, when a kept or custom faction or a trade
-  station does, when a grid in it has no owner, when it belongs to a live global encounter, when a body or a bag is in
+  station does, when a grid in it has no owner, when a contract points at it, when it belongs to a live global encounter, when a body or a bag is in
   it, when it is the lobby, pinned or summoned, when its node hasn't dropped its copy yet, and when no node has read its
   save for these facts (`offline.gridBackfillSeconds`). An encounter with a unit that stays or is online stays whole, and
   so does a unit that rests on one that stays. A removed unit's save is kept for `unit.endedSaveKeepHours`, and
   `POST /registry/units/restore?unit=` brings it back.
+
+  The World Authority tells the Registry which grids contracts point at (`ContractTargets.cs`): the game's active
+  contracts, and a plugin's own through the slot `CometWorks.Cluster.KeptGrids.v1` there, an `Action<string, long[]>` of
+  a source name and its whole list. Nothing is removed before the first report. NPC units without a record of MES are
+  never removed. The dry run counts them as `otherNpc` and splits them under `other`: how many would pass all these rules,
+  by the faction that owns most blocks and by how long they have been offline.
 - Proxy antenna scan throttle and co-location hide (SE-2941). A node publishes the places of the units it simulates,
   once a second, so the throttle (T-0138) bands the proxies by their distance to them and the co-location hide
   (SE-2294) sees them. `/antenna-graph` shows the spheres the scan sees (`scan`).

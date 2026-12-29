@@ -4,8 +4,13 @@ using System.Net;
 namespace ClusterRegistry;
 
 /// <summary>SE-2130: what a node read from a unit's save (Shared/Cluster/MesUnits.cs). Stay = why the unit has to stay,
-/// empty when nothing in it speaks against its removal. Spawns = the MES spawn of each grid that has MES's record.</summary>
-internal sealed record UnitNpcFacts(string Stay, Dictionary<long, string>? Spawns);
+/// empty when nothing in it speaks against its removal. Spawns = the MES spawn of each grid that has MES's record.
+/// Faction = the tag of the faction that owns most of its blocks.</summary>
+internal sealed record UnitNpcFacts(
+    string Stay,
+    Dictionary<long, string>? Spawns,
+    string? Faction = null
+);
 
 /// <summary>A node asks for a place for one more encounter in <paramref name="Box"/> [minX, minY, minZ, maxX, maxY,
 /// maxZ], its upper sides left out.</summary>

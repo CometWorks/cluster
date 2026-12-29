@@ -55,7 +55,7 @@ public static class NpcCensusService
     internal const double MaxAgeSeconds = 60;
 
     private static readonly HttpClient Gateway = ClusterHttp.Client(TimeSpan.FromSeconds(15));
-    private static readonly string GatewayRoot = Environment
+    internal static readonly string GatewayRoot = Environment
         .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
         ?.TrimEnd('/');
     private static Snapshot m_snapshot;
