@@ -67,7 +67,12 @@ internal static class OfflineUnitGrids
                                 keep,
                                 npc = npc == null
                                     ? null
-                                    : new { stay = npc.Stay, spawns = npc.Spawns },
+                                    : new
+                                    {
+                                        stay = npc.Stay,
+                                        spawns = npc.Spawns,
+                                        faction = npc.Faction,
+                                    },
                             }
                         ),
                         Encoding.UTF8,
