@@ -21,7 +21,7 @@ namespace ClusterPlugin;
 ///
 /// MES writes its record (NpcData, protobuf) into the mod storage of the biggest grid of each prefab it spawns. The
 /// record has the spawn group's name and an identifier <c>yyyyMMddhhmmssfff-N</c>. N goes up with each prefab, so the
-/// prefabs of one spawn have consecutive numbers and nearly the same time.
+/// prefabs of one spawn, all made in one game update, have the same time and consecutive numbers.
 /// </summary>
 internal static class MesUnits
 {

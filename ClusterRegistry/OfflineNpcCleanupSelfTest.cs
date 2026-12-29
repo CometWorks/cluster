@@ -16,11 +16,11 @@ internal static partial class SelfTest
                 throw new InvalidOperationException("offline-npc-cleanup: " + what);
         }
         int[] numbers = NpcEncounters.Number([
-            "1000:5:Pirates",
+            "1003:5:Pirates",
             "1003:6:Pirates",
             "1003:6:Pirates",
-            "1004:8:Pirates",
-            "9000:7:Pirates",
+            "1003:8:Pirates",
+            "1019:7:Pirates",
             "1003:6:Miners",
             "",
             null,
@@ -31,7 +31,7 @@ internal static partial class SelfTest
                 && numbers[1] == numbers[2]
                 && numbers[6] == -1
                 && numbers.Where(x => x >= 0).Distinct().Count() == 6,
-            "consecutive numbers of one group within 2 s are one spawn, a gap, a later time and another group are not, "
+            "consecutive numbers of one group at one time are one spawn, a gap, the next update and another group are not, "
                 + "and an unknown grid counts alone: "
                 + string.Join(",", numbers)
         );

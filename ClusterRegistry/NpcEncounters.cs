@@ -14,12 +14,10 @@ internal sealed record NpcEncounterReserve(double[]? Box, int Limit);
 /// <summary>
 /// SE-2130: MES encounters over all nodes and the offline units. One encounter is one MES spawn, whatever number of grids
 /// it made. A node sends the spawn of a grid as <c>milliseconds:N:group</c>, where N goes up with every prefab MES
-/// spawns: grids of one group with consecutive numbers and nearly the same time are one spawn.
+/// spawns. MES makes the prefabs of a spawn in one game update, so they have the same time and consecutive numbers.
 /// </summary>
 internal static class NpcEncounters
 {
-    private const long SpawnMilliseconds = 2000;
-
     /// <summary>A number per encounter for each of <paramref name="spawns"/>, -1 for a grid that is none (""). A null
     /// comes from a node or a save that predates the field, and counts as an encounter of its own.</summary>
     internal static int[] Number(IReadOnlyList<string?> spawns)
@@ -49,7 +47,7 @@ internal static class NpcEncounters
             if (
                 last is not { } before
                 || before.Group != spawn.Group
-                || spawn.At - before.At > SpawnMilliseconds
+                || spawn.At != before.At
                 || spawn.Number - before.Number is not (0 or 1)
             )
                 next++;
