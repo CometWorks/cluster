@@ -2566,7 +2566,11 @@ On every placement pass the Registry plans which units load or stay loaded for t
   least loaded node. A node takes one while it stays within `unit.keepStartShare` of `unit.nodeLoadUs` with it, was below `unit.keepSlowSim`
   for at most `unit.keepSteadyShare` of the last `unit.keepWindowSeconds`, and its host has `unit.keepStartFreeMb` of free
   memory. After a Gateway restart nothing starts before the nodes were watched for half of that window.
-- A node over `unit.nodeLoadUs` moves them to nodes with room. Without any they stay, as long as the node keeps up.
+- A node over `unit.nodeLoadUs` for `unit.spreadSeconds` moves them to nodes with room. Without any they stay, as long as
+  the node keeps up.
+- A unit stays on a node for at least `unit.spreadSeconds` unless the host runs out of memory. Building a large unit's grids
+  counts as load on its new node: 2 to 5 times the budget, which the report's 10 s average shows for up to half a minute.
+  Without the two waits a base of 9,463 blocks went through five nodes in 77 s (SE-3335).
 - A node below `unit.keepSlowSim` for more than `unit.keepSlowShare` of the window moves or pauses `unit.keepStepUnits` of
   them. It then measures anew for a fifth of the window before the next ones. A host with less than
   `unit.keepStopFreeMb` of free memory does the same without that wait.
@@ -2854,7 +2858,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.spread` | true | send units beyond a player's near range away from an overloaded player's node (SE-2917) |
 | `unit.nearMeters` | 500 | the smallest near range of a player |
 | `unit.nearSeconds` | 10 | the near range grows to the player's speed times this |
-| `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away |
+| `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away; how long a node is over `unit.nodeLoadUs`, and a unit on it, before a unit kept loaded with nobody near moves |
 | `unit.fastMps` | 500 | a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit |
 | `unit.nodeLoadUs` | 600000 | a player's node sends units away only while its measured sim load is over this, us/s |
 | `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |

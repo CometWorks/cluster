@@ -263,7 +263,8 @@ public static class ClusterConfig
         ["unit.spread"] = "true",
         ["unit.nearMeters"] = "500",
         ["unit.nearSeconds"] = "10",
-        // SE-2913: a unit is spread away once it has stayed beyond its player's near range this long.
+        // SE-2913: a unit is spread away once it has stayed beyond its player's near range this long. SE-3335: a node also
+        // has to be over its budget this long, and a unit on its node, before a unit kept loaded for its owner moves.
         ["unit.spreadSeconds"] = "60",
         // SE-2913: a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit (SE-2899).
         ["unit.fastMps"] = "500",

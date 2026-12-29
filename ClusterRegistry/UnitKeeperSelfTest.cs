@@ -90,6 +90,75 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>SE-3335: building a large unit's grids shows as load on its new node for a while.</summary>
+    private static void TestUnitKeeperPeaks(Action<bool, string> check)
+    {
+        // What five nodes in turn reported after they got the unit, us/s. The report averages over 10 s.
+        double[] peaks = [4704705, 2103105, 1742698, 2167860, 1946093];
+        string[] names = ["one", "two", "three", "four", "five", "six"];
+
+        // The unit loads on the first node at 0 s, whose other load goes to other(second).
+        // The seconds at which the plan moves it.
+        List<int> Moves(double unitUs, Func<int, double> other)
+        {
+            UnitKeeper keeper = new();
+            List<int> moves = [];
+            string at = "one";
+            int arrived = 0;
+            for (int second = -200; second < 900; second++)
+            {
+                double Peak() =>
+                    moves.Count < peaks.Length
+                        ? peaks[moves.Count] * Math.Exp((arrived - second) / 10.0)
+                        : 0;
+                KeepUnit unit = new(1, 7, second < 0 ? null : at, unitUs, "home");
+                var orders = keeper.Plan(
+                    DateTime.UnixEpoch.AddSeconds(second),
+                    second < 0 ? [] : [unit],
+                    [
+                        .. names.Select(name => new KeepNode(
+                            name,
+                            name,
+                            "home",
+                            (name == "one" ? other(second) : 0)
+                                + (second >= 0 && name == at ? unitUs + Peak() : 0),
+                            1
+                        )),
+                    ],
+                    new KeepSettings(),
+                    _ => { }
+                );
+                if (!orders.TryGetValue(1, out KeepOrder order) || order.Node is not { } to)
+                    continue;
+                moves.Add(second);
+                at = to;
+                arrived = second;
+            }
+            return moves;
+        }
+
+        List<int> peak = Moves(20000, _ => 0);
+        check(
+            peak.Count == 0,
+            $"a unit stays while its node builds it, not moved at {string.Join(", ", peak)} s"
+        );
+        List<int> steady = Moves(20000, _ => 650000);
+        check(
+            steady.Count == 1 && steady[0] is >= 60 and <= 65,
+            $"a node over its budget for a minute gives it away once, not at {string.Join(", ", steady)} s"
+        );
+        List<int> late = Moves(20000, second => second >= 300 ? 650000 : 0);
+        check(
+            late.Count == 1 && late[0] is >= 360 and <= 365,
+            $"also when it gets there later, not at {string.Join(", ", late)} s"
+        );
+        List<int> brief = Moves(20000, second => second >= 300 && second % 60 < 50 ? 650000 : 0);
+        check(
+            brief.Count == 0,
+            $"50 s over the budget is too short, not moved at {string.Join(", ", brief)} s"
+        );
+    }
+
     private static void TestUnitKeeper()
     {
         static void Check(bool value, string what)
@@ -177,7 +246,7 @@ internal static partial class SelfTest
         bed.Add(1, 10, node: "one");
         bed.Run(200);
         bed.Other["one"] = 75000;
-        bed.Run(60);
+        bed.Run(120);
         Check(
             bed.Load("one") <= 100000 && bed.On() == 10 && bed.Stops == 0 && bed.Moves == 5,
             $"five of ten move away from a node over its budget, not {bed.Moves}"
@@ -185,6 +254,8 @@ internal static partial class SelfTest
         bed.Other["two"] = bed.Other["one"] = 120000;
         bed.Run(1200);
         Check(bed.On() == 10 && bed.Stops == 0, "no room anywhere, but both keep up: all stay");
+
+        TestUnitKeeperPeaks(Check);
 
         // Memory.
         bed = new();
