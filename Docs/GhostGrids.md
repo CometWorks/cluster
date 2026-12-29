@@ -1380,10 +1380,15 @@ The cluster services see units (SE-2941):
   `npc.offlineCleanupSeconds` (10). The pick and the end of the row are one step under the Registry's lock, so a unit
   that is called up at that moment is either gone or loaded. After a restart the next pass counts again.
 
+  Units of live global encounters stay and don't count toward the limit. The dry run shows them as `globalEncounters`.
+  Every other encounter unit that has to stay does count.
+
   A unit stays when a player or an NPC pilot owns or built a block in it, when a kept or custom faction or a trade
-  station does, when a grid in it has no owner, when a contract points at it, when it belongs to a live global encounter, when a body or a bag is in
-  it, when it is the lobby, pinned or summoned, when its node hasn't dropped its copy yet, and when no node has read its
-  save for these facts (`offline.gridBackfillSeconds`). An encounter with a unit that stays or is online stays whole, and
+  station does, when a faction of `npc.offlineKeepFactions` (`OAB`, the abandoned player ships) owns or built a block in
+  it, when a grid in it has no owner, when a contract points at it, when a body or a bag is in it, when it is the lobby,
+  pinned or summoned, when its node hasn't dropped its copy yet, and when no node has read its save for these facts
+  (`offline.gridBackfillSeconds`). The nodes read the factions with the save, so a change of the list applies to units
+  saved after it. An encounter with a unit that stays or is online stays whole, and
   so does a unit that rests on one that stays. A removed unit's save is kept for `unit.endedSaveKeepHours`, and
   `POST /registry/units/restore?unit=` brings it back.
 

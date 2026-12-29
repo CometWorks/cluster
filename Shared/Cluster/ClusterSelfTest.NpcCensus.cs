@@ -240,6 +240,12 @@ internal static partial class ClusterSelfTest
             "npc.sweepKeepFactions is a tag list, empty allowed"
         );
         Check(
+            ClusterConfig.DefaultOf("npc.offlineKeepFactions") == "OAB"
+                && ClusterConfig.Normalize("npc.offlineKeepFactions", " OAB , SPRT,,")
+                    == "OAB,SPRT",
+            "the offline cleanup keeps the ships players abandoned"
+        );
+        Check(
             ClusterConfig.DefaultOf("npc.installationMinutes") == "240"
                 && ClusterConfig.DefaultOf("npc.installationVisitRadius") == "300"
                 && ClusterConfig.Normalize("npc.installationVisitRadius", "300.5") == "300.5",

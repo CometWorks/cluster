@@ -188,9 +188,23 @@ internal static class MesUnits
         foreach (MyObjectBuilder_CubeGrid grid in grids)
             if (NpcCensusService.KindOf(grid.EntityId, null) == NpcCensusService.GridKind.Keep)
                 return "kept faction or station";
-        return owners.Any(owner =>
-            NpcCensusService.KindOf(0, new List<long> { owner }) == NpcCensusService.GridKind.Keep
-        )
+        var keep = new HashSet<string>(
+            ClusterConfig
+                .Get("npc.offlineKeepFactions")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries),
+            StringComparer.OrdinalIgnoreCase
+        );
+        return
+            owners.Any(owner =>
+                NpcCensusService.KindOf(0, new List<long> { owner })
+                == NpcCensusService.GridKind.Keep
+            )
+            || owners
+                .Concat(builders)
+                .Any(id =>
+                    MySession.Static.Factions.TryGetPlayerFaction(id) is { } faction
+                    && keep.Contains(faction.Tag)
+                )
             ? "kept faction or station"
             : "";
     }

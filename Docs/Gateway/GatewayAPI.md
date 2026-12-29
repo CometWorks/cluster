@@ -99,7 +99,8 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   and answers `{granted, count}`. A granted place counts for 60 s, for every node, and only in memory.
   `GET /registry/npc-offline-cleanup?limit=` is the dry run of the offline cleanup (`npc.offlineMax` without a limit):
   the encounter units offline, how many could go, the reasons the others stay, and the units, grids, save size,
-  antennas and ledger size a removal down to the limit would free. `unknown` units and those kept as `not read yet` wait
+  antennas and ledger size a removal down to the limit would free. `globalEncounters` counts the offline units of live
+  global encounters, which stay and are in none of the other numbers. `unknown` units and those kept as `not read yet` wait
   for a node to read their save. `other` splits the NPC units without a record of MES by faction and offline time. It
   changes nothing. `POST /registry/npc-offline-cleanup/keep` with `{"Source": name, "Grids": [ids]}` replaces the grids
   that source wants kept, which is how the World Authority passes on the contracts' targets.

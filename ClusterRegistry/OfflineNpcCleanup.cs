@@ -8,11 +8,14 @@ namespace ClusterRegistry;
 /// store.</summary>
 internal sealed record OfflineNpcCleanup(
     [property: JsonPropertyName("limit")] int Limit,
-    // The offline units with a grid of a MES spawn that an NPC still owns: what the limit counts.
+    // The offline units with a grid of a MES spawn that an NPC still owns: what the limit counts. Those that must stay
+    // count too, except live global encounters.
     [property: JsonPropertyName("units")] int Units,
     [property: JsonPropertyName("encounters")] int Encounters,
     [property: JsonPropertyName("removable")] int Removable,
     [property: JsonPropertyName("kept")] SortedDictionary<string, int> Kept,
+    // Offline units of live global encounters, with a MES record or not. Not counted anywhere else and not removed.
+    [property: JsonPropertyName("globalEncounters")] int GlobalEncounters,
     // Offline units with NPC grids that no node has read for the facts yet. Not counted and not removed.
     [property: JsonPropertyName("unknown")] int Unknown,
     // Offline units with NPC grids and no MES record. Not counted and not removed.
@@ -58,7 +61,7 @@ internal sealed partial class GatewayRegistry
     /// <summary>
     /// SE-2130: offline MES encounters pile up, because the nodes' NPC cleanup only sees grids a node simulates. While
     /// <paramref name="limit"/> or more encounter units are offline, encounters picked at random go until fewer are
-    /// left, at most <paramref name="max"/> units per call (one encounter of more units still goes whole).
+    /// left (live global encounters stay and don't count), at most <paramref name="max"/> units per call (one encounter of more units still goes whole).
     ///
     /// The Registry decides alone and under its lock, so a unit that a node loads at the same moment is either gone
     /// before the load or online before the pick. Nothing is remembered between two calls: after a restart the next one
@@ -83,6 +86,7 @@ internal sealed partial class GatewayRegistry
         {
             var kept = new SortedDictionary<string, int>(StringComparer.Ordinal);
             int unknown = 0;
+            var global = new HashSet<long>();
             var others = new List<long>();
             var spawns = new List<(long Unit, bool Offline, string Spawn)>();
             foreach (UnitLedger ledger in _state.UnitLedgers.Values)
@@ -100,6 +104,12 @@ internal sealed partial class GatewayRegistry
                     own.Where(spawn => !string.IsNullOrEmpty(spawn))
                         .Select(spawn => (row.Unit, row.Offline, spawn!))
                 );
+                // Before any other rule: one whose save no node has read yet would count as an encounter otherwise.
+                if (row.Offline && ledger.Encounters is { Count: > 0 })
+                {
+                    global.Add(ledger.Unit);
+                    continue;
+                }
                 if (!row.Offline || own.Any(spawn => !string.IsNullOrEmpty(spawn)))
                     continue;
                 if (own.Contains(null))
@@ -114,7 +124,13 @@ internal sealed partial class GatewayRegistry
             ILookup<long, int> encountersOf = spawns
                 .Zip(numbers)
                 .ToLookup(x => x.First.Unit, x => x.Second);
-            long[] units = [.. spawns.Where(x => x.Offline).Select(x => x.Unit).Distinct()];
+            long[] units =
+            [
+                .. spawns
+                    .Where(x => x.Offline && !global.Contains(x.Unit))
+                    .Select(x => x.Unit)
+                    .Distinct(),
+            ];
 
             HashSet<long> aboard =
             [
@@ -195,6 +211,7 @@ internal sealed partial class GatewayRegistry
                 units.SelectMany(unit => encountersOf[unit]).Distinct().Count(),
                 units.Count(unit => !stay.ContainsKey(unit)),
                 kept,
+                global.Count,
                 unknown,
                 others.Count,
                 Split(others, stay),
@@ -249,8 +266,6 @@ internal sealed partial class GatewayRegistry
             || CurrentGridRows(unit)!.Grids.Any(grid => contracts.Contains(grid.Id))
         )
             return "contract target";
-        if (ledger.Encounters is { Count: > 0 })
-            return "global encounter";
         if (
             aboard.Contains(unit)
             || save.Bodies is { Length: > 0 }
@@ -383,6 +398,7 @@ internal sealed partial class DirectGateway
                 $"Offline NPC cleanup: {done.Removal.Units} units removed ({done.Removal.Grids} grids), "
                     + $"{done.Units - done.Removal.Units} offline encounter units left, limit {limit}; kept: "
                     + string.Join(", ", done.Kept.Select(x => $"{x.Key} {x.Value}"))
+                    + $"; global encounters, not counted: {done.GlobalEncounters}"
             );
     }
 

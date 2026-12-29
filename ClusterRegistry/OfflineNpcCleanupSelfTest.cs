@@ -50,7 +50,13 @@ internal static partial class SelfTest
         }
         static Dictionary<long, string> Spawns(long unit, string? spawn) =>
             string.IsNullOrEmpty(spawn) ? [] : new() { [unit * 10] = spawn };
-        void Report(long unit, double x, string? spawn, string kind = "npc") =>
+        void Report(
+            long unit,
+            double x,
+            string? spawn,
+            string kind = "npc",
+            Dictionary<long, long>? global = null
+        ) =>
             bed.Registry.ReportUnitLedger(
                 "one",
                 new UnitLedgerReport(
@@ -61,7 +67,8 @@ internal static partial class SelfTest
                     [
                         [x, 0, 0, 30],
                     ],
-                    [new NpcGrid(unit * 10, x, 0, 0, 0, kind, Spawn: spawn)]
+                    [new NpcGrid(unit * 10, x, 0, 0, 0, kind, Spawn: spawn)],
+                    global
                 )
             );
         void GoOffline(long unit, UnitNpcFacts? facts, long[]? bodies = null, bool letGo = true)
@@ -194,6 +201,20 @@ internal static partial class SelfTest
         Park(6011, 42_000, "", kind: "unowned");
         for (int i = 0; i < 20; i++)
             Park(8000 + i, 100_000 + 1000 * i, (100_000 + 10_000 * i) + ":1:C");
+        // Live global encounters, more than the limit: with a record, without one, and not read yet.
+        long[] globals = [.. Enumerable.Range(0, 24).Select(i => 9000L + i)];
+        foreach (long unit in globals)
+        {
+            string? spawn = (unit % 3) switch
+            {
+                0 => $"{unit}000:1:G",
+                1 => "",
+                _ => null,
+            };
+            bed.Registry.CreateUnit(unit, "one");
+            Report(unit, 300_000 + 1000 * (unit - 9000), spawn, global: new() { [unit * 10] = 1 });
+            GoOffline(unit, unit % 2 == 0 ? new UnitNpcFacts("", Spawns(unit, spawn)) : null);
+        }
         // One encounter of two units.
         Park(7100, 200_000, "900000:1:D");
         Park(7101, 200_500, "900000:2:D");
@@ -219,6 +240,7 @@ internal static partial class SelfTest
         Check(
             dry.Units == stays.Count + 22
                 && dry.Removable == 22
+                && dry.GlobalEncounters == globals.Length
                 && dry.Unknown == 1
                 && dry.OtherNpc == 3
                 && dry.Kept.Values.Sum() == stays.Count
@@ -267,6 +289,7 @@ internal static partial class SelfTest
                     .Append(6010)
                     .Append(6011)
                     .Append(6014)
+                    .Concat(globals)
                     .All(There)
                 && all.Removable == all.Removal.Units
                 && Clean(1, held: 6004).Units == stays.Count,

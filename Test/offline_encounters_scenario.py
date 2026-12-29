@@ -48,6 +48,8 @@ def run(bench, encounters: int, limit: int) -> None:
             "npc.offlineMax": "0",
             "npc.offlineCleanupSeconds": "1",
             "npc.offlineCleanupBatch": "2",
+            # FCTM, a faction the cleanup takes otherwise, stands in for the Octahedron's OAB, whose mod isn't here.
+            "npc.offlineKeepFactions": "OAB,FCTM",
             "offline.enabled": "true",
             "offline.observeSeconds": "5",
             "offline.gridBackfillSeconds": "1",
@@ -56,8 +58,11 @@ def run(bench, encounters: int, limit: int) -> None:
             "unit.saveSeconds": "2",
         }
     )
-    owner = {tag: bench.cluster.node(N1, f"/faction-test-status?tag={tag}")["founderId"] for tag in ("SPRT", "GCMU")}
+    owner = {tag: bench.cluster.node(N1, f"/faction-test-status?tag={tag}")["founderId"] for tag in ("SPRT", "GCMU", "FCTM")}
     player = bench.cluster.node(N1, "/identity-test-create?name=se2130-player", "POST")["identityId"]
+    made = bench.cluster.node(N1, f"/faction-test-create?founderId={player}&tag=CCP&name=se2130-players", "POST")
+    bench.check("a player founded a faction", made["accepted"] is True, made)
+    owner["CCP"] = player
     names: dict[int, str] = {}
 
     def spawn(name: str, x: float, spawned: str = "", query: str = "", by: str = "SPRT") -> int:
@@ -134,6 +139,8 @@ def run(bench, encounters: int, limit: int) -> None:
         "player": spawn("player", 100_000, "20261229020101001-10:Kept", f"&builtBy={player}"),
         "faction": spawn("faction", 102_000, "20261229020201001-11:Kept", by="GCMU"),
         "global": spawn("global", 104_000, "20261229020301001-12:Kept", "&encounter=-1"),
+        "abandoned": spawn("abandoned", 110_000, "20261229020501001-14:Kept", by="FCTM"),
+        "player faction": spawn("player faction", 112_000, "20261229020601001-15:Kept", by="CCP"),
         "no record": spawn("no record", 106_000),
         "contract": spawn("contract", 108_000, "20261229020401001-13:Kept"),
     }
@@ -174,17 +181,17 @@ def run(bench, encounters: int, limit: int) -> None:
     )
     bench.record("dry-run", dry)
     print("ROW dry-run " + json.dumps(dry), flush=True)
-    total = len(plain) + 5 + 4  # the pair, border and full ones, and the four kept encounters
+    total = len(plain) + 5 + 4  # the pair, border and full ones, and four kept encounters
     bench.check(
         "the dry run counts the encounter units and names why four stay",
         dry["units"] == total
         and dry["encounters"] == total - 1
+        and dry["globalEncounters"] == 1
         and dry["otherNpc"] == 1
         and dry["kept"]
         == {
             "player or pilot blocks": 1,
-            "kept faction or station": 1,
-            "global encounter": 1,
+            "kept faction or station": 2,
             "contract target": 1,
         }
         and dry["other"]["removable"] == 1
