@@ -49,7 +49,7 @@ GONE_S = float(os.environ.get("T0405_GONE_S", "5"))
 #: ExitThreadSafe) or sigterm (a TERM to the game process: NOT covered, see the module docstring).
 QUIT = os.environ.get("T0405_QUIT", "exit_game")
 RED_HOLD_S = 20.0
-#: The CLIENT half of direct-transport comes from the PluginHub pin in every bench client (DIRECT_TRANSPORT_SOURCE
+#: The CLIENT half of direct-transport comes from the Pulsar Hub pin in every bench client (DIRECT_TRANSPORT_SOURCE
 #: reaches the nodes only). T0405_DT_CLIENT=<checkout> makes THIS scenario's client compile that checkout instead:
 #: after Client.prepare() (which refreshes the profile on every start) the client's own Pulsar copy gets a
 #: LocalPlugin source for the checkout and its profile swaps the GitHub direct-transport entry for a DevFolder one.

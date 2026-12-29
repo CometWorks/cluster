@@ -27,7 +27,7 @@ a cluster is expected to run 24 h clean, restart at most daily.
 | Process | Binary | Code |
 |---|---|---|
 | Gateway | `<archive>/registry/ClusterRegistry.dll` | `~/ws/se/se1/cluster/ClusterRegistry` |
-| node-N, wa-1 | `MagnetarInterim.bin` (host install, `MAGNETAR_HOME`) + stock `DedicatedServer64` | `<archive>/plugins/ClusterNode`, `<archive>/plugins/WorldAuthority` (compiled, installed as local plugins per node) + `direct-transport` from the MagnetarHub |
+| node-N, wa-1 | `MagnetarInterim.bin` (host install, `MAGNETAR_HOME`) + stock `DedicatedServer64` | `<archive>/plugins/ClusterNode`, `<archive>/plugins/WorldAuthority` (compiled, installed as local plugins per node) + `direct-transport` from the Magnetar Hub |
 | world tool | `<archive>/tools/MagnetarWorld/MagnetarWorld.dll` | `~/ws/se/se1/cluster/Tools/MagnetarWorld` |
 | CLI | `<archive>/cli/cluster.py` | `~/ws/se/se1/cluster/Cli` |
 
@@ -37,8 +37,8 @@ same thing the GitHub workflow publishes; `Docs/Gateway/DeploymentArchive.md`), 
 The package carries the node and World Authority plugins **compiled** (`plugins/ClusterNode`,
 `plugins/WorldAuthority`; T-0157): the CLI copies the role's folder into `<node>-magnetar/Local/`
 and enables it as a local plugin, so nodes run exactly the build of the packaged Gateway, tool
-and CLI. Direct Transport comes from the MagnetarHub pin, enabled as a
-dev folder - the same checkout the clients load (T-0157, 2026-09-17: the MagnetarHub pin is older
+and CLI. Direct Transport comes from the Magnetar Hub pin, enabled as a
+dev folder - the same checkout the clients load (T-0157, 2026-09-17: the Magnetar Hub pin is older
 than the transport the cluster plugins need; `DIRECT_TRANSPORT_SOURCE=hub` switches back once it is
 bumped). Keep that checkout clean: the package manifest records its commit. Magnetar is the host install (`~/.config/Magnetar`), not part of the
 package - `MAGNETAR_HOME` names another.
@@ -124,7 +124,7 @@ picks up new code — which is why the rolling path is not used unless asked for
 ## 2. First-start costs and the compat plugins
 
 * The first launch in a new config dir downloads dotnet-compat and linux-compat from the
-  MagnetarHub (GitHub), Direct Transport included. Five nodes at once are five downloads; a
+  Magnetar Hub (GitHub), Direct Transport included. Five nodes at once are five downloads; a
   GitHub rate limit (60/h anonymous) shows as `dotnet-compat` failures in `info.log` and the
   node exits (`memory/hub-refresh-fetch-once-then-distribute.md`). `MAGNETAR_GITHUB_TOKEN` in
   `current-run.env` lifts the cap.

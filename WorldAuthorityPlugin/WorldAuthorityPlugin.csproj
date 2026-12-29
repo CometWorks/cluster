@@ -377,7 +377,7 @@
          Windows: <Magnetar>\MagnetarLegacy        for the net4x build
                   <Magnetar>\MagnetarInterim       for the net5+ build
        Magnetar scans Local recursively for assemblies and identifies each plugin by
-       its DLL file name, so the plugin is deployed flat, with the MagnetarHub
+       its DLL file name, so the plugin is deployed flat, with the Magnetar Hub
        registration XML next to it as <AssemblyName>.dll.xml. -->
   <Target Name="DeployPlugin" Condition="'$(TargetFramework)' != ''">
     <!-- On Windows the config folder is named after the launcher and sits next to

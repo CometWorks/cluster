@@ -10,7 +10,7 @@ Two ways to supply the cluster plugins (T-0157, Viktor 2026-09-15):
   ``plugins/WorldAuthority``. ``write_config(..., binaries=<archive>/plugins)`` copies the one the
   role needs into ``<config>/Local/`` and enables it in the profile's ``<Local>`` list. Nothing is
   compiled on the node, and the plugin is the same build as the Gateway, tools and CLI of the
-  archive. The plugins are never published to the Magnetar hub.
+  archive. The plugins are never published to the Magnetar Hub.
 * **Development:** ``write_config(..., cluster=<checkout>)`` registers the checkout as a dev folder
   (``ClusterNode.xml`` / ``WorldAuthority.xml``) that Magnetar compiles at first start and caches
   per config dir.
@@ -18,7 +18,7 @@ Two ways to supply the cluster plugins (T-0157, Viktor 2026-09-15):
 The Direct Transport server plugin (id ``direct-transport``, repository ``CometWorks/direct-transport``)
 is registered as a dev folder when ``transport=<checkout>`` is given - the dev override for a
 transport change that is not published yet - and otherwise, which is the default, enabled as a
-``<GitHub>`` entry from the Magnetar hub, the same pin the clients load (T-0157 requirement 1).
+``<GitHub>`` entry from the Magnetar Hub, the same pin the clients load (T-0157 requirement 1).
 ``transport_binaries=<DirectTransport folder>`` instead installs a precompiled, pinned
 transport bundle locally, without resolving or compiling transport on each node.
 Compatibility and other hub plugins still follow their usual loading paths.
@@ -39,7 +39,7 @@ import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-HUB = {"Name": "MagnetarHub", "Repo": "CometWorks/magnetar-hub", "Branch": "main",
+HUB = {"Name": "Magnetar Hub", "Repo": "CometWorks/magnetar-hub", "Branch": "main",
        "Enabled": "true", "Trusted": "true"}
 CONCEALMENT_ID = "C88741F0-0AA5-4263-BD78-5D21467A84D3"
 
@@ -67,7 +67,7 @@ MAX_SOURCE_AGE_HOURS = os.environ.get("CLUSTER_MAX_SOURCE_AGE_HOURS", "8760")
 #: The Bugfixes plugin's server half, id "bugfixes" (CometWorks/bugfixes; the UUID A77D81C6-... until 2026-10-07), listed in
 #: CometWorks/magnetar-hub since 2026-09-23 01:12, "Bugfixes 1.1.0"), prevents some crashes and runs on
 #: the servers AND the clients, each loaded from its own hub (Viktor, 2026-09-23). The clients enable it
-#: by the same id from the PluginHub (Pulsar profile template, since 2026-09-15).
+#: by the same id from the Pulsar Hub (Pulsar profile template, since 2026-09-15).
 #: Set CLUSTER_HUB_PLUGINS to a comma-separated id list to override, or to an empty string to
 #: run with no hub plugins at all.
 BUGFIXES_ID = "bugfixes"

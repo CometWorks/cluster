@@ -164,7 +164,7 @@ def _packaged(relative: str, fallback: Path) -> Path:
 def _transport_source() -> Path | None:
     """The Direct Transport dev folder to register, or None for the hub-pinned plugin (the default).
 
-    T-0157 requirement 1: the nodes take Direct Transport from the Magnetar hub, the same way the
+    T-0157 requirement 1: the nodes take Direct Transport from the Magnetar Hub, the same way the
     clients do, so the transport build does not depend on what happens to be checked out on the
     host. The hub pin caught up on 2026-09-18 at 144a6e3, which is what made the hub the default;
     before that it pinned 2212094, older than the m_engineEvents field the cluster plugins bind.
@@ -952,7 +952,7 @@ class Config:
     plugin_binaries: Path | None = field(default_factory=lambda: _plugin_binaries())
     plugin_source: Path = field(default_factory=lambda: Path(os.environ.get(
         "CLUSTER_PLUGIN_SOURCE", _packaged("plugins/cluster", HOME / "ws/se/se1/cluster"))).expanduser())
-    # Direct Transport comes from the Magnetar hub (T-0157 requirement 1), the same pin the clients
+    # Direct Transport comes from the Magnetar Hub (T-0157 requirement 1), the same pin the clients
     # load, so nodes and clients cannot drift apart and the transport build does not depend on a
     # checkout being present. DIRECT_TRANSPORT_SOURCE names a checkout to compile instead, the dev
     # override for a transport change that is not published yet; DIRECT_TRANSPORT_BINARIES installs

@@ -8,7 +8,7 @@ Writes ``Sources/sources.xml`` and the ``cluster-node`` / ``cluster-wa`` / ``Cur
 a Magnetar config dir (default: Magnetar's own, ``~/.config/Magnetar/Magnetar``). ``--binaries``
 installs the compiled plugins of a release archive (its ``plugins/`` folder) as local plugins;
 ``--cluster`` (default: this checkout) registers the sources as dev folders. Direct Transport comes
-from the Magnetar hub pin by default (T-0157 requirement 1, the same pin the clients load);
+from the Magnetar Hub pin by default (T-0157 requirement 1, the same pin the clients load);
 ``--direct-transport DIR`` compiles that checkout instead, the dev override. See
 Cli/magnetar_config.py for what is written and why.
 """
@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     transport_input = parser.add_mutually_exclusive_group()
     transport_input.add_argument("--direct-transport", default=os.environ.get("DIRECT_TRANSPORT_SOURCE"),
                         help="Direct Transport checkout to compile as a dev folder, the dev override "
-                             "(default: the Magnetar hub's pinned direct-transport, T-0157)")
+                             "(default: the Magnetar Hub's pinned direct-transport, T-0157)")
     transport_input.add_argument("--direct-transport-binaries", default=os.environ.get("DIRECT_TRANSPORT_BINARIES"),
                                 help="compiled, pinned DirectTransport folder to install locally")
     parser.add_argument("--role", choices=["node", "wa", "both"], default="both")

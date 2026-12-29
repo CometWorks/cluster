@@ -14,7 +14,7 @@ deployment. Run checkout commands from the repository root unless stated otherwi
   [Build/fetch-magnetar.sh](../Build/fetch-magnetar.sh) and the
   [release workflow](../.github/workflows/release.yml); launch and preparation paths check
   the actual PluginSdk contract. See [SDK compatibility](Versioning.md#magnetar-pluginsdk)
-- [Direct Transport](https://github.com/CometWorks/direct-transport) — from the MagnetarHub pin by
+- [Direct Transport](https://github.com/CometWorks/direct-transport) — from the Magnetar Hub pin by
   default; a checkout beside this repository is only needed for `DIRECT_TRANSPORT_SOURCE`, the dev override
 - [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0), Python 3.12
 - Linux natives for the Gateway build (Steamworks.NET, `libsteam_api.so`, the Linux EOS SDK):
@@ -70,7 +70,7 @@ Deploy/magnetar-register.py            # ~/.config/Magnetar/Magnetar: sources + 
 ```
 
 registers this repository twice (once per manifest) as dev folders, enables `direct-transport`
-from the MagnetarHub pin (`--direct-transport /path/to/checkout` for a dev folder instead) and
+from the Magnetar Hub pin (`--direct-transport /path/to/checkout` for a dev folder instead) and
 writes the `cluster-node`, `cluster-wa` and `Current` profiles. `--binaries <archive>/plugins`
 installs a release's compiled plugins as local plugins instead of the dev folders. The cluster
 CLI writes the same registration into a per-node config dir at every start.
@@ -89,7 +89,7 @@ python3 Cli/cluster.py --root ~/tmp/cluster-run status
 python3 Cli/cluster.py --root ~/tmp/cluster-run stop
 ```
 
-From a checkout the CLI uses `~/.config/Magnetar`, this repository as dev folders, the MagnetarHub's
+From a checkout the CLI uses `~/.config/Magnetar`, this repository as dev folders, the Magnetar Hub's
 pinned `direct-transport` (`DIRECT_TRANSPORT_SOURCE=<checkout>` registers a dev folder instead) and
 `dotnet run` of the
 `ClusterRegistry` project in this repository; from a release package (`Build/release.sh`, then

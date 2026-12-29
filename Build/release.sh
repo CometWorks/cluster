@@ -3,7 +3,7 @@
 # admin CLI, the cluster CLI, the documentation and the two cluster plugins COMPILED (Viktor,
 # 2026-09-15, T-0157): plugins/ClusterNode and plugins/WorldAuthority are Pulsar "local plugins"
 # (the DLL, its NuGet dependencies and the manifest XML beside it) that the cluster CLI copies
-# into every node's Magnetar config dir. They are never published to the Magnetar hub, so the
+# into every node's Magnetar config dir. They are never published to the Magnetar Hub, so the
 # node plugin, the World Authority plugin, the Gateway, the tools and the control scripts of one
 # archive are always the same commit. Not included, by design: the Direct Transport plugin (nodes
 # and clients both take it from their hubs), Magnetar itself, and every game
