@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -36,13 +37,20 @@ namespace ClusterPlugin;
 ///   * <see cref="OnlineCountSlot"/> (DF-712): the same signature and -1 rule as Count, but only the NPC grids online on a
 ///     node. Offline NPC grids are never cleaned (no node runs MES on them), so a cluster-wide cap that counts
 ///     them fills up as the players move on and stops every spawn; the Octahedron plugin's cap uses this count.
-/// Both run on the game thread inside an MES spawn decision: a read of the immutable snapshot, no I/O.
+///   * <see cref="EncountersSlot"/> (SE-2130): <c>Func&lt;double[],int&gt;</c>, the MES encounters with a grid in the box
+///     [minX, minY, minZ, maxX, maxY, maxZ], online or offline, -1 while unknown. A spawn of several grids is one;
+///   * <see cref="ReserveSlot"/> (SE-2130): <c>Func&lt;double[],int,Task&lt;int&gt;&gt;</c>, asks the Registry for a place
+///     for one more encounter in the box under the limit given: 1 = granted, 0 = full, -1 = no answer. A granted place
+///     counts for a minute, until the new grids are in the census, so two nodes can't both take the last one.
+/// The counts run on the game thread inside an MES spawn decision: a read of the immutable snapshot, no I/O.
 /// </summary>
 public static class NpcCensusService
 {
     public const string CountSlot = "CometWorks.Cluster.NpcCensus.v1";
     public const string AgeSlot = "CometWorks.Cluster.NpcCensus.Age.v1";
     public const string OnlineCountSlot = "CometWorks.Cluster.NpcCensus.Online.v1";
+    public const string EncountersSlot = "CometWorks.Cluster.NpcEncounters.v1";
+    public const string ReserveSlot = "CometWorks.Cluster.NpcEncounters.Reserve.v1";
     private const double PollMilliseconds = 5000;
     internal const double MaxAgeSeconds = 60;
 
@@ -66,6 +74,9 @@ public static class NpcCensusService
             Y,
             Z;
         public bool[] InOffline;
+
+        /// <summary>SE-2130: the encounter each of them belongs to, a number that holds for this answer only; -1 = none.</summary>
+        public int[] Encounter;
 
         /// <summary>Every row's unvisited seconds, unowned ones included.</summary>
         public Dictionary<long, double> Unvisited;
@@ -106,6 +117,24 @@ public static class NpcCensusService
             }
             return count;
         }
+
+        /// <summary>SE-2130: the encounters with a grid in the box, its upper sides left out.</summary>
+        public int CountEncounters(double[] box)
+        {
+            var found = new HashSet<int>();
+            for (int i = 0; i < X.Length; i++)
+                if (
+                    Encounter[i] >= 0
+                    && X[i] >= box[0]
+                    && Y[i] >= box[1]
+                    && Z[i] >= box[2]
+                    && X[i] < box[3]
+                    && Y[i] < box[4]
+                    && Z[i] < box[5]
+                )
+                    found.Add(Encounter[i]);
+            return found.Count;
+        }
     }
 
     public static void Install()
@@ -120,7 +149,52 @@ public static class NpcCensusService
             OnlineCountSlot,
             (Func<double, double, double, double, int>)CountOnline
         );
+        AppDomain.CurrentDomain.SetData(EncountersSlot, (Func<double[], int>)CountEncounters);
+        AppDomain.CurrentDomain.SetData(
+            ReserveSlot,
+            (Func<double[], int, Task<int>>)ReserveEncounter
+        );
     }
+
+    public static int CountEncounters(double[] box) =>
+        Volatile.Read(ref m_snapshot) is { } snapshot
+        && snapshot.Age(ClusterRuntime.LocalMilliseconds) <= MaxAgeSeconds
+            ? snapshot.CountEncounters(box)
+            : -1;
+
+    /// <summary>SE-2130, any thread: asks the Registry for a place in the box for one more encounter.</summary>
+    public static Task<int> ReserveEncounter(double[] box, int limit) =>
+        GatewayRoot == null
+            ? Task.FromResult(-1)
+            : Task.Run(async () =>
+            {
+                try
+                {
+                    using HttpResponseMessage response = await Gateway
+                        .PostAsync(
+                            GatewayRoot + "/registry/npc-encounters/reserve",
+                            new StringContent(
+                                JsonSerializer.Serialize(new { box, limit }),
+                                Encoding.UTF8,
+                                "application/json"
+                            )
+                        )
+                        .ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+                    using JsonDocument answer = JsonDocument.Parse(
+                        await response.Content.ReadAsStringAsync().ConfigureAwait(false)
+                    );
+                    return answer.RootElement.GetProperty("granted").GetBoolean() ? 1 : 0;
+                }
+                catch (Exception exception)
+                {
+                    Console.WriteLine(
+                        "[ClusterPlugin] encounter not reserved: "
+                            + SecretRedactor.Redact(exception.Message)
+                    );
+                    return -1;
+                }
+            });
 
     public static int Count(double x, double y, double z, double radius) =>
         Count(Volatile.Read(ref m_snapshot), ClusterRuntime.LocalMilliseconds, x, y, z, radius);
@@ -276,6 +350,7 @@ public static class NpcCensusService
             Y = new double[length],
             Z = new double[length],
             InOffline = new bool[length],
+            Encounter = new int[length],
             Unvisited = new Dictionary<long, double>(grids.GetArrayLength()),
             Close = new Dictionary<long, double>(),
             Online = root.GetProperty("online").GetInt32(),
@@ -335,6 +410,9 @@ public static class NpcCensusService
             snapshot.InOffline[i] =
                 grid.TryGetProperty("o", out JsonElement inOffline)
                 && inOffline.ValueKind == JsonValueKind.True;
+            snapshot.Encounter[i] = grid.TryGetProperty("s", out JsonElement encounter)
+                ? encounter.GetInt32()
+                : -1;
             i++;
         }
         snapshot.Drops = drops.ToArray();
@@ -378,7 +456,9 @@ public static class NpcCensusService
         if (ClusterConfig.GetBool("cleanup.keepTradeStations"))
             foreach (KeyValuePair<long, MyFaction> faction in MySession.Static.Factions)
             foreach (IMyFactionStation station in faction.Value.Stations)
-                stations.Add(station.StationEntityId);
+                // 0 = not built yet
+                if (station.StationEntityId != 0)
+                    stations.Add(station.StationEntityId);
         m_keepAt = now;
         return m_keep = (tags, stations);
     }
@@ -465,11 +545,16 @@ public static class NpcCensusService
     internal static object[] Rows(IEnumerable<MyEntity> members)
     {
         var rows = new List<object>();
-        foreach (MyEntity entity in members)
+        List<(MyCubeGrid Grid, GridKind Kind)> grids = members
+            .OfType<MyCubeGrid>()
+            .Select(grid => (grid, TopLevelKind(grid)))
+            .ToList();
+        Func<long, string> spawns = MesUnits.SpawnsOfRows(
+            grids.ToDictionary(x => x.Grid.EntityId, x => MesUnits.SpawnOf(x.Grid)),
+            grids.Where(x => x.Kind != GridKind.Player).Select(x => x.Grid.EntityId).ToHashSet()
+        );
+        foreach ((MyCubeGrid grid, GridKind kind) in grids)
         {
-            if (entity is not MyCubeGrid grid)
-                continue;
-            GridKind kind = TopLevelKind(grid);
             if (kind == GridKind.Player)
                 continue;
             Vector3D position = grid.PositionComp.WorldAABB.Center;
@@ -488,6 +573,7 @@ public static class NpcCensusService
                         : (double?)null,
                     d = drop,
                     e = expires,
+                    m = kind == GridKind.Unowned ? "" : spawns(grid.EntityId),
                 }
             );
         }

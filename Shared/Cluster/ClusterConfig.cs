@@ -533,6 +533,13 @@ public static class ClusterConfig
         ["npc.installationVisitRadius"] = "300",
         // At most sweepMaxRemovals top-level grids go per pass and node, the most overdue first; 0 = no limit.
         ["npc.sweepMaxRemovals"] = "50",
+        // SE-2130, the Gateway's: the sweep above only sees grids that a node simulates. While offlineMax or more offline
+        // units hold an MES encounter, encounters picked at random are removed, up to offlineCleanupBatch units every
+        // offlineCleanupSeconds; 0 = off. The grids the sweep keeps stay, and so does a unit with anything of a player or
+        // a pilot in it. GET /registry/npc-offline-cleanup?limit= tells what a limit would remove.
+        ["npc.offlineMax"] = "0",
+        ["npc.offlineCleanupSeconds"] = "10",
+        ["npc.offlineCleanupBatch"] = "10",
         // Seconds for a loose wheel or mechanical head to reattach before normal cleanup rules resume.
         ["cleanup.looseHeadGraceSeconds"] = "300",
         ["cleanup.keepTradeStations"] = "true",

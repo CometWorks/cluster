@@ -258,7 +258,7 @@ internal static class OfflineUnitService
         return () => Post([ledger]);
     }
 
-    /// <summary>What of the NPC rows doesn't change while the grids only move or wait: the ids, kinds and drop deadlines.
+    /// <summary>What of the NPC rows doesn't change while the grids only move or wait: the ids, kinds, drop deadlines and MES spawns.
     /// Unvisited seconds and positions go with the motion reports.</summary>
     internal static string NpcShape(string npc)
     {
@@ -272,6 +272,9 @@ internal static class OfflineUnitService
                     + row.GetProperty("k").GetString()
                     + ":"
                     + row.GetProperty("e").GetInt64().ToString(CultureInfo.InvariantCulture)
+                    // MES writes its record a moment after the grid is there.
+                    + ":"
+                    + (row.TryGetProperty("m", out JsonElement spawn) ? spawn.GetString() : "")
                 )
         );
     }

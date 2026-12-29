@@ -1367,6 +1367,24 @@ The cluster services see units (SE-2941):
   `/registry/unit-ledgers/npc/missing`, and every node reads one such unit from its save every
   `npc.censusBackfillSeconds` (5): the big owners counted from the blocks, unvisited seconds 0, encounter deadlines
   unknown. The owner's report always wins over that read.
+- Encounters of Modular Encounters Systems (SE-2130, `MesUnits.cs`, `ClusterRegistry/NpcEncounters.cs`). A census row
+  names the MES spawn its grid came from, read from the record MES keeps in the grid's storage. MES gives the prefabs of
+  one spawn consecutive numbers at nearly the same time, so the Registry counts them as one encounter. A plugin asks
+  through two slots of the node: `CometWorks.Cluster.NpcEncounters.v1` counts the encounters in a box, online and
+  offline, and `CometWorks.Cluster.NpcEncounters.Reserve.v1` takes a place in it for one more, so two nodes can't both
+  use the last one.
+- Cleanup of offline encounters (SE-2130, `ClusterRegistry/OfflineNpcCleanup.cs`). The nodes' NPC sweep sees loaded
+  grids only, so encounters pile up offline. While `npc.offlineMax` (0 = off) or more encounter units are offline, the
+  Registry removes encounters picked at random until fewer are left: at most `npc.offlineCleanupBatch` (10) units every
+  `npc.offlineCleanupSeconds` (10). The pick and the end of the row are one step under the Registry's lock, so a unit
+  that is called up at that moment is either gone or loaded. After a restart the next pass counts again.
+
+  A unit stays when a player or an NPC pilot owns or built a block in it, when a kept or custom faction or a trade
+  station does, when a grid in it has no owner, when it belongs to a live global encounter, when a body or a bag is in
+  it, when it is the lobby, pinned or summoned, when its node hasn't dropped its copy yet, and when no node has read its
+  save for these facts (`offline.gridBackfillSeconds`). An encounter with a unit that stays or is online stays whole, and
+  so does a unit that rests on one that stays. A removed unit's save is kept for `unit.endedSaveKeepHours`, and
+  `POST /registry/units/restore?unit=` brings it back.
 - Proxy antenna scan throttle and co-location hide (SE-2941). A node publishes the places of the units it simulates,
   once a second, so the throttle (T-0138) bands the proxies by their distance to them and the co-location hide
   (SE-2294) sees them. `/antenna-graph` shows the spheres the scan sees (`scan`).

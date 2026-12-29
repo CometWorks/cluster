@@ -102,6 +102,9 @@ internal sealed partial class DirectGateway
                 : [.. registry.RetiringNodes()];
         _unheardNodes = [.. silent.Select(x => x.Node)];
         PlaceUnits(reports);
+        // After placement, which has loaded what players came near to.
+        if (missing == null && !_automaticSuspended)
+            OfflineNpcPass(now);
         CostModel model = _costModel;
         string? rotation = RotationCause();
         string? pause =

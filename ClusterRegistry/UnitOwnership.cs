@@ -587,6 +587,48 @@ internal sealed partial class GatewayRegistry
     /// </summary>
     private void KeepEndedSave(UnitRow row, string node)
     {
+        if (
+            _state.UnitSaves.TryGetValue(row.Unit, out UnitSave? last)
+            && last.Node == node
+            && last.Epoch == row.Epoch
+        )
+        {
+            DropOldKeptSaves();
+            return;
+        }
+        long[] grids = _unitPlaces.TryGetValue(row.Unit, out var seen)
+            ? seen.Place.ViewGrids ?? []
+            : [];
+        if (KeepSave(row, node) is not { } hours)
+            return;
+        Console.WriteLine(
+            $"Unit {row.Unit}: ended by {node} at epoch {row.Epoch} as closed by the game without a save of its own "
+                + $"(grids {string.Join(",", grids)}); its save stamp {last!.Stamp} from {last.Node} at epoch "
+                + $"{last.Epoch} ({last.Grids} grids) is kept {hours:0.#} h: "
+                + $"POST /registry/units/restore?unit={row.Unit} brings it back offline"
+        );
+    }
+
+    /// <summary>The save of a unit that is about to end goes aside for <c>unit.endedSaveKeepHours</c>, which it returns;
+    /// null when nothing is kept. Under the lock; the caller persists.</summary>
+    private double? KeepSave(UnitRow row, string node)
+    {
+        double hours = DropOldKeptSaves();
+        if (hours <= 0 || !_state.UnitSaves.TryGetValue(row.Unit, out UnitSave? last))
+            return null;
+        _state.UnitSavesKept[row.Unit] = new UnitSaveKept
+        {
+            Save = last,
+            EndedTicks = DateTime.UtcNow.Ticks,
+            Node = node,
+            Epoch = row.Epoch,
+        };
+        return hours;
+    }
+
+    /// <summary>Drops the kept saves past their time and returns that time in hours.</summary>
+    private double DropOldKeptSaves()
+    {
         double hours =
             HandoverConfig().Values.TryGetValue("unit.endedSaveKeepHours", out string? text)
             && double.TryParse(
@@ -607,28 +649,7 @@ internal sealed partial class GatewayRegistry
                 .ToArray()
         )
             _state.UnitSavesKept.Remove(old);
-        if (
-            hours <= 0
-            || !_state.UnitSaves.TryGetValue(row.Unit, out UnitSave? last)
-            || last.Node == node && last.Epoch == row.Epoch
-        )
-            return;
-        long[] grids = _unitPlaces.TryGetValue(row.Unit, out var seen)
-            ? seen.Place.ViewGrids ?? []
-            : [];
-        _state.UnitSavesKept[row.Unit] = new UnitSaveKept
-        {
-            Save = last,
-            EndedTicks = now,
-            Node = node,
-            Epoch = row.Epoch,
-        };
-        Console.WriteLine(
-            $"Unit {row.Unit}: ended by {node} at epoch {row.Epoch} as closed by the game without a save of its own "
-                + $"(grids {string.Join(",", grids)}); its save stamp {last.Stamp} from {last.Node} at epoch "
-                + $"{last.Epoch} ({last.Grids} grids) is kept {hours:0.#} h: "
-                + $"POST /registry/units/restore?unit={row.Unit} brings it back offline"
-        );
+        return hours;
     }
 
     /// <summary>

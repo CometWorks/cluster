@@ -4191,6 +4191,27 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && context.Request.HttpMethod == "POST"
+                && path.Equals(
+                    "/registry/npc-encounters/reserve",
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+            {
+                HandleNpcEncounterReserve(context);
+                return;
+            }
+            if (
+                _registry != null
+                && context.Request.HttpMethod == "GET"
+                && path.Equals("/registry/npc-offline-cleanup", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                HandleOfflineNpcCleanup(context);
+                return;
+            }
+            if (
+                _registry != null
                 && context.Request.HttpMethod == "GET"
                 && path.Equals(
                     "/registry/voxel-reset-occupancy",

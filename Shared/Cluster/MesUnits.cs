@@ -1,0 +1,192 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Multiplayer;
+using Sandbox.Game.World;
+using VRage.Game;
+using VRage.Game.ObjectBuilders;
+using VRage.Game.ObjectBuilders.Components;
+using VRage.ObjectBuilders;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2130: which grids a Modular Encounters Systems spawn made, and whether a unit of them holds anything else. The
+/// Registry limits the encounters per cube of space and removes offline encounter units above a limit with these facts
+/// (ClusterRegistry/NpcEncounters.cs, OfflineNpcCleanup.cs).
+///
+/// MES writes its record (NpcData, protobuf) into the mod storage of the biggest grid of each prefab it spawns. The
+/// record has the spawn group's name and an identifier <c>yyyyMMddhhmmssfff-N</c>. N goes up with each prefab, so the
+/// prefabs of one spawn have consecutive numbers and nearly the same time.
+/// </summary>
+internal static class MesUnits
+{
+    /// <summary>MES's storage keys, today's and the one from before.</summary>
+    internal static readonly Guid[] RecordKeys =
+    {
+        new("29ffd684-13d7-4045-bf76-cd48bf80e36a"),
+        new("ad4dbd09-359d-48f5-9f48-54d352b59171"),
+    };
+
+    private const int GroupNameField = 4;
+    private const int IdentifierField = 28;
+
+    /// <summary>What the Registry keeps of a unit's save. Stay = why the unit has to stay, empty when nothing in it
+    /// speaks against its removal. Spawns = the spawn (<see cref="SpawnOf(string)"/>) of each grid that has a
+    /// record.</summary>
+    internal sealed record Facts(string Stay, Dictionary<long, string> Spawns);
+
+    /// <summary>The spawn a record names, <c>milliseconds:N:group</c>; empty without a record or without an identifier,
+    /// which MES gives only to the grids it spawned.</summary>
+    internal static string SpawnOf(string record)
+    {
+        if (string.IsNullOrEmpty(record))
+            return "";
+        string group = null,
+            identifier = null;
+        try
+        {
+            byte[] data = Convert.FromBase64String(record);
+            if (
+                !ImportRoundTrip.TryWalkProtobuf(
+                    data,
+                    (field, _, payload, end) =>
+                    {
+                        if (field == GroupNameField)
+                            group = Encoding.UTF8.GetString(data, payload, end - payload);
+                        else if (field == IdentifierField)
+                            identifier = Encoding.UTF8.GetString(data, payload, end - payload);
+                    }
+                )
+            )
+                return "";
+        }
+        catch (FormatException)
+        {
+            return "";
+        }
+        int dash = identifier?.IndexOf('-') ?? -1;
+        return
+            dash > 0
+            // MES formats the hour with hh: the 12-hour clock.
+            && DateTime.TryParseExact(
+                identifier.AsSpan(0, dash),
+                "yyyyMMddhhmmssfff",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out DateTime at
+            )
+            && int.TryParse(
+                identifier.AsSpan(dash + 1),
+                NumberStyles.AllowLeadingSign,
+                CultureInfo.InvariantCulture,
+                out int number
+            )
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"{at.Ticks / TimeSpan.TicksPerMillisecond}:{number}:{group}"
+            )
+            : "";
+    }
+
+    /// <summary>Game thread: the spawn of a loaded grid.</summary>
+    internal static string SpawnOf(MyCubeGrid grid)
+    {
+        if (grid.Storage is { } storage)
+            foreach (Guid key in RecordKeys)
+                if (storage.TryGetValue(key, out string record))
+                    return SpawnOf(record);
+        return "";
+    }
+
+    internal static string SpawnOf(MyObjectBuilder_CubeGrid grid) =>
+        RecordKeys
+            .Select(key => SpawnOf(BlockBuilderEntry.Read(grid, key)))
+            .FirstOrDefault(spawn => spawn != "")
+        ?? "";
+
+    /// <summary>
+    /// The spawn of each census row of a unit. The record can be on a subgrid, which has no row, when that is the
+    /// biggest grid of the prefab: a row without a record then takes it over.
+    /// </summary>
+    internal static Func<long, string> SpawnsOfRows(
+        IReadOnlyDictionary<long, string> spawns,
+        IReadOnlySet<long> rows
+    )
+    {
+        string subgrid = spawns
+            .Where(x => x.Value != "" && !rows.Contains(x.Key))
+            .OrderBy(x => x.Key)
+            .Select(x => x.Value)
+            .FirstOrDefault();
+        return grid =>
+            spawns.GetValueOrDefault(grid, "") is { Length: > 0 } own ? own : subgrid ?? "";
+    }
+
+    /// <summary>
+    /// Any thread: the facts of a unit's save. Every owner and builder of a block counts, not only the big owners: one
+    /// battery a player built onto an encounter keeps it. An owner nobody knows keeps it too.
+    /// </summary>
+    internal static Facts Of(
+        IReadOnlyList<MyObjectBuilder_CubeGrid> grids,
+        IEnumerable<MyObjectBuilder_EntityBase> loose
+    )
+    {
+        Dictionary<long, string> spawns = grids
+            .Select(grid => (grid.EntityId, Spawn: SpawnOf(grid)))
+            .Where(x => x.Spawn != "")
+            .ToDictionary(x => x.EntityId, x => x.Spawn);
+        return new Facts(StayOf(grids, loose), spawns);
+    }
+
+    private static string StayOf(
+        IReadOnlyList<MyObjectBuilder_CubeGrid> grids,
+        IEnumerable<MyObjectBuilder_EntityBase> loose
+    )
+    {
+        if (
+            loose?.Any(entity =>
+                entity is MyObjectBuilder_Character or MyObjectBuilder_InventoryBagEntity
+            ) == true
+        )
+            return "body or bag aboard";
+        MyPlayerCollection players = MySession.Static.Players;
+        var owners = new HashSet<long>();
+        var builders = new HashSet<long>();
+        foreach (MyObjectBuilder_CubeBlock block in grids.SelectMany(grid => grid.CubeBlocks))
+        {
+            owners.Add(block.Owner);
+            builders.Add(block.BuiltBy);
+            if (block is MyObjectBuilder_Cockpit { Pilot: not null } || HasSeated(block))
+                return "body or bag aboard";
+        }
+        owners.Remove(0);
+        builders.Remove(0);
+        if (
+            owners.Any(owner => !players.IdentityIsNpc(owner))
+            || builders.Any(builder =>
+                !players.IdentityIsNpc(builder) && players.TryGetIdentity(builder) != null
+            )
+        )
+            return "player or pilot blocks";
+        foreach (MyObjectBuilder_CubeGrid grid in grids)
+            if (NpcCensusService.KindOf(grid.EntityId, null) == NpcCensusService.GridKind.Keep)
+                return "kept faction or station";
+        return owners.Any(owner =>
+            NpcCensusService.KindOf(0, new List<long> { owner }) == NpcCensusService.GridKind.Keep
+        )
+            ? "kept faction or station"
+            : "";
+    }
+
+    /// <summary>A body in a seat or a cryo chamber, saved as a child of the block.</summary>
+    private static bool HasSeated(MyObjectBuilder_CubeBlock block) =>
+        block.ComponentContainer?.Components?.Any(data =>
+            data.Component is MyObjectBuilder_HierarchyComponentBase hierarchy
+            && hierarchy.Children?.Any(child => child is MyObjectBuilder_Character) == true
+        ) == true;
+}
