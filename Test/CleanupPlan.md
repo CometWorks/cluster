@@ -354,7 +354,7 @@ The line ranges are approximate. `coverage.py` has the scenario ids for each lan
 
 ## Found while implementing (2026-09-17)
 
-- **The Magnetar hub pins Direct Transport too old for the cluster plugins.** The hub serves
+- **The Magnetar Hub pins Direct Transport too old for the cluster plugins.** The hub serves
   direct-transport 2212094 (2026-07-08). The plugins need c49afeb (2026-08-28) or newer: wa-1
   fails at startup with `Shared.Transport.UdpPeer2Peer has no field m_engineEvents`. The same pin
   will break any deployment that takes Direct Transport from the hub.

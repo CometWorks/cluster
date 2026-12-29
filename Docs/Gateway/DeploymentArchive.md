@@ -12,7 +12,7 @@ host supplies a Space Engineers Dedicated Server installation and names it throu
 | Published | GitHub release by `.github/workflows/release.yml` | local `Build/out/`, pinned by the regression harness |
 | Magnetar | no: the host's own install (`MAGNETAR_HOME`) | yes, `magnetar/` |
 | Cluster plugins | compiled, `plugins/ClusterNode`, `plugins/WorldAuthority` (Magnetar local plugins) | sources, `plugins/cluster` as a one-commit repository (dev folder) |
-| Direct Transport | the MagnetarHub pin, recorded in `manifest.json` as the commit it resolves to (`DIRECT_TRANSPORT_SOURCE=<checkout>` for a dev folder instead) | sources, `plugins/direct-transport` (dev folder) |
+| Direct Transport | the Magnetar Hub pin, recorded in `manifest.json` as the commit it resolves to (`DIRECT_TRANSPORT_SOURCE=<checkout>` for a dev folder instead) | sources, `plugins/direct-transport` (dev folder) |
 | README | `Build/release-README.md` | `Build/archive-README.md` |
 
 Both carry `registry/`, `tools/MagnetarWorld/`, `cli/`, `docs/`, `examples/Cluster-Simple` and
@@ -52,7 +52,7 @@ Excluded by design:
   from `SPACE_ENGINEERS_BIN64` (`ClusterRegistry/Program.cs`, `Tools/MagnetarWorld/Program.cs`).
 - **Magnetar and Direct Transport.** The host operator (or Quasar) installs Magnetar; the
   `cli/cluster` wrapper refuses to start without it and says which variable to set. Direct
-  Transport comes from the hub pin, the same commit the game clients load: the MagnetarHub
+  Transport comes from the hub pin, the same commit the game clients load: the Magnetar Hub
   publishes its `ServerPlugin` half for the nodes and the WA, CometWorks/se1-pulsar-hub the `ClientPlugin`
   half for the clients, and `bin/release-package` refuses to build unless the two pins are the same
   commit — it records that commit in `manifest.json`, so the archive names the transport build it

@@ -341,7 +341,7 @@ Set by the `cli/cluster` wrapper; usable directly for custom setups:
 | `MAGNETAR_HOME` | Magnetar install tree holding `MagnetarInterim.bin` |
 | `CLUSTER_PLUGIN_BINARIES` | compiled node / WA plugins installed as local plugins into every node's config dir (the package's `plugins/`) |
 | `CLUSTER_PLUGIN_SOURCE` | developer override: a cluster checkout Magnetar compiles as dev folders instead of the binaries |
-| `DIRECT_TRANSPORT_SOURCE` | unset (the default) loads the MagnetarHub's pinned `direct-transport`; a path registers that checkout as a dev folder — the dev override |
+| `DIRECT_TRANSPORT_SOURCE` | unset (the default) loads the Magnetar Hub's pinned `direct-transport`; a path registers that checkout as a dev folder — the dev override |
 | `DIRECT_TRANSPORT_BINARIES` | compiled, pinned `DirectTransport/` folder; mutually exclusive with `DIRECT_TRANSPORT_SOURCE` |
 | `MAGNETAR_GATEWAY_DLL` | packaged Gateway dll (otherwise `dotnet run` from source) |
 | `MAGNETAR_WORLD_TOOL` | `MagnetarWorld.dll` used to split/verify worlds |

@@ -15,7 +15,7 @@ MAGNETAR_SOURCES = """<?xml version="1.0" encoding="utf-8"?>
   <LocalHubSources />
   <RemoteHubSources>
     <RemoteHub>
-      <Name>MagnetarHub</Name>
+      <Name>Magnetar Hub</Name>
       <LastCheck xsi:nil="true" />
     </RemoteHub>
   </RemoteHubSources>

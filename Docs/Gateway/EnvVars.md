@@ -151,7 +151,7 @@ dumps as secret.
 | `CLUSTER_STEAM_LISTEN` | Steam frontend bind (empty disables) |
 | `MAGNETAR_HOME` / `CLUSTER_PLUGIN_BINARIES` | Magnetar install tree and the compiled node / WA plugins installed as local plugins (set by the package's `cli/cluster` wrapper) |
 | `CLUSTER_PLUGIN_SOURCE` | developer override: a cluster checkout Magnetar compiles as dev folders instead of the packaged binaries |
-| `DIRECT_TRANSPORT_SOURCE` | unset (the default) loads the MagnetarHub's pinned `direct-transport`; a path registers that checkout as a dev folder — the dev override |
+| `DIRECT_TRANSPORT_SOURCE` | unset (the default) loads the Magnetar Hub's pinned `direct-transport`; a path registers that checkout as a dev folder — the dev override |
 | `MAGNETAR_GATEWAY_DLL` / `MAGNETAR_WORLD_TOOL` | packaged binary locations (otherwise built from the checkout) |
 | `CLUSTER_NETWORK_STABILIZER` | SE-2677: `false` stops gateway-rs from answering new Network Stabilizer Hellos (`--network-stabilizer`, default `true`); running links continue until their clients leave. The in-process relay never stabilizes. [NetworkStabilizer.md](NetworkStabilizer.md) |
 | `CLUSTER_RELAY` | `external` (default since 2026-09-24) runs the Gateway with `--relay external` and starts gateway-rs beside it under a restart loop (T-0229, RelayIpc.md); `kill`/`stop` end both. `internal` keeps the packet path in the C# Gateway (the reference and fallback, to be removed later). A Quasar-managed deployment reads it from the preparing Host's environment when its specification has no `gatewayRelay` (SE-2684, ManagedDeployment.md) |
