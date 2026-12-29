@@ -1369,7 +1369,8 @@ The cluster services see units (SE-2941):
   unknown. The owner's report always wins over that read.
 - Encounters of Modular Encounters Systems (SE-2130, `MesUnits.cs`, `ClusterRegistry/NpcEncounters.cs`). A census row
   names the MES spawn its grid came from, read from the record MES keeps in the grid's storage. MES gives the prefabs of
-  one spawn consecutive numbers at nearly the same time, so the Registry counts them as one encounter. A plugin asks
+  one spawn consecutive numbers at the same time, so the Registry counts them as one encounter. MES writes an empty
+  record over it when the grid loads on a node that didn't spawn it, so the Registry keeps the first one. A plugin asks
   through two slots of the node: `CometWorks.Cluster.NpcEncounters.v1` counts the encounters in a box, online and
   offline, and `CometWorks.Cluster.NpcEncounters.Reserve.v1` takes a place in it for one more, so two nodes can't both
   use the last one.

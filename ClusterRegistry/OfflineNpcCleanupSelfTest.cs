@@ -145,10 +145,16 @@ internal static partial class SelfTest
             "a grid on the upper side is in the next cube"
         );
         bed.Pass(GatewayRegistry.EncounterReservation + TimeSpan.FromSeconds(1));
-        Report(5002, 100, "5001:2:A");
+        Report(5002, 100, "5000:2:A");
         Check(
             bed.Registry.ReserveEncounter(new(cube, 2)) is (true, 2),
             "two units of one spawn are one encounter"
+        );
+        Report(5002, 100, "");
+        Check(
+            bed.Registry.UnitNpcCensus().Grids.Single(grid => grid.Id == 50020).Encounter
+                == bed.Registry.UnitNpcCensus().Grids.Single(grid => grid.Id == 50010).Encounter,
+            "a grid whose record MES emptied on another node keeps its spawn"
         );
 
         // ---- the cleanup: 5001 has a sister online
@@ -169,7 +175,7 @@ internal static partial class SelfTest
         // A player's parked ship on an encounter, and the encounter's other unit far away.
         Park(6006, 35_000, "80000:1:A");
         Park(6007, 35_020, "", "player or pilot blocks", "npc");
-        Park(6008, 60_000, "80001:2:A");
+        Park(6008, 60_000, "80000:2:A");
         Stays(6006, "tied to a unit that stays");
         Stays(6008, "tied to a unit that stays");
         bed.Registry.CreateUnit(6012, "one");
@@ -184,7 +190,7 @@ internal static partial class SelfTest
             Park(8000 + i, 100_000 + 1000 * i, (100_000 + 10_000 * i) + ":1:C");
         // One encounter of two units.
         Park(7100, 200_000, "900000:1:D");
-        Park(7101, 200_500, "900003:2:D");
+        Park(7101, 200_500, "900000:2:D");
 
         OfflineNpcCleanup dry = Clean(20, remove: false, held: 6004);
         Check(

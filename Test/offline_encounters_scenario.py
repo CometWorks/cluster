@@ -102,7 +102,7 @@ def run(bench, encounters: int, limit: int) -> None:
     # ---- 1. the limit
     pair = [
         spawn("pair", 2 * CUBE + 500, "20261229010101001-5:Pair"),
-        spawn("pair", 2 * CUBE + 1500, "20261229010101003-6:Pair"),
+        spawn("pair", 2 * CUBE + 1500, "20261229010101001-6:Pair"),
     ]
     border = spawn("border", 3 * CUBE + 50, "20261229010201001-7:Border")
     full = [
