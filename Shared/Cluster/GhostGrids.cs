@@ -81,9 +81,9 @@ internal static partial class GhostGrids
         public bool Placed;
         public bool Rebuilding;
 
-        /// <summary>SE-3336: how often in a row its source didn't give a snapshot, and when (ms) it is asked again.</summary>
+        /// <summary>SE-3336: how often in a row its source didn't give a snapshot, and when (ms) it last didn't.</summary>
         public int Refusals;
-        public long RebuildAfterMs;
+        public long RefusedMs;
 
         /// <summary>SE-3116: its block count is still to be compared with the owner's, until this time with a
         /// subscription every half second; 0 when that is done.</summary>
@@ -595,7 +595,7 @@ internal static partial class GhostGrids
                 : Detail.Shell;
         if (wanted == Detail.Full)
             ghost.PlayerMs = now;
-        if (wanted == ghost.Built || now < ghost.RebuildAfterMs || Occupied(ghost.Entity))
+        if (wanted == ghost.Built || Pauses(ghost, wanted, now) || Occupied(ghost.Entity))
             return;
         if (
             wanted == Detail.Shell
@@ -607,6 +607,35 @@ internal static partial class GhostGrids
             return;
         (ghost.Refreshes, ghost.RefreshAfterMs, ghost.Differed) = (0, 0, default);
         Rebuild(ghost, wanted);
+    }
+
+    /// <summary>SE-3336: after a refused snapshot the source is asked again after 3 s, then after twice as long each time, up
+    /// to 48 s. The full grid is for a player who is near and sees only the shell: every 3 s.</summary>
+    private static bool Pauses(Ghost ghost, Detail wanted, long now) =>
+        ghost.Refusals != 0
+        && now - ghost.RefusedMs
+            < 3000L << (wanted == Detail.Full ? 0 : Math.Min(ghost.Refusals - 1, 4));
+
+    /// <summary>Self-test <c>ghost-rebuild-pause</c>.</summary>
+    internal static void RebuildPauseRules()
+    {
+        var ghost = new Ghost { SourceGrid = 1 };
+        long Pause(Detail wanted) =>
+            Enumerable.Range(0, 100).First(s => !Pauses(ghost, wanted, 1000L * s));
+        void Check(string what, params long[] pauses)
+        {
+            long[] now = [Pause(Detail.Shell), Pause(Detail.Full)];
+            if (!now.SequenceEqual(pauses))
+                throw new InvalidOperationException(
+                    "ghost-rebuild-pause: " + what + ": " + string.Join(", ", now)
+                );
+        }
+        Check("no refusal", 0, 0);
+        foreach (long shell in new long[] { 3, 6, 12, 24, 48, 48 })
+        {
+            ghost.Refusals++;
+            Check("refusal " + ghost.Refusals, shell, 3);
+        }
     }
 
     /// <summary>Game thread: the ghost is fetched and built again.</summary>
@@ -676,10 +705,11 @@ internal static partial class GhostGrids
                 Log("rebuild of ghost " + grid + " failed: " + exception.Message);
                 MySandboxGameInvoke(() =>
                 {
-                    // 3 s, then twice as long each time, up to 48 s.
                     if (ghost.Source == source)
-                        ghost.RebuildAfterMs =
-                            Environment.TickCount64 + (3000L << Math.Min(ghost.Refusals++, 4));
+                    {
+                        ghost.Refusals++;
+                        ghost.RefusedMs = Environment.TickCount64;
+                    }
                     ghost.Rebuilding = false;
                 });
             }

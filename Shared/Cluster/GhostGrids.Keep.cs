@@ -287,7 +287,7 @@ internal static partial class GhostGrids
     {
         ghost.Source = owner;
         Watched[ghost.SourceGrid] = owner;
-        (ghost.Refusals, ghost.RebuildAfterMs) = (0, 0);
+        ghost.Refusals = 0;
         // SE-3116: what the owner's grid lost before this node subscribes.
         ghost.CompareMs = Environment.TickCount64 + 5000;
         BuiltAnew[ghost.SourceGrid] = 0;

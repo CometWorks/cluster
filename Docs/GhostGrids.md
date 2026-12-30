@@ -32,7 +32,8 @@ this answer tells the first node: its ghost follows the new owner (`GhostGrids.T
 fall silent, so a node feeds a grid it gave away for 5 s only (`GhostGrids.PassedOn`). That bridges the time until the
 nodes with players near get the new owner in their list. Before, the second node passed the poses of its own ghost on for
 good, and the first one asked it for the grid's shell every second, for up to 82 minutes in a live log. A snapshot for a rebuild that fails is asked
-for again after 3 s, then after twice as long each time, up to 48 s.
+for again after 3 s, then after twice as long each time, up to 48 s. When a player is near and the full grid is wanted, it is
+asked for every 3 s.
 
 A node that stands still for some seconds (a long frame, a garbage collection) sends no report, but it still owns its
 units. Until the Registry holds it for dead, its grids stay in the lists with `Silent` set, at the places it reported
