@@ -2010,11 +2010,29 @@ the spread stops once the player's node is back under its budget. A unit off the
 player comes within the near range, then flips to the player's node, whatever the load: what a player may touch has to
 be simulated there.
 
+A unit that was moved for load waits a little longer before it goes back to the node that gave it away (SE-3364). The near
+range of a player at 100 m/s is 1,000 m, and most who came that near only flew past: on Octahedron 11 of 32 such units came
+straight back, half of them within 1.6 minutes. The unit stays on its new node while all of these hold:
+
+- it came there within `unit.loadMoveQuietSeconds`;
+- the node that gave it away would be over its budget with it, or was below `unit.keepSlowSim` too often when it was last
+  measured (see "Units kept loaded with nobody near");
+- the player is out of reach: at least `unit.contactMeters` away, and on foot also at least `unit.contactSeconds` (at a
+  speed of 10 m/s or more, so 70 m for a player who stands still). With `unit.contactSeconds` at 0 no unit waits.
+
+Until then the player has the unit's ghost, which they see and can shoot. Tools, seats and inventories don't work on a
+ghost, so a unit in reach comes to the player as before. A ship that flies at the unit is on a contact course, which goes
+by its real heading and comes first. A player aboard, players who meet, a pin, a summons (a terminal or a camera used from
+afar, a respawn), a unit it rests on and a retiring node still move the unit too. The Gateway logs a unit that stays once per move:
+`stays on two, its player on one is 300 m and 30 s away: one gave it away for load and would be over its load budget with
+it`. It forgets this when it restarts, and such units may then go back at once. Self-test `unit-load-moves`, rig
+`Test/unit_sent_away_scenario.py`, model [SentAway](../Models/KeepRunning/README.md).
+
 A unit that was loaded on a node or moved there stays for `unit.loadMoveQuietSeconds` before anything moves it for load
 (SE-3358). The receiving node may have to build it again: a base of 31,468 blocks went from node to node twice within
 38 s, and each node froze for 7 to 9 s. Three rules move units for load, and each keeps to this time: the spread, the
 group moves below and the plan for units kept loaded for their owner. All else moves such a unit as before: a player
-nearby, a contact course, a unit it rests on, a retiring node, a pin, a summons, the region tier and a host that runs
+nearby (except back to the node that gave it away, see above), a contact course, a unit it rests on, a retiring node, a pin, a summons, the region tier and a host that runs
 out of memory. The Gateway's log names a unit that waits, once per arrival. A restarted Gateway takes the units it finds
 loaded for settled, except in the plan for units kept loaded.
 
@@ -2936,7 +2954,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.nearMeters` | 500 | the smallest near range of a player |
 | `unit.nearSeconds` | 10 | the near range grows to the player's speed times this |
 | `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away; how long a node is over `unit.nodeLoadUs` before a group or a unit kept loaded with nobody near moves; how long such a unit is on a slow node before it is paused |
-| `unit.loadMoveQuietSeconds` | 300 | a unit that was loaded on a node or moved there isn't moved for load again for this long (SE-3358; Registry) |
+| `unit.loadMoveQuietSeconds` | 300 | a unit that was loaded on a node or moved there isn't moved for load again for this long (SE-3358; Registry). One moved for load doesn't go back in that time for a player who is only nearer (SE-3364) |
 | `unit.fastMps` | 500 | a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit |
 | `unit.nodeLoadUs` | 600000 | a player's node sends units away only while its measured sim load is over this, us/s |
 | `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |

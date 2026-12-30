@@ -215,6 +215,10 @@ end up within the budget and all drones stay loaded.
 them on one of four nodes, with scripts that burn more game time than a frame has. It shows with the production timings
 that the groups leave the slow node one by one, that the switch works on a running cluster, and that nothing moves
 afterwards. Two pilots steer all the time, four groups have a docked ship. Needs about 40 GB of memory and half an hour.
+`python Test/unit_sent_away_scenario.py` (P2-UNIT-SENT-AWAY, SE-3364): a station leaves an overloaded node, and its player
+comes nearer. The station stays away while the player is 300 m from it, comes when the player stands at it, where the
+player's grinder has to work, and comes after the quiet time otherwise.
+
 `python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
 the test station spawned as a dynamic grid and pushed at a set velocity. The first three cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a
