@@ -561,9 +561,10 @@ target decides for each grid, and one that can't be kept is built again alone:
 - **Subgrids.** Rotors, hinges and wheels attach once all grids of the unit are in the world. A piston, whose grid is built
   again, does it in its first update, when the game has loaded its moving parts. A block that throws there is logged and
   left to the game's next try.
-- **Connectors.** A connector of a kept grid loses its other half when the docked grid is built again, and the game would
-  give the connection up in the connector's next update. It gets the unit's state again as a new connector does, and
-  connects in that update (`DockAgain`, SE-3343).
+- **Connectors.** When a docked grid is built again, its shadow's connectors let go of the kept grids first (`Undock`,
+  SE-3343). On a node that had the unit before, both halves are still docked, but their constraint left the world with
+  the bodies and the game can't detach it. The kept connectors then take the unit's state as new ones do and connect in
+  their next update (`DockAgain`).
 - **Pilots.** The bodies come from the unit's state and sit down in the seats that are there.
 - **Mods' logic.** The logic of a block or grid ends and starts anew from the unit's state, as a build does it, since its
   memory is that of a copy that did nothing. All of the unit's logic ends before any starts: a mod can keep a table of

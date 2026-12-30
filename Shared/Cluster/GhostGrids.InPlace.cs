@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
+using Havok;
 using ObjectBuilders.SafeZone;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
@@ -463,6 +464,7 @@ internal static partial class GhostGrids
                 Refuse(i, exception);
             }
         }
+        Undock(anew.Select(part => part.Builder));
         CloseShadows(unit, anew.Select(part => part.Builder));
         for (int i = kept.Count - 1; i >= 0; i--)
         {
@@ -477,6 +479,7 @@ internal static partial class GhostGrids
             catch (Exception exception)
             {
                 Refuse(i, exception);
+                Undock([builder]);
                 CloseShadows(unit, [builder]);
             }
         }
@@ -601,10 +604,39 @@ internal static partial class GhostGrids
         }
     }
 
-    /// <summary>SE-3343, game thread, all grids of the unit are in the world: the connectors of the kept grids hold on to the
-    /// ones of a grid that was built again. Closing that grid's shadow took their other half away, and the game's next update
-    /// then gives the connection up, unless it is the connector's first. So they get the unit's state as a new connector does,
-    /// and connect in that update.</summary>
+    /// <summary>SE-3343, game thread, before the shadows of these grids close: their connectors let go of the ones they hold,
+    /// which can be on a grid that is kept. A node that had the unit before has the connectors as they were docked then, but the
+    /// constraint left the world with the bodies, and the game can't detach that ("Unable to detach Ship connector"). The kept
+    /// one would go on holding the closed one.</summary>
+    private static void Undock(IEnumerable<MyObjectBuilder_CubeGrid> grids)
+    {
+        foreach (
+            MyShipConnector block in grids
+                .Select(grid => MyEntities.GetEntityById(grid.EntityId))
+                .OfType<MyCubeGrid>()
+                .SelectMany(grid => grid.GetFatBlocks<MyShipConnector>())
+        )
+        {
+            block.Detach(synchronize: false);
+            if (block.m_other is not { } other)
+                continue;
+            HkConstraint constraint = block.m_constraint;
+            foreach (MyShipConnector half in new[] { block, other })
+            {
+                half.CubeGrid.Physics?.RemoveConstraint(constraint);
+                half.m_hasConstraint = false;
+                half.m_welded = false;
+                half.Connected = false;
+                half.UnsetConstraint();
+            }
+            constraint?.Dispose();
+            block.RemoveLinks(other);
+        }
+    }
+
+    /// <summary>SE-3343, game thread, all grids of the unit are in the world: the connectors of the kept grids take the unit's
+    /// state as new ones do, and connect in their next update. Otherwise they give up the connection to a grid that was built
+    /// again.</summary>
     private static void DockAgain(IEnumerable<MyCubeGrid> kept, MyObjectBuilder_CubeGrid[] builders)
     {
         Dictionary<long, MyObjectBuilder_ShipConnector> docked = builders
@@ -623,17 +655,7 @@ internal static partial class GhostGrids
                 || !docked.TryGetValue(block.EntityId, out MyObjectBuilder_ShipConnector saved)
             )
                 continue;
-            block.m_connectionState.Value = new MyShipConnector.State
-            {
-                IsMaster = saved.IsMaster ?? saved.ConnectedEntityId < block.EntityId,
-                OtherEntityId = saved.ConnectedEntityId,
-                MasterToSlave = saved.MasterToSlaveTransform is { } at
-                    ? (VRage.MyDeltaTransform?)at
-                    : null,
-                MasterToSlaveGrid = saved.MasterToSlaveGrid,
-            };
-            block.m_approaching.Value = saved.IsApproaching;
-            block.m_connecting.Value = saved.IsConnecting;
+            DeltaAppliers.ApplyConnector(block, saved);
             block.m_isInitOnceBeforeFrameUpdate = true;
             block.NeedsUpdate |= MyEntityUpdateEnum.BEFORE_NEXT_FRAME;
         }
