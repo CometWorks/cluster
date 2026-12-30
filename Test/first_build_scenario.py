@@ -1,6 +1,6 @@
 """SE-3335: a large base loads from its save without a long frame, and a switched tool doesn't make a handover build it again.
 
-    MODS_SOURCE=folder python Test/first_build_scenario.py [--blocks 12000] [--loads 4] [--expect old|new] [--move]
+    MODS_SOURCE=folder python Test/first_build_scenario.py [--blocks 12000] [--loads 4] [--expect old|new] [--cases load,move,ship,tool,pilot]
 
 WA + node-1 + node-2, no client. MODS_SOURCE holds the Workshop mods ToolCore (3040438530) and OmniArc (3412657089),
 extracted, in a folder of their id (or id.sbm). A static base with a rotor, a piston, merge blocks, three counting scripts, two
@@ -8,8 +8,9 @@ ToolCore welders and blocks of two owners has a ship of a sixth of its size dock
 
   load   unload and load on the other node, --loads times: longest frame and time until it runs, the base is unchanged
   pilot  the same twice for a base with a person in a seat: the grid with the seat is still made in one frame
-  move   only with --move: the base changes the node there and back. A grid with a piston is always built again, and the
-         docked ship comes off the connector on the way back: a defect that was there before SE-3335
+  move   the base changes the node there and back, twice. The grid with the piston is built again each time, and the docked
+         ship stays at its connector (SE-3343)
+  ship   the same with the piston on the docked ship: the base is kept and the ship is built again
   tool   a base without a piston: its tools are switched while the other node shows it, then it changes the node; there and
          back, twice
 
@@ -33,6 +34,7 @@ import bench as bench_module
 from cluster import wait_until
 from flip_scenario import CONFIG, N1, N2, node, row, units
 
+CASES = ("load", "move", "ship", "tool", "pilot")
 MODS = ("3040438530", "3412657089")
 SOURCE = Path(os.environ.get("MODS_SOURCE", ""))
 OTHER = {N1: N2, N2: N1}
@@ -41,7 +43,7 @@ OTHER = {N1: N2, N2: N1}
 class Base:
     def __init__(self, bench, name: str, index: int, blocks: int, pilot: int = 0, piston: int = 1):
         self.bench, self.name, self.at = bench, name, N1
-        self.grids = 3 + piston
+        self.grids = 3 + (piston > 0)
         made = node(
             bench,
             N1,
@@ -227,7 +229,7 @@ def world(bench) -> Path:
     return target
 
 
-def scenario(bench, blocks: int, loads: int, old: bool, move: bool) -> None:
+def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str]) -> None:
     processes = [N1, N2, "wa-1"]
     bench.cluster.config.world_template = world(bench)
     bench.cluster.kill()
@@ -243,20 +245,33 @@ def scenario(bench, blocks: int, loads: int, old: bool, move: bool) -> None:
     bench.cluster.handover_config(CONFIG)
     time.sleep(15)
     result = {"blocks": blocks, "expect": "old" if old else "new"}
-    base = Base(bench, "base", 1, blocks)
-    result["load"] = [base.load(f"load {i + 1}") for i in range(loads)]
-    if move:
-        result["move"] = [base.flip(f"move {i + 1}", None) for i in range(2)]
-    if not old:
-        base.check(
-            "every load made the grids ahead", all(cost["ahead"] for cost in result["load"])
-        )
-    bench.cluster.post(f"/registry/units/unload?unit={base.grid}")
-    tools = Base(bench, "tools", 2, blocks, piston=0)
-    result["tool"] = [tools.flip(f"change {i + 1}", (i + 1) % 2, old) for i in range(4)]
-    bench.cluster.post(f"/registry/units/unload?unit={tools.grid}")
-    seated = Base(bench, "pilot", 3, blocks, pilot=1)
-    result["pilot"] = [seated.load(f"load {i + 1}") for i in range(2)]
+
+    def done(base: Base) -> None:
+        bench.cluster.post(f"/registry/units/unload?unit={base.grid}")
+
+    if "load" in cases or "move" in cases:
+        base = Base(bench, "base", 1, blocks)
+        if "load" in cases:
+            result["load"] = [base.load(f"load {i + 1}") for i in range(loads)]
+            if not old:
+                base.check(
+                    "every load made the grids ahead",
+                    all(cost["ahead"] for cost in result["load"]),
+                )
+        if "move" in cases:
+            result["move"] = [base.flip(f"move {i + 1}", None) for i in range(4)]
+        done(base)
+    if "ship" in cases:
+        base = Base(bench, "ship", 2, blocks, piston=2)
+        result["ship"] = [base.flip(f"move {i + 1}", None) for i in range(4)]
+        done(base)
+    if "tool" in cases:
+        base = Base(bench, "tools", 3, blocks, piston=0)
+        result["tool"] = [base.flip(f"change {i + 1}", (i + 1) % 2, old) for i in range(4)]
+        done(base)
+    if "pilot" in cases:
+        base = Base(bench, "pilot", 4, blocks, pilot=1)
+        result["pilot"] = [base.load(f"load {i + 1}") for i in range(2)]
     bench.record("first-build", result)
     print("FIRST-BUILD " + json.dumps(result), flush=True)
 
@@ -266,11 +281,11 @@ def main() -> int:
     parser.add_argument("--blocks", type=int, default=12000)
     parser.add_argument("--loads", type=int, default=4)
     parser.add_argument("--expect", choices=("old", "new"), default="new")
-    parser.add_argument("--move", action="store_true")
+    parser.add_argument("--cases", default=",".join(CASES))
     args = parser.parse_args()
 
     def run(bench):
-        scenario(bench, args.blocks, args.loads, args.expect == "old", args.move)
+        scenario(bench, args.blocks, args.loads, args.expect == "old", args.cases.split(","))
 
     run.regular_nodes = 2
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-first-build")

@@ -31,7 +31,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
 
     public static void Register()
     {
-        // POST /first-build-spawn?x=&y=&z=&blocks=&pilot=0|1&piston=0|1 -> {grid, blocks}: the base and a docked ship of a sixth of its size.
+        // POST /first-build-spawn?x=&y=&z=&blocks=&pilot=0|1&piston=0|1|2 (2: on the ship) -> {grid, blocks}: the base and a docked ship of a sixth of its size.
         TestRoutes.Add(
             "POST",
             "/first-build-spawn",
@@ -44,7 +44,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 );
                 int blocks = (int)TestRoutes.Double(context, "blocks");
                 bool pilot = TestRoutes.Double(context, "pilot") != 0;
-                bool piston = TestRoutes.Double(context, "piston") != 0;
+                int piston = (int)TestRoutes.Double(context, "piston");
                 TestRoutes.Json(
                     context,
                     200,
@@ -119,7 +119,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 yield return (block, component);
     }
 
-    private static object Spawn(Vector3D at, int blocks, bool pilot, bool piston)
+    private static object Spawn(Vector3D at, int blocks, bool pilot, int piston)
     {
         long[] owners = MySession
             .Static.Players.GetAllIdentities()
@@ -145,7 +145,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
         );
         station.Add<MyObjectBuilder_ShipConnector>("Connector", 5, top, 5, up);
         station.Add<MyObjectBuilder_MotorAdvancedStator>("LargeAdvancedStator", 20, top, 5);
-        if (piston)
+        if (piston == 1)
             station.Add<MyObjectBuilder_ExtendedPistonBase>("LargePistonBase", 25, top, 5);
         station.Add<MyObjectBuilder_MergeBlock>("LargeShipMergeBlock", 20, top, 20);
         station.Add<MyObjectBuilder_MergeBlock>(
@@ -188,7 +188,10 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
             )
         );
         ship.Armor(0, 1, 0);
-        Slab(ship, blocks / 6, 10, 2);
+        int roof = Slab(ship, blocks / 6, 10, 2);
+        ship.Armor(0, roof, 0);
+        if (piston == 2)
+            ship.Add<MyObjectBuilder_ExtendedPistonBase>("LargePistonBase", 0, roof + 1, 0);
         foreach (RichTestHarness.GridBuilder made in new[] { station, ship })
         {
             int n = 0;
@@ -276,8 +279,12 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
 
     private static object Join(MyCubeGrid grid)
     {
+        MyShipConnector connector = grid.GetFatBlocks<MyShipConnector>().First();
+        if (!connector.Connected)
+            connector.TryConnect();
         foreach (
-            MyMechanicalConnectionBlockBase block in grid.GetFatBlocks<MyMechanicalConnectionBlockBase>()
+            MyMechanicalConnectionBlockBase block in Grids(grid)
+                .SelectMany(one => one.GetFatBlocks<MyMechanicalConnectionBlockBase>())
         )
             if (block.TopBlock == null)
                 block.RecreateTop(
@@ -285,9 +292,6 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                     MyMechanicalConnectionBlockBase.MyTopBlockSize.Normal,
                     true
                 );
-        MyShipConnector connector = grid.GetFatBlocks<MyShipConnector>().First();
-        if (!connector.Connected)
-            connector.TryConnect();
         return new { docked = connector.Connected };
     }
 

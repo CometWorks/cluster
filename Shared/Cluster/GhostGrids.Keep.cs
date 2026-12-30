@@ -395,6 +395,7 @@ internal static partial class GhostGrids
         {
             AddBuilt(mixed.Created);
             AttachTops(all, whole);
+            DockAgain(ghosts.Select(ghost => ghost.Entity), builders);
             for (int i = 0; i < ghosts.Count; i++)
                 Seat(ghosts[i].Entity, builders[i]);
             RelockGears(unit, mixed.Created);

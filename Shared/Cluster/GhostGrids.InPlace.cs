@@ -29,6 +29,7 @@ namespace ClusterPlugin;
 /// was one grid without a pilot and without a mod's logic, so nearly every player's ship was built again at the end marker,
 /// 24,000 blocks in one frame. Now
 /// - rotors, hinges and wheels attach once all grids of the unit are in the world (<see cref="AttachTops"/>);
+/// - connectors dock again at a grid that was built again (<see cref="DockAgain"/>);
 /// - the pilot sits down in the seat that is there (<see cref="Seat"/>);
 /// - a mod's logic starts anew on the entity it is on, from the unit's state, as after a build (<see cref="NewLogic"/>);
 /// - a grid that can't be kept (<see cref="PartCause"/>) is built again alone.
@@ -597,6 +598,44 @@ internal static partial class GhostGrids
                         + exception
                 );
             }
+        }
+    }
+
+    /// <summary>SE-3343, game thread, all grids of the unit are in the world: the connectors of the kept grids hold on to the
+    /// ones of a grid that was built again. Closing that grid's shadow took their other half away, and the game's next update
+    /// then gives the connection up, unless it is the connector's first. So they get the unit's state as a new connector does,
+    /// and connect in that update.</summary>
+    private static void DockAgain(IEnumerable<MyCubeGrid> kept, MyObjectBuilder_CubeGrid[] builders)
+    {
+        Dictionary<long, MyObjectBuilder_ShipConnector> docked = builders
+            .SelectMany(grid => grid.CubeBlocks)
+            .OfType<MyObjectBuilder_ShipConnector>()
+            .Where(block => block.ConnectedEntityId != 0)
+            .ToDictionary(block => block.EntityId);
+        if (docked.Count == 0)
+            return;
+        foreach (
+            MyShipConnector block in kept.SelectMany(grid => grid.GetFatBlocks<MyShipConnector>())
+        )
+        {
+            if (
+                block.m_other != null
+                || !docked.TryGetValue(block.EntityId, out MyObjectBuilder_ShipConnector saved)
+            )
+                continue;
+            block.m_connectionState.Value = new MyShipConnector.State
+            {
+                IsMaster = saved.IsMaster ?? saved.ConnectedEntityId < block.EntityId,
+                OtherEntityId = saved.ConnectedEntityId,
+                MasterToSlave = saved.MasterToSlaveTransform is { } at
+                    ? (VRage.MyDeltaTransform?)at
+                    : null,
+                MasterToSlaveGrid = saved.MasterToSlaveGrid,
+            };
+            block.m_approaching.Value = saved.IsApproaching;
+            block.m_connecting.Value = saved.IsConnecting;
+            block.m_isInitOnceBeforeFrameUpdate = true;
+            block.NeedsUpdate |= MyEntityUpdateEnum.BEFORE_NEXT_FRAME;
         }
     }
 
