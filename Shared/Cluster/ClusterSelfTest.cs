@@ -116,6 +116,7 @@ internal static partial class ClusterSelfTest
         ("ship-storage-retry", ShipStorageRetry),
         ("mod-channel-v1", ModChannelV1Rules),
         ("npc-census", NpcCensusRules),
+        ("registry-token", RegistryToken),
         ("wreck-cleanup", WreckCleanupRules),
         ("meteor-lifetime", MeteorLifetimeRules),
         ("bot-ship-cleanup", BotShipCleanupRules),

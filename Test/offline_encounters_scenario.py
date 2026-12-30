@@ -1,6 +1,7 @@
 """SE-2130: the limit of encounters per cube of space and the cleanup of offline encounter units.
 
-    python Test/offline_encounters_scenario.py [--encounters 30] [--limit 20]   (Test/'s virtualenv, host.env done)
+    python Test/offline_encounters_scenario.py [--encounters 30] [--limit 20] [--control-address ADDRESS]
+    (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2, no client and no MES: the test plugin spawns NPC grids with the record MES writes. Timers are
 seconds (npc.offlineCleanupSeconds 1, npc.offlineCleanupBatch 2, unit.idleSeconds 5, offline.gridBackfillSeconds 1).
@@ -12,13 +13,18 @@ seconds (npc.offlineCleanupSeconds 1, npc.offlineCleanupBatch 2, unit.idleSecond
    node-2, and the Gateway is killed and started again. The kept kinds and the loaded unit are still there, and a
    removed unit comes back from its kept save.
 
+--control-address: this machine's LAN address, for the Gateway's control server. On loopback, the default, the Gateway
+lets requests in without a token, on a LAN address it refuses them (SE-3344).
+
 Prints a line per check and PASS or FAIL.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import os
 import re
 import sys
 import time
@@ -36,12 +42,9 @@ CUBE = 10_000
 def run(bench, encounters: int, limit: int) -> None:
     get, post = bench.cluster.get, bench.cluster.post
     bench.start_cluster(nodes=[N1, N2, "wa-1"])
-    selftest = bench.cluster.node(N1, "/self-test?section=npc-census", timeout=120)
-    bench.check(
-        "node self-test npc-census",
-        selftest.get("ok") is True,
-        json.dumps(selftest)[:300],
-    )
+    for section in ("npc-census", "registry-token"):
+        selftest = bench.cluster.node(N1, f"/self-test?section={section}", timeout=120)
+        bench.check(f"node self-test {section}", selftest.get("ok") is True, json.dumps(selftest)[:300])
     bench.cluster.handover_config(
         {
             "npc.sweepSeconds": "0",
@@ -332,7 +335,9 @@ def run(bench, encounters: int, limit: int) -> None:
         for path in bench.run_root.glob("*.log")
         for line in path.read_text(errors="replace").splitlines()
         if re.search(
-            r"Offline NPC cleanup.*(Exception|failed)|npc.?encounter.*Exception|not told to the Registry", line
+            r"Offline NPC cleanup.*(Exception|failed)|npc.?encounter.*Exception|not told to the Registry"
+            r"|control credential refused.*path=/registry/",
+            line,
         )
     ]
     bench.check("no error in the logs", not errors, errors[:3])
@@ -342,12 +347,21 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--encounters", type=int, default=30)
     parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--control-address")
     args = parser.parse_args()
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-offline-encounters")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
 
+    if args.control_address:
+        # The Gateway takes a LAN address only with its network listed and an admin token for this script
+        os.environ["CLUSTER_INTERNAL_NETWORKS"] = f"{args.control_address}/32"
+        os.environ["CLUSTER_ADMIN_TOKEN"] = base64.b64encode(os.urandom(32)).decode()
+
     def scenario(bench):
+        if args.control_address:
+            config = bench.cluster.config
+            config.gateway_control = f"{args.control_address}:{config.gateway_control.rpartition(':')[2]}"
         run(bench, args.encounters, args.limit)
 
     scenario.regular_nodes = 2
