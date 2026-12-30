@@ -264,7 +264,7 @@ public static class ClusterConfig
         ["unit.nearMeters"] = "500",
         ["unit.nearSeconds"] = "10",
         // SE-2913: a unit is spread away once it has stayed beyond its player's near range this long. SE-3335: a node also
-        // has to be over its budget this long, and a unit on its node, before a unit kept loaded for its owner moves.
+        // has to be over its budget this long before a unit kept loaded for its owner moves.
         ["unit.spreadSeconds"] = "60",
         // SE-2913: a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit (SE-2899).
         ["unit.fastMps"] = "500",
@@ -281,6 +281,9 @@ public static class ClusterConfig
         // unit.groupMoveQuietSeconds before the next one.
         ["unit.groupMoves"] = "true",
         ["unit.groupMoveQuietSeconds"] = "180",
+        // SE-3358: a unit that was loaded on a node or moved there stays at least this long before a rule moves it for
+        // load: the receiving node may have to build it again. Other reasons still move it.
+        ["unit.loadMoveQuietSeconds"] = "300",
         // SE-3262: a player's unit with power and a working programmable block, remote control or antenna loads, and stays
         // loaded, with nobody near while its owner is online: at most keepPerHost on the nodes of a host and
         // keepPerPlayer of a player, 0 in either for none. Those with keepWord in a grid's name come first; a player can

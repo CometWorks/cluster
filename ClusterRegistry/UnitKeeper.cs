@@ -52,7 +52,8 @@ internal sealed record KeepSettings(
     double StartFreeMb = 16384,
     double StopFreeMb = 8192,
     double StartShare = 0.85,
-    double SettleSeconds = 60
+    double SettleSeconds = 60,
+    double MoveQuietSeconds = 300
 );
 
 /// <summary>What the plan wants of a unit: loaded, on <paramref name="Node"/> when it is offline or has to move there;
@@ -66,7 +67,8 @@ internal readonly record struct KeepOrder(string? Node, string Why);
 /// most, and its host has memory. Over its budget for <c>SettleSeconds</c>, it moves them to nodes with room. Once it was
 /// slow for more than half of those minutes, or the host is short of memory, it pauses some, and then measures again before
 /// the next. Only a lack of memory moves or pauses a unit that came to its node within <c>SettleSeconds</c>: building its
-/// grids counts as load (SE-3335). A paused unit
+/// grids counts as load (SE-3335). Nor does anything else move one that came within <c>MoveQuietSeconds</c>, as each move
+/// builds it again (SE-3358); a slow node pauses it. A paused unit
 /// stays so for <c>CooldownSeconds</c>, twice as long each time, up to eight times.
 /// Units with the owner's word in the name come first, then those with a programmable block or remote control, then those
 /// with only an antenna. The first start first and pause last. When no node has room, one takes the place of a lower one,
@@ -268,18 +270,20 @@ internal sealed class UnitKeeper
                 )
                     break;
                 // The higher ones wait with it, so the last one still goes first.
-                if (!full && (now - _arrived[unit.Unit].At).TotalSeconds < settings.SettleSeconds)
+                double stayed = (now - _arrived[unit.Unit].At).TotalSeconds;
+                if (!full && stayed < settings.SettleSeconds)
                     break;
                 // Memory is short on the whole host, so only another one helps.
                 if (
-                    Best(
+                    (full || stayed >= settings.MoveQuietSeconds)
+                    && Best(
                         unit,
                         other =>
                             other.Host == node.Host
                                 ? !full
                                 : hosts.GetValueOrDefault(other.Host) < settings.PerHost
-                    ) is
-                    { } to
+                    )
+                        is { } to
                 )
                 {
                     load[node.Name] -= unit.LoadUs;

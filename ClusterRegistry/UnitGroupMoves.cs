@@ -7,7 +7,9 @@ namespace ClusterRegistry;
 /// </summary>
 internal sealed partial class DirectGateway
 {
-    /// <summary>A player or a unit of an overloaded node, as the grouping sees it. <c>Unit</c> is 0 for a player.</summary>
+    /// <summary>A player or a unit of an overloaded node, as the grouping sees it. <c>Unit</c> is 0 for a player.
+    /// <c>Near</c> is a player's near range. <c>Stays</c>: the unit is on its way to another node or has just arrived, so
+    /// no group takes it along (SE-3358).</summary>
     internal readonly record struct GroupMember(
         double X,
         double Y,
@@ -16,7 +18,9 @@ internal sealed partial class DirectGateway
         long Unit = 0,
         double LoadUs = 0,
         ulong Client = 0,
-        bool Fixed = false
+        bool Fixed = false,
+        double Near = 0,
+        bool Stays = false
     );
 
     /// <summary>Players that belong together and the units around them. <c>Fixed</c>: something holds the group on
@@ -62,7 +66,9 @@ internal sealed partial class DirectGateway
     /// from one to the other with steps of <paramref name="link"/> m at most. A unit belongs to the group of its
     /// nearest player when that one is within half of <paramref name="link"/>, so no unit is in reach of two groups.
     /// A group with a player of another node (<paramref name="others"/>) within <paramref name="link"/> is fixed:
-    /// a move would divide, or keep divided, players who are near each other.
+    /// a move would divide, or keep divided, players who are near each other. A unit that stays (<c>Stays</c>) is left
+    /// out of its group, load included. Within a player's near range it fixes the group instead: it would follow that
+    /// player to the target.
     /// </summary>
     internal static List<PlayerGroup> PlayerGroups(
         IReadOnlyList<GroupMember> players,
@@ -88,14 +94,19 @@ internal sealed partial class DirectGateway
             groups.Add([player, .. near.SelectMany(group => group)]);
         }
         List<GroupMember>[] around = [.. groups.Select(_ => new List<GroupMember>())];
+        HashSet<int> bound = [];
         foreach (GroupMember unit in units)
         {
             (int index, double gap) = groups
                 .Select((group, i) => (i, Gap: group.Min(player => Gap(player, unit))))
                 .DefaultIfEmpty((-1, double.MaxValue))
                 .MinBy(x => x.Item2);
-            if (index >= 0 && gap <= link / 2)
+            if (index < 0 || gap > link / 2)
+                continue;
+            if (!unit.Stays)
                 around[index].Add(unit);
+            else if (groups[index].Any(player => Gap(player, unit) < player.Near))
+                bound.Add(index);
         }
         return
         [
@@ -106,7 +117,8 @@ internal sealed partial class DirectGateway
                         [.. around[i].Select(unit => unit.Unit)],
                         around[i].Sum(unit => unit.LoadUs),
                         [group[0].X, group[0].Y, group[0].Z],
-                        group.Any(player => player.Fixed)
+                        bound.Contains(i)
+                            || group.Any(player => player.Fixed)
                             || around[i].Any(unit => unit.Fixed)
                             || others.Any(other => group.Any(player => Gap(player, other) <= link))
                     )
@@ -174,9 +186,13 @@ internal sealed partial class DirectGateway
                 )
             )
                 SendBodyAlone(body.Client, move.Source, move.Target, "its group moves");
-            // The rest of the group counts on the target already, so the spread sends nothing else there for it.
+            // The rest of the group counts on the target already, so the spread sends nothing else there for it. A unit
+            // with a grant is counted there by Spread.
             double rest = move
-                .Units.Where(x => online.GetValueOrDefault(x)?.Owner.Node == move.Source)
+                .Units.Where(x =>
+                    online.GetValueOrDefault(x) is { Grant: null } row
+                    && row.Owner.Node == move.Source
+                )
                 .Sum(x => registry.UnitPlaceOf(x)?.LoadUs ?? 0);
             CountMoved(move.Source, move.Target, rest);
         }
@@ -210,7 +226,8 @@ internal sealed partial class DirectGateway
                     x.Z,
                     Client: x.Client,
                     Fixed: loadingAboard.Contains(x.Carrier)
-                        || x.Carrier == 0 && ClientLoading(x.Client)
+                        || x.Carrier == 0 && ClientLoading(x.Client),
+                    Near: spread.NearOf(new(x.Node, x.X, x.Y, x.Z, x.Speed))
                 );
             CharacterPlace[] slow = [.. characters.Where(x => !x.Fast && x.Speed < fastMps)];
             List<GroupMember> units = [];
@@ -226,7 +243,8 @@ internal sealed partial class DirectGateway
                             place.LoadUs,
                             // A pin or a summons (remote use, a respawn) holds the unit where it is for as long as it
                             // lasts.
-                            Fixed: PinOf(row.Unit, now, served, retiring) != null
+                            Fixed: PinOf(row.Unit, now, served, retiring) != null,
+                            Stays: row.Grant != null || LoadMoveWaits(row.Unit, now)
                         )
                     );
             List<PlayerGroup> groups = PlayerGroups(
@@ -266,6 +284,56 @@ internal sealed partial class DirectGateway
             return;
         }
     }
+
+    /// <summary>SE-3358: the node each unit is on, null while it is offline, and when it got there by a load or a move.
+    /// A unit first seen loaded (made there, or the Gateway restarted) counts as settled. <c>Noted</c>: its wait is in
+    /// the log.</summary>
+    private readonly Dictionary<long, (string? Node, DateTime At, bool Noted)> _unitArrived = [];
+
+    private void NoteArrivals(UnitRow[] rows, DateTime now)
+    {
+        foreach (UnitRow row in rows)
+        {
+            string? node = row.Offline ? null : row.Owner.Node;
+            if (!_unitArrived.TryGetValue(row.Unit, out var known))
+                _unitArrived[row.Unit] = (node, default, false);
+            else if (known.Node != node)
+                _unitArrived[row.Unit] = (node, now, false);
+        }
+        if (_unitArrived.Count == rows.Length)
+            return;
+        var here = rows.Select(row => row.Unit).ToHashSet();
+        foreach (long gone in _unitArrived.Keys.Where(unit => !here.Contains(unit)).ToArray())
+            _unitArrived.Remove(gone);
+    }
+
+    /// <summary>SE-3358: whether the unit came to its node within <c>unit.loadMoveQuietSeconds</c>. Until then neither the
+    /// spread nor a group move takes it on; <see cref="UnitKeeper"/> counts for itself. A base of 31,468 blocks went on 9 s
+    /// after its arrival, and each node froze for 7 to 9 s to build it. The other rules (a player nearby, a contact
+    /// course, a retiring node, a pin, a summons, the region tier) don't ask.</summary>
+    private bool LoadMoveWaits(long unit, DateTime now) =>
+        _unitArrived.TryGetValue(unit, out var known)
+        && (now - known.At).TotalSeconds < HandoverSetting("unit.loadMoveQuietSeconds", 300);
+
+    private void NoteLoadMoveWait(UnitRow row, string? target, DateTime now)
+    {
+        var known = _unitArrived[row.Unit];
+        if (known.Noted)
+            return;
+        _unitArrived[row.Unit] = known with { Noted = true };
+        Console.WriteLine(
+            $"Unit placement: unit {row.Unit} stays on {row.Owner.Node}, which is over its load budget, not to {target}: it "
+                + $"came {(now - known.At).TotalSeconds:F0} s ago (unit.loadMoveQuietSeconds)"
+        );
+    }
+
+    /// <summary>Why <see cref="PinOf"/> holds the unit on <paramref name="node"/>, for the log.</summary>
+    private string PinReason(long unit, string node) =>
+        _unitPins.ContainsKey(unit) ? "pinned"
+        : LobbyPinOf(unit) != null ? "pinned as the lobby's unit"
+        : _groupMoves.Find(move => move.Target == node && move.Units.Contains(unit)) is { } group
+            ? $"its group of players moves there, {group.Source} was over its load budget"
+        : "summoned there";
 
     private void CountMoved(string source, string target, double load)
     {

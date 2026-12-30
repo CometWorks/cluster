@@ -2005,10 +2005,23 @@ only when all of these hold:
   `unit.moveHorizonSeconds` pays for the move: `unit.moveCostUs` within a host, times `unit.moveCostOtherHost` to
   another host of the region (its ghosts answer over the network). A unit never moves to another region this way.
 
-The cheapest route wins, then the least loaded node. Within a pass, each move counts against both nodes' loads, so the
-spread stops once the player's node is back under its budget. A unit off the player's node stays where it is until the
+The cheapest route wins, then the least loaded node. Each move counts against both nodes' loads from its grant on, so
+the spread stops once the player's node is back under its budget. A unit off the player's node stays where it is until the
 player comes within the near range, then flips to the player's node, whatever the load: what a player may touch has to
 be simulated there.
+
+A unit that was loaded on a node or moved there stays for `unit.loadMoveQuietSeconds` before anything moves it for load
+(SE-3358). The receiving node may have to build it again: a base of 31,468 blocks went from node to node twice within
+38 s, and each node froze for 7 to 9 s. Three rules move units for load, and each keeps to this time: the spread, the
+group moves below and the plan for units kept loaded for their owner. All else moves such a unit as before: a player
+nearby, a contact course, a unit it rests on, a retiring node, a pin, a summons, the region tier and a host that runs
+out of memory. The Gateway's log names a unit that waits, once per arrival. A restarted Gateway takes the units it finds
+loaded for settled, except in the plan for units kept loaded.
+
+An overloaded node whose largest unit has to wait gives away others that qualify, if there are any. Each of them then
+waits on its new node as well, so none is moved for load more than once in that time. If nothing else qualifies, the
+node stays over its budget until the time is over. If it can't keep up, it pauses units that are kept loaded with nobody
+near.
 
 The spread never moves a player, nor what is near one. A start, a drain or the players' own logins can put players at
 places far from each other on one node, and that node then stays over its budget while others have room. Placement
@@ -2021,6 +2034,8 @@ group to another node when:
 - no player of another node is within three times `unit.wakeMeters` of the group. A move would keep apart, or tear
   apart, players who are near each other;
 - nothing holds the group on its node: a pin, a summons, or a client of the group still loading the world;
+- no unit within a player's near range is on its way to another node or came within `unit.loadMoveQuietSeconds`. It
+  would follow the player to the target. Farther away such a unit is left out of the group, and its load isn't counted;
 - the target stays at 85% of the budget or under with the group on it, and the group's load over
   `unit.moveHorizonSeconds` pays for the moves of its units. It is a node of the same region, and the route's cost
   counts as in the spread.
@@ -2629,7 +2644,8 @@ On every placement pass the Registry plans which units load or stay loaded for t
   memory. After a Gateway restart nothing starts before the nodes were watched for half of that window.
 - A node over `unit.nodeLoadUs` for `unit.spreadSeconds` moves them to nodes with room. Without any they stay, as long as
   the node keeps up.
-- A unit stays on a node for at least `unit.spreadSeconds` unless the host runs out of memory. Building a large unit's grids
+- A unit stays on a node for at least `unit.loadMoveQuietSeconds` before it moves on, and for `unit.spreadSeconds` before
+  a slow node pauses it, unless the host runs out of memory. Building a large unit's grids
   counts as load on its new node: 2 to 5 times the budget, which the report's 10 s average shows for up to half a minute.
   Without the two waits a base of 9,463 blocks went through five nodes in 77 s (SE-3335).
 - A node below `unit.keepSlowSim` for more than `unit.keepSlowShare` of the window moves or pauses `unit.keepStepUnits` of
@@ -2919,7 +2935,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.spread` | true | send units beyond a player's near range away from an overloaded player's node (SE-2917) |
 | `unit.nearMeters` | 500 | the smallest near range of a player |
 | `unit.nearSeconds` | 10 | the near range grows to the player's speed times this |
-| `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away; how long a node is over `unit.nodeLoadUs`, and a unit on it, before a unit kept loaded with nobody near moves |
+| `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away; how long a node is over `unit.nodeLoadUs` before a group or a unit kept loaded with nobody near moves; how long such a unit is on a slow node before it is paused |
+| `unit.loadMoveQuietSeconds` | 300 | a unit that was loaded on a node or moved there isn't moved for load again for this long (SE-3358; Registry) |
 | `unit.fastMps` | 500 | a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit |
 | `unit.nodeLoadUs` | 600000 | a player's node sends units away only while its measured sim load is over this, us/s |
 | `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |

@@ -99,7 +99,7 @@ internal static partial class SelfTest
 
         // The unit loads on the first node at 0 s, whose other load goes to other(second).
         // The seconds at which the plan moves it.
-        List<int> Moves(double unitUs, Func<int, double> other)
+        List<int> Moves(double unitUs, Func<int, double> other, double freeMb = 60000)
         {
             UnitKeeper keeper = new();
             List<int> moves = [];
@@ -122,7 +122,8 @@ internal static partial class SelfTest
                             "home",
                             (name == "one" ? other(second) : 0)
                                 + (second >= 0 && name == at ? unitUs + Peak() : 0),
-                            1
+                            1,
+                            name == "one" ? freeMb : 60000
                         )),
                     ],
                     new KeepSettings(),
@@ -144,8 +145,13 @@ internal static partial class SelfTest
         );
         List<int> steady = Moves(20000, _ => 650000);
         check(
-            steady.Count == 1 && steady[0] is >= 60 and <= 65,
-            $"a node over its budget for a minute gives it away once, not at {string.Join(", ", steady)} s"
+            steady.Count == 1 && steady[0] is >= 300 and <= 305,
+            $"a node over its budget keeps it for five minutes and gives it away once, not at {string.Join(", ", steady)} s"
+        );
+        List<int> full = Moves(20000, _ => 0, 4000);
+        check(
+            full.Count == 1 && full[0] <= 5,
+            $"a host out of memory gives it away at once, not at {string.Join(", ", full)} s"
         );
         List<int> late = Moves(20000, second => second >= 300 ? 650000 : 0);
         check(
@@ -156,6 +162,17 @@ internal static partial class SelfTest
         check(
             brief.Count == 0,
             $"50 s over the budget is too short, not moved at {string.Join(", ", brief)} s"
+        );
+
+        // SE-3358: a node too slow for what it has pauses a unit that may not move on yet.
+        KeepBed bed = new();
+        bed.Run(170);
+        bed.Add(1, 4, node: "one");
+        bed.Power["one"] = 1000;
+        bed.Run(250);
+        check(
+            bed.Moves == 0 && bed.Stops > 0,
+            $"a slow node pauses what just came, {bed.Moves} moves and {bed.Stops} stops"
         );
     }
 
@@ -244,7 +261,7 @@ internal static partial class SelfTest
         // Over the budget they move to a node with room, and without one they stay while the node keeps up.
         bed = new();
         bed.Add(1, 10, node: "one");
-        bed.Run(200);
+        bed.Run(300);
         bed.Other["one"] = 75000;
         bed.Run(120);
         Check(

@@ -34,6 +34,7 @@ CONFIG = {
     "unit.groupMoves": "false",
     "unit.spreadSeconds": "2",
     "unit.groupMoveQuietSeconds": "20",
+    "unit.loadMoveQuietSeconds": "20",
     "unit.moveCostUs": "1",
     # Only the group rule may move a unit near a player.
     "unit.nearMeters": "4000",
