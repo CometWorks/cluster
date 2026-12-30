@@ -28,8 +28,10 @@ With more silent ghosts than that on a node, each is asked about less often: 5,0
 
 For the grids that do have a unit, the same answer names the node that owns it (`GridSources`, SE-3336). A node that gave
 a unit away shows its grids as ghosts of the new owner. When the unit goes on to a third node and no player is near, only
-this answer tells the first node: its ghost follows the new owner (`GhostGrids.TakeSources`). Before, it asked the second
-node for the grid's shell every second, for up to 82 minutes in a live log. A snapshot for a rebuild that fails is asked
+this answer tells the first node: its ghost follows the new owner (`GhostGrids.TakeSources`). For that the ghost has to
+fall silent, so a node feeds a grid it gave away for 5 s only (`GhostGrids.PassedOn`). That bridges the time until the
+nodes with players near get the new owner in their list. Before, the second node passed the poses of its own ghost on for
+good, and the first one asked it for the grid's shell every second, for up to 82 minutes in a live log. A snapshot for a rebuild that fails is asked
 for again after 3 s, then after twice as long each time, up to 48 s.
 
 A node that stands still for some seconds (a long frame, a garbage collection) sends no report, but it still owns its

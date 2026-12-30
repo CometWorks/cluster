@@ -95,7 +95,7 @@ GONE_SECONDS = 25
 # A unit offline for a moment keeps its ghosts; the Registry names its grids after 60 s (OfflineGhostsFor).
 OFFLINE_KEPT_SECONDS, OFFLINE_GONE_SECONDS = 50, 90
 HUNG_SECONDS = 30
-SHELL_AFTER_SECONDS = 5
+SHELL_AFTER_SECONDS = 20
 CROWD = 20
 
 
@@ -643,7 +643,9 @@ def case_moved_on(bench, index: int) -> None:
         f"{row.get('poseAgeMs')} ms",
     )
     bench.check(
-        f"{label}: at most one snapshot was refused", refused <= 1, f"{refused} refused"
+        f"{label}: node-1 asked no wrong node for a snapshot",
+        refused == 0,
+        f"{refused} refused",
     )
 
 

@@ -1218,7 +1218,9 @@ internal static partial class GhostGrids
             {
                 if (!measured.TryGetValue(grid, out GhostPose? current))
                 {
-                    current = measured[grid] = Measure(grid, now, wall);
+                    current = measured[grid] = PassedOn(grid, nowMs)
+                        ? null
+                        : Measure(grid, now, wall);
                     if (current is GhostPose measuredPose)
                         RecordPose(
                             grid,
@@ -1272,6 +1274,12 @@ internal static partial class GhostGrids
         foreach (long gone in Rates.Keys.Where(grid => !measured.ContainsKey(grid)).ToArray())
             Rates.Remove(gone);
     }
+
+    /// <summary>Game thread (SE-3336): the grid is another node's by now, and only a ghost here. Its last poses bridge the
+    /// time until a viewer hears of the new owner. A feed for longer than that would hide from the viewer that it asks the
+    /// wrong node: it would never count as silent (<see cref="AskSilent"/>).</summary>
+    private static bool PassedOn(long grid, long nowMs) =>
+        Ghosts.TryGetValue(grid, out Ghost ghost) && ghost.Unit == 0 && nowMs - ghost.LeftMs > 5000;
 
     /// <summary>SE-3004, game thread: the simulated grids <see cref="Measure"/> found out of the Havok world.</summary>
     private static readonly HashSet<long> OutOfWorld = new();
