@@ -1,5 +1,6 @@
 using System.Net;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace ClusterRegistry;
 
@@ -80,7 +81,8 @@ internal static partial class SelfTest
             bool onFoot = false,
             double restAfter = 700000,
             double simAfter = 1,
-            int seconds = 225
+            int seconds = 225,
+            bool kept = false
         )
         {
             (int moves, _, string log) = ReplayLoadMoves(
@@ -92,11 +94,14 @@ internal static partial class SelfTest
                     // Another load on "one": the base alone is under the budget.
                     scene.Rest["one"] = second < 130 ? 700000 : restAfter;
                     scene.Sim = second < 130 ? 1 : simAfter;
+                    if (kept && second is > 0 and < 150)
+                        scene.Places[ship] = At(9000);
                     if (second < 150)
                         return;
                     scene.OnFoot = onFoot;
                     scene.Places[ship] = nearer(second);
-                }
+                },
+                kept
             );
             return (moves, log);
         }
@@ -123,6 +128,13 @@ internal static partial class SelfTest
         check(
             moves == 2 && log.Contains("stays on two") && log.Contains("is still too slow"),
             $"a slow node waits as well, for unit.loadMoveQuietSeconds: {moves} moves\n{log}"
+        );
+
+        // Kept loaded for its owner with nobody near, and moved for load by that plan.
+        (moves, log) = Replay(Passing, kept: true);
+        check(
+            moves == 1 && log.Contains("its owner can use it") && log.Contains("stays on two"),
+            $"a kept unit stays too: {moves} moves\n{log}"
         );
 
         // In reach, a ghost is not enough.
@@ -166,7 +178,8 @@ internal static partial class SelfTest
         string? quiet,
         int visitorAt,
         int seconds,
-        Action<int, LoadScene>? play = null
+        Action<int, LoadScene>? play = null,
+        bool kept = false
     )
     {
         using var bed = new UnitBed();
@@ -230,6 +243,31 @@ internal static partial class SelfTest
         };
         Dictionary<long, int> granted = [];
         var scene = new LoadScene(places, rest);
+        if (kept)
+        {
+            // The player of the ship owns the base and has a world-ready session.
+            places[TestUnit] = places[TestUnit] with
+            {
+                Keep = new UnitKeep([ship], [], true),
+            };
+            Type sessionType = typeof(DirectGateway).GetNestedType("ClientSession", flags)!;
+            object session = Activator.CreateInstance(
+                sessionType,
+                flags | BindingFlags.Public,
+                null,
+                [(ulong)ship, new IPEndPoint(IPAddress.Loopback, 1), null],
+                null
+            )!;
+            sessionType
+                .GetField("Client")!
+                .SetValue(
+                    session,
+                    RuntimeHelpers.GetUninitializedObject(typeof(DirectClientChannel))
+                );
+            sessionType.GetField("WorldReady")!.SetValue(session, true);
+            object clients = typeof(DirectGateway).GetField("_clients", flags)!.GetValue(gateway)!;
+            clients.GetType().GetMethod("TryAdd")!.Invoke(clients, [(ulong)ship, session]);
+        }
         int baseMoves = 0,
             otherMoves = 0;
         var log = new StringWriter();
