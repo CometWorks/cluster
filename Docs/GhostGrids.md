@@ -568,6 +568,8 @@ target decides for each grid, and one that can't be kept is built again alone:
   read from the mod storage of the shadow has to be the unit's: when a stored value other than custom data changes, the
   shadow is outdated, and the grid is built again. A plugin that reads its value from the entity each time has no such
   table. The keys of those are in `flip.liveStorageKeys`, and the shadow takes their values in place (SE-3074).
+  ToolCore keeps the state of each tool block (active, mode, targets) in memory, and it changes whenever a tool is
+  switched. The shadow takes that value in place too, and at the start each tool reads it again (`RereadTools`, SE-3335).
 
 The log line of the start counts the grids kept and built again, the logic started anew and the time it took.
 

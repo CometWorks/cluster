@@ -172,7 +172,7 @@ internal static partial class GhostGrids
 
     /// <summary>The key of a value that a mod stored in the grid or in one of its blocks and that differs between two states
     /// (<paramref name="old"/> and <paramref name="next"/> have the same blocks), else null. A mod that keeps a table of
-    /// grids or blocks (ToolCore, MES) read the old value when it saw the shadow, and would go on with it and write it
+    /// grids or blocks (MES) read the old value when it saw the shadow, and would go on with it and write it
     /// back: the grid is built again, and the mod reads the new one. <see cref="FollowLiveStorage"/> goes first.</summary>
     internal static string StorageChange(
         MyObjectBuilder_CubeGrid old,
@@ -214,7 +214,7 @@ internal static partial class GhostGrids
     /// <summary>SE-3074: the values of <c>flip.liveStorageKeys</c> in the grid and its blocks count as unchanged:
     /// <paramref name="old"/> gets those of <paramref name="next"/> (both have the same blocks). Their plugins read them from
     /// the entity each time, so the shadow takes them in place (<see cref="SetStorage(MyCubeGrid, MyObjectBuilder_CubeGrid)"/>).
-    /// </summary>
+    /// SE-3335: so does ToolCore's value, which its tools read again at the start (<see cref="RereadTools"/>).</summary>
     /// <returns>Whether one differed.</returns>
     internal static bool FollowLiveStorage(
         MyObjectBuilder_CubeGrid old,
@@ -225,6 +225,7 @@ internal static partial class GhostGrids
             .Get("flip.liveStorageKeys")
             .Split(',', StringSplitOptions.RemoveEmptyEntries)
             .Select(Guid.Parse)
+            .Append(ToolCoreKey)
             .ToHashSet();
         bool any = Follow(ref old.ComponentContainer, next.ComponentContainer);
         for (int i = 0; i < old.CubeBlocks.Count; i++)
@@ -241,12 +242,19 @@ internal static partial class GhostGrids
         {
             Dictionary<Guid, string> was = StorageOf(container),
                 now = StorageOf(from);
-            if (live.All(key => was.GetValueOrDefault(key) == now.GetValueOrDefault(key)))
+            // A tool can't read a value that went: the grid is built again.
+            bool Follows(Guid key) =>
+                live.Contains(key) && (key != ToolCoreKey || now.ContainsKey(key));
+            if (
+                live.All(key =>
+                    !Follows(key) || was.GetValueOrDefault(key) == now.GetValueOrDefault(key)
+                )
+            )
                 return false;
             // In the order of the next state, which the comparison goes by.
             var values = new SerializableDictionary<Guid, string>();
             foreach (Guid key in now.Keys.Union(was.Keys))
-                if ((live.Contains(key) ? now : was).TryGetValue(key, out string value))
+                if ((Follows(key) ? now : was).TryGetValue(key, out string value))
                     values[key] = value;
             // Without a value there is no component, and without a component no container.
             int at = from?.Components.FindIndex(IsStorage) ?? -1;
@@ -311,6 +319,42 @@ internal static partial class GhostGrids
         if (storage == null)
             entity.Storage = storage = new MyModStorageComponent();
         storage.m_storageData = new Dictionary<Guid, string>(saved);
+    }
+
+    private static readonly Guid ToolCoreKey = new(ImportRoundTrip.ToolCoreCompDataKey);
+
+    /// <summary>SE-3335: ToolCore's tools take their stored state (active, mode, targets, color) from the grid's blocks
+    /// again, as on a grid just built. They keep it in memory and write it back at each save. Throws when ToolCore has
+    /// changed: the grid is built again.</summary>
+    private static void RereadTools(MyObjectBuilder_CubeGrid builder)
+    {
+        foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
+            if (
+                block.EntityId != 0
+                && StorageOf(block.ComponentContainer).ContainsKey(ToolCoreKey)
+                && MyEntities.GetEntityById(block.EntityId) is { } entity
+            )
+                foreach (MyComponentBase component in entity.Components)
+                    if (component.GetType().FullName == "ToolCore.Comp.ToolComp")
+                        RereadTool(component);
+    }
+
+    internal static void RereadTool(object tool)
+    {
+        const BindingFlags Any =
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        Type type = tool.GetType();
+        FieldInfo ready = type.GetField("FullInit", Any),
+            powered = type.GetField("Powered", Any);
+        MethodInfo read = type.GetMethod("StorageInit", Any, Type.EmptyTypes);
+        if (ready == null || powered == null || read == null)
+            throw new MissingMemberException(type.FullName, "FullInit, Powered or StorageInit");
+        // Before its first update it hasn't read anything yet, and will.
+        if (!(bool)ready.GetValue(tool))
+            return;
+        // A tool without power refuses to be active, and a shadow has none. A new tool counts as powered until it looks.
+        powered.SetValue(tool, true);
+        read.Invoke(tool, null);
     }
 
     private static readonly Dictionary<Type, FieldInfo[]> HandlerFields = new();
@@ -427,6 +471,7 @@ internal static partial class GhostGrids
             try
             {
                 NewLogic(ghost.Entity, builder, ended);
+                RereadTools(builder);
             }
             catch (Exception exception)
             {
