@@ -179,7 +179,17 @@ public static class MyFactionCollectionPatch
     {
         if (RunOriginal())
             return true;
-        string payload = FactionAuthorityCodec.Write(Request(operation, arguments));
+        string payload;
+        try
+        {
+            payload = FactionAuthorityCodec.Write(Request(operation, arguments));
+        }
+        catch (InvalidOperationException exception)
+        {
+            // The World Authority would refuse it
+            CommandFailed(operation, exception);
+            return false;
+        }
         // SE-2193: nothing here needs the answer (the WA's change reaches this node's replica), so the game thread does
         // not wait for it; the outbox keeps the order of this node's faction requests.
         if (WaOutbox.Enabled)
@@ -229,6 +239,12 @@ public static class MyFactionCollectionPatch
     {
         if (RunOriginal())
             return true;
+        if (!Enum.IsDefined(reason))
+        {
+            // The World Authority would refuse it
+            __result = false;
+            return false;
+        }
         if (WaOutbox.Enabled)
         {
             __result = AddReputationAsync(
@@ -541,7 +557,15 @@ public static class MyFactionCollectionPatch
                                     First = entry.Key.Player,
                                     Second = entry.Key.Attacked,
                                     Number = (int)entry.Key.Type,
-                                    Amount = summable ? entry.Value.Amount : 0f,
+                                    // A sum of large hits can overflow to infinity, which the codec refuses
+                                    Amount =
+                                        !summable || float.IsNaN(entry.Value.Amount)
+                                            ? 0f
+                                            : Math.Clamp(
+                                                entry.Value.Amount,
+                                                float.MinValue,
+                                                float.MaxValue
+                                            ),
                                 }
                             )
                         )

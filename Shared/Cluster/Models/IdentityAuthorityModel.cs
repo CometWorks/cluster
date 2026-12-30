@@ -83,6 +83,8 @@ public sealed record IdentityAuthoritySnapshot(
 
 public static class IdentityAuthorityCodec
 {
+    public const int MaxNameLength = 256;
+
     public static string WriteRequest(IdentityAuthorityRequest request) =>
         JsonSerializer.Serialize(request);
 

@@ -477,6 +477,8 @@ public static class AntennaGraphService
             )
             {
                 ClusterLaserLink.PeerInfo snapshot = laser.ClusterLaserSnapshot;
+                if (!snapshot.HeadPos.IsValid())
+                    continue;
                 entry = entry with
                 {
                     IsLaser = true,
