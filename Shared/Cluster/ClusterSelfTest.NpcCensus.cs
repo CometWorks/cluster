@@ -21,9 +21,9 @@ internal static partial class ClusterSelfTest
         // The registry's answer (ClusterRegistry/NpcCensus.cs, System.Text.Json of NpcCensus).
         byte[] answer = Encoding.UTF8.GetBytes(
             "{\"ageSeconds\":2.5,\"online\":2,\"offline\":1,\"grids\":["
-                + "{\"id\":144115188075855873,\"x\":0,\"y\":0,\"z\":0,\"u\":10},"
-                + "{\"id\":2,\"x\":3000,\"y\":0,\"z\":0,\"u\":20},"
-                + "{\"id\":3,\"x\":0,\"y\":-9000,\"z\":0,\"u\":1800,\"k\":\"keep\",\"o\":true},"
+                + "{\"id\":144115188075855873,\"x\":0,\"y\":0,\"z\":0,\"u\":10,\"s\":0},"
+                + "{\"id\":2,\"x\":3000,\"y\":0,\"z\":0,\"u\":20,\"s\":0},"
+                + "{\"id\":3,\"x\":0,\"y\":-9000,\"z\":0,\"u\":1800,\"k\":\"keep\",\"o\":true,\"s\":1},"
                 + "{\"id\":4,\"x\":0,\"y\":0,\"z\":0,\"u\":250,\"k\":\"unowned\"}]}"
         );
         NpcCensusService.Snapshot snapshot = NpcCensusService.Parse(answer, answeredAt: 1000);
@@ -52,6 +52,59 @@ internal static partial class ClusterSelfTest
             NpcCensusService.Count(snapshot, 1000, 1e6, 0, 0, 1000) == 0,
             "an empty cell counts 0, not unknown"
         );
+        // SE-2130: the encounters in a box, and the spawn MES's record names
+        Check(
+            snapshot.CountEncounters(new double[] { 0, -9000, 0, 3000, 1, 1 }) == 2
+                && snapshot.CountEncounters(new double[] { 0, 0, 0, 3001, 1, 1 }) == 1
+                && snapshot.CountEncounters(new double[] { 1, 0, 0, 3000, 1, 1 }) == 0,
+            "two grids of one spawn count once, a grid on the upper side is outside"
+        );
+        static string Record(string group, string identifier)
+        {
+            using var stream = new System.IO.MemoryStream();
+            void Text(int field, string text)
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(text);
+                if (field > 15)
+                    stream.WriteByte((byte)((field << 3 | 2) & 0x7F | 0x80));
+                stream.WriteByte((byte)(field > 15 ? field >> 4 : field << 3 | 2));
+                stream.WriteByte((byte)bytes.Length);
+                stream.Write(bytes);
+            }
+            stream.Write(new byte[] { 3 << 3, 2 }); // SpawnType
+            Text(4, group);
+            if (identifier != null)
+                Text(28, identifier);
+            return Convert.ToBase64String(stream.ToArray());
+        }
+        long at = new DateTime(2081, 1, 5, 11, 22, 33, 444).Ticks / TimeSpan.TicksPerMillisecond;
+        Check(
+            MesUnits.SpawnOf(Record("Pirate:Base", "20810105112233444-17"))
+                == at + ":17:Pirate:Base",
+            "MES's record gives the spawn's time, number and group"
+        );
+        Check(
+            MesUnits.SpawnOf(Record("X", null)) == MesUnits.Emptied
+                && MesUnits.SpawnOf(Record("X", "")) == MesUnits.Emptied,
+            "a record without an identifier is an emptied one"
+        );
+        Check(
+            MesUnits.SpawnOf(Record("X", "bad-1")) == ""
+                && MesUnits.SpawnOf("????") == ""
+                && MesUnits.SpawnOf("IgU=") == ""
+                && MesUnits.SpawnOf((string)null) == "",
+            "a damaged record and no record give no spawn"
+        );
+        var rows = MesUnits.SpawnsOfRows(
+            new System.Collections.Generic.Dictionary<long, string>
+            {
+                [1] = "a",
+                [2] = "",
+                [3] = "b",
+            },
+            new System.Collections.Generic.HashSet<long> { 1, 2 }
+        );
+        Check(rows(1) == "a" && rows(2) == "b", "a subgrid's record goes to the row without one");
         // DF-712: the online count leaves the offline partition's grid out, and keeps the -1 rule
         Check(
             NpcCensusService.Count(
@@ -190,6 +243,12 @@ internal static partial class ClusterSelfTest
             "npc.sweepKeepFactions is a tag list, empty allowed"
         );
         Check(
+            ClusterConfig.DefaultOf("npc.offlineKeepFactions") == "OAB"
+                && ClusterConfig.Normalize("npc.offlineKeepFactions", " OAB , SPRT,,")
+                    == "OAB,SPRT",
+            "the offline cleanup keeps the ships players abandoned"
+        );
+        Check(
             ClusterConfig.DefaultOf("npc.installationMinutes") == "240"
                 && ClusterConfig.DefaultOf("npc.installationVisitRadius") == "300"
                 && ClusterConfig.Normalize("npc.installationVisitRadius", "300.5") == "300.5",
@@ -254,13 +313,22 @@ internal static partial class ClusterSelfTest
             refused = true;
         }
         Check(refused, "npc.unvisitedMinutes is whole minutes");
+        var slots = new System.Collections.Generic.Dictionary<string, object>();
+        NpcCensusService.Publish(clustered: false, slots.Add);
+        Check(slots.Count == 0, "a server without a registry publishes no census slot");
+        NpcCensusService.Publish(clustered: true, slots.Add);
+        Check(slots.Count == 5, "a cluster node publishes five");
         if (ClusterRuntime.IsClustered)
             Check(
                 AppDomain.CurrentDomain.GetData(NpcCensusService.CountSlot)
                     is Func<double, double, double, double, int>
                     && AppDomain.CurrentDomain.GetData(NpcCensusService.AgeSlot) is Func<double>
                     && AppDomain.CurrentDomain.GetData(NpcCensusService.OnlineCountSlot)
-                        is Func<double, double, double, double, int>,
+                        is Func<double, double, double, double, int>
+                    && AppDomain.CurrentDomain.GetData(NpcCensusService.EncountersSlot)
+                        is Func<double[], int>
+                    && AppDomain.CurrentDomain.GetData(NpcCensusService.ReserveSlot)
+                        is Func<double[], int, System.Threading.Tasks.Task<int>>,
                 "a cluster node publishes the census slots"
             );
     }

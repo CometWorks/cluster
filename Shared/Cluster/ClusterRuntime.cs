@@ -597,8 +597,9 @@ public static class ClusterRuntime
         GridAddTrace.Install();
         AntennaGraphService.Install();
         OfflineUnitService.Install(); // SE-2941
-        if (IsClustered)
-            NpcCensusService.Install(); // #1354: the census slots for mod-mes; unset on a plain server
+        NpcCensusService.Install(); // #1354: the census slots for mod-mes; unset without a registry
+        if (IsClustered && IsWorldAuthority)
+            ContractTargets.Install(); // SE-2130
         RemotePullService.Install();
         OfflineRateCache.Install();
         AccountingClock.Install();
@@ -1960,6 +1961,8 @@ public static class ClusterRuntime
         PositionRegistryService.Update();
         OfflineUnitService.Update(); // SE-2941: offline units' ledgers, reported by their owners, read by the World Authority
         OfflineUnitGrids.Update(); // SE-2945: the offline units' grid rows a park didn't report, read from their saves
+        if (IsWorldAuthority)
+            ContractTargets.Update(); // SE-2130: the grids contracts point at, for the offline NPC cleanup
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s
         OfflineUnitNpc.Update(); // SE-2941: census rows of offline units nobody reported, read from their saves
         UnknownOwnerGuard.Update(); // #1365: grids owned by an identity this node does not know, one walk a minute

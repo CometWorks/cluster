@@ -598,3 +598,32 @@ and a 4 GB heap.
    [SE-2972](https://tasks.cometworks.se/tasks/SE-2972)).** The message reaches the old owner after its word has
    left. It is still sent on, but the new owner may have delivered a later message of the same sender by then.
    Nothing is lost or doubled. Open; `LateArrival = FALSE` in `MailValidated` assumes this does not happen.
+
+## OfflineCleanup
+
+`OfflineCleanup.tla` extends `GhostFlip.tla` with the removal of an offline encounter unit (SE-2130): the Registry ends
+the row of a unit that is offline, while the answer to its last owner's offer may still be on the wire or lost, and
+while a player may call the unit up.
+
+| Model | Code |
+| --- | --- |
+| `Remove` with `AtOnce` | `GatewayRegistry.CleanOfflineNpc` (`ClusterRegistry/OfflineNpcCleanup.cs`): the pick and `EndUnit` under one lock |
+| `LetGoFirst` | The "just unloaded" reason of `StayReason`: `UnitRow.Tell` still has a decision for a node that isn't lost |
+| `CleanNext` once the row ended | `OnUnitReport` and `LoadUnit` find no row and change nothing |
+
+The model has one unit. That an encounter goes whole, and which units stay, is checked by the Registry's
+`--self-test offline-npc-cleanup`.
+
+| Property | Meaning |
+| --- | --- |
+| C1 `GoneIsGone` | No node simulates a removed unit or holds a parked copy of it |
+
+S1 to S5 are checked too. Constants as in the table of `GhostFlip` (ticks, grants, attempts, losses, crashes):
+
+| Run | Constants | Result | States generated, distinct | Time |
+| --- | --- | --- | --- | --- |
+| `CleanupValidated` | 1, 1, 1, 1, 0; 2 nodes, 1 unload | S1 to S5 and C1 hold | 34,561,123, 7,425,460 | 71 s |
+| `CleanupLater` | same; `AtOnce = FALSE` | C1 violated: the unit is loaded between the pick and the end | 89,018, 26,097 | 1 s |
+| `CleanupHeldCopy` | same; `LetGoFirst = FALSE` | C1 violated: the parked owner waits for an answer that never comes | 2,976, 1,177 | 1 s |
+| `CleanupValidatedThreeNodes` (manual) | 1, 1, 1, 1, 0; 3 nodes, 1 unload | S1 to S5 and C1 hold | 100,579,279, 19,199,420 | 190 s |
+| `CleanupValidatedTwoUnloads` (manual) | 0, 1, 1, 1, 0; 2 nodes, 2 unloads | S1 to S5 and C1 hold | 222,368,693, 46,311,540 | 358 s |

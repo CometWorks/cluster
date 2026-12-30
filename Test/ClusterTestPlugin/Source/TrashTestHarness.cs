@@ -55,6 +55,21 @@ public static class TrashTestHarness
         };
     }
 
+    /// <summary>A protobuf string field of fewer than 128 bytes.</summary>
+    private static void WriteField(System.IO.Stream to, int field, string text)
+    {
+        byte[] data = System.Text.Encoding.UTF8.GetBytes(text);
+        int tag = field << 3 | 2;
+        if (tag > 127)
+        {
+            to.WriteByte((byte)(tag & 127 | 128));
+            tag >>= 7;
+        }
+        to.WriteByte((byte)tag);
+        to.WriteByte(checked((byte)data.Length));
+        to.Write(data, 0, data.Length);
+    }
+
     public static object Spawn(
         double x,
         double y,
@@ -70,7 +85,8 @@ public static class TrashTestHarness
         double charge = -1,
         bool batteriesOff = false,
         long encounter = 0,
-        bool cargoOwner = false
+        bool cargoOwner = false,
+        string mesSpawn = null
     )
     {
         if (blocks < 1 || blocks > 100_000)
@@ -173,6 +189,21 @@ public static class TrashTestHarness
         {
             spawned.Storage ??= new MyModStorageComponent();
             spawned.Storage[MesNpcDataKey] = "cluster-test";
+        }
+        // SE-2130: MES's record with the spawn's identifier (yyyyMMddhhmmssfff-N) and group, as "identifier:group", or
+        // ":" for the blank one MES writes onto a grid it didn't spawn on this server.
+        if (mesSpawn?.Split(':', 2) is [var identifier, var group])
+        {
+            KeepViewRoutes.ClaimStorage(MesNpcDataKey); // as MES does, or the save has no record
+            using var record = new System.IO.MemoryStream();
+            record.Write([3 << 3, 5]); // SpawnType OtherNPC
+            if (identifier != "")
+            {
+                WriteField(record, 4, group);
+                WriteField(record, 28, identifier);
+            }
+            spawned.Storage ??= new MyModStorageComponent();
+            spawned.Storage[MesNpcDataKey] = Convert.ToBase64String(record.ToArray());
         }
         // SE-2152: a grid of a global encounter, as vanilla's AddEncounterComponent makes them: the component, registered
         // with the generator, whose removal timer then runs for it. encounter -1 = a new encounter id, else that one's.

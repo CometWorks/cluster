@@ -414,6 +414,9 @@ node with that graph; until the node has it, chat may take 5 s.
 `python Test/start_stall_scenario.py` (P2-START-STALL, SE-3181) needs no client. A step of 80 s in a node's start is no
 stall; once the node has started, the Registry closes it for a step of 70 s.
 
+`python Test/offline_encounters_scenario.py` (P2-OFFLINE-ENCOUNTERS, SE-2130) needs no client and no MES: the test plugin
+spawns NPC grids with the record MES writes. Two nodes ask for places in the same cube of space at once, and the cleanup
+of offline encounters goes down to its limit while a unit is called up and the Gateway is killed. A few minutes.
 `python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
 antennas must keep its frames under `--limit` ms.
 

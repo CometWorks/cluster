@@ -93,6 +93,18 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   `DELETE /admin/v1/artifacts/{id}?backup=stored`, as Quasar does once it has stored and verified the backup), absent
   until the first one since the Gateway started. A release without `backup=stored`, from a failed or interrupted
   backup, ends the retention hold but leaves `backupAt` alone (SE-1351). The nodes' bot ship cleanup (`cleanup.botShips`) runs once for each new value.
+- **NPC encounters** (SE-2130): an NPC row of the census also has `s`, the number of its MES encounter in that answer:
+  the grids of one spawn share it, and a grid no build has read counts alone. `POST /registry/npc-encounters/reserve`
+  with `{"Box": [minX, minY, minZ, maxX, maxY, maxZ], "Limit": n}` asks for a place for one more encounter in the box
+  and answers `{granted, count}`. A granted place counts for 60 s, for every node, and only in memory.
+  `GET /registry/npc-offline-cleanup?limit=` is the dry run of the offline cleanup (`npc.offlineMax` without a limit):
+  the encounter units offline, how many could go, the reasons the others stay, and the units, grids, save size,
+  antennas and ledger size a removal down to the limit would free. `globalEncounters` counts the offline units of live
+  global encounters, which stay and are in none of the other numbers. `unknown` units and those kept as `not read yet` wait
+  for a node to read their save. `emptied` counts those of the units whose MES record names no spawn, and `emptiedSplit`
+  splits them. `other` splits the NPC units without a record of MES by faction and offline time. It
+  changes nothing. `POST /registry/npc-offline-cleanup/keep` with `{"Source": name, "Grids": [ids]}` replaces the grids
+  that source wants kept, which is how the World Authority passes on the contracts' targets.
 - **Handover config**: `GET /registry/handover-config` — the node-pull side of
   `/admin/v1/handover-config`; every node, the World Authority too (SE-2036), fetches it when a
   heartbeat response's `HandoverConfigRevision` moves, and skips the keys its build does not know.
