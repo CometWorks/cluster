@@ -3766,6 +3766,14 @@ class Rig:
         self.node(N1, hold, "POST")
         state: dict = {}
 
+        def again() -> int:
+            """Objects of node-2 that A refused, because it still had node-1's under the same ids."""
+            return sum(
+                p.read_text(errors="replace").count("Replicated object already exists")
+                for p in self.bench.clients[A].game_logs()
+                if p.stat().st_mtime > self.begun
+            )
+
         def body_first() -> bool:
             there = [
                 r["id"]
@@ -3785,6 +3793,7 @@ class Rig:
             self.node(N2, f"/keep-view-seat?client={B}&block={seat}", "POST")
             first = bool(_poll(body_first, 30, interval=0.2))
             shown = grid in probe.grids()
+            refused = again()
             self.leg("pilot_first", ship, N2)
         finally:
             self.node(N1, "/stream-test-release", "POST")
@@ -3796,16 +3805,21 @@ class Rig:
 
         clean = bool(_poll(none, 15))
         left = Counter((found[-1] or {}).values())
+        state.pop("characterSubtree", None)
         row = {
             "ship": grid,
-            "before": state,
             "left": left,
+            "refused": again() - refused,
+            "before": state,
             "sees": grid in probe.grids(),
         }
         print("PILOTFIRST " + json.dumps(row), flush=True)
         for name, right in (
             ("A had the pilot and not the ship", first and not shown),
-            ("nothing of the node A left is still at A", clean),
+            (
+                "nothing of the node A left is still at A",
+                clean and not row["refused"],
+            ),
             ("A sees the ship", row["sees"]),
         ):
             self.bench.check(f"pilot first: {name}", right, json.dumps(row)[:600])
