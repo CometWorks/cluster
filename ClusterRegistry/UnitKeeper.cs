@@ -51,7 +51,8 @@ internal sealed record KeepSettings(
     double CooldownSeconds = 600,
     double StartFreeMb = 16384,
     double StopFreeMb = 8192,
-    double StartShare = 0.85
+    double StartShare = 0.85,
+    double SettleSeconds = 60
 );
 
 /// <summary>What the plan wants of a unit: loaded, on <paramref name="Node"/> when it is offline or has to move there;
@@ -62,8 +63,10 @@ internal readonly record struct KeepOrder(string? Node, string Why);
 /// SE-3262: which units stay loaded, or load, with no player near, and where. All that qualify do, within the limits per
 /// player and host, while the nodes keep up:
 /// a node takes one only while it stays at <c>StartShare</c> of its load budget with it, was slow for a tenth of the last minutes at
-/// most, and its host has memory. Over its budget it moves them to nodes with room. Once it was slow for more than half of
-/// those minutes, or the host is short of memory, it pauses some, and then measures again before the next. A paused unit
+/// most, and its host has memory. Over its budget for <c>SettleSeconds</c>, it moves them to nodes with room. Once it was
+/// slow for more than half of those minutes, or the host is short of memory, it pauses some, and then measures again before
+/// the next. Only a lack of memory moves or pauses a unit that came to its node within <c>SettleSeconds</c>: building its
+/// grids counts as load (SE-3335). A paused unit
 /// stays so for <c>CooldownSeconds</c>, twice as long each time, up to eight times.
 /// Units with the owner's word in the name come first, then those with a programmable block or remote control, then those
 /// with only an antenna. The first start first and pause last. When no node has room, one takes the place of a lower one,
@@ -87,12 +90,18 @@ internal sealed class UnitKeeper
     {
         public readonly Queue<(DateTime At, bool Slow)> Samples = [];
         public bool Stepped;
+
+        /// <summary>Since when the node has been over its budget, null while it isn't.</summary>
+        public DateTime? OverSince;
     }
 
     private readonly Dictionary<string, Watch> _watch = [];
     private readonly Dictionary<string, List<DateTime>> _steps = [];
     private readonly Dictionary<long, (DateTime Until, int Times)> _paused = [];
     private readonly Dictionary<long, (DateTime At, string Node)> _started = [];
+
+    /// <summary>Where each loaded unit is and since when.</summary>
+    private readonly Dictionary<long, (string Node, DateTime At)> _arrived = [];
 
     /// <summary>When each unit started, for as long as it can't lose its place.</summary>
     private readonly Dictionary<long, DateTime> _fresh = [];
@@ -154,6 +163,13 @@ internal sealed class UnitKeeper
                 .ToArray()
         )
             _fresh.Remove(settled);
+        foreach (long gone in _arrived.Keys.Where(unit => !known.Contains(unit)).ToArray())
+            _arrived.Remove(gone);
+        foreach (KeepUnit unit in all)
+            if (unit.Node == null)
+                _arrived.Remove(unit.Unit);
+            else if (!_arrived.TryGetValue(unit.Unit, out var here) || here.Node != unit.Node)
+                _arrived[unit.Unit] = (unit.Node, now);
         if (settings.PerHost <= 0 || settings.PerPlayer <= 0)
             return orders;
 
@@ -186,6 +202,7 @@ internal sealed class UnitKeeper
             watch.Samples.Enqueue((now, node.Sim < settings.SlowSim));
             while ((now - watch.Samples.Peek().At).TotalSeconds > settings.WindowSeconds)
                 watch.Samples.Dequeue();
+            watch.OverSince = load[node.Name] > settings.BudgetUs ? watch.OverSince ?? now : null;
         }
 
         Dictionary<string, int> hosts = [];
@@ -233,6 +250,9 @@ internal sealed class UnitKeeper
             (double slow, double seconds) = Slow(node.Name);
             bool measured = seconds >= settings.WindowSeconds / (_watch[node.Name].Stepped ? 5 : 2);
             bool late = measured && slow > settings.SlowShare;
+            bool over =
+                _watch[node.Name].OverSince is { } since
+                && (now - since).TotalSeconds >= settings.SettleSeconds;
             bool full = free.TryGetValue(node.Host, out double mb) && mb < settings.StopFreeMb;
             string why =
                 late
@@ -242,7 +262,13 @@ internal sealed class UnitKeeper
             int stepped = 0;
             foreach (KeepUnit unit in here)
             {
-                if (!(late || full || load[node.Name] > settings.BudgetUs) || !Due(node.Name))
+                if (
+                    !(late || full || over && load[node.Name] > settings.BudgetUs)
+                    || !Due(node.Name)
+                )
+                    break;
+                // The higher ones wait with it, so the last one still goes first.
+                if (!full && (now - _arrived[unit.Unit].At).TotalSeconds < settings.SettleSeconds)
                     break;
                 // Memory is short on the whole host, so only another one helps.
                 if (
