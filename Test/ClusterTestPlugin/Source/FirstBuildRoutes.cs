@@ -31,7 +31,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
 
     public static void Register()
     {
-        // POST /first-build-spawn?x=&y=&z=&blocks=&pilot=0|1 -> {grid}: the base and a docked ship of a sixth of its size.
+        // POST /first-build-spawn?x=&y=&z=&blocks=&pilot=0|1&piston=0|1 -> {grid, blocks}: the base and a docked ship of a sixth of its size.
         TestRoutes.Add(
             "POST",
             "/first-build-spawn",
@@ -44,10 +44,11 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 );
                 int blocks = (int)TestRoutes.Double(context, "blocks");
                 bool pilot = TestRoutes.Double(context, "pilot") != 0;
+                bool piston = TestRoutes.Double(context, "piston") != 0;
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(at, blocks, pilot))
+                    TestRoutes.OnGameThread(() => Spawn(at, blocks, pilot, piston))
                 );
             }
         );
@@ -118,7 +119,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 yield return (block, component);
     }
 
-    private static object Spawn(Vector3D at, int blocks, bool pilot)
+    private static object Spawn(Vector3D at, int blocks, bool pilot, bool piston)
     {
         long[] owners = MySession
             .Static.Players.GetAllIdentities()
@@ -130,14 +131,22 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
         {
             IsStatic = true,
         };
+        // Without voxels below it, it would turn into a ship.
+        station.Builder.IsUnsupportedStation = true;
         int top = Slab(station, blocks, 40, 0);
+        // Not every block of the slab has something to hold on to on top.
+        for (int x = 0; x < 40; x++)
+        for (int z = 0; z < 40; z++)
+            station.Armor(x, top, z);
+        top++;
         var up = new SerializableBlockOrientation(
             Base6Directions.Direction.Up,
             Base6Directions.Direction.Forward
         );
         station.Add<MyObjectBuilder_ShipConnector>("Connector", 5, top, 5, up);
         station.Add<MyObjectBuilder_MotorAdvancedStator>("LargeAdvancedStator", 20, top, 5);
-        station.Add<MyObjectBuilder_ExtendedPistonBase>("LargePistonBase", 25, top, 5);
+        if (piston)
+            station.Add<MyObjectBuilder_ExtendedPistonBase>("LargePistonBase", 25, top, 5);
         station.Add<MyObjectBuilder_MergeBlock>("LargeShipMergeBlock", 20, top, 20);
         station.Add<MyObjectBuilder_MergeBlock>(
             "LargeShipMergeBlock",
@@ -178,7 +187,8 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 Base6Directions.Direction.Forward
             )
         );
-        Slab(ship, blocks / 6, 10, 1);
+        ship.Armor(0, 1, 0);
+        Slab(ship, blocks / 6, 10, 2);
         foreach (RichTestHarness.GridBuilder made in new[] { station, ship })
         {
             int n = 0;
@@ -188,7 +198,9 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 if (block.TypeId == typeof(MyObjectBuilder_CubeBlock))
                     continue;
                 // Half of them are the second player's.
-                block.Owner = owners[n++ % owners.Length];
+                // Merge blocks of two owners don't connect.
+                block.Owner =
+                    block is MyObjectBuilder_MergeBlock ? owners[0] : owners[n++ % owners.Length];
                 block.ShareMode = (MyOwnershipShareModeEnum)(n % 3);
                 if (block is MyObjectBuilder_FunctionalBlock functional)
                     functional.Enabled = true;
@@ -214,7 +226,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 storeOriginalPilotWorld: false
             );
         }
-        return new { grid = grid.EntityId, owners = owners.Length };
+        return new { grid = grid.EntityId, blocks = station.Builder.CubeBlocks.Count };
     }
 
     /// <summary>A solid slab from <paramref name="low"/> up, as in big_base_scenario.py: four blocks in ten are armor.
@@ -228,13 +240,14 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
             int x = i % side,
                 y = low + i / layer,
                 z = i / side % side;
-            switch (i % 10)
+            // Shifted by layer: some of them hold on to the block below only.
+            switch (i < layer ? 9 : (x + 3 * (i / layer)) % 10)
             {
                 case 0:
                     grid.Add<MyObjectBuilder_CargoContainer>("LargeBlockSmallContainer", x, y, z);
                     break;
                 case 1:
-                    grid.Add<MyObjectBuilder_InteriorLight>("SmallLight", x, y, z);
+                    grid.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", x, y, z);
                     break;
                 case 2:
                     grid.Add<MyObjectBuilder_BatteryBlock>(
@@ -337,7 +350,10 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                         : 0
                 ),
             // Another entity: the grid was built again.
-            entities = grids.Select(grid => RuntimeHelpers.GetHashCode(grid)),
+            entities = grids.ToDictionary(
+                grid => grid.EntityId.ToString(),
+                grid => RuntimeHelpers.GetHashCode(grid)
+            ),
             physics = grids.Count(grid => grid.Physics is { Enabled: true }),
         };
     }

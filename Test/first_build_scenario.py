@@ -8,7 +8,9 @@ ToolCore welders and blocks of two owners has a ship of a sixth of its size dock
 
   load   unload and load on the other node, --loads times: longest frame and time until it runs, the base is unchanged
   pilot  the same twice for a base with a person in a seat: the grid with the seat is still made in one frame
-  tool   the tools are switched on while the other node shows the base, then it changes the node; there and back, twice
+  move   the base changes the node there and back; a grid with a piston is always built again
+  tool   a base without a piston: its tools are switched while the other node shows it, then it changes the node; there and
+         back, twice
 
 --expect old is for a build without the change: the base must be whole there too, but the tool case expects a rebuild.
 The last line starts with FIRST-BUILD and has the numbers as JSON.
@@ -36,14 +38,16 @@ OTHER = {N1: N2, N2: N1}
 
 
 class Base:
-    def __init__(self, bench, name: str, index: int, blocks: int, pilot: int = 0):
+    def __init__(self, bench, name: str, index: int, blocks: int, pilot: int = 0, piston: int = 1):
         self.bench, self.name, self.at = bench, name, N1
-        self.grid = node(
+        self.grids = 3 + piston
+        made = node(
             bench,
             N1,
-            f"/first-build-spawn?x={index * 200000}&y=300000&z=0&blocks={blocks}&pilot={pilot}",
+            f"/first-build-spawn?x={index * 200000}&y=300000&z=0&blocks={blocks}&pilot={pilot}&piston={piston}",
             "POST",
-        )["grid"]
+        )
+        self.grid = made["grid"]
         time.sleep(3)
         wait_until(
             lambda: node(bench, N1, f"/first-build-join?grid={self.grid}", "POST")["docked"],
@@ -58,20 +62,24 @@ class Base:
                 raise
         wait_until(
             lambda: units(bench, N1, self.grid)["role"] == "sim"
-            and len(self.state(N1)["same"]["grids"]) == 4,
+            and len(self.state(N1)["same"]["grids"]) == self.grids,
             90,
-            f"{name}: node-1 owns a unit of 4 grids",
+            f"{name}: node-1 owns a unit of {self.grids} grids",
         )
         time.sleep(10)
         state = self.state(N1)
+        state["built"] = made["blocks"]
         self.check(
             "the base is what the test needs",
             all("Connected" in c for c in state["same"]["connectors"])
             and not any(t.endswith(">0") for t in state["same"]["tops"])
+            and len(state["same"]["merges"]) == 2
+            and all(m.endswith("True") for m in state["same"]["merges"])
             and len(state["same"]["tools"]) == 2
             and state["powered"] == 2
             and all(n > 0 for n in state["scripts"])
-            and state["same"]["pilots"] == pilot,
+            and state["same"]["pilots"] == pilot
+            and state["same"]["grids"][0] == f"{self.grid}:{made['blocks']}:True",
             state,
         )
 
@@ -98,7 +106,7 @@ class Base:
         }
         self.check(f"{label}: nothing on the base changed", not differs, differs)
         self.check(
-            f"{label}: every grid has its physics", after["physics"] == 4, str(after["physics"])
+            f"{label}: every grid has its physics", after["physics"] == self.grids, str(after["physics"])
         )
         time.sleep(3)
         later = self.state(self.at)["scripts"]
@@ -120,7 +128,7 @@ class Base:
         started = time.time()
         post(f"/registry/units/load?unit={self.grid}&node={target}")
         wait_until(
-            lambda: (s := self.state(target))["present"] and s["physics"] == 4,
+            lambda: (s := self.state(target))["present"] and s["physics"] == self.grids,
             120,
             f"{label}: loaded on {target}",
             0.1,
@@ -140,8 +148,8 @@ class Base:
         print(f"  {self.name} {label} {target} {json.dumps(cost)}", flush=True)
         return cost
 
-    def flip(self, label: str, active: int, rebuilt: bool) -> dict:
-        """Switches the tools while the other node shows the base, then moves it there."""
+    def flip(self, label: str, active: int | None, rebuilt: bool = False) -> dict:
+        """Moves the base to the other node, after its tools were switched while that node showed it."""
         source, target = self.at, OTHER[self.at]
 
         def shadow() -> bool:
@@ -153,11 +161,14 @@ class Base:
         # The ghosts of a base this large take a while.
         wait_until(lambda: self.state(target)["present"], 60, f"{label}: ghosts on {target}")
         time.sleep(6)
-        switched = node(
-            self.bench, source, f"/first-build-tools?grid={self.grid}&active={active}", "POST"
-        )["active"]
-        self.check(f"{label}: the tools were switched", switched == [bool(active)] * 2, switched)
-        time.sleep(4)
+        if active is not None:
+            switched = node(
+                self.bench, source, f"/first-build-tools?grid={self.grid}&active={active}", "POST"
+            )["active"]
+            self.check(
+                f"{label}: the tools were switched", switched == [bool(active)] * 2, switched
+            )
+            time.sleep(4)
         before, ghost = self.state(source), self.state(target)
         size = self.size(target)
         node(self.bench, target, "/test-frames?reset=true")
@@ -180,9 +191,13 @@ class Base:
         again = [
             line[:300] for line in self.log(target, size) if "built again from its shadow" in line
         ]
-        kept = self.state(target)["entities"] == ghost["entities"]
+        # A ghost of the docked ship isn't linked to the base on every node.
+        now = self.state(target)["entities"]
+        kept = all(now.get(grid) == entity for grid, entity in ghost["entities"].items())
         print("\n".join("  " + line for line in again), flush=True)
-        if rebuilt:
+        if active is None:
+            self.check(f"{label}: only the grid with the piston is built again", len(again) == 1, again)
+        elif rebuilt:
             self.check(f"{label}: without the change the base is built again", again and not kept)
         else:
             self.check(
@@ -229,12 +244,15 @@ def scenario(bench, blocks: int, loads: int, old: bool) -> None:
     result = {"blocks": blocks, "expect": "old" if old else "new"}
     base = Base(bench, "base", 1, blocks)
     result["load"] = [base.load(f"load {i + 1}") for i in range(loads)]
-    result["tool"] = [base.flip(f"change {i + 1}", (i + 1) % 2, old) for i in range(4)]
+    result["move"] = [base.flip(f"move {i + 1}", None) for i in range(2)]
     if not old:
         base.check(
             "every load made the grids ahead", all(cost["ahead"] for cost in result["load"])
         )
     bench.cluster.post(f"/registry/units/unload?unit={base.grid}")
+    tools = Base(bench, "tools", 2, blocks, piston=0)
+    result["tool"] = [tools.flip(f"change {i + 1}", (i + 1) % 2, old) for i in range(4)]
+    bench.cluster.post(f"/registry/units/unload?unit={tools.grid}")
     seated = Base(bench, "pilot", 3, blocks, pilot=1)
     result["pilot"] = [seated.load(f"load {i + 1}") for i in range(2)]
     bench.record("first-build", result)
