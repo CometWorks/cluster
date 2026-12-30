@@ -62,8 +62,8 @@ internal static class DeltaAppliers
     )
     {
         bool pose = false;
-        // The components that differ, by their block, 0 for the entity's own.
-        Dictionary<long, HashSet<string>> components = new Dictionary<long, HashSet<string>>();
+        // The blocks with a component that differs, 0 for the entity itself.
+        HashSet<long> components = new HashSet<long>();
         List<string> scalars = new List<string>();
         foreach (string residual in paths)
         {
@@ -75,10 +75,7 @@ internal static class DeltaAppliers
                 case DeltaClassifier.Tier.Derived:
                     break;
                 case DeltaClassifier.Tier.Component:
-                    long holder = BlockIdOf(residual);
-                    if (!components.TryGetValue(holder, out HashSet<string> changed))
-                        components[holder] = changed = new HashSet<string>();
-                    changed.Add(DeltaClassifier.ComponentType(residual));
+                    components.Add(BlockIdOf(residual));
                     break;
                 case DeltaClassifier.Tier.Scalar:
                     scalars.Add(residual);
@@ -102,15 +99,15 @@ internal static class DeltaAppliers
                 failed.Add(exception.Message);
             }
         }
-        foreach ((long blockId, HashSet<string> changed) in components)
+        foreach (long blockId in components)
             Try(() =>
             {
                 if (blockId == 0)
                 {
                     ApplyComponents(
                         (VRage.Game.Components.MyComponentContainer)entity.Components,
+                        oldBuilder.ComponentContainer,
                         newBuilder.ComponentContainer,
-                        changed,
                         "entity " + entity.EntityId
                     );
                     return;
@@ -127,8 +124,10 @@ internal static class DeltaAppliers
                 MyCubeBlock block = FindBlock(grid, blockId);
                 ApplyComponents(
                     (VRage.Game.Components.MyComponentContainer)block.Components,
+                    ((MyObjectBuilder_CubeGrid)oldBuilder)
+                        .CubeBlocks.FirstOrDefault(b => b.EntityId == blockId)
+                        ?.ComponentContainer,
                     blockBuilder.ComponentContainer,
-                    changed,
                     "block " + blockId
                 );
             });
@@ -155,31 +154,59 @@ internal static class DeltaAppliers
                 or MyObjectBuilder_TimerComponent
                 or MyObjectBuilder_MaintenancePanelComponent;
 
-    /// <summary>SE-3358: the components of <paramref name="grid"/> that <paramref name="paths"/> name and that have no applier,
-    /// any thread.</summary>
-    internal static IEnumerable<string> WithoutApplier(
-        MyObjectBuilder_CubeGrid grid,
-        List<string> paths
+    /// <summary>SE-3358: the components of a container that differ from <paramref name="old"/> and have no applier. A new text
+    /// on a block with a safe zone, for one, is no change of the zone. Any thread.</summary>
+    private static List<MyObjectBuilder_ComponentContainer.ComponentData> ChangedWithoutApplier(
+        MyObjectBuilder_ComponentContainer old,
+        MyObjectBuilder_ComponentContainer next
     )
     {
-        HashSet<string> changed = paths
-            .Where(path => DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Component)
-            .Select(path => BlockIdOf(path) + " " + DeltaClassifier.ComponentType(path))
-            .ToHashSet();
-        return grid
-            .CubeBlocks.Select(block => (block.EntityId, block.ComponentContainer))
-            .Append((EntityId: 0L, grid.ComponentContainer))
-            .SelectMany(holder =>
-                (holder.ComponentContainer?.Components ?? [])
-                    .Where(data =>
-                        data.Component != null
-                        && !HasApplier(data.Component)
-                        && changed.Contains(holder.EntityId + " " + data.TypeId)
+        static MyObjectBuilder_CubeGrid Alone(
+            MyObjectBuilder_ComponentContainer.ComponentData data
+        ) =>
+            new()
+            {
+                ComponentContainer = new MyObjectBuilder_ComponentContainer
+                {
+                    Components = data == null ? [] : [data],
+                },
+            };
+
+        return (next?.Components ?? [])
+            .Where(data =>
+                data.Component != null
+                && !HasApplier(data.Component)
+                && ImportRoundTrip
+                    .DiffPaths(
+                        Alone(
+                            old?.Components?.FirstOrDefault(was =>
+                                was.TypeId == data.TypeId
+                                && was.Component?.GetType() == data.Component.GetType()
+                                && was.Component.SubtypeName == data.Component.SubtypeName
+                            )
+                        ),
+                        Alone(data)
                     )
-                    .Select(data => data.Component.TypeId.ToString())
+                    .Count > 0
             )
-            .Distinct();
+            .ToList();
     }
+
+    /// <summary>SE-3358: the kinds of components that differ between two states of a grid with the same blocks and have no
+    /// applier, any thread.</summary>
+    internal static IEnumerable<string> WithoutApplier(
+        MyObjectBuilder_CubeGrid old,
+        MyObjectBuilder_CubeGrid next
+    ) =>
+        old
+            .CubeBlocks.Zip(
+                next.CubeBlocks,
+                (was, now) => (was.ComponentContainer, now.ComponentContainer)
+            )
+            .Prepend((old.ComponentContainer, next.ComponentContainer))
+            .SelectMany(pair => ChangedWithoutApplier(pair.Item1, pair.Item2))
+            .Select(data => data.Component.TypeId.ToString())
+            .Distinct();
 
     /// <summary>
     /// Re-applies component state to the EXISTING component instances only. The engine's own
@@ -194,23 +221,22 @@ internal static class DeltaAppliers
     /// </summary>
     private static void ApplyComponents(
         VRage.Game.Components.MyComponentContainer container,
+        MyObjectBuilder_ComponentContainer old,
         MyObjectBuilder_ComponentContainer builder,
-        HashSet<string> changed,
         string what
     )
     {
         if (builder?.Components == null)
             return;
+        List<MyObjectBuilder_ComponentContainer.ComponentData> without = ChangedWithoutApplier(
+            old,
+            builder
+        );
         foreach (MyObjectBuilder_ComponentContainer.ComponentData data in builder.Components)
         {
             if (data.Component == null)
                 continue;
-            // SE-3358: a new text on a block with a safe zone, for one, is no change of the zone.
-            if (
-                !HasApplier(data.Component)
-                && !changed.Contains(data.TypeId)
-                && !changed.Contains("")
-            )
+            if (!HasApplier(data.Component) && !without.Contains(data))
                 continue;
             Type instanceType = data.Component is MyObjectBuilder_ModCustomComponent custom
                 ? VRage.Game.Components.MyComponentTypeFactory.Static.GetType(custom.ComponentType)
@@ -805,6 +831,8 @@ internal static class DeltaAppliers
                 "Capacity"
             ):
                 producer.Capacity = MathHelper.Clamp(fp.Capacity, 0f, producer.GetMaxCapacity());
+                // Its tank was full or got nothing in an earlier simulation here: it would ask for no fuel.
+                (producer as MyGasFueledPowerProducer)?.MarkForUpdate();
                 return;
             case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "CustomName"):
                 terminal.SetCustomName(tb.CustomName ?? string.Empty);

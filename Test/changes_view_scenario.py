@@ -487,7 +487,7 @@ class Views(Rig):
         made = self.node(owner, f"/changes-stop?grid={main}", "POST")
         self.bench.check(
             f"round {seed}: every kind of change was made",
-            len(made) == (27 - len(skip.split(",")) * (not hurt)),
+            len(made) == (32 - len(skip.split(",")) * (not hurt)),
             str(made),
         )
 

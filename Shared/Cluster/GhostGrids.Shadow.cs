@@ -2180,7 +2180,7 @@ internal static partial class GhostGrids
             )
             .Select(DeltaClassifier.Where)
             .Concat(
-                DeltaAppliers.WithoutApplier(right, paths).Select(type => "no applier for " + type)
+                DeltaAppliers.WithoutApplier(left, right).Select(type => "no applier for " + type)
             )
             .Distinct()
             .Take(12)

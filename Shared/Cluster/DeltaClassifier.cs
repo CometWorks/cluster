@@ -276,18 +276,6 @@ internal static class DeltaClassifier
         return part.Success ? part.Groups[2].Value : Leaf(path);
     }
 
-    /// <summary>The type of the component that the path is in, "" when the path doesn't say.</summary>
-    internal static string ComponentType(string path)
-    {
-        Match component = ComponentKey.Match(path);
-        return component.Success ? component.Groups[1].Value : "";
-    }
-
-    private static readonly Regex ComponentKey = new Regex(
-        @"/ComponentContainer/Components/ComponentData#([^/]+)/",
-        RegexOptions.Compiled
-    );
-
     /// <summary>The path below the entity without ids and values, for the log.</summary>
     internal static string Where(string residual)
     {

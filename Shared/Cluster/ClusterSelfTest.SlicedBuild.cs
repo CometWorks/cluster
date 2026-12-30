@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using VRage;
@@ -89,15 +90,34 @@ internal static partial class ClusterSelfTest
                 && both.Contains(OtherKey),
             "the stored values of two mods are both named"
         );
-        const string Zone =
-            Grid + "/CubeBlocks/MyObjectBuilder_CubeBlock#8/ComponentContainer/Components/";
+        // Two of a type, as a block with two maintenance panels has: the paths don't say which one differs.
+        static MyObjectBuilder_CubeGrid Zones(string text, double upkeep)
+        {
+            MyObjectBuilder_CubeGrid grid = Stored(ModKey, text);
+            foreach (string name in new[] { "One", "Two" })
+                grid.CubeBlocks[0]
+                    .ComponentContainer.Components.Add(
+                        new()
+                        {
+                            TypeId = "MySafeZoneComponent",
+                            Component =
+                                new VRage.Game.ObjectBuilders.Components.Beacon.MyObjectBuilder_SafeZoneComponent
+                                {
+                                    SubtypeName = name,
+                                    UpkeepTime = upkeep,
+                                },
+                        }
+                    );
+            return grid;
+        }
         Assert(
-            DeltaClassifier.ComponentType(
-                Zone + "ComponentData#MySafeZoneComponent/Component/Radius: 1 != 2"
-            ) == "MySafeZoneComponent"
-                && DeltaClassifier.ComponentType(Zone + "ComponentData[1]/Component/Radius: 1 != 2")
-                    == "",
-            "a component is known by its type, two of one type are not"
+            !DeltaAppliers.WithoutApplier(Zones("1", 5), Zones("2", 5)).Any(),
+            "a component that is as it was needs no applier when another one of its block changes"
+        );
+        Assert(
+            DeltaAppliers.WithoutApplier(Zones("1", 5), Zones("1", 6)).Single()
+                == "MyObjectBuilder_SafeZoneComponent",
+            "one that differs and has no applier is named"
         );
         const string CustomData = "74de02b3-27f9-4960-b1c4-27351f2b06d1";
         Assert(

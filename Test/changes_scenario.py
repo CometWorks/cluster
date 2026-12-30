@@ -6,7 +6,8 @@ WA + node-1 + node-2, no client. Two ships fly back and forth as units, a small 
 a busy game thread. From the first shadow state until T the owner makes a change every few frames (ChangesRoutes):
 
   values  what a shadow follows in place: names, custom data, texts, lights, items moved, added and removed, production,
-          ore, toolbars, owners with ids near each other, sharing, battery and tank levels, gyros, rotors
+          ore, toolbars, owners with ids near each other, sharing, battery and tank levels, gyros, rotors, a beacon,
+          a searchlight, a tank that stockpiles, a sensor, a maintenance panel (SE-3358)
   once    two changes of blocks first, which leave the shadow outdated, then values: the states after it must not get lost
   all     any of these, blocks added, removed, ground down, damaged and painted among them
 
@@ -274,7 +275,7 @@ def scenario(bench, count: int, names: list[str], yaw: float, parts: str) -> Non
         "; ".join(bad)[:3000] or json.dumps({**modes, **patched}),
     )
     bench.check(
-        "every kind of change was made", len(kinds) == 25, json.dumps(dict(kinds))
+        "every kind of change was made", len(kinds) == 30, json.dumps(dict(kinds))
     )
     bench.check(
         "the checksum found the one lost block and no other difference",

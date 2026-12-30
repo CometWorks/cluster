@@ -20,6 +20,7 @@ using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.Screens.Helpers;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
+using SpaceEngineers.Game.EntityComponents.Blocks;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -964,7 +965,31 @@ internal static class ChangesRoutes
         ship.Add<MyObjectBuilder_AirtightSlideDoor>("LargeBlockSlideDoor", 1, 1, 11);
         ship.Add<MyObjectBuilder_Cockpit>("OpenCockpitLarge", 3, 1, 11);
         ship.Add<MyObjectBuilder_Cockpit>("PassengerSeatLarge", 5, 1, 11);
+        // SE-3358: each between armor blocks, whichever side it holds on to.
+        for (int x = 12; x <= 20; x += 2)
+            ship.Armor(x, 1, 11);
+        for (int x = 17; x <= 19; x += 2)
+        {
+            ship.Armor(x, 1, 10);
+            ship.Armor(x, 1, 12);
+        }
+        ship.Add<MyObjectBuilder_Beacon>("LargeBlockBeacon", 13, 1, 11);
+        ship.Add<MyObjectBuilder_Searchlight>("LargeSearchlight", 15, 1, 11);
+        ship.Add<MyObjectBuilder_SensorBlock>("LargeBlockSensor", 17, 1, 11);
+        ship.Add<MyObjectBuilder_TerminalBlock>("LargeBlockAccessPanel3", 19, 1, 11);
         var grid = (MyCubeGrid)ship.Build();
+        // A shadow that used the toolbar of its sensor would switch its light, which the owner has done.
+        First<MySensorBlock>(grid)
+            .Toolbar.SetItemAtIndex(
+                0,
+                MyToolbarItemFactory.CreateToolbarItem(
+                    new MyObjectBuilder_ToolbarItemTerminalBlock
+                    {
+                        _Action = "OnOff",
+                        BlockEntityId = First<MyInteriorLight>(grid).EntityId,
+                    }
+                )
+            );
         foreach (MyRefinery refinery in grid.GetFatBlocks<MyRefinery>())
             refinery.InputInventory.AddItems(
                 5000,
@@ -1227,6 +1252,11 @@ internal static class ChangesRoutes
         Music,
         Thrust,
         Dampeners,
+        Radius,
+        Searchlight,
+        Stockpile,
+        Sensor,
+        Panel,
     ];
 
     /// <summary>What a shadow doesn't follow in place, made after a start only.</summary>
@@ -1483,4 +1513,37 @@ internal static class ChangesRoutes
 
     private static void Dampeners(MyCubeGrid grid, Random random) =>
         grid.EnableDampingInternal(!grid.DampenersEnabled, true);
+
+    private static void Radius(MyCubeGrid grid, Random random) =>
+        First<MyBeacon>(grid).m_radius.Value = 100 + random.Next(5000);
+
+    private static void Searchlight(MyCubeGrid grid, Random random)
+    {
+        MySearchlight light = First<MySearchlight>(grid);
+        light.Rotation = (float)random.NextDouble() * 3;
+        light.Elevation = (float)random.NextDouble();
+        light.SyncRotationAndOrientation();
+    }
+
+    private static void Stockpile(MyCubeGrid grid, Random random)
+    {
+        MyGasTank tank = First<MyGasTank>(grid);
+        tank.ChangeStockpileMode(!tank.m_isStockpiling);
+    }
+
+    private static void Sensor(MyCubeGrid grid, Random random)
+    {
+        MySensorBlock sensor = First<MySensorBlock>(grid);
+        sensor.m_active.Value = !sensor.m_active.Value;
+    }
+
+    private static void Panel(MyCubeGrid grid, Random random)
+    {
+        MyMaintenancePanelComponent panel = grid.GetFatBlocks()
+            .Select(block =>
+                block.Components.TryGet(out MyMaintenancePanelComponent one) ? one : null
+            )
+            .First(one => one != null);
+        panel.SetOpen(random.Next(2) == 0);
+    }
 }
