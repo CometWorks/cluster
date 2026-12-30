@@ -336,6 +336,10 @@ docked ship), or a unit is unloaded, also on a node it left before (SE-3169): th
 25 s, that of an unloaded unit after a minute and within 90 s. All 20 ghosts stay while node-1 or the Gateway hangs for
 30 s and through a Gateway kill and a planned Gateway swap. The case `moved-on` (SE-3336) starts a third node: a unit goes
 from node-1 to node-2 and on to node-3, and node-1's ghost must follow it there without a refused snapshot.
+`moved-on-many`, `moved-on-near` and `moved-on-unloaded` (SE-3359) do it with a unit of 80 grids: with no player near, with
+a viewer who comes to node-1's shells as the unit moves on, and with the unit unloaded right after. They count the refused
+snapshots and their log lines on each node. `moved-on-client` and `moved-on-arrival` do the same with a stock client and
+placement on; they run only when named.
 
 `python Test/ghost_leftover_scenario.py` (P2-GHOST-LEFTOVER, SE-3169) has one client and three nodes. A station leaves the
 player's node and goes offline. When the player later comes to its old place, the copy it left behind must be gone: it can't
