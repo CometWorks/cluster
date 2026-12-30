@@ -378,7 +378,8 @@ def scenario(bench, minutes: float) -> None:
             last = crowd.between(crowd.now() - QUIET - 90)
             return (
                 len(last) > 18
-                and len({json.dumps(s["groups"]) for s in last}) == 1
+                # A player's row follows its group's units a few seconds later.
+                and len({json.dumps([s["groups"], s["players"]]) for s in last}) == 1
                 and all(s["load"][0] * 1000 < BUDGET for s in last[-18:])
             )
 
