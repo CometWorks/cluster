@@ -450,7 +450,8 @@ class Rig:
     def __init__(self, bench, keep: str):
         self.bench, self.keep = bench, keep
         self.legs: list[dict] = []
-        self.removed: list[dict] = []  # what A's emptied probe file told of removals
+        # A's removals and new grids from before its probe file was emptied
+        self.emptied: list[dict] = []
         self.killed: list[float] = []  # when the test killed the Gateway, Unix ms
         self.step = 0
         self.clients = [A, B]
@@ -3528,8 +3529,6 @@ class Rig:
         )
         extra = int(os.environ.get("CLUSTER_TEST_KEEP_FRESH_EXTRA") or 6000)
         probe = self.probes[A]
-        if os.environ.get("CLUSTER_TEST_KEEP_LOSE") == "1":
-            self.tell(A, "lose", "1")  # the checks at the end have to find that
         rounds = rounds.split(",")
 
         def gave_up() -> int:
@@ -3539,6 +3538,9 @@ class Rig:
         for number, text in enumerate(rounds):
             how, after = re.fullmatch(r"([a-z]*)([\d.]+)", text).groups()
             before = gave_up()
+            if os.environ.get("CLUSTER_TEST_KEEP_LOSE") == "1":
+                # The checks at the end have to find that. Each round: "relay" starts A anew.
+                self.tell(A, "lose", "1")
             mute = how.endswith("mute")
             aboard = how.startswith(("seat", "early"))
             self.sit()
@@ -3862,8 +3864,10 @@ class Rig:
         wait_until(
             lambda: not _session_of(bench, A), 60, "A's session ends with the relay"
         )
-        self.removed += [
-            row for row in self.probes[A].events() if row["e"] == "replicables"
+        self.emptied += [
+            row
+            for row in self.probes[A].events()
+            if row["e"] in ("replicables", "grid+")
         ]
         self.probes[A].path.unlink(missing_ok=True)
         bench.start_client(A, 24158 + self.clients.index(A), dev_plugins=(PROBE,))
@@ -4394,28 +4398,28 @@ class Rig:
     def lost_removals(self) -> tuple[int, list]:
         """How often a client left a node, and when it didn't get each of the removals it was sent then, by network id.
         They can come late: the Gateway keeps them until the next node is ready."""
+        events = {
+            client: (self.emptied if client == A else []) + probe.events()
+            for client, probe in self.probes.items()
+        }
         gone = {
             client: [
                 (row["t"], row["gone"])
-                for row in (self.removed if client == A else []) + probe.events()
+                for row in rows
                 if row["e"] == "replicables" and row["gone"]
             ]
-            for client, probe in self.probes.items()
+            for client, rows in events.items()
         }
         # When a client had its first grid again after the Gateway was killed.
         anew = {
             (client, killed): next(
-                (
-                    row["t"]
-                    for row in probe.events()
-                    if row["e"] == "grid+" and row["t"] > killed
-                ),
+                (row["t"] for row in rows if row["e"] == "grid+" and row["t"] > killed),
                 killed,
             )
-            for client, probe in self.probes.items()
+            for client, rows in events.items()
             for killed in self.killed
         }
-        left, adopted, lost = [], [], []
+        left, adopted, lost, died = [], [], [], []
         for path in sorted(
             self.bench.run_root.glob("node-*-data*/SpaceEngineersDedicated_*.log")
         ):
@@ -4439,6 +4443,7 @@ class Rig:
                 at < anew[client, killed] and killed < (back or killed + 1)
                 for killed in self.killed
             ):
+                died.append([client % 10, row["node"], row["at"]])
                 continue
             sent = set(json.loads(row["ids"]))
             until = (back or at) + 15000
@@ -4449,6 +4454,7 @@ class Rig:
                 lost.append(
                     [client % 10, row["node"], row["at"], len(sent), sorted(sent)[:5]]
                 )
+        self.bench.record("removals-died", died)
         return len(left), lost
 
     def strays(self, client: int) -> dict[str, str] | None:
