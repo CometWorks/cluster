@@ -413,6 +413,36 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    /// <summary>SE-3336: which node has the grids of <paramref name="silent"/> now, for the nodes other than
+    /// <paramref name="asker"/>. A unit's owner before a flip keeps ghosts that follow the flip's target, also with no player
+    /// near. Nothing else tells it that the unit went on to a third node.</summary>
+    internal GridSource[]? SourcesOf(IReadOnlyList<long>? silent, string asker)
+    {
+        if (silent is not { Count: > 0 })
+            return null;
+        HashSet<long> asked = [.. silent];
+        lock (_lock)
+        {
+            GridSource[] sources =
+            [
+                .. _state
+                    .Units.Values.Where(row => !row.Offline && row.Owner.Node != asker)
+                    .Select(row =>
+                        (
+                            row.Owner.Node,
+                            Grids: _unitPlaces.TryGetValue(row.Unit, out var last)
+                                ? (last.Place.ViewGrids ?? []).Where(asked.Contains).ToArray()
+                                : []
+                        )
+                    )
+                    .Where(x => x.Grids.Length > 0)
+                    .GroupBy(x => x.Node, x => x.Grids)
+                    .Select(x => new GridSource(x.Key, [.. x.SelectMany(grids => grids)])),
+            ];
+            return sources.Length == 0 ? null : sources;
+        }
+    }
+
     /// <summary>SE-2849: the grids asked about that no unit has, since when.</summary>
     private readonly Dictionary<long, DateTimeOffset> _gridsMissing = [];
     private DateTimeOffset _gridsMissingChecked;
@@ -1820,3 +1850,6 @@ internal sealed record UnitMessage(
     /// <summary>SE-2880: the owner a decision names for an offline unit.</summary>
     public const string NoOwner = "";
 }
+
+/// <summary>SE-3336: the grids whose units <paramref name="Source"/> has.</summary>
+internal sealed record GridSource(string Source, long[] Grids);
