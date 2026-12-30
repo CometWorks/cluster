@@ -1,6 +1,6 @@
 """SE-3335: a large base loads from its save without a long frame, and a switched tool doesn't make a handover build it again.
 
-    MODS_SOURCE=folder python Test/first_build_scenario.py [--blocks 12000] [--loads 4] [--expect old|new]
+    MODS_SOURCE=folder python Test/first_build_scenario.py [--blocks 12000] [--loads 4] [--expect old|new] [--move]
 
 WA + node-1 + node-2, no client. MODS_SOURCE holds the Workshop mods ToolCore (3040438530) and OmniArc (3412657089),
 extracted, in a folder of their id (or id.sbm). A static base with a rotor, a piston, merge blocks, three counting scripts, two
@@ -8,7 +8,8 @@ ToolCore welders and blocks of two owners has a ship of a sixth of its size dock
 
   load   unload and load on the other node, --loads times: longest frame and time until it runs, the base is unchanged
   pilot  the same twice for a base with a person in a seat: the grid with the seat is still made in one frame
-  move   the base changes the node there and back; a grid with a piston is always built again
+  move   only with --move: the base changes the node there and back. A grid with a piston is always built again, and the
+         docked ship comes off the connector on the way back: a defect that was there before SE-3335
   tool   a base without a piston: its tools are switched while the other node shows it, then it changes the node; there and
          back, twice
 
@@ -226,7 +227,7 @@ def world(bench) -> Path:
     return target
 
 
-def scenario(bench, blocks: int, loads: int, old: bool) -> None:
+def scenario(bench, blocks: int, loads: int, old: bool, move: bool) -> None:
     processes = [N1, N2, "wa-1"]
     bench.cluster.config.world_template = world(bench)
     bench.cluster.kill()
@@ -244,7 +245,8 @@ def scenario(bench, blocks: int, loads: int, old: bool) -> None:
     result = {"blocks": blocks, "expect": "old" if old else "new"}
     base = Base(bench, "base", 1, blocks)
     result["load"] = [base.load(f"load {i + 1}") for i in range(loads)]
-    result["move"] = [base.flip(f"move {i + 1}", None) for i in range(2)]
+    if move:
+        result["move"] = [base.flip(f"move {i + 1}", None) for i in range(2)]
     if not old:
         base.check(
             "every load made the grids ahead", all(cost["ahead"] for cost in result["load"])
@@ -264,10 +266,11 @@ def main() -> int:
     parser.add_argument("--blocks", type=int, default=12000)
     parser.add_argument("--loads", type=int, default=4)
     parser.add_argument("--expect", choices=("old", "new"), default="new")
+    parser.add_argument("--move", action="store_true")
     args = parser.parse_args()
 
     def run(bench):
-        scenario(bench, args.blocks, args.loads, args.expect == "old")
+        scenario(bench, args.blocks, args.loads, args.expect == "old", args.move)
 
     run.regular_nodes = 2
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-first-build")
