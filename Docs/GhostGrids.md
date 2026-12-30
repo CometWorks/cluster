@@ -387,8 +387,11 @@ closes the grids it simulates.
 
 A node given many units at once (a cluster start, the units of a dead node) builds them over several frames (SE-3016,
 `Shared/Cluster/UnitBuildQueue.cs`). Each resume reads its copy off the game thread and then queues its build. A frame
-builds queued units until `unit.buildBudgetMs` has passed, at least one, and leaves the rest to the next frames. A
-unit is never split over frames, so one that takes longer than the budget builds alone in its frame. Of the waiting
+builds queued units until `unit.buildBudgetMs` has passed, at least one, and leaves the rest to the next frames. All
+grids of a unit enter the world in one frame, so one that takes longer than the budget builds alone in its frame. When a
+unit of 2,000 blocks or more loads from its save, its grids are made over the frames before that one, like ghosts, for
+`ghost.buildMs` per frame, or `unit.buildBudgetMs` when other units wait (SE-3335, `BuildAhead`). Those wait until it is
+done. A grid with a pilot is still made in the last frame. With `ghost.buildMs` 0 all are. Of the waiting
 units the next is one with a static grid before one without, then the one with the most blocks, then the one that
 arrived first: the Gateway's rule for supports, "static and bigger first" (`UnitRestPlacement.Neighbors`, SE-2943), so
 a pad is built before the ship resting on it. The order the Gateway decided the loads in does not reach the queue,
