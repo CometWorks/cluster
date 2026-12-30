@@ -298,13 +298,73 @@ internal sealed partial class DirectGateway
             if (!_unitArrived.TryGetValue(row.Unit, out var known))
                 _unitArrived[row.Unit] = (node, default, false);
             else if (known.Node != node)
+            {
                 _unitArrived[row.Unit] = (node, now, false);
+                if (_unitSentAway.TryGetValue(row.Unit, out var sent) && sent.To != node)
+                    _unitSentAway.Remove(row.Unit);
+            }
         }
         if (_unitArrived.Count == rows.Length)
             return;
         var here = rows.Select(row => row.Unit).ToHashSet();
         foreach (long gone in _unitArrived.Keys.Where(unit => !here.Contains(unit)).ToArray())
+        {
             _unitArrived.Remove(gone);
+            _unitSentAway.Remove(gone);
+        }
+    }
+
+    /// <summary>SE-3364: the units whose last grant was for load, by unit: the node that gave the unit away and the one it
+    /// went to. <c>Noted</c>: it is in the log that the unit stays there.</summary>
+    private readonly Dictionary<long, (string From, string To, bool Noted)> _unitSentAway = [];
+
+    /// <summary>
+    /// SE-3364: whether a unit that was moved off <paramref name="player"/>'s node for load stays where it is although
+    /// that player is the nearest. On Octahedron 11 of 32 such units came straight back: a player at 100 m/s is near
+    /// everything within 1,000 m, and most of them flew past. The unit stays for <c>unit.loadMoveQuietSeconds</c> at
+    /// most, and only while the node is too slow or would be over its budget with the unit.
+    ///
+    /// The player has to be out of reach, since tools, seats and inventories don't work on a ghost: farther away than
+    /// <c>unit.contactMeters</c>, and on foot also more than <c>unit.contactSeconds</c>. A ship that flies at the unit is
+    /// on a contact course, which has its real heading and comes first.
+    /// </summary>
+    private bool StaysAway(
+        UnitRow row,
+        PlayerPlace player,
+        double gap,
+        double seconds,
+        double load,
+        DateTime now
+    )
+    {
+        if (
+            !_unitSentAway.TryGetValue(row.Unit, out var sent)
+            || sent.From != player.Node
+            || sent.To != row.Owner.Node
+            || !LoadMoveWaits(row.Unit, now)
+            || gap < HandoverSetting("unit.contactMeters", 50)
+        )
+            return false;
+        double horizon = HandoverSetting("unit.contactSeconds", 7);
+        if (seconds < horizon && !player.Aboard || horizon <= 0)
+            return false;
+        bool slow = _keeper.TooSlow(sent.From);
+        if (
+            !slow
+            && _spreadLoad.GetValueOrDefault(sent.From) + load
+                <= HandoverSetting("unit.nodeLoadUs", 600000)
+        )
+            return false;
+        if (!sent.Noted)
+        {
+            _unitSentAway[row.Unit] = sent with { Noted = true };
+            Console.WriteLine(
+                $"Unit placement: unit {row.Unit} stays on {sent.To}, its player on {sent.From} is {gap:F0} m and "
+                    + $"{seconds:F0} s away: {sent.From} gave it away for load and "
+                    + (slow ? "is still too slow" : "would be over its load budget with it")
+            );
+        }
+        return true;
     }
 
     /// <summary>SE-3358: whether the unit came to its node within <c>unit.loadMoveQuietSeconds</c>. Until then neither the
@@ -331,9 +391,12 @@ internal sealed partial class DirectGateway
     private string PinReason(long unit, string node) =>
         _unitPins.ContainsKey(unit) ? "pinned"
         : LobbyPinOf(unit) != null ? "pinned as the lobby's unit"
-        : _groupMoves.Find(move => move.Target == node && move.Units.Contains(unit)) is { } group
+        : GroupMoveOf(unit, node) is { } group
             ? $"its group of players moves there, {group.Source} was over its load budget"
         : "summoned there";
+
+    private GroupMove? GroupMoveOf(long unit, string node) =>
+        _groupMoves.Find(move => move.Target == node && move.Units.Contains(unit));
 
     private void CountMoved(string source, string target, double load)
     {

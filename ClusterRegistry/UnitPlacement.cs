@@ -40,7 +40,8 @@ internal sealed partial class DirectGateway
         double Y,
         double Z,
         double Speed,
-        bool Fast = false
+        bool Fast = false,
+        bool Aboard = false
     );
 
     private readonly Dictionary<long, DateTime> _unitAsked = [];
@@ -1170,7 +1171,7 @@ internal sealed partial class DirectGateway
     ) =>
         places
             .Where(x => served.Contains(x.Node) && !x.Fast && x.Speed < fastMps)
-            .Select(x => new PlayerPlace(x.Node, x.X, x.Y, x.Z, x.Speed, x.Fast))
+            .Select(x => new PlayerPlace(x.Node, x.X, x.Y, x.Z, x.Speed, x.Fast, x.Carrier != 0))
             .ToList();
 
     internal enum UnitMove
@@ -1252,10 +1253,24 @@ internal sealed partial class DirectGateway
                 spread,
                 retiring.Contains(row.Owner.Node) ? drainTo(row.Owner.Node) : null,
                 idleUnload,
-                drainRefused
+                drainRefused,
+                spread == null
+                    ? null
+                    : (player, gap, seconds) =>
+                        StaysAway(
+                            row,
+                            player,
+                            gap,
+                            seconds,
+                            registry.UnitPlaceOf(row.Unit)?.LoadUs ?? 0,
+                            now
+                        )
             );
         if (pinned == null)
             decision = GoHome(row, registry.UnitPlaceOf(row.Unit), decision);
+        // The spread, a group move and the plan for kept units move a unit for load.
+        bool forLoad =
+            decision.Spread || pinned != null && GroupMoveOf(row.Unit, pinned) is not null;
         // SE-3262: it stays loaded for its owner.
         if (pinned == null && keep is { } order)
         {
@@ -1267,6 +1282,7 @@ internal sealed partial class DirectGateway
                 idleUnload,
                 retiring.Contains(row.Owner.Node)
             );
+            forLoad |= idling && decision.Move == UnitMove.Grant;
             if (idling && decision.Move == UnitMove.None)
             {
                 // How long nobody has been near still counts: no longer kept, it unloads without a new wait.
@@ -1374,6 +1390,10 @@ internal sealed partial class DirectGateway
                 return $"loaded on {decision.Node}: {decision.Why}{with}";
             case UnitMove.Grant:
                 long epoch = registry.GrantUnit(row.Unit, decision.Node!);
+                if (forLoad)
+                    _unitSentAway[row.Unit] = (row.Owner.Node, decision.Node!, false);
+                else
+                    _unitSentAway.Remove(row.Unit);
                 if (
                     row.StayHome
                     && RegionOfNode(row.Owner.Node) is var from
@@ -1454,7 +1474,8 @@ internal sealed partial class DirectGateway
     /// player near (null: it had one at the last pass); the caller keeps that time from the <see cref="UnitMove.Idle"/>
     /// answers. <paramref name="idleUnload"/>: the row's pending unload is one placement asked for idleness.
     /// <paramref name="drainRefused"/>: <paramref name="drainTo"/> can't take the unit over now, so without a player near
-    /// it unloads.
+    /// it unloads. <paramref name="staysAway"/>: whether the unit stays where it is although this player, so many meters and
+    /// seconds away, is the nearest (<see cref="StaysAway"/>).
     /// </summary>
     internal static UnitDecision DecideUnit(
         UnitRow row,
@@ -1469,7 +1490,8 @@ internal sealed partial class DirectGateway
         UnitSpread? spread = null,
         string? drainTo = null,
         bool idleUnload = false,
-        bool drainRefused = false
+        bool drainRefused = false,
+        Func<PlayerPlace, double, double, bool>? staysAway = null
     )
     {
         if (row.Offline)
@@ -1616,6 +1638,8 @@ internal sealed partial class DirectGateway
         );
         // Hysteresis: a player of the owner's node that may reach the unit about as soon keeps it where it is.
         if (ownSeconds < soonSeconds + Math.Max(UnitContactHysteresisSeconds, 0.1 * soonSeconds))
+            return default;
+        if (staysAway?.Invoke(closest, nearestGap, soonSeconds) == true)
             return default;
         return new UnitDecision(
             UnitMove.Grant,
