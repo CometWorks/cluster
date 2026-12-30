@@ -39,6 +39,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   leftovers  after `loading`: what A's client still has although its node hasn't given it, then after each of two changes of
              A's node (ask for it; it only counts)
   fresh      a grid of 6,000 blocks appears just before A changes its node: it stays on the screen (SE-3200, ask for it)
+  pilot_first  a pilot is at A before its ship when A changes its node: nothing of it is left (SE-3341, ask for it)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
              (ask for it)
   refused    node-1's end marker never arrives and it takes the ship back, A seated in it: at once, and after the client
@@ -179,6 +180,7 @@ ON_REQUEST = (
     "loading",
     "leftovers",
     "fresh",
+    "pilot_first",
     "loose_body",
     "taken",
     "armor",
@@ -3742,6 +3744,72 @@ class Rig:
                     (row["seatAfterMs"] or 0) > 0 and row["getsUp"],
                     json.dumps(row),
                 )
+
+    def pilot_first(self) -> None:
+        """SE-3341: B sits in a ship on node-2. Node-1 has sent A the body of B, but nothing of the ship yet, as in the
+        first second after a login; the test holds the ship back. Then A changes to node-2. Nothing of node-1's copy of B
+        may stay at A, and A sees the ship and B in it."""
+        ship, probe = self.ship["grid"], self.probes[A]
+        self.sit()
+        if self.owner(ship) != N1:
+            self.pin(ship, N1)
+        self.follow(A, N1)
+        time.sleep(5)
+        x, y, z = self.ship["at"]
+        made = self.node(
+            N2,
+            f"/keep-view-spawn?x={x}&y={y + 90}&z={z}&name=pilotfirst&static=true&extra=2000",
+            "POST",
+        )
+        grid, seat = made["grid"], made["blocks"]["seat"]
+        hold = f"/stream-test-hold?client={A}&entity={grid}"
+        self.node(N1, hold, "POST")
+        state: dict = {}
+
+        def body_first() -> bool:
+            there = [
+                r["id"]
+                for rows in self.bodies(N1).values()
+                for r in rows
+                if r["seat"] == seat
+            ]
+            if there:
+                state.update(self.node(N1, f"{hold}&character={there[0]}"))
+            body, held = state.get("character") or {}, state.get("grid") or {}
+            return bool(
+                body.get("inView") and not body["pending"] and held.get("pending")
+            )
+
+        try:
+            wait_until(lambda: grid in self.grids(N1), 60, "node-1 shows the ship", 0.1)
+            self.node(N2, f"/keep-view-seat?client={B}&block={seat}", "POST")
+            first = bool(_poll(body_first, 30, interval=0.2))
+            shown = grid in probe.grids()
+            self.leg("pilot_first", ship, N2)
+        finally:
+            self.node(N1, "/stream-test-release", "POST")
+        found: list = []
+
+        def none() -> bool:
+            found.append(self.strays(A))
+            return found[-1] == {}
+
+        clean = bool(_poll(none, 15))
+        left = Counter((found[-1] or {}).values())
+        row = {
+            "ship": grid,
+            "before": state,
+            "left": left,
+            "sees": grid in probe.grids(),
+        }
+        print("PILOTFIRST " + json.dumps(row), flush=True)
+        for name, right in (
+            ("A had the pilot and not the ship", first and not shown),
+            ("nothing of the node A left is still at A", clean),
+            ("A sees the ship", row["sees"]),
+        ):
+            self.bench.check(f"pilot first: {name}", right, json.dumps(row)[:600])
+        self.stand(B, self.rest["grid"], z=0.5)
 
     def loose_body(self) -> None:
         """A sits in a ship of node-2. B is on node-1, which has just built its copy of that ship with a stand-in for A in
