@@ -93,7 +93,7 @@ def run(bench) -> None:
     unit = station["unit"]
     rig.away(station, FAR_METERS)
     others = []
-    for i in range(3):
+    for i in range(6):
         grid = rig.node(
             N2,
             f"/shadow-test-spawn?x={SITE[0]}&y={SITE[1] - 20000}&z={SITE[2] + 300 * i}&owner=0&name=se3364-{i}",
@@ -106,13 +106,14 @@ def run(bench) -> None:
     time.sleep(25)  # the loads settle (the node smooths them over 10 s)
     loads = rig.loads()
     pinned = sum(loads.get(grid, 0) for grid in others)
+    there = sum(load for x, load in loads.items() if rig.owner(x) == N1)
+    # The loads of small stations are uneven: node-2 is far over the budget, and node-1 has room for the station.
+    budget = pinned / 2
     rig.check(
-        "SETUP: the pinned stations cost more than the one to move",
-        pinned > 1.5 * loads.get(unit, 0) > 0,
-        {"station": loads.get(unit), "pinned": pinned},
+        "SETUP: node-2 is over the budget without the station, and node-1 has room for it",
+        loads.get(unit, 0) > 0 and there + 2 * loads[unit] < 0.85 * budget,
+        {"station": loads.get(unit), "pinned": pinned, "node-1": there},
     )
-    # The loads of small stations are uneven: node-2 is far over it, and node-1 has room for the station.
-    budget = max(pinned / 3, 1.3 * loads.get(unit, 0))
     bench.cluster.handover_config({"unit.nodeLoadUs": str(budget)})
     _unpin(bench, unit)
 
