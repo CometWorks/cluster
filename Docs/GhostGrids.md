@@ -543,6 +543,9 @@ The target therefore removes a grid that lost more than 500 blocks before it sen
 gives the client the grids that bring blocks with ids only 2.5 s later: by then the Gateway has passed on what it held back during the
 change, and the two can't meet in one frame. Until then the parts look as the client had them. Not covered: a target
 that only has a ghost of the station, as it can't tell whose copy is the older one.
+The same goes for a ghost that is fetched again because it has blocks too many: the clients that watch it keep their
+copy and lose up to 500 blocks from it, and get the grids that bring blocks with ids 2.5 s later. With more, or for a
+client that knows the grid from its owner, the ghost is streamed again.
 
 A grid that stays loses the parts the client hasn't confirmed yet, one message each, and right after a large area has
 appeared these can be thousands. The Gateway holds 4,096 messages for a client during a change and reconnects it above
