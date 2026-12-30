@@ -3600,7 +3600,11 @@ class Rig:
             if how == "relay":
                 self.relay_restart()
             if how == "back":
-                pin(N1)  # that takes some seconds as well
+                pin(N1)
+                # The Gateway decides about a unit every 10 s at most, and node-2 gives up on the confirmation after 10 s.
+                # A pause of the client doesn't count for node-2, so A is back in time.
+                wait_until(lambda: self.session(A) == N2, 30, "A is on node-2", 0.1)
+                self.tell(A, "freeze", "4000")
                 leave(N2)
             if how not in ("hold", "late", "freeze", "relay", "free") and not mute:
                 time.sleep(float(after))
@@ -3684,8 +3688,8 @@ class Rig:
                 how == "free"
             ):  # The next grid comes later the more of them the client has.
                 self.node(N1, f"/test-close-entity?entity={grid}", "POST")
-            # A's node changes back when it likes. If that takes over 10 s, the node has given up on the confirmation that
-            # the test holds back, and sends the grid again as in the round "mute".
+            # If the change back takes even longer, node-2 has given up on the confirmation that the test holds back, and
+            # sends the grid again as in the round "mute".
             if how == "back" and row["offMs"] and gave_up() > before:
                 if rounds.count(text) < 8:
                     rounds.append(text)
@@ -4398,6 +4402,19 @@ class Rig:
             ]
             for client, probe in self.probes.items()
         }
+        # When a client had its first grid again after the Gateway was killed.
+        anew = {
+            (client, killed): next(
+                (
+                    row["t"]
+                    for row in probe.events()
+                    if row["e"] == "grid+" and row["t"] > killed
+                ),
+                killed,
+            )
+            for client, probe in self.probes.items()
+            for killed in self.killed
+        }
         left, adopted, lost = [], [], []
         for path in sorted(
             self.bench.run_root.glob("node-*-data*/SpaceEngineersDedicated_*.log")
@@ -4416,9 +4433,12 @@ class Rig:
             back = min(
                 (t for t, who, _ in adopted if who == client and t > at), default=None
             )
-            # They died with the Gateway, between two nodes: the client joined again and loaded everything anew. What it
-            # has left over in the end is checked by strays().
-            if any(at < killed < (back or killed + 1) for killed in self.killed):
+            # They died with the Gateway, between two nodes or before the node noticed: the client joined again and loaded
+            # everything anew. What it has left over in the end is checked by strays().
+            if any(
+                at < anew[client, killed] and killed < (back or killed + 1)
+                for killed in self.killed
+            ):
                 continue
             sent = set(json.loads(row["ids"]))
             until = (back or at) + 15000
@@ -4426,7 +4446,9 @@ class Rig:
                 if at - 50 < t < until:
                     sent.difference_update(ids)
             if sent:
-                lost.append([row["node"], row["at"], len(sent), sorted(sent)[:5]])
+                lost.append(
+                    [client % 10, row["node"], row["at"], len(sent), sorted(sent)[:5]]
+                )
         return len(left), lost
 
     def strays(self, client: int) -> dict[str, str] | None:
@@ -5108,6 +5130,7 @@ class Rig:
         # A leg may end with a change of node: the last removals are still on their way.
         time.sleep(3)
         bench.record("legs", self.legs)
+        bench.record("killed", self.killed)
         for client, probe in self.probes.items():
             shutil.copy(probe.path, bench.dir / f"probe-{client}.jsonl")
         rows = [
