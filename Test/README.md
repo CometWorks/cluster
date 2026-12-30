@@ -425,6 +425,12 @@ antennas must keep its frames under `--limit` ms.
 
 `python Test/docked_names_scenario.py` (P2-DOCKED-NAMES, SE-3292) has one client. Three drones are docked to a platform
 on each node when the player logs in. Once undocked, each has to have a row of its own in the remote access list.
+
+`python Test/plugin_stop_scenario.py [--rounds N]` (P2-PLUGIN-STOP, SE-3353) needs no client. The test plugin listens to
+`ServerControl.Terminating` with a handler that is quick, needs 3 s or hangs. A recycled node and every process of a
+stopping cluster call it before the final save, wait for it, and leave a hanging one behind at the limit. Its record
+`times` compares the stop times of two builds.
+
 `python Test/self_test_scenario.py` runs every section of the plugin's self-test on node-1 and the World Authority of a
 running cluster, and the Gateway's. `python Test/package_self_tests.py` runs the self-tests of the package's own programs.
 

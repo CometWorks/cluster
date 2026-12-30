@@ -225,6 +225,7 @@ internal static partial class SelfTest
         ("unit-save-clean-stop", TestUnitSaveCleanStop),
         ("unit-empty-holds", TestUnitEmptyHolds),
         ("lost-empty-answer", TestLostEmptyAnswer), // SE-3181
+        ("plugin-stop", TestPluginStop), // SE-3353
         ("lost-final-answer", TestLostFinalAnswer), // SE-3181
         ("unit-grant-lost-closed", TestUnitGrantLostClosed), // SE-2943
         ("unit-save-copies", TestUnitSaveCopies),

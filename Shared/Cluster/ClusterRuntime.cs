@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -318,6 +319,47 @@ public static class ClusterRuntime
 
     [DllImport("libc", EntryPoint = "gettid")]
     private static extern int LibcGetTid();
+
+    /// <summary>SE-3353: the other plugins' stop, begun when the Registry closes this node.</summary>
+    internal static readonly PluginStop PluginStop = new PluginStop(line =>
+        LogNodeLine("[ClusterPlugin] " + line)
+    );
+
+    /// <summary>
+    /// SE-3353: tells the plugins that this node stops, as Magnetar does on a server of its own: the subscribers of
+    /// ServerControl.Terminating, before the final saves. Their Dispose is not called, as they still run until the
+    /// process exits. A fenced node and a local stop (T-0347) skip this: the first may write nothing any more, the
+    /// second has no Gateway to send anything to.
+    /// </summary>
+    internal static void StopPlugins()
+    {
+        long limitMs = ClusterConfig.GetInt("drain.pluginStopSeconds") * 1000L;
+        if (limitMs <= 0)
+            return;
+        // The SDK raises the event for its host alone, one handler after the other, so read its handlers instead.
+        FieldInfo terminating = typeof(PluginSdk.ServerControl).GetField(
+            nameof(PluginSdk.ServerControl.Terminating),
+            BindingFlags.Static | BindingFlags.NonPublic
+        );
+        if (terminating == null)
+            LogNodeLine(
+                "[ClusterPlugin] ERROR: plugin stop: this Plugin SDK has no Terminating handlers to read"
+            );
+        PluginStop.Begin(
+            (terminating?.GetValue(null) as Action<PluginSdk.ServerTerminationKind>)
+                ?.GetInvocationList()
+                .Cast<Action<PluginSdk.ServerTerminationKind>>()
+                .Select(handler =>
+                    (
+                        handler.Method.DeclaringType?.Assembly.GetName().Name ?? "?",
+                        (Action)(() => handler(PluginSdk.ServerTerminationKind.Shutdown))
+                    )
+                )
+                .ToArray()
+                ?? [],
+            limitMs
+        );
+    }
 
     /// <summary>
     /// Ends the process with <paramref name="code"/> once the plugin has decided to leave (drain

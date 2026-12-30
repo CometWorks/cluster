@@ -49,6 +49,16 @@ unit id at its unit epoch (SE-2945), so `PartitionAcquired`/`PartitionLost` and 
 plugins built before PluginSdk contract 1.5. PluginStats publishes ownership changes and current
 ownership counts/generation without making those observations a substitute for Registry fences.
 
+When the Registry closes a node (a rotation, a drain, a stop, a World Authority swap), the cluster plugin calls the
+handlers of `PluginSdk.ServerControl.Terminating` once, with the kind `Shutdown`, right before the node takes its
+final saves (SE-3353). Each handler runs on a thread of its own and may block to finish what it has to send: the
+Gateway, the storage service and the node's links are still there. The node reports itself Empty once the handlers
+have returned or `drain.pluginStopSeconds` (10) have passed since the close, and then exits. The World Authority's
+final save, its Empty report and a swap don't wait for them, only its exit does. Don't change the world in a handler:
+the final saves run beside it, so the change may be lost. A node ends with a plain process exit, so
+`MySession.OnUnloading` and a plugin's `Dispose` are not called. A fenced node, a node whose Gateway is gone and a
+crash end without `Terminating`.
+
 Authenticated, correlated requests rejected by a changed ownership fence receive `Fenced`;
 full dispatch queues return `Capacity`, and a disconnected destination returns `Unavailable`.
 A full node link send queue is not a failure: requests and replies wait for room, up to the
