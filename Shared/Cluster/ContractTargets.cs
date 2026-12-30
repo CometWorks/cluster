@@ -35,8 +35,11 @@ public static class ContractTargets
     private static double m_next;
     private static Task m_sending = Task.CompletedTask;
 
-    public static void Install() =>
+    public static void Install()
+    {
+        ClusterRuntime.AuthorizeRegistryClient(Gateway);
         AppDomain.CurrentDomain.SetData(Slot, (Action<string, long[]>)Keep);
+    }
 
     private static void Keep(string source, long[] grids) =>
         Kept[source] = grids.Where(id => id != 0).Distinct().Order().ToArray();

@@ -419,7 +419,8 @@ stall; once the node has started, the Registry closes it for a step of 70 s.
 
 `python Test/offline_encounters_scenario.py` (P2-OFFLINE-ENCOUNTERS, SE-2130) needs no client and no MES: the test plugin
 spawns NPC grids with the record MES writes. Two nodes ask for places in the same cube of space at once, and the cleanup
-of offline encounters goes down to its limit while a unit is called up and the Gateway is killed. A few minutes.
+of offline encounters goes down to its limit while a unit is called up and the Gateway is killed. A few minutes. Run it
+with `--control-address` and a LAN address of the machine as well: on loopback the Gateway asks for no token (SE-3344).
 `python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
 antennas must keep its frames under `--limit` ms.
 
