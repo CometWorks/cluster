@@ -73,6 +73,7 @@ public static class KeepLoaded
         }
         catch (Exception exception)
         {
+            m_next = now + RepeatMilliseconds; // an older Gateway doesn't know the request
             Console.WriteLine(
                 "[ClusterPlugin] grids to keep loaded not told to the Registry: "
                     + SecretRedactor.Redact(exception.Message)
