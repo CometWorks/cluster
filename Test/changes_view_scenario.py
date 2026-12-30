@@ -78,6 +78,8 @@ GHOST = re.compile(
 )
 # SE-3184: a bystander's copy of a toolbar isn't renewed when the target builds the grid again.
 TOOLBAR = "CubeGrid/CubeBlocks/CubeBlock/Toolbar/Slots/Slot: present on "
+# SE-3369: nor is a tank's stockpile setting, which the clients know from an event only.
+STOCKPILE = "CubeGrid/CubeBlocks/CubeBlock/IsStockpiling: "
 
 
 # Where a pilot last looked, how fast a searchlight turns, and the speed, which the place's tolerance needs.
@@ -432,7 +434,7 @@ class Views(Rig):
         known = [line for line in values if GHOST.match(line)]
         values = [line for line in values if line not in known]
         if self.built_again:
-            known += [f for f in fields if f.startswith(TOOLBAR)]
+            known += [f for f in fields if f.startswith((TOOLBAR, STOCKPILE))]
         fields = [f for f in fields if f not in known]
         return values, fields, known
 
