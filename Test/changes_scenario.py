@@ -1,6 +1,6 @@
 """SE-3168: nothing that changes on a ship during a flip is lost.
 
-    python Test/changes_scenario.py [--flips 54]   (Test/'s virtualenv, host.env done)
+    python Test/changes_scenario.py [--flips 72] [--modes values,once,all,calm] [--skip KIND,...]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2, no client. Two ships fly back and forth as units, a small one and one of 4,500 blocks whose target has
 a busy game thread. From the first shadow state until T the owner makes a change every few frames (ChangesRoutes):
@@ -10,6 +10,8 @@ a busy game thread. From the first shadow state until T the owner makes a change
           a searchlight, a tank that stockpiles, a sensor, a maintenance panel (SE-3358)
   once    two changes of blocks first, which leave the shadow outdated, then values: the states after it must not get lost
   all     any of these, blocks added, removed, ground down, damaged and painted among them
+  calm    values without toolbars and custom data, which need the ship built again: it starts in place, unless an
+          armor block was hit since it ran there or a block went from an NPC to a player for the first time (SE-3358)
 
 At every start the target compares, in the same frame: each block's bytes with the ones the owner stopped with (wire), and
 the ship it simulates with the owner's last state, field by field (differs). Every sixth flip the ship is unloaded and
@@ -32,7 +34,7 @@ import bench as bench_module
 from cluster import wait_until
 from flip_scenario import CONFIG, N1, N2, check_logs, flips, node, row, units
 
-MODES = ("values", "once", "all")
+MODES = ("values", "once", "all", "calm")
 BUSY_MS = 40
 
 
@@ -90,7 +92,7 @@ class Ship:
         assert not broken, f"changes without their block: {broken[:5]}"
         return [r for r in found if r["unit"] == self.grid]
 
-    def flip(self, mode: str, seed: int) -> tuple[dict, dict]:
+    def flip(self, mode: str, seed: int, skip: str) -> tuple[dict, dict]:
         source, target = self.owner, self.other()
         seen = len(self.results(target))
 
@@ -108,7 +110,7 @@ class Ship:
         node(
             self.bench,
             source,
-            f"/changes-run?grid={self.grid}&mode={mode}&every=5&seed={seed}",
+            f"/changes-run?grid={self.grid}&mode={mode}&every=5&seed={seed}&skip=CustomData,{skip}",
             "POST",
         )
         time.sleep(3 + seed % 3)
@@ -135,6 +137,14 @@ class Ship:
         made = node(self.bench, source, f"/changes-stop?grid={self.grid}", "POST")
         self.owner = target
         return self.last(target, seen, "flip"), made
+
+    def built_again(self, name: str) -> list[str]:
+        """Why this node built the ship again at its starts here."""
+        log = (self.bench.run_root / f"{name}.log").read_text(errors="replace")
+        return re.findall(
+            rf"grid {self.grid} with \d+ blocks is built again from its shadow: (.*)",
+            log,
+        )
 
     def reload(self) -> dict:
         target = self.other()
@@ -182,6 +192,16 @@ def show(result: dict) -> str:
     )
 
 
+def rounded(result: dict) -> bool:
+    """Only the integrity of hit blocks is off, by 0.005 % at most: a ship that stays has what the damage left, which the
+    state gives rounded. 0.4.54 did that as well (SE-3358)."""
+    lines = result["differsFirst"]
+    found = [re.search(r"/IntegrityPercent: (\S+) != (\S+)$", line) for line in lines]
+    return 0 < result["differs"] == len(lines) and all(
+        f and abs(float(f[1]) - float(f[2])) <= 5e-5 for f in found
+    )
+
+
 def aligned(result: dict, ship: int) -> bool:
     """Only the rotor's top is elsewhere, by as much as the state itself has it off its rotor. The game puts a top that is
     more than 1 cm off back into place when it attaches it (MyMotorStator.AlignGridsForAttach), after a load as well as here,
@@ -215,7 +235,15 @@ def aligned(result: dict, ship: int) -> bool:
     return True
 
 
-def scenario(bench, count: int, names: list[str], yaw: float, parts: str) -> None:
+def scenario(
+    bench,
+    count: int,
+    names: list[str],
+    yaw: float,
+    parts: str,
+    order: list[str],
+    skip: str,
+) -> None:
     bench.start_cluster()
     # What a parked ship would have produced and charged is another test's (offline_reference.py).
     config = {**CONFIG, "offline.compensate": "false"}
@@ -231,30 +259,40 @@ def scenario(bench, count: int, names: list[str], yaw: float, parts: str) -> Non
         if name in names
     ]
     kinds, modes, patched, bad, loads = Counter(), Counter(), Counter(), [], []
+    again = {mode: [] for mode in MODES}
     for index in range(count):
-        ship, mode = ships[index % len(ships)], MODES[index // len(ships) % 3]
+        ship, mode = ships[index % len(ships)], order[index // len(ships) % len(order)]
         busy = ship.other() if ship.name == "big" else None
         if busy:
             node(bench, busy, f"/test-game-thread-load?ms={BUSY_MS}", "POST")
         # Some end markers have the whole state, and nothing to lose: the next one that has changes takes it.
         if index == count - 6:
             node(bench, ship.other(), "/unit-fault?loseBlock=1", "POST")
+        target = ship.other()
+        before = len(ship.built_again(target))
         try:
-            result, made = ship.flip(mode, index + 1)
+            result, made = ship.flip(mode, index + 1, skip)
         finally:
             if busy:
                 node(bench, busy, "/test-game-thread-load?ms=0", "POST")
         kinds.update(made)
         ship.cut |= any(kind in made for kind in ("Raze", "Grind", "Damage"))
         modes[mode] += 1
+        again[mode] += ship.built_again(target)[before:]
         patched[
             "in place" if result["rebuilt"] == 0 else "with a grid built again"
         ] += 1
         line = f"flip {index + 1} {ship.name} {mode} to {ship.owner}: {sum(made.values())} changes, {show(result)}"
         print("  " + line, flush=True)
-        moved = aligned(result, ship.grid)
+        moved, near = aligned(result, ship.grid), rounded(result)
         patched["top aligned"] += moved
-        if result["wire"] or result["differs"] and not moved or not ship.whole(result):
+        patched["integrity rounded"] += near
+        if (
+            result["wire"]
+            or result["differs"]
+            and not (moved or near)
+            or not ship.whole(result)
+        ):
             bad.append(line)
         if index % 6 == 5:
             result = ship.reload()
@@ -275,7 +313,19 @@ def scenario(bench, count: int, names: list[str], yaw: float, parts: str) -> Non
         "; ".join(bad)[:3000] or json.dumps({**modes, **patched}),
     )
     bench.check(
-        "every kind of change was made", len(kinds) == 30, json.dumps(dict(kinds))
+        "calm: only known causes had the ship built again",
+        parts == "false"
+        or set(again["calm"])
+        <= {"outdated, armor block", "outdated, IsSurvivalModeForced"}
+        and len(again["calm"]) < max(modes["calm"], 1),
+        json.dumps({mode: dict(Counter(causes)) for mode, causes in again.items()})[
+            :3000
+        ],
+    )
+    bench.check(
+        "every kind of change was made",
+        len(kinds) == 30 or order != list(MODES) or bool(skip),
+        json.dumps(dict(kinds)),
     )
     bench.check(
         "the checksum found the one lost block and no other difference",
@@ -291,14 +341,26 @@ def scenario(bench, count: int, names: list[str], yaw: float, parts: str) -> Non
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--flips", type=int, default=54)
+    parser.add_argument("--flips", type=int, default=72)
     parser.add_argument("--ships", default="small,big")
     parser.add_argument("--yaw", type=float, default=0)
     parser.add_argument("--parts", default="", help="flip.keepParts; empty: default")
+    parser.add_argument("--modes", default=",".join(MODES))
+    parser.add_argument(
+        "--skip", default="", help="calm: kinds of changes to leave out"
+    )
     args = parser.parse_args()
 
     def run(bench):
-        scenario(bench, args.flips, args.ships.split(","), args.yaw, args.parts)
+        scenario(
+            bench,
+            args.flips,
+            args.ships.split(","),
+            args.yaw,
+            args.parts,
+            args.modes.split(","),
+            args.skip,
+        )
 
     run.regular_nodes = 2
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-changes")

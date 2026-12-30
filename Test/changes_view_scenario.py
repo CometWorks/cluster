@@ -61,9 +61,10 @@ LOOSE = {
 # real one), and the songs of a jukebox are put into the node's list without the event that tells the clients, so they are
 # missing on the owner's node as well. An empty storage of
 # custom data (the view has the text), a production queue, items and the charge
-# (the view has them), a timer's and a landing gear's frame flags.
+# (the view has them), a timer's and a landing gear's frame flags. Each client turns a searchlight by itself.
 POSE = re.compile(
     r"CubeGrid/(PositionAndOrientation|LinearVelocity|AngularVelocity)\b"
+    r"|.*CubeBlock/(Rotation|Elevation): -?N != -?N$"
     r"|.*CubeBlock/(CurrentAngle: N != N|SelectedSounds: N != N child elements)$"
     r"|.*ComponentContainer/Components(: N != N child elements|/ComponentData#MyModStorageComponent: absent .*)$"
     r"|.*CubeBlock/ComponentContainer: absent on the source side, present on the target side$"
@@ -79,8 +80,8 @@ GHOST = re.compile(
 TOOLBAR = "CubeGrid/CubeBlocks/CubeBlock/Toolbar/Slots/Slot: present on "
 
 
-# Where a pilot last looked, and the speed, which the place's tolerance needs.
-UNSEEN = re.compile(r" sync m_camera|^grid speed$")
+# Where a pilot last looked, how fast a searchlight turns, and the speed, which the place's tolerance needs.
+UNSEEN = re.compile(r" sync (m_camera|m_rotationVelocitySync)|^grid speed$")
 
 
 GHOST_ITEMS = (
