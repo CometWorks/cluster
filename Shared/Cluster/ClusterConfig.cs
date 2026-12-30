@@ -263,7 +263,8 @@ public static class ClusterConfig
         ["unit.spread"] = "true",
         ["unit.nearMeters"] = "500",
         ["unit.nearSeconds"] = "10",
-        // SE-2913: a unit is spread away once it has stayed beyond its player's near range this long.
+        // SE-2913: a unit is spread away once it has stayed beyond its player's near range this long. SE-3335: a node also
+        // has to be over its budget this long, and a unit on its node, before a unit kept loaded for its owner moves.
         ["unit.spreadSeconds"] = "60",
         // SE-2913: a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit (SE-2899).
         ["unit.fastMps"] = "500",
@@ -533,6 +534,17 @@ public static class ClusterConfig
         ["npc.installationVisitRadius"] = "300",
         // At most sweepMaxRemovals top-level grids go per pass and node, the most overdue first; 0 = no limit.
         ["npc.sweepMaxRemovals"] = "50",
+        // SE-2130, the Gateway's: the sweep above only sees grids that a node simulates. While offlineMax or more offline
+        // units hold an MES encounter, encounters picked at random are removed, up to offlineCleanupBatch units every
+        // offlineCleanupSeconds; 0 = off. Live global encounters stay and don't count. The grids the sweep keeps stay, and
+        // so does a unit with anything of a player or a pilot in it. A blank MES record counts as an encounter, and MES
+        // writes one onto any NPC grid: check the factions in GET /registry/npc-offline-cleanup?limit= before setting this.
+        // offlineKeepFactions: a unit with a block one of these factions owns or built stays too. OAB has the ships players
+        // abandoned, and a captured encounter among them still has its MES record. The sweep above doesn't use this list.
+        ["npc.offlineMax"] = "0",
+        ["npc.offlineKeepFactions"] = "OAB",
+        ["npc.offlineCleanupSeconds"] = "10",
+        ["npc.offlineCleanupBatch"] = "10",
         // Seconds for a loose wheel or mechanical head to reattach before normal cleanup rules resume.
         ["cleanup.looseHeadGraceSeconds"] = "300",
         ["cleanup.keepTradeStations"] = "true",
@@ -893,6 +905,7 @@ public static class ClusterConfig
     private static readonly HashSet<string> FactionTags = new HashSet<string>
     {
         "npc.sweepKeepFactions",
+        "npc.offlineKeepFactions",
         "cleanup.wreckCheapComponents",
         "cleanup.unownedStaticKeepBlocks",
     };

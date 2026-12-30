@@ -27,6 +27,9 @@ the player profile codec on a live-sized record: one-player deltas, the camera c
 that a reader from before the delta format rejects a delta. In a real cluster, `P3-PLR-03` measures
 the `player-profiles` broadcasts on the WA under a live-sized record and checks camera expiry.
 
+`dotnet run --project Test/ReportNumbers/ReportNumbers.csproj` loads the built node plugin (Release) and checks that a
+node's report leaves out a record it can't write and keeps the others.
+
 The character registry's election (one body per identity; a corpse is never a duplicate, SE-2341) can be
 checked without game processes: `dotnet run --project Test/CharacterElection/CharacterElection.csproj`.
 In a real cluster, `P2-CHR-CORPSE-KEPT` checks that a corpse
@@ -414,6 +417,9 @@ node with that graph; until the node has it, chat may take 5 s.
 `python Test/start_stall_scenario.py` (P2-START-STALL, SE-3181) needs no client. A step of 80 s in a node's start is no
 stall; once the node has started, the Registry closes it for a step of 70 s.
 
+`python Test/offline_encounters_scenario.py` (P2-OFFLINE-ENCOUNTERS, SE-2130) needs no client and no MES: the test plugin
+spawns NPC grids with the record MES writes. Two nodes ask for places in the same cube of space at once, and the cleanup
+of offline encounters goes down to its limit while a unit is called up and the Gateway is killed. A few minutes.
 `python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
 antennas must keep its frames under `--limit` ms.
 

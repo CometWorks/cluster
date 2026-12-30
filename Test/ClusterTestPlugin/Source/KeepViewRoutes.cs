@@ -35,7 +35,7 @@ namespace ClusterTestPlugin;
 internal static class KeepViewRoutes
 {
     /// <summary>The game saves only the keys that a mod storage definition claims.</summary>
-    private static void ClaimStorage(Guid key)
+    internal static void ClaimStorage(Guid key)
     {
         var definition = new MyModStorageComponentDefinition();
         definition.Init(

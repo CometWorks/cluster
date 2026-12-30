@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using Sandbox.Game.Entities;
 using VRage.Game;
+using VRage.ObjectBuilders;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -123,6 +124,7 @@ internal static partial class GhostGrids
         /// <summary>SE-2945: its grids' rows for the offline grid lists, reported once the save is kept.</summary>
         public object[] GridRows;
         public UnitKeep Keep;
+        public MesUnits.Facts Npc;
 
         /// <summary>SE-3263: sends its ledger with the parked positions, before the unit is offered.</summary>
         public Action SendLedger;
@@ -192,10 +194,13 @@ internal static partial class GhostGrids
         }
         object[] rows = null;
         UnitKeep keep = null;
+        MesUnits.Facts npc = null;
+        MyObjectBuilder_EntityBase[] loose = CaptureLoose(unit, controlled: false);
         try
         {
             rows = OfflineGridRows.Rows(grids);
             keep = KeepOf(grids);
+            npc = MesUnits.Of(builders, loose);
         }
         catch (Exception exception)
         {
@@ -223,7 +228,7 @@ internal static partial class GhostGrids
             Unit = unit,
             Unload = number,
             Builders = builders,
-            Loose = CaptureLoose(unit, controlled: false),
+            Loose = loose,
             Profiles = profiles,
             PluginStates = ScriptMemory.Leaving(
                 grids,
@@ -233,6 +238,7 @@ internal static partial class GhostGrids
             Rest = RestOf(grids),
             GridRows = rows,
             Keep = keep,
+            Npc = npc,
             SendLedger = sendLedger,
             Stamp = NextStamp(),
             WallTicks = DateTime.UtcNow.Ticks,
@@ -277,7 +283,8 @@ internal static partial class GhostGrids
                     parked.Stamp,
                     parked.GridRows,
                     OfflineGridRows.Bags(parked.Loose),
-                    parked.Keep
+                    parked.Keep,
+                    parked.Npc
                 );
                 parked.SendLedger?.Invoke();
                 UnitService.OnParkSaved(parked.Unit, parked.Unload, parked.Stamp);

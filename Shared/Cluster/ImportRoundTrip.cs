@@ -1603,12 +1603,35 @@ internal static class ImportRoundTrip
             return false;
         }
         using MemoryStream kept = new MemoryStream(data.Length);
+        if (
+            !TryWalkProtobuf(
+                data,
+                (found, start, _, end) =>
+                {
+                    if (found != field)
+                        kept.Write(data, start, end - start);
+                }
+            )
+        )
+            return false;
+        stripped = Convert.ToBase64String(kept.ToArray());
+        return true;
+    }
+
+    /// <summary>
+    /// Calls <paramref name="visit"/> for each top-level field of a protobuf message: the field's number, where it
+    /// starts, where its value starts (after the length of a string or message) and where it ends. False when the
+    /// message is not well-formed.
+    /// </summary>
+    internal static bool TryWalkProtobuf(byte[] data, Action<int, int, int, int> visit)
+    {
         int index = 0;
         while (index < data.Length)
         {
             int start = index;
             if (!TryReadVarint(data, ref index, out ulong key))
                 return false;
+            int payload = index;
             ulong skip;
             switch (key & 7)
             {
@@ -1623,6 +1646,7 @@ internal static class ImportRoundTrip
                 case 2:
                     if (!TryReadVarint(data, ref index, out skip))
                         return false;
+                    payload = index;
                     break;
                 case 5:
                     skip = 4;
@@ -1633,10 +1657,8 @@ internal static class ImportRoundTrip
             if (skip > (ulong)(data.Length - index))
                 return false;
             index += (int)skip;
-            if (key >> 3 != (ulong)field)
-                kept.Write(data, start, index - start);
+            visit((int)(key >> 3), start, payload, index);
         }
-        stripped = Convert.ToBase64String(kept.ToArray());
         return true;
 
         static bool TryReadVarint(byte[] bytes, ref int position, out ulong value)

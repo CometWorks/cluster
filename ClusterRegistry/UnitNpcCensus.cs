@@ -12,16 +12,36 @@ internal sealed partial class GatewayRegistry
     {
         var grids = new List<NpcGrid>();
         var encounters = new Dictionary<long, long>();
+        var spawns = new List<string?>();
         lock (_lock)
             foreach (UnitLedger ledger in _state.UnitLedgers.Values)
             {
                 if (!_state.Units.TryGetValue(ledger.Unit, out UnitRow? row))
                     continue;
                 foreach (NpcGrid grid in ledger.Npc ?? [])
-                    grids.Add(grid with { Offline = row.Offline });
+                {
+                    grids.Add(grid with { Offline = row.Offline, Spawn = null });
+                    // A kept grid of an unknown spawn is a station rather than an encounter.
+                    string? spawn = SpawnOf(row.Unit, grid);
+                    // An emptied record names no spawn, so it takes no place in a cube either.
+                    spawns.Add(
+                        spawn == null && grid.Kind is "keep" or "unowned"
+                        || spawn == NpcEncounters.Emptied
+                            ? ""
+                            : spawn
+                    );
+                }
                 foreach ((long id, long deadline) in ledger.Encounters ?? [])
                     DirectGateway.MergeEncounter(encounters, id, deadline);
             }
-        return ([.. grids.OrderBy(x => x.Id)], encounters);
+        int[] numbers = NpcEncounters.Number(spawns);
+        return (
+            [
+                .. grids
+                    .Select((grid, index) => grid with { Encounter = numbers[index] })
+                    .OrderBy(x => x.Id),
+            ],
+            encounters
+        );
     }
 }

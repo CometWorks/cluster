@@ -1367,6 +1367,49 @@ The cluster services see units (SE-2941):
   `/registry/unit-ledgers/npc/missing`, and every node reads one such unit from its save every
   `npc.censusBackfillSeconds` (5): the big owners counted from the blocks, unvisited seconds 0, encounter deadlines
   unknown. The owner's report always wins over that read.
+- Encounters of Modular Encounters Systems (SE-2130, `MesUnits.cs`, `ClusterRegistry/NpcEncounters.cs`). A census row
+  names the MES spawn its grid came from, read from the record MES keeps in the grid's storage. MES gives the prefabs of
+  one spawn consecutive numbers at the same time, so the Registry counts them as one encounter. MES writes an empty
+  record over it when the grid loads on a node that didn't spawn it, so the Registry keeps the first one. A plugin asks
+  through two slots of the node: `CometWorks.Cluster.NpcEncounters.v1` counts the encounters in a box, online and
+  offline, and `CometWorks.Cluster.NpcEncounters.Reserve.v1` takes a place in it for one more, so two nodes can't both
+  use the last one.
+- Cleanup of offline encounters (SE-2130, `ClusterRegistry/OfflineNpcCleanup.cs`). The nodes' NPC sweep sees loaded
+  grids only, so encounters pile up offline. While `npc.offlineMax` (0 = off) or more encounter units are offline, the
+  Registry removes encounters picked at random until fewer are left: at most `npc.offlineCleanupBatch` (10) units every
+  `npc.offlineCleanupSeconds` (10). The pick and the end of the row are one step under the Registry's lock, so a unit
+  that is called up at that moment is either gone or loaded. After a restart the next pass counts again.
+  Handovers wait for that lock: with 8,000 units a pass takes about 1 ms below the limit and 8 ms above it. Above the
+  limit with nothing left to remove, the next pass comes after a minute.
+
+  Units of live global encounters stay and don't count toward the limit. The dry run shows them as `globalEncounters`.
+  Every other encounter unit that has to stay does count.
+
+  A unit whose MES record is emptied counts and goes like the others, as an encounter of its own. MES writes a blank
+  record onto every grid of an NPC or of nobody that it didn't spawn on this server: over its own one after a
+  handover, and onto NPC grids that a plugin or another mod made. **A blank record therefore doesn't prove that MES
+  spawned the grid.** Before the first removal, read `emptiedSplit` in the dry run (`emptied` is the count): it splits
+  these units by faction, like `other` below. Put every faction whose grids must stay into `npc.offlineKeepFactions`,
+  then set a limit. What came with such a unit is unknown: an escort can go while its ship stays, unless one rests on
+  the other. An emptied record takes no place in a cube of the spawn limit.
+
+  Blocks of a player whose identity the world has deleted (`RemoveOldIdentitiesH`) count as a player's while the player
+  still owns them. A deleted builder alone doesn't keep a unit, since prefabs carry the ids of their authors.
+
+  A unit stays when a player or an NPC pilot owns or built a block in it, when a kept or custom faction or a trade
+  station does, when a faction of `npc.offlineKeepFactions` (`OAB`, the abandoned player ships) owns or built a block in
+  it, when a grid in it has no owner, when a contract points at it, when a body or a bag is in it, when it is the lobby,
+  pinned or summoned, when its node hasn't dropped its copy yet, and when no node has read its save for these facts
+  (`offline.gridBackfillSeconds`). The nodes read the factions with the save, so a change of the list applies to units
+  saved after it. An encounter with a unit that stays or is online stays whole, and
+  so does a unit that rests on one that stays. A removed unit's save is kept for `unit.endedSaveKeepHours`, and
+  `POST /registry/units/restore?unit=` brings it back.
+
+  The World Authority tells the Registry which grids contracts point at (`ContractTargets.cs`): the game's active
+  contracts, and a plugin's own through the slot `CometWorks.Cluster.KeptGrids.v1` there, an `Action<string, long[]>` of
+  a source name and its whole list. Nothing is removed before the first report. NPC units without any record of MES are
+  never removed. The dry run counts them as `otherNpc` and splits them under `other`: how many would pass all these rules,
+  by the faction that owns most blocks and by how long they have been offline.
 - Proxy antenna scan throttle and co-location hide (SE-2941). A node publishes the places of the units it simulates,
   once a second, so the throttle (T-0138) bands the proxies by their distance to them and the co-location hide
   (SE-2294) sees them. `/antenna-graph` shows the spheres the scan sees (`scan`).
@@ -2566,7 +2609,11 @@ On every placement pass the Registry plans which units load or stay loaded for t
   least loaded node. A node takes one while it stays within `unit.keepStartShare` of `unit.nodeLoadUs` with it, was below `unit.keepSlowSim`
   for at most `unit.keepSteadyShare` of the last `unit.keepWindowSeconds`, and its host has `unit.keepStartFreeMb` of free
   memory. After a Gateway restart nothing starts before the nodes were watched for half of that window.
-- A node over `unit.nodeLoadUs` moves them to nodes with room. Without any they stay, as long as the node keeps up.
+- A node over `unit.nodeLoadUs` for `unit.spreadSeconds` moves them to nodes with room. Without any they stay, as long as
+  the node keeps up.
+- A unit stays on a node for at least `unit.spreadSeconds` unless the host runs out of memory. Building a large unit's grids
+  counts as load on its new node: 2 to 5 times the budget, which the report's 10 s average shows for up to half a minute.
+  Without the two waits a base of 9,463 blocks went through five nodes in 77 s (SE-3335).
 - A node below `unit.keepSlowSim` for more than `unit.keepSlowShare` of the window moves or pauses `unit.keepStepUnits` of
   them. It then measures anew for a fifth of the window before the next ones. A host with less than
   `unit.keepStopFreeMb` of free memory does the same without that wait.
@@ -2854,7 +2901,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.spread` | true | send units beyond a player's near range away from an overloaded player's node (SE-2917) |
 | `unit.nearMeters` | 500 | the smallest near range of a player |
 | `unit.nearSeconds` | 10 | the near range grows to the player's speed times this |
-| `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away |
+| `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away; how long a node is over `unit.nodeLoadUs`, and a unit on it, before a unit kept loaded with nobody near moves |
 | `unit.fastMps` | 500 | a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit |
 | `unit.nodeLoadUs` | 600000 | a player's node sends units away only while its measured sim load is over this, us/s |
 | `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |

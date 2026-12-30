@@ -130,7 +130,8 @@ internal sealed partial class DirectGateway
             HandoverSetting("unit.keepCooldownSeconds", 600),
             HandoverSetting("unit.keepStartFreeMb", 16384),
             HandoverSetting("unit.keepStopFreeMb", 8192),
-            HandoverSetting("unit.keepStartShare", 0.85)
+            HandoverSetting("unit.keepStartShare", 0.85),
+            HandoverSetting("unit.spreadSeconds", 60)
         );
 
     /// <summary>SE-3262: this pass's orders for the units of online players that stay loaded or load with nobody near

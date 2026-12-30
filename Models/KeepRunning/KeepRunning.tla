@@ -7,10 +7,12 @@ CONSTANTS Nodes, Drones, Named, Antenna, Budget,   \* Antenna: those without a s
           Changes,     \* how often the world outside the plan changes
           SlowStarts,  \* defect: a node that doesn't keep up takes drones too
           AnyFirst,    \* defect: the ones with the word have no precedence when a node gives up drones
-          NoReserve    \* defect: the room made for one with the word is open to all
-VARIABLES online, other, slow, perPlayer, perHost, at, changes
+          NoReserve,   \* defect: the room made for one with the word is open to all
+          NoWait       \* defect: a drone moves on while its new node still builds it
+VARIABLES online, other, slow, perPlayer, perHost, at, changes,
+          fresh        \* the drones that came to their node a moment ago: building them shows as load (SE-3335)
 world == <<online, other, slow, perPlayer, perHost>>
-vars == <<online, other, slow, perPlayer, perHost, at, changes>>
+vars == <<online, other, slow, perPlayer, perHost, at, changes, fresh>>
 
 Off == "off"
 On == {d \in Drones : at[d] # Off}
@@ -26,9 +28,9 @@ Last(S) == {d \in S : AnyFirst \/ \A e \in S : Rank(d) <= Rank(e)}
 
 Init == /\ online = TRUE /\ changes = 0 /\ perPlayer = Cardinality(Drones) /\ perHost = Cardinality(Drones)
         /\ other = [n \in Nodes |-> 0] /\ slow = [n \in Nodes |-> FALSE]
-        /\ at = [d \in Drones |-> Off]
+        /\ at = [d \in Drones |-> Off] /\ fresh = {}
 
-World == /\ changes < Changes /\ changes' = changes + 1 /\ UNCHANGED at
+World == /\ changes < Changes /\ changes' = changes + 1 /\ UNCHANGED <<at, fresh>>
          /\ \/ \E n \in Nodes, v \in {0, StartMax - 1, Budget + 1} :
                   other' = [other EXCEPT ![n] = v] /\ UNCHANGED <<online, slow, perPlayer, perHost>>
             \/ \E n \in Nodes : slow' = [slow EXCEPT ![n] = ~@] /\ UNCHANGED <<online, other, perPlayer, perHost>>
@@ -37,7 +39,10 @@ World == /\ changes < Changes /\ changes' = changes + 1 /\ UNCHANGED at
             \/ online' = ~online /\ UNCHANGED <<other, slow, perPlayer, perHost>>
 
 Keep == UNCHANGED <<world, changes>>
-Put(d, n) == at' = [at EXCEPT ![d] = n]
+Put(d, n) == /\ at' = [at EXCEPT ![d] = n]
+             /\ fresh' = IF n = Off THEN fresh \ {d} ELSE fresh \cup {d}
+\* The load has fallen to what the drone costs, and the node was watched for as long.
+Settled == \E d \in fresh : fresh' = fresh \ {d} /\ UNCHANGED at /\ Keep
 
 Waits(d) == online /\ at[d] = Off
 CanStart == online /\ Cardinality(On) < perPlayer /\ \E n \in Nodes : Room(n)
@@ -54,8 +59,10 @@ MakeRoom == \E d \in Drones, n \in Nodes :
                     /\ \E e \in Last(lower) : Put(e, Off)
               /\ Keep
 \* Over the budget: to a node with room, else it stays. A node that doesn't keep up: the same, else it pauses.
+\* The one to go has to be on the node for a while, and the higher ones wait with it.
 Squeeze == \E n \in Nodes : \E d \in Last(Here(n)) :
-             /\ online /\ (slow[n] \/ Load(n) > Budget)
+             /\ online /\ (slow[n] \/ Load(n) > Budget \/ (NoWait /\ d \in fresh))
+             /\ d \notin fresh \/ NoWait
              /\ LET room == {m \in Nodes \ {n} : Room(m)}
                 IN IF room # {} THEN \E m \in Least(room) : Put(d, m) ELSE slow[n] /\ Put(d, Off)
              /\ Keep
@@ -66,11 +73,14 @@ Trim == /\ online
 \* The normal rule: nobody is near and nothing keeps it.
 Unload == \E d \in On : ~online /\ Put(d, Off) /\ Keep
 
-Next == World \/ Start \/ MakeRoom \/ Squeeze \/ Trim \/ Unload
-Spec == Init /\ [][Next]_vars /\ WF_vars(Start) /\ WF_vars(MakeRoom) /\ WF_vars(Squeeze) /\ WF_vars(Trim) /\ WF_vars(Unload)
+Next == World \/ Start \/ MakeRoom \/ Squeeze \/ Trim \/ Unload \/ Settled
+Spec == Init /\ [][Next]_vars /\ WF_vars(Start) /\ WF_vars(MakeRoom) /\ WF_vars(Squeeze) /\ WF_vars(Trim) /\ WF_vars(Unload) /\ WF_vars(Settled)
 
 \* One leaves only a node that has none of a lower rank.
 NamedLast == [][\A d \in Drones : at[d] # Off /\ at'[d] # at[d] => ~online \/ \A e \in Here(at[d]) : Rank(e) >= Rank(d)]_vars
+\* A drone moves only off a node that is slow or over the budget without the cost of building drones.
+MovesForLoad == [][\A d \in Drones : LET n == at[d] IN
+                     n # Off /\ at'[d] \notin {Off, n} => d \notin fresh /\ (slow[n] \/ Load(n) > Budget)]_vars
 StartsOnRoom == [][\A d \in Drones : at[d] = Off /\ at'[d] # Off => ~slow[at'[d]] /\ Load(at'[d]) < StartMax]_vars
 \* The world changes finitely often, so each of these is about what the plan reaches once it is quiet.
 Settles == <>[][UNCHANGED at]_vars
