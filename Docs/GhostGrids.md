@@ -2772,9 +2772,11 @@ The plugin calls the slot `CometWorks.Cluster.KeepLoaded.v1` there, an `Action<s
 every group of grids it wants loaded, in place of its last list. The World Authority tells the Gateway
 (`POST /registry/units/hold`) when the list changes and every 30 s.
 
-- A unit with such a grid isn't unloaded for idleness, and an offline one loads: on the node of another unit of its
-  group, else on the home node with the fewest units. The limits and pauses for players' ships
+- A unit with such a grid isn't unloaded for idleness, and an offline one loads. The limits and pauses for players' ships
   (`unit.keepPerPlayer`, a slow node) don't apply.
+- The units of a group come onto one node while nobody is near them: to one that is blocked (a build is running there),
+  else to one with a player near, else to the first. All offline, they load on the home node with the fewest units.
+  The plugin can't do this itself. With nobody near, neither node has a ghost of the other's grid.
 - Everything else moves it as usual. A retiring node's unit goes to the drain's receiver, a dead node's unit is taken
   over, an administrator's pin wins, and a unit that stays home (`unit.stayHome`) goes back there.
 - Once a grid is off the list its unit follows the normal rule. The time without a player has gone on meanwhile, so it

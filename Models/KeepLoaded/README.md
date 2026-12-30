@@ -1,8 +1,8 @@
 # Grids in use stay loaded
 
-A shipyard's queue moves on only while both the shipyard and its station are simulated. With nobody near, placement
+A shipyard's queue moves on only while the shipyard and its station are simulated on one node. With nobody near, placement
 unloaded the station and the queue stood still ([SE-3366](https://tasks.cometworks.se/tasks/SE-3366)). Now the World
-Authority tells the Gateway which grids are in use, and those stay loaded or load. The model has one station with its
+Authority tells the Gateway which grids are in use, and those stay loaded or load, on one node. The model has one station with its
 shipyard, two orders, two visits of a player and three failures.
 
 | State or action | Code |
@@ -13,7 +13,9 @@ shipyard, two orders, two visits of a player and three failures.
 | `Tell` | `KeepLoaded.Update` in `Shared/Cluster/KeepLoaded.cs` and `DirectGateway.HoldGrids` |
 | `Lapse` | `DirectGateway.HoldLife` in `PlanHeld` |
 | `Load`, `Unload` | `PlanHeld` and `DecideKept`, and placement's rule for idle units |
+| `Join` | the `together` node of a group in `PlanHeld` |
 | `Work` | the station's node starts the next order, puts a finished ship into the Hangar and ends a turn |
+| `Part` | the two come back on different nodes after a node's death, or a player's summons takes one along |
 | `NodeLost`, `GatewayRestart`, `WaLost` | a node dies or the cluster stops with the unit offline, the Gateway restarts, the World Authority goes down, for good or not |
 
 | Property | Promise |
@@ -26,10 +28,11 @@ shipyard, two orders, two visits of a player and three failures.
 | --- | --- | --- |
 | `Before.cfg` | the hold: the behavior before SE-3366 | `QueueEnds`: the station unloads and the order waits |
 | `KeepsOnly.cfg` | loading an offline unit | `QueueEnds`: a node is lost, and the units stay offline |
+| `StaysApart.cfg` | bringing the two onto one node | `QueueEnds`: seen on the test cluster after a node was killed |
 | `NoLapse.cfg` | the end of the hold when the World Authority falls silent | `EndsOffline` |
 | `NoBackstop.cfg` | the end of the hold for a queue that stands still | `EndsOffline`: an entry that never finishes |
 
-Not modeled: the times, the node a unit loads on, moves between nodes (they don't unload it, see
+Not modeled: the times, which node it is, how a unit moves (it stays loaded, see
 [GhostFlip](../GhostFlip/README.md)), and the order of the queue.
 
-Run `Models/check.sh KeepLoaded`. The guarded run has 3,354 distinct states.
+Run `Models/check.sh KeepLoaded`. The guarded run has 5,582 distinct states.

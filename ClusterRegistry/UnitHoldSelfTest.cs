@@ -15,7 +15,7 @@ internal static partial class SelfTest
         // A grid's id is not its unit's.
         long Grid(long unit) => unit + 100000;
         string run = "";
-        StayHomeBed Bed(string name, bool on = true, bool stays = true)
+        StayHomeBed Bed(string name, bool on = true, string yardOn = "two")
         {
             run = name + ": ";
             var bed = new StayHomeBed();
@@ -29,7 +29,7 @@ internal static partial class SelfTest
             bed.Bodies.Clear();
             foreach ((long unit, double x) in new[] { (station, 0.0), (yard, 108), (other, 50000) })
             {
-                bed.Place(unit, "two", x, 50, stays);
+                bed.Place(unit, unit == yard ? yardOn : "two", x, 50, true);
                 bed.Places[unit] = bed.Places[unit] with { ViewGrids = [Grid(unit)] };
             }
             return bed;
@@ -113,6 +113,26 @@ internal static partial class SelfTest
             bed.Pass(2);
             Check(bed.At(yard) == "two", bed, "it loads beside the other");
         }
+
+        foreach (bool builds in new[] { false, true })
+            using (
+                StayHomeBed bed = Bed(
+                    builds ? "apart, a build runs" : "apart, no build runs",
+                    yardOn: "three"
+                )
+            )
+            {
+                if (builds)
+                    bed.Places[yard] = bed.Places[yard] with { BlockedBy = "a build" };
+                Hold(bed, station, yard);
+                bed.Pass(4);
+                string node = builds ? "three" : "two";
+                Check(
+                    bed.At(station) == node && bed.At(yard) == node,
+                    bed,
+                    $"both come onto {node}"
+                );
+            }
 
         using (StayHomeBed bed = Bed("its node retires"))
         {

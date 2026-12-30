@@ -50,8 +50,8 @@ internal sealed partial class DirectGateway
         || !bool.TryParse(value, out bool on)
         || on;
 
-    /// <summary>Adds this pass's orders for the held units to <paramref name="orders"/>. An offline one loads on the node
-    /// of its group's other unit, else on the home node with the fewest units.</summary>
+    /// <summary>Adds this pass's orders for the held units to <paramref name="orders"/>. The units of a group come onto one
+    /// node while nobody is near. With all of them offline they load on the home node with the fewest units.</summary>
     private void PlanHeld(
         GatewayRegistry registry,
         UnitRow[] rows,
@@ -90,16 +90,21 @@ internal sealed partial class DirectGateway
                     .Where(byUnit.ContainsKey)
                     .Select(unit => byUnit[unit]),
             ];
-            string? node =
-                units
-                    .Where(row => !row.Offline)
-                    .Select(row => row.Grant?.Target.Node ?? row.Owner.Node)
-                    .FirstOrDefault(nodes.Contains)
-                ?? nodes.FirstOrDefault();
-            // GoHome skips a unit that is due to unload, so the order names the home node for one that is abroad.
+            // The group's node is that of a unit that can't move now (at work, or a player is near it), else of the
+            // first one. A plugin can't bring the two together itself: with nobody near, neither node has a ghost of
+            // the other's grid. GoHome skips a unit that is due to unload, hence HomeFor.
+            string? together = units
+                .Where(row => !row.Offline)
+                .OrderBy(row =>
+                    registry.UnitPlaceOf(row.Unit)?.BlockedBy != null ? 0
+                    : !_unitIdleSince.ContainsKey(row.Unit) ? 1
+                    : 2
+                )
+                .Select(row => HomeFor(row, row.Grant?.Target.Node ?? row.Owner.Node))
+                .FirstOrDefault(nodes.Contains);
             foreach (UnitRow row in units)
                 orders[row.Unit] = new KeepOrder(
-                    row.Offline ? node : HomeFor(row, row.Owner.Node),
+                    together ?? (row.Offline ? nodes.FirstOrDefault() : null),
                     "in use"
                 );
         }
