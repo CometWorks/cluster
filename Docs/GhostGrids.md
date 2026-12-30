@@ -2761,6 +2761,34 @@ remote control has it on a far node, so that ship can't dock there and the two a
 `unit.stayHome` = false turns the rule off at run time. Self-test: `stay-home`; rigs: the `P2-STAYHOME-*` rows
 (`Test/stay_home_scenario.py`).
 
+### Grids in use stay loaded
+
+A plugin on the World Authority can name grids that are in use, and they stay loaded with nobody near them and nobody on
+the server (SE-3366, `ClusterRegistry/UnitHold.cs`). On Octahedron those are a shipyard with something in its queue or a
+finished ship in its build space, and its station. Before, the station unloaded, and since its node runs the queue, the
+queue stood still until a player came by.
+
+The plugin calls the slot `CometWorks.Cluster.KeepLoaded.v1` there, an `Action<string, long[][]>` of its own name and
+every group of grids it wants loaded, in place of its last list. The World Authority tells the Gateway
+(`POST /registry/units/hold`) when the list changes and every 30 s.
+
+- A unit with such a grid isn't unloaded for idleness, and an offline one loads: on the node of another unit of its
+  group, else on the home node with the fewest units. The limits and pauses for players' ships
+  (`unit.keepPerPlayer`, a slow node) don't apply.
+- Everything else moves it as usual. A retiring node's unit goes to the drain's receiver, a dead node's unit is taken
+  over, an administrator's pin wins, and a unit that stays home (`unit.stayHome`) goes back there.
+- Once a grid is off the list its unit follows the normal rule. The time without a player has gone on meanwhile, so it
+  unloads at once when that is over `unit.idleSeconds`.
+
+The hold can't outlast its reason. The Gateway keeps the list in memory and forgets it 10 minutes after the last word
+from the World Authority. A restarted Gateway has it again with the next word. A grid that no longer exists holds
+nothing. Whether a queue that stands still counts is the plugin's decision.
+
+The log says `Keep loaded: in use are the grids ...` when the list changes, and `Unit placement: unit 9802 loaded on two:
+in use`. `unit.keepLoaded` = false turns the rule off at run time. Self-test: `unit-hold`; model:
+[`Models/KeepLoaded`](../Models/KeepLoaded/README.md); rig: `octahedron/plugin/tests/shipyard_loaded_cluster.py` in
+CometWorks/worlds.
+
 ### Reports, roll gate and scale-in warning
 
 Each pass of the unit loop keeps the nodes' reports when every node answered, with a sim speed dip counted only once
@@ -2928,6 +2956,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactAtRest` | true | units at rest within `unit.contactMeters` of a ship that a player is aboard or beside come onto one node before anything moves; false: only a unit that moves is brought over (Registry) |
 | `unit.regionOnFoot` | true | players on foot beside a unit count for its region, and a body alone beside a unit isn't sent to another region (SE-3026); false: only players aboard count (Registry) |
 | `unit.stayHome` | true | a unit that a plugin declares to stay in the home region is never moved to another one, and players and ships of other regions come to it; a dead player goes back to a unit in its own region (see "Units that stay home", SE-3063, SE-3098); false: a unit follows its players (Registry) |
+| `unit.keepLoaded` | true | the grids that a plugin on the World Authority says are in use stay loaded, and load, with nobody near (see "Grids in use stay loaded", SE-3366); false: they unload like any other (Registry) |
 | `unit.keepMoved` | true | a player aboard a unit that has moved counts on its new node before that node reports the player, and the region tier leaves a pinned or summoned unit alone (SE-3026); false: a nearby player of another node can win the unit in those seconds (Registry) |
 | `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
 | `unit.contactTakeoverSeconds` | 2.5 | what a takeover may take: a pair on a contact course whose boxes touch sooner than this plus the age of its places, and that closes in at `unit.contactWaitMps` or faster, is not brought onto one node, by any rule, until the units have passed or slowed down (Registry, SE-3029) |
