@@ -3794,7 +3794,11 @@ class Rig:
             first = bool(_poll(body_first, 30, interval=0.2))
             shown = grid in probe.grids()
             refused = again()
-            self.leg("pilot_first", ship, N2)
+            # No leg(): a ship that is new at A in the middle of one has no sounds from before to go on.
+            self.pin(ship, N2)
+            self.follow(A, N2)
+            _poll(lambda: grid in probe.grids(), 60)
+            time.sleep(12)  # longer than flip.keepViewSeconds
         finally:
             self.node(N1, "/stream-test-release", "POST")
         found: list = []
