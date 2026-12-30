@@ -269,6 +269,9 @@ internal sealed partial class ClusterControlServer
                 // SE-2192 test knob: a request from beyond the simulated region link is served a round trip later.
                 if (TestLinkDelay.DeferRequest(context, () => Serve(context, started)))
                     continue;
+                // SE-2848: the body's unit is still being built here.
+                if (GhostGrids.DeferUntilStarted(context, () => Serve(context, started)))
+                    continue;
                 if (Serve(context, started))
                     m_lastHandled = Stopwatch.GetTimestamp();
             }
@@ -3437,12 +3440,6 @@ internal sealed partial class ClusterControlServer
         try
         {
             Stopwatch waited = Stopwatch.StartNew();
-            if (bind)
-                Invoke(() =>
-                {
-                    CharacterUnits.Bind(snapshot);
-                    return 0;
-                });
             while (true)
             {
                 try
@@ -3451,6 +3448,11 @@ internal sealed partial class ClusterControlServer
                         throw new InvalidOperationException("held by the test seam hold-adopt");
                     Invoke(() =>
                     {
+                        if (GhostGrids.StartsUnderWay)
+                            throw new InvalidOperationException("a unit is still being built");
+                        if (bind)
+                            CharacterUnits.Bind(snapshot);
+                        bind = false;
                         ReplicationServerPatch.PrepareAdoption(client, snapshot);
                         return 0;
                     });

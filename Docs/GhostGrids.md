@@ -109,6 +109,10 @@ flip (SE-2852) starts from.
   applier covers (a block added or removed, damage, a changed armor block) no longer builds the grid again: its ghost
   stays as it is, and the end marker builds the grid once from the unit's state. Before that a ship of 70 grids held up
   its next node for up to 6.8 s, twice, since the announcements went unanswered and the flip was abandoned.
+  With `unit.startOverFrames` a ghost that the end marker would build again is built anew here too, over several frames
+  while the owner simulates on, and counts as missing until then (SE-2848, `RenewCause`): one that shows an outdated state,
+  and one that this node simulated before and that has a piston, a locked landing gear or a safe zone block. Once per
+  grid and grant, so a block that changes all the time doesn't hold the flip.
 - **Guard.** A state is taken only as the model's `OnDelta` allows (`UnitNodeState.OnDelta`): for a grant newer than
   any it refused or saw decided, and newer than the state it holds. The target answers 409 to anything else, and the
   owner's next state is a snapshot.
@@ -400,7 +404,8 @@ builds queued units until `unit.buildBudgetMs` has passed, at least one, and lea
 grids of a unit enter the world in one frame, so one that takes longer than the budget builds alone in its frame. When a
 unit of 2,000 blocks or more loads from its save, its grids are made over the frames before that one, like ghosts, for
 `ghost.buildMs` per frame, or `unit.buildBudgetMs` when other units wait (SE-3335, `BuildAhead`). Those wait until it is
-done. A grid with a pilot is still made in the last frame. With `ghost.buildMs` 0 all are. Of the waiting
+done. With `unit.startOverFrames` they enter the world over several frames as well, see "Starting over several frames".
+Without it a grid with a pilot is still made in the last frame. With `ghost.buildMs` 0 all are. Of the waiting
 units the next is one with a static grid before one without, then the one with the most blocks, then the one that
 arrived first: the Gateway's rule for supports, "static and bigger first" (`UnitRestPlacement.Neighbors`, SE-2943), so
 a pad is built before the ship resting on it. The order the Gateway decided the loads in does not reach the queue,
@@ -409,7 +414,8 @@ at most the time the queue takes to drain (about a minute for 170,000 blocks). K
 while its pad's save is still being read can be built first; it is asleep when it loads alone (`unit.keepAsleep`). A queued unit stays "resuming": the node reports no grids and no place for it, so
 the Registry and the join gate treat it as not built yet (`character.buildWaitSeconds`). The queue does not extend the
 Gateway's stall limits (45 and 90 s without a new frame): frames go on while units wait, so a node that stops making
-frames with builds queued is hung and is replaced as fast as any other. The start of a flip's target at T and the thaw of a refused
+frames with builds queued is hung and is replaced as fast as any other. The start of a flip's target at T (unless it has
+many blocks to build) and the thaw of a refused
 park are built at once and are no part of the queue.
 
 **Players aboard.** At T the owner takes the players aboard along (SE-2861, SE-2940, `Shared/Cluster/CharacterUnits.cs`
@@ -588,6 +594,32 @@ target decides for each grid, and one that can't be kept is built again alone:
   switched. The shadow takes that value in place too, and at the start each tool reads it again (`RereadTools`, SE-3335).
 
 The log line of the start counts the grids kept and built again, the logic started anew and the time it took.
+
+**Starting over several frames** (SE-2848, `unit.startOverFrames`, `Shared/Cluster/GhostGrids.HeldStart.cs`). A base of
+31,000 blocks in 77 grids stopped its node for 9 s when it loaded and for 7 s at each move: its grids entered the world in
+one frame, and at a move those that can't be kept were made in it too. Now each grid is made in slices of `ghost.buildMs`
+and enters the world in a frame of its own, held: it is a ghost of the unit, so it has no bodies in the physics world and
+isn't updated, and neither is a mod's logic on it (`HeldLogicPatches`). When all are there, one frame starts the whole
+unit in place as above, so no grid runs while one that it is docked or attached to is missing. A held grid has the unit's
+final state and never ran, so nothing on it starts anew.
+
+- A load holds all grids of a unit of 2,000 blocks or more.
+- At a move the shadow phase has built anew what would not be kept (`RenewCause`). What changed after that, or is not ready
+  after `flip.readyWaitSeconds`, is built after the end marker: over several frames from 500 blocks on, else at once. The
+  unit stands still meanwhile, 0.5 s for 13,000 blocks on the test host, and counts as resuming, as a unit does that
+  loads: no place and no bodies are reported. The node lets the bodies and clients that follow the unit wait until it runs
+  (`StartsUnderWay`). The log line `stood still for` has the time and the causes.
+- A grid that can't be held is built in the frame of the start. If the unit is taken from the node meanwhile, its held
+  grids go. A node that dies meanwhile has started nothing: the unit goes on from its save, as after any crash.
+- The owner's report of a hit on a held grid is refused, as the unit isn't simulated yet, so nothing damages the base until
+  it runs. A save in between has the state it started from.
+- When a unit comes back to the node it left, someone may still sit in its old ghost. That ghost stays until the frame of
+  the start, and the body then sits down in the new seat (`SeatAgain`).
+- An empty node ticks 4 times a second, which would stretch a large build over minutes. A build keeps the node awake.
+- A connector docks in the first update after the start, and with each the game works out the power of the whole base. It
+  is worked out once per power grid instead, at the end of the second frame (`PowerOnce`).
+
+`Test/base_build_scenario.py` measures such a base, and with `--breaks` kills the node and cuts the link in the middle.
 
 `GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place.
 The flip rig's `keep-entity` case counts the grid adds and removes on both nodes over four flips (`/entity-churn` of the
@@ -2882,6 +2914,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.saveBytesPerSecond` | 2097152 | periodic save bytes per second per node |
 | `unit.arrivalGraceSeconds` | 60 | the trash and the cleaners keep a unit's grids and loose entities this long after a flip, load or resume starts them on a node, while their mechanical links form again (SE-2961) |
 | `unit.buildBudgetMs` | 100 | a node builds the units it resumes for this many milliseconds per frame, at least one unit, and the rest in the next frames; 0 = no limit, all in the frame they arrive in (SE-3016) |
+| `unit.startOverFrames` | true | a large unit starts over several frames: its grids enter the world one per frame, held, then one frame starts them all, and a shadow's grids that couldn't be kept are built anew before the owner stops (SE-2848, see "Starting over several frames"). Needs `flip.keepParts` and `ghost.buildMs` above 0. `false`: all grids of a load enter in one frame, and a move builds in the frame of the end marker |
 | `flip.leadMs` | 500 | the owner announces T this far ahead; at least the ack's round trip with jitter (see "Near-field bench") |
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
@@ -3065,6 +3098,7 @@ inside a region. The defaults:
 | Value | Default | From |
 |---|---|---|
 | `unit.buildBudgetMs` | 100 | a node builds the units it resumes for this many milliseconds per frame, at least one unit, and the rest in the next frames; 0 = no limit, all in the frame they arrive in (SE-3016) |
+| `unit.startOverFrames` | true | a large unit starts over several frames: its grids enter the world one per frame, held, then one frame starts them all, and a shadow's grids that couldn't be kept are built anew before the owner stops (SE-2848, see "Starting over several frames"). Needs `flip.keepParts` and `ghost.buildMs` above 0. `false`: all grids of a load enter in one frame, and a move builds in the frame of the end marker |
 | `flip.leadMs` | 500 | twice (one-way delay + 3 jitter) + 2 frames, cross-region, rounded up |
 | `flip.attempts` | 3 | every flip took one announcement |
 | `ghost.hitToleranceCm` | 300 | 1.5 times the p95 pose error of a jinking target in a region (0.5 m), at least 3 m |

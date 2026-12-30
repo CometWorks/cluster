@@ -95,6 +95,13 @@ internal static partial class GhostGrids
         public long RefreshAfterMs;
         public (int Here, int There, int Revision) Differed;
 
+        /// <summary>SE-2848: the entity was simulated here before it became a ghost.</summary>
+        public bool Ran;
+
+        /// <summary>SE-2848: the grant whose shadow it was built for. Once each: a block that changes all the time must not
+        /// hold the flip.</summary>
+        public long BuiltFor;
+
         /// <summary>It has more blocks than its grid.</summary>
         public bool TooMany;
 
@@ -287,6 +294,7 @@ internal static partial class GhostGrids
     /// <summary>Every game frame on a regular node (ClusterRuntime.Tick).</summary>
     internal static void Tick()
     {
+        PowerOnce.Tick();
         // SE-2939: hooked before the early out, which holds while the node has no unit and no new grid: the first new
         // grid is what ends it.
         HookLifecycle();
@@ -957,6 +965,7 @@ internal static partial class GhostGrids
         BuiltAnew[grid] = 0;
         ghost.Lacking = entity.BlocksCount < builder.CubeBlocks.Count;
         ghost.Left = 0;
+        ghost.Ran = false;
         ghost.Built = detail;
         ghost.ShellSavesLittle = false;
         ghost.Unit = unit;

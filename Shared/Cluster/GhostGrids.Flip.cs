@@ -1557,17 +1557,25 @@ internal static partial class GhostGrids
             .ToArray();
         shadow.DecodeMs = Us(Stopwatch.GetTimestamp() - started) / 1000;
         ScriptMemory.Arrived(shadow.PluginStates, builders);
-        // SE-2916: the shadow's entities become the simulated grids where they can.
-        if (!StartInPlace(shadow, builders, steady))
-            Materialize(
-                shadow.Unit,
-                builders,
-                shadow.Stamp,
-                "its shadow at the end marker",
-                steady
+        if (!StartOverFrames(shadow, builders, Start))
+            Start();
+        void Start()
+        {
+            // SE-2916: the shadow's entities become the simulated grids where they can.
+            if (!StartInPlace(shadow, builders, steady))
+                Materialize(
+                    shadow.Unit,
+                    builders,
+                    shadow.Stamp,
+                    "its shadow at the end marker",
+                    steady
+                );
+            BuildLoose(shadow.Unit, shadow.Loose, shadow.WallTicks);
+            PluginHandoverService.Arrived(
+                builders.Select(grid => grid.EntityId),
+                shadow.PluginStates
             );
-        BuildLoose(shadow.Unit, shadow.Loose, shadow.WallTicks);
-        PluginHandoverService.Arrived(builders.Select(grid => grid.EntityId), shadow.PluginStates);
+        }
         IgcDeliveryService.UnitArriving(
             shadow.Unit,
             builders
@@ -1763,6 +1771,9 @@ internal static partial class GhostGrids
                     foreach (SlicedBuild unused in ahead.Values)
                         unused.Close();
                     ahead.Clear();
+                    // Nor held grids, unless their builds have only been started.
+                    if (!Resuming.Contains(unit))
+                        DropHeld(saved.Builders ?? []);
                 }
             }
             // Game thread: the copy the unit will be built from, as its final state.
@@ -1868,12 +1879,15 @@ internal static partial class GhostGrids
                     if (!sliced)
                     {
                         sliced = true;
+                        // Held grids have empty seats, and who still sits here is looked up at the start.
                         if (LifecycleOn)
-                            builders = CleanResume(unit, builders);
+                            builders = CleanResume(unit, builders, pilots: !StartsOverFrames);
                         saved.Builders = builders;
                         // The unit still counts as resuming until its grids are in the world.
                         if (
                             BuildAhead(
+                                unit,
+                                epoch,
                                 builders,
                                 made =>
                                 {
@@ -2234,6 +2248,8 @@ internal static partial class GhostGrids
         Dictionary<long, SlicedBuild> ahead
     )
     {
+        if (StartHeld(unit, builders, stamp, from, steady))
+            return;
         CloseShadows(unit, builders);
         Shadows.Remove(unit);
         List<MyEntity> created = Create(unit, builders, ahead);

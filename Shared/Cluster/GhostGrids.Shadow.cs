@@ -1856,6 +1856,8 @@ internal static partial class GhostGrids
             if (cause != null)
                 CountRebuild(cause);
             Install(source, grid, auto: true, Detail.Full, Assemble(next), 0, message.Unit);
+            // Its build over several frames, when one is under way, has no use any more.
+            Ghosts[grid].BuiltFor = message.Grant;
             Watched[grid] = source;
             if (old != null)
                 rebuilt++;

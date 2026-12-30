@@ -13,6 +13,7 @@ using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
 using Sandbox.Game.World;
+using SpaceEngineers.Game.Entities.Blocks;
 using VRage.Game;
 using VRage.Game.Components;
 using VRage.Game.Entity;
@@ -50,6 +51,8 @@ internal static partial class GhostGrids
             || grid.EntityId != builder.EntityId
         )
             return "no shadow entity";
+        if (IsHeld(grid))
+            return null;
         if (ghost.Stale != null)
             return "outdated, " + ghost.Stale;
         if (grid.BlocksCount != builder.CubeBlocks.Count)
@@ -57,12 +60,16 @@ internal static partial class GhostGrids
         foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
             switch (block)
             {
-                case MyObjectBuilder_SafeZoneBlock:
+                case MyObjectBuilder_SafeZoneBlock when ghost.Ran || !StartsOverFrames:
                     return "safe zone block";
                 // Its parts have a constraint of their own, which goes with the ghost's body.
-                case MyObjectBuilder_PistonBase:
+                // One that never ran makes them in its first update, as a new one does.
+                case MyObjectBuilder_PistonBase when ghost.Ran || !StartsOverFrames:
                     return "piston";
-                case MyObjectBuilder_LandingGear { IsLocked: true }:
+                case MyObjectBuilder_LandingGear { IsLocked: true }
+                    when !StartsOverFrames
+                        || MyEntities.GetEntityById(block.EntityId) is not MyLandingGear gear
+                        || !LandingGearRelock.Pending(gear):
                     return "landing gear locked";
                 case MyObjectBuilder_ShipConnector { Connected: true }:
                     return "connector connected";
@@ -115,6 +122,9 @@ internal static partial class GhostGrids
     /// </summary>
     private static List<MyEntity> EndLogic(MyCubeGrid grid)
     {
+        // Its logic has that state and never ran.
+        if (IsHeld(grid))
+            return new();
         List<MyEntity> ended = Tree(grid)
             .Where(entity => ModLogic(entity.GameLogic) != null)
             .ToList();
@@ -426,7 +436,8 @@ internal static partial class GhostGrids
     private static bool StartInParts(
         ShadowUnit shadow,
         MyObjectBuilder_CubeGrid[] builders,
-        HashSet<long> steady
+        HashSet<long> steady,
+        string from = "its shadow at the end marker, in place"
     )
     {
         long started = Stopwatch.GetTimestamp();
@@ -498,7 +509,9 @@ internal static partial class GhostGrids
         Log(
             "unit "
                 + unit
-                + " simulated here from its shadow at the end marker, in place (stamp "
+                + " simulated here from "
+                + from
+                + " (stamp "
                 + shadow.Stamp
                 + ", "
                 + kept.Count
@@ -571,11 +584,7 @@ internal static partial class GhostGrids
             MyMechanicalConnectionBlockBase block in grid.GetFatBlocks<MyMechanicalConnectionBlockBase>()
         )
         {
-            if (
-                !tops.TryGetValue(block.EntityId, out long? top)
-                || top is null or 0
-                || block is MyPistonBase { Subpart3: null }
-            )
+            if (!tops.TryGetValue(block.EntityId, out long? top) || top is null or 0)
                 continue;
             try
             {
@@ -584,6 +593,8 @@ internal static partial class GhostGrids
                     {
                         TopBlockId = top,
                     };
+                if (block is MyPistonBase { Subpart3: null })
+                    continue;
                 block.UpdateAttachState();
             }
             catch (Exception exception)

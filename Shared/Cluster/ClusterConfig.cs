@@ -153,6 +153,11 @@ public static class ClusterConfig
         // frame, at least one unit, and the rest in the next frames (UnitBuildQueue). 0: no limit, all of them in
         // the frame they arrive in. The start of a flip's target at T is never held back.
         ["unit.buildBudgetMs"] = "100",
+        // SE-2848: a large unit starts over several frames: each of its grids is made in slices of ghost.buildMs and enters the
+        // world in a frame of its own, held like a ghost, then one frame starts them all (GhostGrids.HeldStart). At a flip it
+        // is for the grids that can't be kept, and the unit stands still meanwhile. Needs flip.keepParts. False: a load adds
+        // all grids in one frame, and a flip's target builds and adds them in the frame of the end marker.
+        ["unit.startOverFrames"] = "true",
         // SE-2852, the flip of a unit (Docs/GhostGrids.md "The flip"): the owner announces a release this far ahead of
         // the wall time T it stops at (at least the ack's round trip plus jitter), tries this many announcements before
         // it gives the grant back, and a node holding a unit frozen (stopped without "started", a shadow without states
