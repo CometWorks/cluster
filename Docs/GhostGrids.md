@@ -26,6 +26,12 @@ waiting once a minute ("has not reported its grids"). A node or Gateway that han
 their rows, and without an answer the ghost stays. The question adds no request, only up to 200 ids to a heartbeat.
 With more silent ghosts than that on a node, each is asked about less often: 5,000 take 25 heartbeats.
 
+For the grids that do have a unit, the same answer names the node that owns it (`GridSources`, SE-3336). A node that gave
+a unit away shows its grids as ghosts of the new owner. When the unit goes on to a third node and no player is near, only
+this answer tells the first node: its ghost follows the new owner (`GhostGrids.TakeSources`). Before, it asked the second
+node for the grid's shell every second, for up to 82 minutes in a live log. A snapshot for a rebuild that fails is asked
+for again after 3 s, then after twice as long each time, up to 48 s.
+
 A node that stands still for some seconds (a long frame, a garbage collection) sends no report, but it still owns its
 units. Until the Registry holds it for dead, its grids stay in the lists with `Silent` set, at the places it reported
 last, and its players keep their own list (SE-3007, `DirectGateway.NodeSilences`). A viewer keeps the ghosts of a

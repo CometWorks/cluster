@@ -276,15 +276,21 @@ internal static partial class GhostGrids
         }
         foreach (Ghost ghost in ghosts)
         {
-            ghost.Source = owner;
             ghost.Auto = true;
-            Watched[ghost.SourceGrid] = owner;
-            // SE-3116: what the owner's grid lost before this node subscribes.
-            ghost.CompareMs = Environment.TickCount64 + 5000;
-            BuiltAnew[ghost.SourceGrid] = 0;
+            Follow(ghost, owner);
         }
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
         return true;
+    }
+
+    private static void Follow(Ghost ghost, string owner)
+    {
+        ghost.Source = owner;
+        Watched[ghost.SourceGrid] = owner;
+        (ghost.Refusals, ghost.RebuildAfterMs) = (0, 0);
+        // SE-3116: what the owner's grid lost before this node subscribes.
+        ghost.CompareMs = Environment.TickCount64 + 5000;
+        BuiltAnew[ghost.SourceGrid] = 0;
     }
 
     /// <summary>Game thread, the end marker: the shadow's entities become the simulated grids. False, with nothing

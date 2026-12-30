@@ -223,6 +223,45 @@ internal static partial class GhostGrids
         });
     }
 
+    /// <summary>
+    /// Heartbeat thread (SE-3336): the Registry's answer to <see cref="AskSilent"/>, the nodes that have those grids. A ghost
+    /// that a unit's stop left here follows the flip's target. When the unit goes on from there, the ghost follows it to
+    /// its next owner; it asked the old one for its shell every second. The ghosts in this node's view are left to
+    /// <see cref="Discover"/>.
+    /// </summary>
+    internal static void TakeSources(JsonElement sources)
+    {
+        if (sources.ValueKind != JsonValueKind.Array)
+            return;
+        (string Source, long Grid)[] owned =
+        [
+            .. sources
+                .EnumerateArray()
+                .SelectMany(x =>
+                    x.GetProperty("Grids")
+                        .EnumerateArray()
+                        .Select(id => (x.GetProperty("Source").GetString(), id.GetInt64()))
+                ),
+        ];
+        Post(() =>
+        {
+            foreach ((string source, long grid) in owned)
+                if (
+                    source != NodeId
+                    && Ghosts.TryGetValue(grid, out Ghost ghost)
+                    && ghost.Unit == 0
+                    && ghost.Auto
+                    && ghost.Source != source
+                    && !Nearby.ContainsKey(grid)
+                )
+                {
+                    Log($"ghost of grid {grid} follows {source}, no longer {ghost.Source}");
+                    Follow(ghost, source);
+                    Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+                }
+        });
+    }
+
     private static bool CanDiscover(long grid) =>
         !Ghosts.ContainsKey(grid)
         && !UnitService.IsUnitGrid(grid)

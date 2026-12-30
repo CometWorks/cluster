@@ -81,6 +81,10 @@ internal static partial class GhostGrids
         public bool Placed;
         public bool Rebuilding;
 
+        /// <summary>SE-3336: how often in a row its source didn't give a snapshot, and when (ms) it is asked again.</summary>
+        public int Refusals;
+        public long RebuildAfterMs;
+
         /// <summary>SE-3116: its block count is still to be compared with the owner's, until this time with a
         /// subscription every half second; 0 when that is done.</summary>
         public long CompareMs;
@@ -591,7 +595,7 @@ internal static partial class GhostGrids
                 : Detail.Shell;
         if (wanted == Detail.Full)
             ghost.PlayerMs = now;
-        if (wanted == ghost.Built || Occupied(ghost.Entity))
+        if (wanted == ghost.Built || now < ghost.RebuildAfterMs || Occupied(ghost.Entity))
             return;
         if (
             wanted == Detail.Shell
@@ -627,6 +631,7 @@ internal static partial class GhostGrids
                     && !Occupied(ghost.Entity);
                 MySandboxGameInvoke(() =>
                 {
+                    ghost.Refusals = 0;
                     if (!Still())
                     {
                         ghost.Rebuilding = false;
@@ -669,7 +674,14 @@ internal static partial class GhostGrids
             catch (Exception exception)
             {
                 Log("rebuild of ghost " + grid + " failed: " + exception.Message);
-                MySandboxGameInvoke(() => ghost.Rebuilding = false);
+                MySandboxGameInvoke(() =>
+                {
+                    // 3 s, then twice as long each time, up to 48 s.
+                    if (ghost.Source == source)
+                        ghost.RebuildAfterMs =
+                            Environment.TickCount64 + (3000L << Math.Min(ghost.Refusals++, 4));
+                    ghost.Rebuilding = false;
+                });
             }
         });
     }
