@@ -115,7 +115,7 @@ internal static partial class ClusterSelfTest
             "a component that is as it was needs no applier when another one of its block changes"
         );
         Assert(
-            DeltaAppliers.WithoutApplier(Zones("1", 5), Zones("1", 6)).Single()
+            DeltaAppliers.WithoutApplier(Zones("1", 5), Zones("1", 600_000)).Single()
                 == "MyObjectBuilder_SafeZoneComponent",
             "one that differs and has no applier is named"
         );
