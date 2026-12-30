@@ -135,6 +135,10 @@ internal static class DeltaClassifier
         "ColorAlpha",
         // SE-3074: a hydrogen engine's fuel. A reactor's follows its inventory and is not compared.
         "Capacity",
+        // SE-3358: what kept a base from staying in place on every move.
+        "BroadcastRadius",
+        "IsStockpiling",
+        "IsActive",
     };
 
     /// <summary>SE-3168: what is applied in place only with <c>flip.keepParts</c>. Without it the grid is built again, as
@@ -163,6 +167,9 @@ internal static class DeltaClassifier
         "ChargeMode",
         "ProducerEnabled",
         "DampenersEnabled",
+        "BroadcastRadius",
+        "IsStockpiling",
+        "IsActive",
     };
 
     internal static bool NeedsParts(string path) =>
@@ -268,6 +275,18 @@ internal static class DeltaClassifier
         Match part = BlockPart.Match(path);
         return part.Success ? part.Groups[2].Value : Leaf(path);
     }
+
+    /// <summary>The type of the component that the path is in, "" when the path doesn't say.</summary>
+    internal static string ComponentType(string path)
+    {
+        Match component = ComponentKey.Match(path);
+        return component.Success ? component.Groups[1].Value : "";
+    }
+
+    private static readonly Regex ComponentKey = new Regex(
+        @"/ComponentContainer/Components/ComponentData#([^/]+)/",
+        RegexOptions.Compiled
+    );
 
     /// <summary>The path below the entity without ids and values, for the log.</summary>
     internal static string Where(string residual)

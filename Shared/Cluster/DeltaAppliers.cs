@@ -61,9 +61,9 @@ internal static class DeltaAppliers
         HashSet<string> enabled
     )
     {
-        bool pose = false,
-            components = false;
-        HashSet<long> blockComponents = new HashSet<long>();
+        bool pose = false;
+        // The components that differ, by their block, 0 for the entity's own.
+        Dictionary<long, HashSet<string>> components = new Dictionary<long, HashSet<string>>();
         List<string> scalars = new List<string>();
         foreach (string residual in paths)
         {
@@ -75,11 +75,10 @@ internal static class DeltaAppliers
                 case DeltaClassifier.Tier.Derived:
                     break;
                 case DeltaClassifier.Tier.Component:
-                    long block = BlockIdOf(residual);
-                    if (block == 0)
-                        components = true;
-                    else
-                        blockComponents.Add(block);
+                    long holder = BlockIdOf(residual);
+                    if (!components.TryGetValue(holder, out HashSet<string> changed))
+                        components[holder] = changed = new HashSet<string>();
+                    changed.Add(DeltaClassifier.ComponentType(residual));
                     break;
                 case DeltaClassifier.Tier.Scalar:
                     scalars.Add(residual);
@@ -90,20 +89,36 @@ internal static class DeltaAppliers
         }
         if (pose)
             ApplyPose(entity, newBuilder);
-        if (components)
-            ApplyComponents(
-                (VRage.Game.Components.MyComponentContainer)entity.Components,
-                newBuilder.ComponentContainer,
-                "entity " + entity.EntityId
-            );
-        if (blockComponents.Count > 0)
+        // SE-3358: one that fails costs the others nothing, so that the log has all that keep the grid from staying.
+        List<string> failed = new List<string>();
+        void Try(Action apply)
         {
-            MyCubeGrid grid =
-                entity as MyCubeGrid
-                ?? throw new InvalidOperationException("block component on a non-grid");
-            MyObjectBuilder_CubeGrid gridBuilder = (MyObjectBuilder_CubeGrid)newBuilder;
-            foreach (long blockId in blockComponents)
+            try
             {
+                apply();
+            }
+            catch (InvalidOperationException exception)
+            {
+                failed.Add(exception.Message);
+            }
+        }
+        foreach ((long blockId, HashSet<string> changed) in components)
+            Try(() =>
+            {
+                if (blockId == 0)
+                {
+                    ApplyComponents(
+                        (VRage.Game.Components.MyComponentContainer)entity.Components,
+                        newBuilder.ComponentContainer,
+                        changed,
+                        "entity " + entity.EntityId
+                    );
+                    return;
+                }
+                MyCubeGrid grid =
+                    entity as MyCubeGrid
+                    ?? throw new InvalidOperationException("block component on a non-grid");
+                MyObjectBuilder_CubeGrid gridBuilder = (MyObjectBuilder_CubeGrid)newBuilder;
                 MyObjectBuilder_CubeBlock blockBuilder =
                     gridBuilder.CubeBlocks.FirstOrDefault(b => b.EntityId == blockId)
                     ?? throw new InvalidOperationException(
@@ -113,18 +128,57 @@ internal static class DeltaAppliers
                 ApplyComponents(
                     (VRage.Game.Components.MyComponentContainer)block.Components,
                     blockBuilder.ComponentContainer,
+                    changed,
                     "block " + blockId
                 );
-            }
-        }
+            });
         HashSet<(long Block, string Field)> applied = new HashSet<(long, string)>();
         foreach (string residual in scalars)
         {
             int split = residual.IndexOf(": ", StringComparison.Ordinal);
             string path = split < 0 ? residual : residual.Substring(0, split);
             if (applied.Add((BlockIdOf(path), DeltaClassifier.Field(path))))
-                ApplyScalar(entity, newBuilder, path);
+                Try(() => ApplyScalar(entity, newBuilder, path));
         }
+        if (failed.Count > 0)
+            throw new InvalidOperationException(string.Join(" + ", failed.Distinct()));
+    }
+
+    /// <summary>SE-3358: a component of this kind has a case in <see cref="ApplyComponent"/>.</summary>
+    private static bool HasApplier(MyObjectBuilder_ComponentBase component) =>
+        component
+            is MyObjectBuilder_InventoryBase
+                or MyObjectBuilder_UseObjectsComponent
+                or MyObjectBuilder_ModStorageComponent
+                or MyObjectBuilder_MultiTextPanelComponent
+                or MyObjectBuilder_LcdSurfaceComponent
+                or MyObjectBuilder_TimerComponent
+                or MyObjectBuilder_MaintenancePanelComponent;
+
+    /// <summary>SE-3358: the components of <paramref name="grid"/> that <paramref name="paths"/> name and that have no applier,
+    /// any thread.</summary>
+    internal static IEnumerable<string> WithoutApplier(
+        MyObjectBuilder_CubeGrid grid,
+        List<string> paths
+    )
+    {
+        HashSet<string> changed = paths
+            .Where(path => DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Component)
+            .Select(path => BlockIdOf(path) + " " + DeltaClassifier.ComponentType(path))
+            .ToHashSet();
+        return grid
+            .CubeBlocks.Select(block => (block.EntityId, block.ComponentContainer))
+            .Append((EntityId: 0L, grid.ComponentContainer))
+            .SelectMany(holder =>
+                (holder.ComponentContainer?.Components ?? [])
+                    .Where(data =>
+                        data.Component != null
+                        && !HasApplier(data.Component)
+                        && changed.Contains(holder.EntityId + " " + data.TypeId)
+                    )
+                    .Select(data => data.Component.TypeId.ToString())
+            )
+            .Distinct();
     }
 
     /// <summary>
@@ -141,6 +195,7 @@ internal static class DeltaAppliers
     private static void ApplyComponents(
         VRage.Game.Components.MyComponentContainer container,
         MyObjectBuilder_ComponentContainer builder,
+        HashSet<string> changed,
         string what
     )
     {
@@ -149,6 +204,13 @@ internal static class DeltaAppliers
         foreach (MyObjectBuilder_ComponentContainer.ComponentData data in builder.Components)
         {
             if (data.Component == null)
+                continue;
+            // SE-3358: a new text on a block with a safe zone, for one, is no change of the zone.
+            if (
+                !HasApplier(data.Component)
+                && !changed.Contains(data.TypeId)
+                && !changed.Contains("")
+            )
                 continue;
             Type instanceType = data.Component is MyObjectBuilder_ModCustomComponent custom
                 ? VRage.Game.Components.MyComponentTypeFactory.Static.GetType(custom.ComponentType)
@@ -316,6 +378,16 @@ internal static class DeltaAppliers
                         what + ": timer builder is " + builder.GetType().Name
                     );
                 timer.Deserialize(builder);
+                return;
+            case SpaceEngineers.Game.EntityComponents.Blocks.MyMaintenancePanelComponent panel:
+                if (builder is not MyObjectBuilder_MaintenancePanelComponent panelBuilder)
+                    throw new InvalidOperationException(
+                        what + ": maintenance panel builder is " + builder.GetType().Name
+                    );
+                // Its first update would take the state it was built with, and a shadow hasn't had that one yet.
+                bool first = panel.m_builderToInitFrom != null;
+                panel.m_builderToInitFrom = null;
+                panel.SetOpen(panelBuilder.Open, instant: first);
                 return;
             default:
                 throw new InvalidOperationException(
@@ -674,6 +746,35 @@ internal static class DeltaAppliers
         production.m_queue.AddRange(now);
     }
 
+    /// <summary>SE-3358: the radius as Init takes it, a tenth of the largest one when none is saved.</summary>
+    private static float Radius(float saved, float largest) =>
+        MathHelper.Clamp(saved > 0f ? saved : largest / 10f, 1f, largest);
+
+    private static readonly HarmonyLib.AccessTools.FieldRef<
+        VRage.Sync.SyncBase,
+        Action<VRage.Sync.SyncBase>
+    > OnSyncChanged = HarmonyLib.AccessTools.FieldRefAccess<
+        VRage.Sync.SyncBase,
+        Action<VRage.Sync.SyncBase>
+    >("ValueChanged");
+
+    /// <summary>SE-3358: the clients get the value, and the sensor's toolbar isn't used: the node that simulates the grid has
+    /// done that.</summary>
+    private static void ApplySensor(MySensorBlock sensor, bool active)
+    {
+        ref Action<VRage.Sync.SyncBase> handlers = ref OnSyncChanged(sensor.m_active);
+        Action<VRage.Sync.SyncBase> own = handlers;
+        handlers = null;
+        try
+        {
+            sensor.m_active.SetLocalValue(active);
+        }
+        finally
+        {
+            handlers = own;
+        }
+    }
+
     private static void ApplyBlockScalar(
         MyCubeBlock block,
         MyObjectBuilder_CubeBlock builder,
@@ -789,6 +890,44 @@ internal static class DeltaAppliers
             case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "Elevation"):
                 turret.Elevation = saved.Elevation;
                 turret.SyncRotationAndOrientation();
+                return;
+            // SE-3358: a searchlight that follows a target or turns while idle.
+            case (MySearchlight light, MyObjectBuilder_Searchlight saved, "Rotation"):
+                light.Rotation = saved.Rotation;
+                light.SyncRotationAndOrientation();
+                return;
+            case (MySearchlight light, MyObjectBuilder_Searchlight saved, "Elevation"):
+                light.Elevation = saved.Elevation;
+                light.SyncRotationAndOrientation();
+                return;
+            // The value the terminal sets too: with an older one there, setting that again would do nothing.
+            case (MyRadioAntenna antenna, MyObjectBuilder_RadioAntenna saved, "BroadcastRadius"):
+                antenna.m_radius.Value = Radius(
+                    saved.BroadcastRadius,
+                    (
+                        (Sandbox.Definitions.MyRadioAntennaDefinition)antenna.BlockDefinition
+                    ).MaxBroadcastRadius
+                );
+                if (antenna.RadioBroadcaster.BroadcastRadius != antenna.m_radius.Value)
+                    antenna.ChangeRadius();
+                return;
+            case (MyBeacon beacon, MyObjectBuilder_Beacon saved, "BroadcastRadius"):
+                beacon.m_radius.Value = Radius(
+                    saved.BroadcastRadius,
+                    beacon.Definition.MaxBroadcastRadius
+                );
+                if (beacon.RadioBroadcaster.BroadcastRadius != beacon.m_radius.Value)
+                    beacon.ChangeRadius();
+                return;
+            case (MyGasTank tank, MyObjectBuilder_GasTank saved, "IsStockpiling"):
+                tank.SetStockpilingState(saved.IsStockpiling);
+                MyMultiplayer.RaiseEvent(tank, x => x.OnStockpileModeCallback, saved.IsStockpiling);
+                return;
+            case (MySensorBlock sensor, MyObjectBuilder_SensorBlock saved, "IsActive"):
+                ApplySensor(sensor, saved.IsActive);
+                return;
+            // Who looks through a camera is the client's own; a camera that is built drops it.
+            case (MyCameraBlock, _, "IsActive"):
                 return;
             case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "GunBase"):
                 ApplyGun(turret.m_gunBase, saved.GunBase);

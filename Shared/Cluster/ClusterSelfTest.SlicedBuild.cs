@@ -79,6 +79,26 @@ internal static partial class ClusterSelfTest
             GhostGrids.StorageChange(Stored(null, null), Stored(ModKey, "2")) == ModKey,
             "and so is its first one"
         );
+        // SE-3358: the log names all that keeps a grid from staying, not only the first of it.
+        const string OtherKey = "11111111-2222-3333-4444-555555555555";
+        MyObjectBuilder_CubeGrid two = Stored(ModKey, "1");
+        two.ComponentContainer = Stored(OtherKey, "1").CubeBlocks[0].ComponentContainer;
+        Assert(
+            GhostGrids.StorageChange(Stored(null, null), two) is { } both
+                && both.Contains(ModKey)
+                && both.Contains(OtherKey),
+            "the stored values of two mods are both named"
+        );
+        const string Zone =
+            Grid + "/CubeBlocks/MyObjectBuilder_CubeBlock#8/ComponentContainer/Components/";
+        Assert(
+            DeltaClassifier.ComponentType(
+                Zone + "ComponentData#MySafeZoneComponent/Component/Radius: 1 != 2"
+            ) == "MySafeZoneComponent"
+                && DeltaClassifier.ComponentType(Zone + "ComponentData[1]/Component/Radius: 1 != 2")
+                    == "",
+            "a component is known by its type, two of one type are not"
+        );
         const string CustomData = "74de02b3-27f9-4960-b1c4-27351f2b06d1";
         Assert(
             GhostGrids.StorageChange(Stored(CustomData, "1"), Stored(CustomData, "2")) == null,
@@ -147,6 +167,19 @@ internal static partial class ClusterSelfTest
             );
             var again = new SlicedBuild(Builder());
             while (!again.Step(long.MaxValue)) { }
+            MyObjectBuilder_CubeGrid stamped = Builder();
+            BlockBuilderEntry.Write(stamped, BotShipCleaner.Key, "1762700000");
+            GhostGrids.SetStorage(grid, stamped);
+            Assert(
+                grid.Storage?.ContainsKey(BotShipCleaner.Key) != true,
+                "a bot ship's stamp stays out of the grid's own storage, as at a build"
+            );
+            BotShipCleaner.SetLastUse(first, 1);
+            GhostGrids.SetStorage(grid, Builder());
+            Assert(
+                BotShipCleaner.LastUse(first) == null,
+                "the unit's state replaces the stamp this node remembers"
+            );
             Assert(again.Slices == 1, "a build with time left stopped");
             Assert(again.Register() == null, "a second grid got ids that are taken");
             Assert(MyEntities.GetEntityById(first) == grid, "the first grid lost its id");
@@ -208,6 +241,14 @@ internal static partial class ClusterSelfTest
         Assert(
             ClusterConfig.Normalize("flip.liveStorageKeys", $" {live.ToUpper()} , ,") == live,
             "the keys are trimmed and blanks dropped"
+        );
+        // SE-3358: this plugin keeps a bot ship's last use by grid.
+        string stamp = BotShipCleaner.Key.ToString();
+        MyObjectBuilder_CubeGrid used = Stored(stamp, "1");
+        Assert(
+            GhostGrids.FollowLiveStorage(used, Stored(stamp, "2"))
+                && GhostGrids.StorageChange(used, Stored(stamp, "2")) == null,
+            "a bot ship that was used again is not built again"
         );
         MyObjectBuilder_CubeGrid was = Stored(ModKey, "1");
         Assert(

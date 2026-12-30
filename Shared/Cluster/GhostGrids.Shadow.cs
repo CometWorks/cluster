@@ -2091,7 +2091,7 @@ internal static partial class GhostGrids
         catch (Exception exception)
         {
             partly = true;
-            return "applier: " + Shorten(exception.Message);
+            return "applier: " + Shorten(exception.Message, 400);
         }
     }
 
@@ -2166,8 +2166,7 @@ internal static partial class GhostGrids
         right.CubeBlocks = after;
         bool keepParts = KeepParts;
         bool liveStorage = keepParts && FollowLiveStorage(left, right);
-        if (keepParts && StorageChange(left, right) is { } changedKey)
-            return new() { Cause = "mod storage " + changedKey };
+        string storage = keepParts ? StorageChange(left, right) : null;
         WithoutPilots(left);
         WithoutPilots(right);
         List<string> paths = DeltaClassifier
@@ -2180,9 +2179,15 @@ internal static partial class GhostGrids
                 || !keepParts && DeltaClassifier.NeedsParts(path)
             )
             .Select(DeltaClassifier.Where)
+            .Concat(
+                DeltaAppliers.WithoutApplier(right, paths).Select(type => "no applier for " + type)
+            )
             .Distinct()
-            .Take(6)
+            .Take(12)
             .ToArray();
+        // SE-3358: all of them, not only the first one.
+        if (storage != null)
+            causes = [.. causes.Prepend("mod storage " + storage)];
         if (causes.Length > 0)
             return new() { Cause = string.Join(" + ", causes) };
         return new()
@@ -2220,7 +2225,8 @@ internal static partial class GhostGrids
         }
     }
 
-    private static string Shorten(string text) => text.Length <= 80 ? text : text.Substring(0, 80);
+    private static string Shorten(string text, int length = 80) =>
+        text.Length <= length ? text : text.Substring(0, length);
 
     /// <summary>Game thread: the grid's shadow becomes a plain ghost again: it keeps its entity and the source's ids and
     /// stops following the unit's state. A grid that a merge or split took into another unit's shadow meanwhile stays in
