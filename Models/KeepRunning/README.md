@@ -10,18 +10,19 @@ its name, two with a script or remote control and one with only an antenna. That
 | `at` | the node a unit is loaded on, or `off`: `KeepUnit.Node` in `ClusterRegistry/UnitKeeper.cs` |
 | `other`, `slow` | the load of everything else on a node, and whether the node is below `unit.keepSlowSim` too often |
 | `perPlayer`, `perHost`, `online` | `unit.keepPerPlayer`, `unit.keepPerHost`, and whether the owner is connected |
-| `fresh` | the units that came to their node within `unit.spreadSeconds`, whose grids it may still be building: `_arrived` |
+| `fresh` | the units that came to their node within `unit.spreadSeconds`, whose grids it may still be building: `KeepUnit.Arrived` |
 | `recent` | those and the units that came within `unit.loadMoveQuietSeconds`: a move would build them again |
 | `World` | players and other units load a node, a node gets slow or fast, an administrator changes a limit, the owner comes or goes |
 | `Start` | `UnitKeeper.Plan`, the offline units: `Best` and `Room` |
 | `MakeRoom` | a unit pauses for a higher one: `MakeRoom` |
-| `Squeeze` | a node over its budget moves units to one with room; a slow one moves or pauses them. Both leave a `fresh` unit where it is, and neither moves a `recent` one; a slow node pauses it |
+| `Squeeze` | a node over its budget moves units to one with room; a slow one moves or pauses them. Both leave a `fresh` unit where it is, and neither moves a `recent` one: a node over its budget gives away the higher ones instead (`Stays`), a slow node pauses it |
 | `Settled` | the unit has been on its node for `unit.spreadSeconds`, and its building cost is out of the load. The node's own wait, `Watch.OverSince`, is as long |
 | `Calm` | `unit.loadMoveQuietSeconds` are over |
 | `Trim` | what is over a lowered limit unloads: `Allowed` |
 | `Unload` | placement's rule for idle units, once nothing keeps the unit |
 
-`Fixed.cfg` checks that a unit leaves a node only after all lower ones there (`NamedLast`), that it moves only off a node
+`Fixed.cfg` checks that a unit leaves a node only after all lower ones there that may move (`NamedLast`), that a node over its
+budget can give away a unit that has been there for long, whatever came after it (`GivesAway`), that it moves only off a node
 that is slow or over its budget without the cost of building grids, and not soon after it came (`MovesForLoad`), that a unit starts
 only on a node with room that keeps up, that the limits hold, that a slow node ends up with none, that everything unloads
 after the log-off, that the unit with the word runs whenever a node could take it, and that the plan comes to rest once
@@ -35,10 +36,11 @@ the world is quiet.
 | `NoReserve.cfg` | the precedence for the room just made | `NamedRun`: another unit takes it, again and again |
 | `NoWait.cfg` | the wait after a unit came to a node | `MovesForLoad`: the unit moves on because its new node builds it ([SE-3335](https://tasks.cometworks.se/tasks/SE-3335)) |
 | `NoQuiet.cfg` | the longer wait before it moves on | `MovesForLoad`: the unit moves again as soon as its node has built it ([SE-3358](https://tasks.cometworks.se/tasks/SE-3358)) |
+| `AllWait.cfg` | the exception for the higher ones | `GivesAway`: a new unit keeps the others on a node over its budget |
 
 Not modeled: the window, the steps, the cooldown and the time a started unit keeps its place, a node that keeps up only without the units it takes, memory (it acts
 like a slow node, except that the plan doesn't wait for a `fresh` or `recent` unit), several players, units a player is near, and the unload and grant themselves, which are in
 [GhostFlip](../GhostFlip/README.md). The self-test `unit-keeper` runs the plan for hours against nodes whose speed
 falls with their load and covers all of these but the last.
 
-Run `Models/check.sh KeepRunning`. The guarded run has 551,515 distinct states.
+Run `Models/check.sh KeepRunning`. The guarded run has 560,663 distinct states.

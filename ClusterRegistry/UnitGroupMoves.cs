@@ -9,7 +9,7 @@ internal sealed partial class DirectGateway
 {
     /// <summary>A player or a unit of an overloaded node, as the grouping sees it. <c>Unit</c> is 0 for a player.
     /// <c>Near</c> is a player's near range. <c>Stays</c>: the unit is on its way to another node or has just arrived, so
-    /// no group takes it along (SE-3358).</summary>
+    /// no group takes it along (SE-3358). <c>Loaded</c>: it has arrived by a load, not by a move.</summary>
     internal readonly record struct GroupMember(
         double X,
         double Y,
@@ -20,7 +20,8 @@ internal sealed partial class DirectGateway
         ulong Client = 0,
         bool Fixed = false,
         double Near = 0,
-        bool Stays = false
+        bool Stays = false,
+        bool Loaded = false
     );
 
     /// <summary>Players that belong together and the units around them. <c>Fixed</c>: something holds the group on
@@ -67,8 +68,9 @@ internal sealed partial class DirectGateway
     /// nearest player when that one is within half of <paramref name="link"/>, so no unit is in reach of two groups.
     /// A group with a player of another node (<paramref name="others"/>) within <paramref name="link"/> is fixed:
     /// a move would divide, or keep divided, players who are near each other. A unit that stays (<c>Stays</c>) is left
-    /// out of its group, load included. Within a player's near range it fixes the group instead: it would follow that
-    /// player to the target.
+    /// out of its group, load included. Within a player's near range it would follow that player to the target, so it
+    /// fixes the group instead. A unit that was only loaded doesn't: after a start or a crash all of them were, and the
+    /// players would share a node that is too slow for them.
     /// </summary>
     internal static List<PlayerGroup> PlayerGroups(
         IReadOnlyList<GroupMember> players,
@@ -103,9 +105,10 @@ internal sealed partial class DirectGateway
                 .MinBy(x => x.Item2);
             if (index < 0 || gap > link / 2)
                 continue;
-            if (!unit.Stays)
+            bool near = groups[index].Any(player => Gap(player, unit) < player.Near);
+            if (!unit.Stays || near && unit.Loaded)
                 around[index].Add(unit);
-            else if (groups[index].Any(player => Gap(player, unit) < player.Near))
+            else if (near)
                 bound.Add(index);
         }
         return
@@ -244,7 +247,8 @@ internal sealed partial class DirectGateway
                             // A pin or a summons (remote use, a respawn) holds the unit where it is for as long as it
                             // lasts.
                             Fixed: PinOf(row.Unit, now, served, retiring) != null,
-                            Stays: row.Grant != null || LoadMoveWaits(row.Unit, now)
+                            Stays: row.Grant != null || LoadMoveWaits(row.Unit, now),
+                            Loaded: row.Grant == null && _unitArrived[row.Unit].Loaded
                         )
                     );
             List<PlayerGroup> groups = PlayerGroups(
@@ -286,9 +290,12 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>SE-3358: the node each unit is on, null while it is offline, and when it got there by a load or a move.
-    /// A unit first seen loaded (made there, or the Gateway restarted) counts as settled. <c>Noted</c>: its wait is in
-    /// the log.</summary>
-    private readonly Dictionary<long, (string? Node, DateTime At, bool Noted)> _unitArrived = [];
+    /// A unit first seen loaded (made there, or the Gateway restarted) counts as settled. <c>Loaded</c>: it was offline
+    /// before. <c>Noted</c>: its wait is in the log.</summary>
+    private readonly Dictionary<
+        long,
+        (string? Node, DateTime At, bool Loaded, bool Noted)
+    > _unitArrived = [];
 
     private void NoteArrivals(UnitRow[] rows, DateTime now)
     {
@@ -296,9 +303,9 @@ internal sealed partial class DirectGateway
         {
             string? node = row.Offline ? null : row.Owner.Node;
             if (!_unitArrived.TryGetValue(row.Unit, out var known))
-                _unitArrived[row.Unit] = (node, default, false);
+                _unitArrived[row.Unit] = (node, default, false, false);
             else if (known.Node != node)
-                _unitArrived[row.Unit] = (node, now, false);
+                _unitArrived[row.Unit] = (node, now, known.Node == null, false);
         }
         if (_unitArrived.Count == rows.Length)
             return;
@@ -308,9 +315,9 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>SE-3358: whether the unit came to its node within <c>unit.loadMoveQuietSeconds</c>. Until then neither the
-    /// spread nor a group move takes it on; <see cref="UnitKeeper"/> counts for itself. A base of 31,468 blocks went on 9 s
-    /// after its arrival, and each node froze for 7 to 9 s to build it. The other rules (a player nearby, a contact
-    /// course, a retiring node, a pin, a summons, the region tier) don't ask.</summary>
+    /// spread nor a group move takes it on; <see cref="UnitKeeper"/> gets the time and asks the same. A base of 31,468
+    /// blocks went on 9 s after its arrival, and each node froze for 7 to 9 s to build it. The other rules (a player
+    /// nearby, a contact course, a retiring node, a pin, a summons, the region tier) don't ask.</summary>
     private bool LoadMoveWaits(long unit, DateTime now) =>
         _unitArrived.TryGetValue(unit, out var known)
         && (now - known.At).TotalSeconds < HandoverSetting("unit.loadMoveQuietSeconds", 300);
