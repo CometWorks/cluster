@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using ClusterPlugin;
+using HarmonyLib;
 using ObjectBuilders.SafeZone;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game;
@@ -34,8 +35,29 @@ internal static class FirstBuildRoutes
 public Program() { int.TryParse(Storage, out n); Runtime.UpdateFrequency = UpdateFrequency.Update10; }
 public void Main(string argument, UpdateType updateSource) { n++; Storage = n.ToString(); Me.CustomData = Storage; }";
 
+    /// <summary>SE-3407, /unit-fault?failUndock=: undocking throws where the connectors have let go of each other, but have
+    /// their links yet.</summary>
+    private static void RemoveConstraintPrefix(
+        MyShipConnector __instance,
+        MyShipConnector otherConnector
+    )
+    {
+        if (!__instance.IsDetaching || !UnitFaults.Take(ref UnitFaults.FailUndock))
+            return;
+        foreach (MyShipConnector half in new[] { __instance, otherConnector })
+        {
+            half.Connected = false;
+            half.UnsetConstraint();
+        }
+        throw new InvalidOperationException("test fault");
+    }
+
     public static void Register()
     {
+        new Harmony("ClusterTestPlugin.first-build").Patch(
+            AccessTools.Method(typeof(MyShipConnector), "RemoveConstraint"),
+            prefix: new HarmonyMethod(typeof(FirstBuildRoutes), nameof(RemoveConstraintPrefix))
+        );
         // POST /first-build-spawn?x=&y=&z=&blocks=&pilot=0|1&piston=0|1|2 (2: on the ship)&pair=0|1 -> {grid, blocks}: the base and a docked ship of a sixth of its size. A pair: a second one that touches the first.
         TestRoutes.Add(
             "POST",
@@ -126,7 +148,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 );
             }
         );
-        // GET /first-build-links: links of connectors that are not whole on this node (SE-3407).
+        // GET /first-build-links: links of connectors that are not whole on this node, and connectors stuck in their undocking (SE-3407).
         TestRoutes.Add(
             "GET",
             "/first-build-links",
@@ -135,7 +157,15 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
-                        new { torn = GroupLinks.Torn(Sandbox.Engine.Physics.MyFixedGrids.Static) }
+                        new
+                        {
+                            torn = GroupLinks.Torn(Sandbox.Engine.Physics.MyFixedGrids.Static),
+                            stuck = MyEntities
+                                .GetEntities()
+                                .OfType<MyCubeGrid>()
+                                .SelectMany(grid => grid.GetFatBlocks<MyShipConnector>())
+                                .Count(connector => connector.IsDetaching),
+                        }
                     )
                 )
         );

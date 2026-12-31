@@ -323,13 +323,15 @@ class Base:
         if fail and built:
             hit = any("did not let go cleanly" in line for line in lines)
             self.check(f"{label}: a connector threw while it let go", hit)
-        else:
+        elif not fail:
             errors = [line[:300] for line in lines if "NullReference" in line or "cleanly" in line]
             self.check(f"{label}: no connector threw", not errors, errors)
         self.whole(label, before)
         for name in (N1, N2):
-            torn = node(self.bench, name, "/first-build-links")["torn"]
+            links = node(self.bench, name, "/first-build-links")
+            torn, stuck = links["torn"], links["stuck"]
             self.check(f"{label}: the links of the connectors are whole on {name}", torn == 0, torn)
+            self.check(f"{label}: no connector is stuck on {name}", stuck == 0, stuck)
         return built
 
     def close(self, label: str, ships: list[int], again: list[int], before: dict) -> bool:

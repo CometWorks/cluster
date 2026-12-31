@@ -635,9 +635,10 @@ internal static partial class GhostGrids
             if (block.m_other is not { } other)
                 continue;
             Try(block, () => block.Detach(synchronize: false));
-            // The game breaks the links under the id of one of the two. They are under the other's when that one connected.
-            if (block.m_other == other)
+            // One that Detach left halfway, because it threw, could neither dock nor undock any more.
+            if (block.m_other == other || block.m_detaching || other.m_detaching)
                 LetGo(block, other);
+            // The game breaks the links under the id of one of the two. They are under the other's when that one connected.
             DropLinks(block, other);
             DropLinks(other, block);
         }
@@ -681,12 +682,7 @@ internal static partial class GhostGrids
                 Try(from, () => from.OnConstraintRemoved(type, linked));
             Try(
                 from,
-                () =>
-                {
-                    MyFixedGrids.BreakLink(grid, linked, from);
-                    if (UnitFaults.Take(ref UnitFaults.FailUndock))
-                        throw new InvalidOperationException("test fault");
-                },
+                () => MyFixedGrids.BreakLink(grid, linked, from),
                 () => GroupLinks.Mend(MyFixedGrids.Static)
             );
             Try(from, () => MyGridPhysicalHierarchy.Static.BreakLink(from.EntityId, grid, linked));
