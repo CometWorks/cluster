@@ -514,32 +514,39 @@ internal static partial class GhostGrids
                 Log("unit action failed: " + exception);
             }
         long nowMs = Environment.TickCount64;
-        TickBuilds(nowMs);
-        TickUnitSaves(nowMs);
-        TickFlips(nowMs);
+        Step("unit builds", () => TickBuilds(nowMs));
+        Step("unit saves", () => TickUnitSaves(nowMs));
+        Step("flips", () => TickFlips(nowMs));
         if (Streams.IsEmpty)
             return;
         int interval = Math.Max(50, ClusterConfig.GetInt("shadow.intervalMs"));
-        foreach (ShadowStream stream in Streams.Values)
+        EachUnit(
+            "shadow stream",
+            Streams.Values,
+            stream => stream.Unit,
+            stream => TickStream(stream, nowMs, interval)
+        );
+    }
+
+    private static void TickStream(ShadowStream stream, long nowMs, int interval)
+    {
+        if (nowMs < stream.DueMs || Volatile.Read(ref stream.Sending) == 1)
+            return;
+        stream.DueMs = nowMs + interval;
+        long started = Stopwatch.GetTimestamp();
+        MyObjectBuilder_CubeGrid[] builders = CaptureUnit(stream.Unit, save: false);
+        Interlocked.Add(ref m_shadowCaptureTicks, Stopwatch.GetTimestamp() - started);
+        Interlocked.Increment(ref m_shadowCaptures);
+        if (builders.Length == 0)
         {
-            if (nowMs < stream.DueMs || Volatile.Read(ref stream.Sending) == 1)
-                continue;
-            stream.DueMs = nowMs + interval;
-            long started = Stopwatch.GetTimestamp();
-            MyObjectBuilder_CubeGrid[] builders = CaptureUnit(stream.Unit, save: false);
-            Interlocked.Add(ref m_shadowCaptureTicks, Stopwatch.GetTimestamp() - started);
-            Interlocked.Increment(ref m_shadowCaptures);
-            if (builders.Length == 0)
-            {
-                Log("unit " + stream.Unit + " is not here: its shadow stream stops");
-                StopShadow(stream.Unit);
-                continue;
-            }
-            long stamp = NextStamp();
-            long wall = DateTime.UtcNow.Ticks;
-            Interlocked.Exchange(ref stream.Sending, 1);
-            Task.Run(() => SendShadow(stream, builders, stamp, wall));
+            Log("unit " + stream.Unit + " is not here: its shadow stream stops");
+            StopShadow(stream.Unit);
+            return;
         }
+        long stamp = NextStamp();
+        long wall = DateTime.UtcNow.Ticks;
+        Interlocked.Exchange(ref stream.Sending, 1);
+        Task.Run(() => SendShadow(stream, builders, stamp, wall));
     }
 
     // ------------------------------------------------------------------ unit auto-saves
@@ -681,7 +688,16 @@ internal static partial class GhostGrids
             )
                 continue;
             long since = LastSavedMs.TryGetValue(unit, out long saved) ? saved : state.SinceMs;
-            UnitSnapshot snapshot = TakeSnapshot(unit);
+            UnitSnapshot snapshot;
+            try
+            {
+                snapshot = TakeSnapshot(unit);
+            }
+            catch (Exception exception)
+            {
+                SaveFailed(state, unit, nowMs, exception);
+                continue;
+            }
             if (
                 !carrierChanged
                 && state.Saved != null
@@ -709,7 +725,16 @@ internal static partial class GhostGrids
                 }
                 break;
             }
-            if (SaveUnitNow(unit, snapshot, state, slot) == 0)
+            long stamp = 0;
+            try
+            {
+                stamp = SaveUnitNow(unit, snapshot, state, slot);
+            }
+            catch (Exception exception)
+            {
+                SaveFailed(state, unit, nowMs, exception);
+            }
+            if (stamp == 0)
             {
                 slot.Release();
                 continue;
@@ -1160,6 +1185,13 @@ internal static partial class GhostGrids
         return false;
     }
 
+    /// <summary>The capture threw (SE-3379): the unit waits as after a refused save, and the others get their turn.</summary>
+    private static void SaveFailed(UnitSaveState state, long unit, long nowMs, Exception exception)
+    {
+        state.EarliestMs = state.DueMs = nowMs + UnitSaveLimit.RetryMs;
+        Failed("save of unit", unit, exception);
+    }
+
     /// <summary>Game thread: captures <paramref name="unit"/> as a save (the scripts' Save() runs) and writes it to the
     /// Registry off the game thread as a periodic save. Returns the stamp, 0 when the unit is not here or a save of it
     /// is still out.</summary>
@@ -1173,11 +1205,25 @@ internal static partial class GhostGrids
         // SE-2939: a regroup of the unit is on its way with a newer save of it.
         if (Regrouping.ContainsKey(unit) || !Saving.TryAdd(unit, true))
             return 0;
-        MyObjectBuilder_CubeGrid[] builders = CaptureUnit(unit, save: true);
-        if (builders.Length == 0)
+        MyObjectBuilder_CubeGrid[] builders;
+        VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] loose;
+        string pluginStates;
+        try
         {
+            builders = CaptureUnit(unit, save: true);
+            if (builders.Length == 0)
+            {
+                Saving.TryRemove(unit, out _);
+                return 0;
+            }
+            loose = CaptureLoose(unit);
+            pluginStates = PluginHandoverService.Checkpoint(builders.Select(grid => grid.EntityId));
+        }
+        catch
+        {
+            // SE-3379: it stayed marked as being saved, and was never saved again.
             Saving.TryRemove(unit, out _);
-            return 0;
+            throw;
         }
         foreach (long grid in snapshot.Grids.Keys)
             DirtyGrids.TryRemove(grid, out _);
@@ -1214,8 +1260,8 @@ internal static partial class GhostGrids
             },
             periodicEpoch: epoch,
             slot: slot,
-            loose: CaptureLoose(unit),
-            pluginStates: PluginHandoverService.Checkpoint(builders.Select(grid => grid.EntityId))
+            loose: loose,
+            pluginStates: pluginStates
         );
         return stamp;
     }

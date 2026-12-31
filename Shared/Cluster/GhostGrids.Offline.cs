@@ -301,9 +301,16 @@ internal static partial class GhostGrids
     /// <summary>Game thread, from <see cref="TickFlips"/>: a parked state whose save failed is written again.</summary>
     private static void TickParked()
     {
-        foreach (ParkedUnit parked in ParkedUnits.Values)
-            if (Volatile.Read(ref parked.Saved) == 0 && !Saving.ContainsKey(parked.Unit))
-                SaveParked(parked);
+        EachUnit(
+            "parked unit",
+            ParkedUnits.Values,
+            parked => parked.Unit,
+            parked =>
+            {
+                if (Volatile.Read(ref parked.Saved) == 0 && !Saving.ContainsKey(parked.Unit))
+                    SaveParked(parked);
+            }
+        );
     }
 
     /// <summary>Game thread: OnRefuse: the Registry refused the offer, the parked state is simulated again.</summary>

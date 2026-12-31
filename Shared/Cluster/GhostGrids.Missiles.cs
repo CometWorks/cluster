@@ -244,12 +244,17 @@ internal static partial class GhostGrids
                 if (missile.Closed || !missile.InScene)
                     (gone ??= new List<long>()).Add(id);
                 else
-                {
-                    if (Flights.TryGetValue(id, out Flight shown) && shown.Shown.Length > 0)
-                        ReportTurn(missile, shown);
-                    if (Any && (m_frame + id) % CourseEveryFrames == 0)
-                        Consider(missile);
-                }
+                    try
+                    {
+                        if (Flights.TryGetValue(id, out Flight shown) && shown.Shown.Length > 0)
+                            ReportTurn(missile, shown);
+                        if (Any && (m_frame + id) % CourseEveryFrames == 0)
+                            Consider(missile);
+                    }
+                    catch (Exception exception)
+                    {
+                        Failed("missile", id, exception);
+                    }
             foreach (long id in gone ?? Enumerable.Empty<long>())
             {
                 // Closed without MyMissiles.Return: its end is reported all the same.

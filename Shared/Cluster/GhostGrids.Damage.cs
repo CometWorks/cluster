@@ -121,21 +121,28 @@ internal static partial class GhostGrids
         SendRecentAgain();
         foreach ((long id, ConcurrentDictionary<Vector3I, Touch> cells) in Touched)
         {
-            if (cells.IsEmpty)
-                continue;
-            if (
-                !Fed.ContainsKey(id)
-                || MyEntities.GetEntityById(id) is not MyCubeGrid { MarkedForClose: false } grid
-            )
+            try
             {
-                Touched.TryRemove(id, out _);
-                continue;
+                if (cells.IsEmpty)
+                    continue;
+                if (
+                    !Fed.ContainsKey(id)
+                    || MyEntities.GetEntityById(id) is not MyCubeGrid { MarkedForClose: false } grid
+                )
+                {
+                    Touched.TryRemove(id, out _);
+                    continue;
+                }
+                if (Capture(grid, cells) is not { } message)
+                    continue;
+                foreach (Subscriber subscriber in Subscribers.Values)
+                    if (Array.IndexOf(subscriber.Grids, id) >= 0)
+                        To(subscriber.Node).Damage.Add(message);
             }
-            if (Capture(grid, cells) is not { } message)
-                continue;
-            foreach (Subscriber subscriber in Subscribers.Values)
-                if (Array.IndexOf(subscriber.Grids, id) >= 0)
-                    To(subscriber.Node).Damage.Add(message);
+            catch (Exception exception)
+            {
+                Failed("damage of grid", id, exception);
+            }
         }
     }
 
