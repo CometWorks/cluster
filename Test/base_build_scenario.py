@@ -138,8 +138,11 @@ class BigBase(first.Base):
         return cost
 
     def config(self, **values: str) -> None:
+        # None removes what an earlier break set.
         self.bench.cluster.handover_config(
-            self.settings | {key.replace("_", "."): value for key, value in values.items()}
+            {"ghost.buildMs": None, "flip.readyWaitSeconds": None}
+            | self.settings
+            | {key.replace("_", "."): value for key, value in values.items()}
         )
         time.sleep(3)
 
