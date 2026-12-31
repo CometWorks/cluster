@@ -54,6 +54,7 @@ internal static partial class ClusterSelfTest
         ("voxel-replay-policy", VoxelReplayPolicyRules),
         ("voxel-carry-policy", VoxelCarryPolicyRules),
         ("fast-motion-tracker", FastMotionTrackerRules),
+        ("load-after-start", LoadAfterStart),
         ("config-normalize", ConfigNormalize),
         ("trash-grace-handover", TrashGraceHandover),
         ("trash-remote-players", TrashRemotePlayers),

@@ -2587,7 +2587,9 @@ already on the node leaves the seat (a logged-off pilot has no live body and sta
 goes; and a grid that is now counted in another unit on the node is left out.
 
 Placement reads the load of a node's units: the node's load report (`GET /cluster/partitions`, the name kept for
-older Registries) carries `unitsLoadUs`, and each unit grid gets its per-grid cost (`MemberCostUs`).
+older Registries) carries `unitsLoadUs`, and each unit grid gets its per-grid cost (`MemberCostUs`). A unit that just
+started here has the load 0, which means unknown, for 5 seconds: a ghost keeps the counter from when its unit was
+simulated on the node before, and the start itself has one-off updates. Self-test: `load-after-start`.
 
 Every resume waits until the node has applied the voxel edits near the copy it builds from: the auto-save, or the
 shadow when the source is gone. The asteroids around it are made first, as at a flip, except for a static grid with no

@@ -151,6 +151,32 @@ internal static class GridCostRoutes
             "/test-bridge-hook",
             context => TestRoutes.Json(context, 200, new { calls = m_removeCalls.ToArray() })
         );
+        // POST /test-grid-ticks?grid=&ms= - SE-3363: adds to the SimCostTicks of a grid, as a long time simulated here does.
+        TestRoutes.Add(
+            "POST",
+            "/test-grid-ticks",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                double ms = TestRoutes.Double(context, "ms");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var entity = Sandbox.Game.Entities.MyEntities.GetEntityById(id);
+                        long before = entity.SimCostTicks;
+                        entity.AddSimCostTicks(
+                            (long)(ms / 1000 * System.Diagnostics.Stopwatch.Frequency)
+                        );
+                        return new
+                        {
+                            beforeMs = before * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
+                        };
+                    })
+                );
+            }
+        );
         // GET /test-grid-ticks?grid= - the SimCostTicks of a grid and of its blocks by type, and whether the timing
         // wrappers are on: where a grid's update time is charged.
         TestRoutes.Add(
