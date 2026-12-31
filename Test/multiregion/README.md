@@ -107,7 +107,8 @@ Quasar part and Steam need `scripts/deploy-octahedron/online_drill.py` in the wo
 
 On each host the interface towards the other gets a `prio` root qdisc with a fourth band that holds
 `netem delay <CLUSTER_MR_DELAY_MS>ms <CLUSTER_MR_JITTER_MS>ms` with a `pfifo` under it, so the jitter
-does not reorder packets. With three hosts every pair is delayed: the main host and each remote host
+does not reorder packets. `CLUSTER_MR_RATE_MBIT` adds a bandwidth limit in each direction (netem `rate`); without it the
+link is as fast as the machine. With three hosts every pair is delayed: the main host and each remote host
 by `CLUSTER_MR_DELAY_MS`, the two remote hosts by `CLUSTER_MR_REMOTE_PAIR_DELAY_MS` ±
 `CLUSTER_MR_REMOTE_PAIR_JITTER_MS` (75 ± 10 ms each way). An interface gets one band per peer. A
 host with `_SUDO=none` gets no qdisc: the other side of each of its pairs carries the whole round

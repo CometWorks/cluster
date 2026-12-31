@@ -168,7 +168,9 @@ the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings")
 1. Placement asks the owner to flip a granted unit (`POST /cluster/unit-flip?unit=`; `flip.auto` flips every granted unit
    once its shadow holds a state). The owner waits until the target has acknowledged a state. Players aboard go with
    the unit (see "Players aboard" below).
-2. The owner announces "I release at wall time T", `flip.leadMs` ahead, and simulates on. The target's shadow acks
+2. The owner announces "I release at wall time T", `flip.leadMs` ahead, and simulates on. It announces only when the
+   target has a recent state and no state is on its way, and sends no further state until the flip is over (see "Large
+   units over a slow link" below). The target's shadow acks
    that T (`POST /cluster/ghost-announce`), unless the unit will be inside a grid it simulates then (see "No start
    inside another grid" below).
 3. At T the owner stops only with the ack for that T. It takes the final state (the scripts' `Save()` runs), turns its
@@ -242,6 +244,26 @@ marker for that long (after an acked T, or since its last state), ask the Regist
 pending the Registry probes the target, and the answer binds it. "Started" commits the grant. "Not started" is a promise
 never to start at that grant, after which the owner resumes at a new epoch and a late end marker is dropped. A node that
 can't reach the Registry keeps the unit frozen.
+
+**Large units over a slow link** (SE-3377). A base of 14,000 blocks with 12 projectors failed its move from one region to
+the other again and again, and stood still for 11 to 13 s each time. The target took seconds to compare one state,
+because of the projectors' blueprints, and it did so on the only thread that answers the other nodes. At T another state
+was on its way, so the end marker waited behind it. After `flip.queryMs` the owner asked the Registry, the probe bound
+the target, and the end marker came too late. Then placement ordered the same move again.
+
+- The target takes the states of a unit in order, away from the thread that answers requests
+  (`Shared/Cluster/GhostGrids.ShadowTurns.cs`), so a large unit no longer delays anyone else's request.
+- It looks at a projector's blueprint only when nothing else tells whether the block has changed, and then compares the two as
+  bytes first (`GhostGrids.Blueprints.cs`).
+- While a state is arriving or being worked on, the target doesn't answer the Registry's probe and doesn't ask on its own,
+  for at most 10 s. The Registry repeats the probe.
+- Any refusal of the end marker, apart from `base`, makes the owner ask at once instead of after `flip.queryMs`.
+- After a failed flip the unit isn't granted to that node again for 15 s, then 30 s, 60 s and so on up to
+  `unit.refusedSeconds`. A summons waits too; a retiring owner and an administrator's pin don't. The count is forgotten
+  10 minutes after the last wait. The Gateway logs `grant N failed, node-X did not start it (2 in a row)`.
+
+Scenario: `Test/large_move_scenario.py` (P2-LARGE-MOVE-REGION between two regions). Self-tests:
+`ShadowTurnsSelfTest` and `BlueprintSelfTest` on the node, `TestUnitRestPairRefused` in the Registry.
 
 **A grant that is over.** The answer to a query names the owner at the row's epoch. A grant given back leaves that
 epoch as it was, so a target that had seen it ignored the answer and kept its shadow, also after the unit was deleted.

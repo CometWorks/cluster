@@ -3,6 +3,11 @@
     python Test/large_move_scenario.py [--blocks 12000] [--projectors 12] [--blueprint 12000] [--bases 1] [--seconds 60] [--delay 105]
         [--set key=value] [--measure]
 
+P2-LARGE-MOVE-REGION runs it between two regions, over a link with a delay and a bandwidth of its own:
+
+    CLUSTER_MR_REGIONS=1 CLUSTER_MR_DELAY_MS=52 CLUSTER_MR_JITTER_MS=2 CLUSTER_MR_RATE_MBIT=100 LARGE_MOVE_ARGS="--measure"
+        .venv/bin/python multiregion/rig.py --bed netns --delay on P2-LARGE-MOVE-REGION
+
 WA + node-1 + node-2, no client; node-2 answers as if it were --delay ms (round trip) away. Every state of the base costs the
 target seconds to compare: a container of it is scratched twice a second, which a shadow can't take in place, so it is compared
 with what the shadow shows, and a projector gives its blueprint new ids whenever it is registered. Each base goes there
@@ -17,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 import time
@@ -64,7 +70,12 @@ class Scratches(threading.Thread):
         while self.on:
             for name in (N1, N2):
                 try:
-                    node(self.bench, name, f"/projector-base-damage?grid={self.grid}", "POST")
+                    node(
+                        self.bench,
+                        name,
+                        f"/projector-base-damage?grid={self.grid}",
+                        "POST",
+                    )
                 except Exception:  # noqa: BLE001 - the next one comes in half a second
                     pass
             time.sleep(0.5)
@@ -72,7 +83,12 @@ class Scratches(threading.Thread):
 
 class Move:
     def __init__(self, bench, grid: int, source: str):
-        self.bench, self.grid, self.source, self.target = bench, grid, source, OTHER[source]
+        self.bench, self.grid, self.source, self.target = (
+            bench,
+            grid,
+            source,
+            OTHER[source],
+        )
 
     def stands(self, sizes: dict[str, int]) -> list[tuple[int, str, str]]:
         """Each stop of the unit: how long until its grids ran again, the node that stopped it and the one that ran it."""
@@ -89,14 +105,17 @@ class Move:
             if stopped:
                 last = (when, name)
             elif last:
-                found.append((round((when - last[0]).total_seconds() * 1000), last[1], name))
+                found.append(
+                    (round((when - last[0]).total_seconds() * 1000), last[1], name)
+                )
                 last = None
         return found
 
     def run(self, label: str, seconds: float) -> dict:
         started = time.time()
         sizes = {
-            name: (self.bench.run_root / f"{name}.log").stat().st_size for name in (N1, N2)
+            name: (self.bench.run_root / f"{name}.log").stat().st_size
+            for name in (N1, N2)
         }
         probe = Probe(self.bench, self.target)
         probe.start()
@@ -117,9 +136,13 @@ class Move:
             return False
 
         try:
-            wait_until(moved, seconds, f"{label}: {self.target} simulates the base", 0.5)
+            wait_until(
+                moved, seconds, f"{label}: {self.target} simulates the base", 0.5
+            )
             done = True
-        except Exception as exception:  # noqa: BLE001 - a build that never moves it is a result, too
+        except (
+            Exception
+        ) as exception:  # noqa: BLE001 - a build that never moves it is a result, too
             print(f"  {label}: {exception}", flush=True)
             done = False
         probe.on = False
@@ -127,13 +150,14 @@ class Move:
         if done:
             # The role changes before the grids are built.
             wait_until(
-                lambda: node(self.bench, self.target, f"/projector-base-state?grid={self.grid}")[
-                    "simulates"
-                ],
+                lambda: node(
+                    self.bench, self.target, f"/projector-base-state?grid={self.grid}"
+                )["simulates"],
                 60,
                 f"{label}: the base has its physics",
             )
-            time.sleep(1)
+        # The rig copies the far node's log every 3 s.
+        time.sleep(4 if os.environ.get("CLUSTER_MR") else 1)
         stands = self.stands(sizes)
         cost = {
             "moved": done,
@@ -162,7 +186,9 @@ def there_and_back(bench, args, index: int) -> list[dict]:
     except Exception as exception:  # noqa: BLE001 - the unit pass was faster
         if "already has an owner row" not in str(exception):
             raise
-    wait_until(lambda: units(bench, N1, grid)["role"] == "sim", 90, "node-1 owns the base")
+    wait_until(
+        lambda: units(bench, N1, grid)["role"] == "sim", 90, "node-1 owns the base"
+    )
     time.sleep(10)
 
     def state(name: str) -> dict:
@@ -192,7 +218,9 @@ def there_and_back(bench, args, index: int) -> list[dict]:
             json.dumps([before, after]),
         )
         if not args.measure:
-            bench.check(f"{label}: no attempt failed", cost["failed"] == 0, json.dumps(cost))
+            bench.check(
+                f"{label}: no attempt failed", cost["failed"] == 0, json.dumps(cost)
+            )
             bench.check(
                 f"{label}: it stood still for at most {args.limit} ms",
                 cost["stoodMs"] <= args.limit,
@@ -206,15 +234,20 @@ def there_and_back(bench, args, index: int) -> list[dict]:
 
 
 def scenario(bench, args) -> None:
-    bench.cluster.config.node_env_by_id.setdefault(N2, {}).update(
-        CLUSTER_TEST_LINK_DELAY_MS=str(args.delay)
-    )
-    bench.cluster.kill()
-    bench.cluster.prepare(wipe=True)
-    bench.cluster.start([N1, N2, "wa-1"])
-    bench.cluster.wait_ready(nodes=[N1, N2, "wa-1"])
+    if os.environ.get("CLUSTER_MR"):
+        bench.start_cluster()  # the link of the rig has the delay
+    else:
+        bench.cluster.config.node_env_by_id.setdefault(N2, {}).update(
+            CLUSTER_TEST_LINK_DELAY_MS=str(args.delay)
+        )
+        bench.cluster.kill()
+        bench.cluster.prepare(wipe=True)
+        bench.cluster.start([N1, N2, "wa-1"])
+        bench.cluster.wait_ready(nodes=[N1, N2, "wa-1"])
     bench.cluster.handover_config(
-        {key: None for key in CONFIG} | LIVE | dict(item.split("=", 1) for item in args.set)
+        {key: None for key in CONFIG}
+        | LIVE
+        | dict(item.split("=", 1) for item in args.set)
     )
     time.sleep(10)
     result = []
@@ -224,7 +257,7 @@ def scenario(bench, args) -> None:
     print("LARGE-MOVE " + json.dumps(result), flush=True)
 
 
-def main() -> int:
+def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--blocks", type=int, default=12000)
     parser.add_argument("--projectors", type=int, default=12)
@@ -235,7 +268,26 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=5000)
     parser.add_argument("--set", action="append", default=[])
     parser.add_argument("--measure", action="store_true")
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def p2_large_move_region(bench) -> None:
+    scenario(bench, arguments(os.environ.get("LARGE_MOVE_ARGS", "").split()))
+
+
+p2_large_move_region.regular_nodes = 2
+
+SCENARIOS_LARGE_MOVE = {
+    "P2-LARGE-MOVE-REGION": (
+        p2_large_move_region,
+        "SE-3377: a large base changes between nodes of two regions, no attempt fails",
+        "2",
+    ),
+}
+
+
+def main() -> int:
+    args = arguments()
 
     def run(bench):
         scenario(bench, args)
@@ -245,10 +297,17 @@ def main() -> int:
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
     outcome = bench_module.run_scenario(
-        run, "P2-LARGE-MOVE", "SE-3377: a large base changes nodes over a slow link", "2", results
+        run,
+        "P2-LARGE-MOVE",
+        "SE-3377: a large base changes nodes over a slow link",
+        "2",
+        results,
     )
     for item in outcome.checks:
-        print(("PASS " if item.passed else "FAILED ") + f"{item.label} - {str(item.detail)[:600]}")
+        print(
+            ("PASS " if item.passed else "FAILED ")
+            + f"{item.label} - {str(item.detail)[:600]}"
+        )
     print("PASS" if outcome.passed else f"FAIL {outcome.error or ''}")
     return 0 if outcome.passed else 1
 
