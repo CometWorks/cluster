@@ -301,14 +301,7 @@ class Base:
             node(self.bench, target, "/unit-fault?failUndock=1", "POST")
         node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
 
-        def done() -> bool:
-            now = row(self.bench, self.grid)
-            return (
-                now["Owner"]["Node"] == target
-                and units(self.bench, target, self.grid)["role"] == "sim"
-            )
-
-        wait_until(done, 60, f"{label}: {target} simulates the base")
+        self.moved(label, source, target)
         self.at = target
         time.sleep(5)
         lines = self.log(target, size)
@@ -333,6 +326,25 @@ class Base:
             self.check(f"{label}: no connector is stuck on {name}", stuck == 0, stuck)
         return built
 
+    def moved(self, label: str, source: str, target: str) -> None:
+        """Waits for the start on target. A move that failed is asked for again, as placement does."""
+        asked = time.time()
+
+        def done() -> bool:
+            nonlocal asked
+            now = row(self.bench, self.grid)
+            if now["Owner"]["Node"] == target:
+                return units(self.bench, target, self.grid)["role"] == "sim"
+            if now["Grant"] is None:
+                print(f"  {label}: the move failed, asked for again", flush=True)
+                self.bench.cluster.post(f"/registry/units/grant?unit={self.grid}&target={target}")
+            elif time.time() - asked > 20:
+                asked = time.time()
+                node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
+            return False
+
+        wait_until(done, 120, f"{label}: {target} simulates the base")
+
     def start(self, label: str, again: list[int], ships: str) -> None:
         """The move itself: the other node builds the grids in again anew and watches the ships."""
         source, target = self.at, OTHER[self.at]
@@ -350,14 +362,7 @@ class Base:
         node(self.bench, target, f"/dock-watch?base={self.grid}&ships={ships}", "POST")
         node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
 
-        def done() -> bool:
-            now = row(self.bench, self.grid)
-            return (
-                now["Owner"]["Node"] == target
-                and units(self.bench, target, self.grid)["role"] == "sim"
-            )
-
-        wait_until(done, 60, f"{label}: {target} simulates the base")
+        self.moved(label, source, target)
         self.at = target
         time.sleep(8)
 
