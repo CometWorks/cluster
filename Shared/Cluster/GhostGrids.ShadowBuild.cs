@@ -22,10 +22,12 @@ internal static partial class GhostGrids
     private static long ReadyWaitMs =>
         KeptView.Enabled ? Math.Max(0, ClusterConfig.GetInt("flip.readyWaitSeconds")) * 1000L : 0;
 
-    /// <summary>Game thread: unit -> the grant whose shadow is on its way, since when (ms), and whether its rest was
-    /// built at once.</summary>
-    private static readonly Dictionary<long, (long Grant, long Since, bool Over)> ShadowWaits =
-        new();
+    /// <summary>Game thread: unit -> the grant whose shadow is on its way, since when (ms), whether its builds were
+    /// hurried (<see cref="Hurry"/>), and whether its rest was built at once.</summary>
+    private static readonly Dictionary<
+        long,
+        (long Grant, long Since, bool Hurried, bool Over)
+    > ShadowWaits = new();
 
     private static bool BuildsOverFrames =>
         KeptView.Enabled && KeepEntity && ClusterConfig.GetInt("ghost.buildMs") > 0;
@@ -56,7 +58,7 @@ internal static partial class GhostGrids
             return 0;
         long now = Environment.TickCount64;
         if (!ShadowWaits.TryGetValue(message.Unit, out var wait) || wait.Grant != message.Grant)
-            wait = (message.Grant, now, false);
+            wait = (message.Grant, now, false, false);
         if (wait.Over)
             return 0;
         int missing = 0;
@@ -114,8 +116,23 @@ internal static partial class GhostGrids
             ShadowWaits.Remove(message.Unit);
             return 0;
         }
+        // SE-3398: built at once, a ship starts again from its first block, and that frame took 8 s. What is under way
+        // gets more of each frame first.
         if (now - wait.Since >= ReadyWaitMs)
         {
+            bool under = false;
+            foreach (var (grid, _, _, _) in message.Grids)
+                under |= Hurry(grid);
+            if (under && now - wait.Since < 2 * ReadyWaitMs)
+            {
+                if (!wait.Hurried)
+                    Log(
+                        $"shadow of unit {message.Unit} (grant {message.Grant}) still lacks {missing} of {message.Grids.Count} grids after {now - wait.Since} ms: their builds are hurried"
+                    );
+                wait.Hurried = true;
+                ShadowWaits[message.Unit] = wait;
+                return missing;
+            }
             wait.Over = true;
             Log(
                 "WARNING: shadow of unit "

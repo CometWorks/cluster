@@ -1198,6 +1198,7 @@ public static class ClusterRuntime
                                 ? (long?)null
                                 : CharacterUnits.PostedAsOf,
                             SilentGrids = GhostGrids.TakeSilent(),
+                            Lacked = GhostGrids.Lacked,
                         }
                     ),
                     System.Text.Encoding.UTF8,
@@ -1227,7 +1228,12 @@ public static class ClusterRuntime
                     !IsWorldAuthority
                     && heartbeat.RootElement.TryGetProperty("NearbyGrids", out JsonElement nearby)
                 )
-                    GhostGrids.Discover(nearby);
+                    GhostGrids.Discover(
+                        nearby,
+                        heartbeat.RootElement.TryGetProperty("NearbyAsOf", out JsonElement asOf)
+                            ? asOf.GetInt64()
+                            : 0
+                    );
                 if (!IsWorldAuthority)
                     GhostCharacters.Discover(
                         heartbeat.RootElement.TryGetProperty(
