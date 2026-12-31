@@ -4,6 +4,7 @@ using ClusterPlugin;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.GameSystems;
+using VRage.Game.Components;
 using VRage.Game.ModAPI;
 using VRageMath;
 
@@ -28,22 +29,25 @@ internal static class DockWatchRoutes
             Apart = new();
         public double MaxShift,
             MaxSpeed;
+        public readonly List<string> First10 = new();
     }
 
     private static readonly Dictionary<long, Ship> Ships = new();
     private static readonly Dictionary<string, int> Damage = new();
-    private static long m_base;
+    private static long m_base,
+        m_pushed;
     private static MyDamageSystem m_hooked;
 
     public static void Register()
     {
-        // POST /dock-watch?base=&ships=a,b: starts over with these ships, which are docked to the base.
+        // POST /dock-watch?base=&ships=a,b[&push=b]: starts over with these ships. A pushed one is pulled down onto the base and against the ship beside it, as gravity would.
         TestRoutes.Add(
             "POST",
             "/dock-watch",
             context =>
             {
                 long root = TestRoutes.Long(context, "base");
+                long.TryParse(context.Request.QueryString["push"], out long push);
                 long[] ships = context
                     .Request.QueryString["ships"]
                     .Split(',')
@@ -55,6 +59,7 @@ internal static class DockWatchRoutes
                     TestRoutes.OnGameThread(() =>
                     {
                         m_base = root;
+                        m_pushed = push;
                         Damage.Clear();
                         Ships.Clear();
                         foreach (long ship in ships)
@@ -100,8 +105,12 @@ internal static class DockWatchRoutes
                                         ship.Value.Apart,
                                         ship.Value.MaxShift,
                                         ship.Value.MaxSpeed,
+                                        ship.Value.First10,
                                         blocks = grid?.BlocksCount ?? 0,
                                         bones = grid?.Skeleton.Bones.Count ?? 0,
+                                        integrity = grid?.CubeBlocks.Sum(block =>
+                                            (double)block.Integrity
+                                        ) ?? 0,
                                     };
                                 }
                             ),
@@ -147,6 +156,13 @@ internal static class DockWatchRoutes
                 ship.Frame = 0;
                 ship.First = grid.WorldMatrix * root.PositionComp.WorldMatrixInvScaled;
             }
+            if (id == m_pushed && grid.Physics != null)
+                grid.Physics.AddForce(
+                    MyPhysicsForceType.APPLY_WORLD_FORCE,
+                    new Vector3(0, -9.81f, -3) * grid.Physics.Mass,
+                    null,
+                    null
+                );
             if (ship.Frame >= Frames)
                 continue;
             int frame = ship.Frame++;
@@ -164,6 +180,10 @@ internal static class DockWatchRoutes
                 // The far end of a ship of about 25 m.
                 (now.Forward - ship.First.Forward).Length() * 25
             );
+            if (frame < 10)
+                ship.First10.Add(
+                    $"{now.Translation - ship.First.Translation:0.####} {grid.Physics?.LinearVelocity.Length():0.###} m/s {grid.Physics?.RigidBody?.GetMotionType()} active={grid.Physics?.RigidBody?.IsActive} blocks={grid.BlocksCount}"
+                );
             if (grid.Physics != null)
                 ship.MaxSpeed = System.Math.Max(
                     ship.MaxSpeed,

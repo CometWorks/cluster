@@ -58,7 +58,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
             AccessTools.Method(typeof(MyShipConnector), "RemoveConstraint"),
             prefix: new HarmonyMethod(typeof(FirstBuildRoutes), nameof(RemoveConstraintPrefix))
         );
-        // POST /first-build-spawn?x=&y=&z=&blocks=&pilot=0|1&piston=0|1|2 (2: on the ship)&pair=0|1 -> {grid, blocks}: the base and a docked ship of a sixth of its size. A pair: a second one that touches the first.
+        // POST /first-build-spawn?x=&y=&z=&blocks=&pilot=0|1&piston=0|1|2 (2: on the ship)&pair=0|1|2 -> {grid, blocks, near}: the base and a docked ship of a sixth of its size. A pair: a second one beside the first, docked (1) or not (2, near).
         TestRoutes.Add(
             "POST",
             "/first-build-spawn",
@@ -72,7 +72,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 int blocks = (int)TestRoutes.Double(context, "blocks");
                 bool pilot = TestRoutes.Double(context, "pilot") != 0;
                 int piston = (int)TestRoutes.Double(context, "piston");
-                bool pair = context.Request.QueryString["pair"] == "1";
+                int pair = (int)TestRoutes.Double(context, "pair");
                 TestRoutes.Json(
                     context,
                     200,
@@ -206,7 +206,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 yield return (block, component);
     }
 
-    private static object Spawn(Vector3D at, int blocks, bool pilot, int piston, bool pair)
+    private static object Spawn(Vector3D at, int blocks, bool pilot, int piston, int pair)
     {
         long[] owners = MySession
             .Static.Players.GetAllIdentities()
@@ -230,7 +230,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
             Base6Directions.Direction.Up,
             Base6Directions.Direction.Forward
         );
-        int[] docks = pair ? new[] { 5, 15 } : new[] { 5 };
+        int[] docks = pair == 1 ? new[] { 5, 15 } : new[] { 5 };
         foreach (int z in docks)
             station.Add<MyObjectBuilder_ShipConnector>("Connector", 5, top, z, up);
         station.Add<MyObjectBuilder_MotorAdvancedStator>("LargeAdvancedStator", 20, top, 5);
@@ -262,7 +262,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
 
         // Connector faces 0.3 m apart.
         List<RichTestHarness.GridBuilder> ships = new();
-        foreach (int z in docks)
+        foreach (int z in pair == 0 ? docks : new[] { 5, 15 })
         {
             var ship = new RichTestHarness.GridBuilder(
                 "first-build-ship",
@@ -288,11 +288,16 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
         }
         Own(owners, ships.Prepend(station).ToArray());
         var grid = (MyCubeGrid)station.Build();
-        foreach (RichTestHarness.GridBuilder ship in ships)
-            ship.Build();
+        long[] made = ships.Select(ship => ship.Build().EntityId).ToArray();
         if (pilot)
             SeatPilot(grid);
-        return new { grid = grid.EntityId, blocks = station.Builder.CubeBlocks.Count };
+        return new
+        {
+            grid = grid.EntityId,
+            blocks = station.Builder.CubeBlocks.Count,
+            docked = made[0],
+            near = pair == 2 ? made[1] : 0,
+        };
     }
 
     private static void Own(long[] owners, params RichTestHarness.GridBuilder[] grids)
