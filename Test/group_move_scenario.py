@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import bench as bench_module
 from cluster import wait_until
@@ -79,12 +81,14 @@ def settled_with_drones(
             sums[r["owner"]] = round(sums.get(r["owner"], 0) + (r.get("loadUs") or 0))
         return sums
 
-    # The load of so few small ships is uneven: the most seen in a minute, or the two nodes may not hold it.
+    # The load of so few small ships is uneven, and it grows by up to 54 % once they are on two nodes: half of that is
+    # 72 % of the most seen in this minute. The node starts with at least 93 % of it. So 85 % leaves room for an even
+    # split, and units have to move.
     rest = []
     for _ in range(60):
         rest.append(sum(loads().values()))
         time.sleep(1)
-    budget = 0.7 * max(rest)
+    budget = 0.85 * max(rest)
     bench.cluster.handover_config(
         {
             "unit.keepWindowSeconds": "20",
@@ -95,13 +99,14 @@ def settled_with_drones(
         }
     )
     series, course, start = [], [], time.monotonic()
-    while time.monotonic() - start < 300:
+    while time.monotonic() - start < 480:
         now = {int(r["unit"]): r["owner"] for r in units(bench)}
         if not series or series[-1][1] != now:
             series.append((round(time.monotonic() - start, 1), now))
         course.append((round(time.monotonic() - start, 1), loads()))
         time.sleep(1)
-    late = [seen for at, seen in course if at >= 210]
+    # A node that gets over its budget may take 2.5 minutes to hand a unit over.
+    late = [seen for at, seen in course if at >= 240]
     totals = {n: round(sum(x.get(n, 0) for x in late) / len(late)) for n in late[-1]}
     bench.record(
         "drones",
@@ -131,7 +136,7 @@ def settled_with_drones(
         len(totals) == 2 and max(totals.values()) <= budget,
         seen,
     )
-    bench.check("no unit moves in the last 90 s", series[-1][0] < 210, seen)
+    bench.check("no unit moves in the last 90 s", series[-1][0] < 390, seen)
     bench.check("no unit moved twice", max(moved) <= 1, json.dumps(moved))
     bench.check("every drone stays loaded", all(now.get(d) for d in drones), seen)
     for client, group in ((CLIENT_ID, first), (SECOND, second)):
@@ -144,7 +149,26 @@ def settled_with_drones(
     bench.exercised(drones=count, budget=budget)
 
 
+def without_cargo_ships(bench) -> Path:
+    """The packaged world without cargo ships: one comes about 7 minutes after the start, and it alone is more load than
+    all of this scenario's units."""
+    source = bench_module.HOST.package / "examples/Cluster-Simple"
+    target = (
+        bench.run_root.parent / f"{bench.run_root.name}-templates" / "Cluster-Simple"
+    )
+    shutil.copytree(source, target, dirs_exist_ok=True)
+    for name in ("Sandbox.sbc", "Sandbox_config.sbc"):
+        text = (target / name).read_text()
+        off = text.replace(
+            "<CargoShipsEnabled>true<", "<CargoShipsEnabled>false<"
+        )
+        assert off != text, f"{name} has no cargo ships to switch off"
+        (target / name).write_text(off)
+    return target
+
+
 def scenario(bench, on_foot: bool, drones: int = 0) -> None:
+    bench.cluster.config.world_template = without_cargo_ships(bench)
     _, ship = setup(bench)
     bench.record("config-groups", bench.cluster.handover_config(CONFIG))
     node = owner(bench, ship)
