@@ -2800,12 +2800,13 @@ every group of grids it wants loaded, in place of its last list. The World Autho
 - Once a grid is off the list its unit follows the normal rule. The time without a player has gone on meanwhile, so it
   unloads at once when that is over `unit.idleSeconds`.
 
-The hold can't outlast its reason. The Gateway keeps the list in memory and forgets it 10 minutes after the last word
+The hold can't outlast its reason. The plugin has to call the slot every few seconds: when it is silent for about a
+minute, the World Authority drops its list and says so in its log. The Gateway keeps the list in memory and forgets it 10 minutes after the last word
 from the World Authority. A restarted Gateway has it again with the next word. A grid that no longer exists holds
 nothing. Whether a queue that stands still counts is the plugin's decision.
 
 The log says `Keep loaded: in use are the grids ...` when the list changes, and `Unit placement: unit 9802 loaded on two:
-in use`. `unit.keepLoaded` = false turns the rule off at run time. Self-test: `unit-hold`; model:
+in use`. `unit.keepLoaded` = false turns the rule off at run time. Self-tests: `unit-hold` (Gateway), `keep-loaded` (node); model:
 [`Models/KeepLoaded`](../Models/KeepLoaded/README.md); rig: `octahedron/plugin/tests/shipyard_loaded_cluster.py` in
 CometWorks/worlds.
 
@@ -3051,6 +3052,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |
 | `GET /cluster/character-units`, `POST /cluster/character-wake?client=`, `/character-release?client=&online=[&to=&change=]`, `/character-view?client=&change=`, `/view-hold?client=&change=`, `/character-die?client=&character=&cause=&attacker=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
 | `GET /registry/units/offline/grids[?owner=]`, `POST /registry/units/offline/grids`, `GET /registry/units/offline/grids/missing?after=&limit=` | Registry | SE-2945: the offline units' grids for the Entity List, the PCU tab, cycling and `!grids list` (`{unknown, grids: [{unit, offlineAt, grid}]}`, see GatewayAPI.md); a node's rows of one save (`{unit, stamp, grids}`); the offline units without rows, for the nodes' backfill |
+| `POST /registry/units/hold` | Registry | the World Authority's list of grids in use, in place of its last one: `{groups: [[gridId, ...], ...]}` (see "Grids in use stay loaded") |
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room, or a remote use or pull (its reason in the body, for the log): placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}`, `until` null when the node retires or isn't Active |
 | `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
