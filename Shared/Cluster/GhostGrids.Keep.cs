@@ -400,6 +400,8 @@ internal static partial class GhostGrids
             }
             if (!ghosts[i].Ran)
                 FirstStart(grid);
+            if (ghosts[i].BuiltFor != 0)
+                KeptView.TellUnsynced(grid);
         }
         if (parts is { } mixed)
         {

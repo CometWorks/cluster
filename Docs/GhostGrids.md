@@ -654,6 +654,8 @@ final state and never ran, so nothing on it starts anew.
   does that loads: no place and no bodies are reported. The node lets the bodies and clients that follow the unit wait
   until it runs (`StartsUnderWay`). The log line `stood still for` has the time, and the lines `is built again from its
   shadow` have the causes. The start counts these grids as built again.
+- A client that watches a ghost keeps its copy when the ghost is built anew. A tank's level and an assembler's queue
+  reach it only as changes, so it is told both when such a grid starts (`KeptView.TellUnsynced`).
 - A grid that can't be held is built in the frame of the start. If the unit is taken from the node meanwhile, its held
   grids go. An exception once the unit runs is logged and closes nothing. A node that dies meanwhile has started
   nothing: the unit goes on from its save, as after any crash.
