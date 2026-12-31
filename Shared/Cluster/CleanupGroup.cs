@@ -82,7 +82,8 @@ internal static class CleanupGroup
                 && Whole(trees.Physical.GetGroupNodes(grid), outside: true);
         // A unit's grids that just started here may not have their mechanical links yet (SE-2961).
         return !MySessionComponentTrashPatch.InImportGrace(grid.EntityId)
-            && !InUse(grid)
+            // Not asked in vanilla's pass over all grids (outside null), only when it removes one
+            && !(outside == false && InUse(grid))
             && Single(grid, removingAssembly: outside == false && grid.BlocksCount > 1);
     }
 

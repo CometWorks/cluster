@@ -507,7 +507,11 @@ def p2_grid_cleanup(bench) -> None:
     bench.check(f"the kept grids are overdue for every rule (unvisited >= {overdue} s) and still in the census",
                 min(kept.values()) >= overdue, json.dumps(kept))
 
-    # SE-1711: overdue, it goes with the next sweep once nothing says it is in use.
+    # SE-1711: vanilla's trash removal, called for it as at the end of its countdown, leaves it alone and drops the mark.
+    trash = bench.cluster.node(NODE, f"/trash-test-removal?entityId={grids['IN_USE']}&phase=remove", "POST")
+    bench.check("vanilla's trash removal leaves IN_USE alone, though it would take it otherwise",
+                trash == {"eligible": True, "marked": False, "closed": False}, json.dumps(trash))
+    # Overdue, it goes with the next sweep once nothing says it is in use.
     bench.cluster.node(NODE, "/grid-test-in-use", "POST")
     bench.check("IN_USE is removed by the next sweep once it is no longer in use", _poll(lambda: "IN_USE" not in present(), 30)
                 and _lines(bench, NODE, rf"npc sweep removed grid {grids['IN_USE']} "))
