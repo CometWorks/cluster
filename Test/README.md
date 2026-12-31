@@ -329,6 +329,7 @@ flies on through a ghost.
 
 The same drain with players: `rotation_aboard_scenario.py --idle-ships 12` recycles the node under a player standing on
 a ship, and `SE2943_IDLE_SHIPS=12` adds idle ships to the `rotate` case of `P2-UNITS-ONLY-REGION` on the two-region rig.
+With `--player seated` (SE-3416) the player sits in a base of 3,000 blocks that the next node has to build again.
 
 The SE-3064 cases of `flip_scenario.py` (suite row `P2-TAKE-BACK-BODIES`) check the blocks that have physics bodies of their own, such as
 connectors and doors: a large and a small ship refused with `overlap` and taken back three times, one with a ship
@@ -373,7 +374,9 @@ without the Bugfixes plugin, whose guard in the game's piston code hides a start
 pistons_plate` seats the player in the plate, which stays while the ship is built again.
 
 `CLUSTER_TEST_KEEP_LEGS=built_late CLUSTER_TEST_KEEP_SHIP_EXTRA=3000` with P2-KEEP-VIEW (SE-3416) moves a seated player's
-ship that the target builds again after each stop, and checks that the player's session follows it.
+ship that the target builds again after each stop, and checks that the player's session follows it. The second player
+stands on the ship, then sits on its subgrid, and at last a seat never takes its pilot. `CLUSTER_TEST_KEEP_LATE` picks some
+of these: alone, standing, subgrid, held.
 
 `python Test/keep_view_scenario.py --legs fresh` (SE-3200) builds a grid of 6,000 blocks and changes the player's node while
 the client's confirmation of it is still missing: the probe in the client holds it back. The grid has to stay on the

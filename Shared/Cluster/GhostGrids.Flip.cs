@@ -2891,6 +2891,9 @@ internal static class UnitFaults
     /// <summary>SE-2848: held grids whose mod logic throws at the start, so they are built again.</summary>
     internal static int FailLogic;
 
+    /// <summary>SE-3416: the seats of a unit that starts count as without their pilots until this limit in ms.</summary>
+    internal static int HoldSeats;
+
     internal static void LinkDelay()
     {
         int delay = Volatile.Read(ref PeerDelayMs);

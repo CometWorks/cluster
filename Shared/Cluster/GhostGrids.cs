@@ -295,6 +295,7 @@ internal static partial class GhostGrids
     internal static void Tick()
     {
         PowerOnce.Tick();
+        TickSeats();
         // SE-2939: hooked before the early out, which holds while the node has no unit and no new grid: the first new
         // grid is what ends it.
         HookLifecycle();
