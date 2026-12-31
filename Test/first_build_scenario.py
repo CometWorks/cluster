@@ -345,6 +345,58 @@ class Base:
 
         wait_until(done, 120, f"{label}: {target} simulates the base")
 
+    def slow(self, label: str) -> dict:
+        """The next node needs longer than flip.queryMs to build the base again, after it applied a state: that move
+        fails. One new grant, as placement gives it 15 s later, has to be enough: nothing else is done here.
+        """
+        source, target = self.at, OTHER[self.at]
+        before = self.state(source)
+        slowed = CONFIG | {"ghost.buildMs": "1"}
+        self.bench.cluster.handover_config(slowed)
+        self.bench.cluster.post(f"/registry/units/grant?unit={self.grid}&target={target}")
+        wait_until(
+            lambda: units(self.bench, target, self.grid)["role"] == "shadow",
+            60,
+            f"{label}: shadow on {target}",
+            1,
+        )
+        time.sleep(6)
+        size, gateway = self.size(target), self.size("gateway")
+        node(self.bench, target, f"/first-build-outdate?grid={self.grid}&unit={self.grid}", "POST")
+        self.bench.cluster.handover_config(slowed | {"flip.auto": "true"})
+        start = time.time()
+        wait_until(
+            lambda: row(self.bench, self.grid)["Grant"] is None, 90, f"{label}: the grant ends"
+        )
+        failed = [line for line in self.log("gateway", gateway) if "did not start it" in line]
+        self.check(f"{label}: the move failed", len(failed) == 1, failed)
+        self.check(
+            f"{label}: {source} simulates on", units(self.bench, source, self.grid)["role"] == "sim"
+        )
+        first = time.time() - start
+        time.sleep(15)
+        start = time.time()
+        self.bench.cluster.post(f"/registry/units/grant?unit={self.grid}&target={target}")
+        wait_until(
+            lambda: row(self.bench, self.grid)["Owner"]["Node"] == target
+            and units(self.bench, target, self.grid)["role"] == "sim",
+            120,
+            f"{label}: {target} simulates the base with the second grant",
+        )
+        second = time.time() - start
+        self.at = target
+        time.sleep(5)
+        failed = [line for line in self.log("gateway", gateway) if "did not start it" in line]
+        self.check(f"{label}: the second grant was enough", len(failed) == 1, failed)
+        marks = "asks the Registry", "simulated here from", "waits for the end", "stood still"
+        lines = [x[:300] for x in self.log(target, size) if any(mark in x for mark in marks)]
+        print("\n".join("  " + line for line in failed + lines), flush=True)
+        self.bench.cluster.handover_config(
+            CONFIG | {"ghost.buildMs": "10", "flip.auto": "false"}  # the defaults again
+        )
+        self.whole(label, before)
+        return {"failedAfterS": round(first, 1), "secondS": round(second, 1)}
+
     def start(self, label: str, again: list[int], ships: str) -> None:
         """The move itself: the other node builds the grids in again anew and watches the ships."""
         source, target = self.at, OTHER[self.at]
@@ -515,6 +567,11 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str], moves:
         ways = [[docked]] * 2 + [[loose], [base.grid], [docked, loose]]
         built = sum(base.near(f"change {i + 1}", ways[i // 2 % len(ways)]) for i in range(moves))
         base.check("most changes built a grid again", built > moves / 2, built)
+        done(base)
+    if "slow" in cases:
+        base = Base(bench, "slow", 10, blocks, piston=0)
+        base.flip("so that a ghost stays behind", None)
+        result["slow"] = [base.slow(f"slow build {i + 1}") for i in range(4)]
         done(base)
     if "tool" in cases:
         base = Base(bench, "tools", 3, blocks, piston=0)
