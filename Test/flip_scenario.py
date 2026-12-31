@@ -325,6 +325,7 @@ class Case:
         medbay: bool = False,
         job: bool = False,
         bodies: str = "0",
+        rotors: int = 0,
     ):
         self.bench = bench
         self.name = name
@@ -336,16 +337,17 @@ class Case:
             N1,
             f"/shadow-test-spawn?x={self.x}&y=0&z=0&owner=0&rotor={int(rotor)}"
             f"&static={int(static)}&medbay={int(medbay)}&job={int(job)}"
-            f"&bodies={bodies}",
+            f"&bodies={bodies}&rotors={rotors}",
             "POST",
         )
         self.grid = spawned["grid"]
         self.medbay = spawned.get("medbay", 0)
-        if rotor:
+        grids = 1 + int(rotor) + rotors
+        if grids > 1:
             wait_until(
-                lambda: station(bench, N1, self.grid).get("groupGrids") == 2,
+                lambda: station(bench, N1, self.grid).get("groupGrids") == grids,
                 30,
-                f"{name}: the rotor top is attached",
+                f"{name}: the rotor tops are attached",
             )
         first = station(bench, N1, self.grid)
         wait_until(
@@ -366,17 +368,19 @@ class Case:
             30,
             f"{name}: node-1 owns the unit",
         )
-        if rotor:
-            # A later unit pass that adds the top gives a grant back.
-            wait_until(
+        self.grids = [self.grid]
+        if grids > 1:
+            # A later unit pass that adds the tops gives a grant back.
+            self.grids = wait_until(
                 lambda: len(
-                    node(bench, N1, f"/lifecycle-test-state?ids={self.grid}")[
+                    held := node(bench, N1, f"/lifecycle-test-state?ids={self.grid}")[
                         "entities"
                     ][0]["unitGrids"]
                 )
-                == 2,
+                == grids
+                and held,
                 30,
-                f"{name}: the unit holds the rotor top",
+                f"{name}: the unit holds the rotor tops",
             )
 
     def check(self, label: str, ok: bool, detail: str = "") -> bool:
