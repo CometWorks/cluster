@@ -308,7 +308,7 @@ has to end on the respawn screen without a forced reconnect.
 `python Test/body_alone_scenario.py` (P2-BODY-ALONE, SE-3398) floats a client between stations and a ship of 10,000 blocks
 with broadcast controllers and antennas, and recycles their node, so that the body goes alone to a hot spare that has none
 of them. No grid may stand still for over 3 s on the client's screen, and none is built in one frame. With `--late` the
-spare builds slowly and waits only 3 s for a shadow: the builds under way have to be hurried, not started again.
+spare builds slowly and waits only 2 s for a shadow: the builds under way have to be hurried, not started again.
 `python Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS, SE-3032) runs on the
 Earth fixture with two rendering clients: node-2 shows the second client a ghost of the first client's character,
 which node-1 simulates. It checks that the stock client lists the ghost where the character is and follows it while it

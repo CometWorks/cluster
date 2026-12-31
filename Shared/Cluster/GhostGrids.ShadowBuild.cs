@@ -62,6 +62,7 @@ internal static partial class GhostGrids
         if (wait.Over)
             return 0;
         int missing = 0;
+        bool under = false;
         foreach (var (grid, header, changed, removed) in message.Grids)
         {
             AheadGrid worked = ahead?.Grids.GetValueOrDefault(grid);
@@ -75,7 +76,10 @@ internal static partial class GhostGrids
                 // It was built while the handler thread compared the state with what stood here before. The owner sends
                 // the state again, else the comparison would take a long frame.
                 if (changed.Count >= AheadBlocks && worked?.Revision != Ghosts[grid].Revision)
+                {
                     missing++;
+                    under = true;
+                }
                 continue;
             }
             missing++;
@@ -120,10 +124,11 @@ internal static partial class GhostGrids
         // gets more of each frame first.
         if (now - wait.Since >= ReadyWaitMs)
         {
-            bool under = false;
-            foreach (var (grid, _, _, _) in message.Grids)
-                under |= Hurry(grid);
-            if (under && now - wait.Since < 2 * ReadyWaitMs)
+            bool hurries = now - wait.Since < 2 * ReadyWaitMs;
+            if (hurries)
+                foreach (var (grid, _, _, _) in message.Grids)
+                    under |= Hurry(grid);
+            if (hurries && under)
             {
                 if (!wait.Hurried)
                     Log(

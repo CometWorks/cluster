@@ -11,8 +11,9 @@ player's screen for up to 25 s, and the spare froze for 8 s when it built the la
 Checks: the body goes alone, every grid of the view is taken over (none lost), none stands still for over 3 s, the spare
 builds no shadow at once, and each controller knows all antennas. Prints how long the spare took for the large ship.
 
---late: the spare builds 1 ms a frame and a shadow waits 3 s (flip.readyWaitSeconds). Its builds then have to be hurried,
-not started again. The time the grids stand still isn't checked, since the body waits no longer than that either.
+--late: the spare builds 1 ms a frame and a shadow waits 2 s (flip.readyWaitSeconds), less than the large ship takes. The
+builds then have to be hurried, not started again. The time the grids stand still isn't checked, since the body waits no
+longer than that either.
 """
 
 from __future__ import annotations
@@ -90,7 +91,7 @@ def scenario(bench, args) -> None:
     time.sleep(20)  # the client has loaded what is around it, and the units are saved
     settings = {"flip.auto": "true"}
     if args.late:
-        settings |= {"ghost.buildMs": "1", "flip.readyWaitSeconds": "3"}
+        settings |= {"ghost.buildMs": "1", "flip.readyWaitSeconds": "2"}
     bench.record("settings", bench.cluster.handover_config(settings))
     time.sleep(3)
     asked = time.monotonic()
