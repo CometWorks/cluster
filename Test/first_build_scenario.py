@@ -482,7 +482,7 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str], moves:
             )
             base.check(f"change {i + 1}: one docked grid was built again", built)
         done(base)
-    bench.cluster.handover_config(CONFIG)
+    bench.cluster.handover_config(CONFIG | {"unit.startOverFrames": "true"})  # the default again
     if "close" in cases:
         base = Base(bench, "close", 8, blocks, piston=0, pair=1)
         loose = [g.split(":") for g in base.state(N1)["same"]["grids"] if g.endswith("False")]
