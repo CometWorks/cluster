@@ -244,10 +244,11 @@ such units until its drain's patience runs out, and a closing one saves them in 
 waits up to 10 s for a unit it has stopped and the target has not started yet.
 
 **Frozen units.** A stopped owner that hasn't heard "started" within `flip.queryMs`, and a shadow with no state or end
-marker for that long (after an acked T, or since its last state), ask the Registry who owns the unit. While the grant is
-pending the Registry probes the target, and the answer binds it. "Started" commits the grant. "Not started" is a promise
-never to start at that grant, after which the owner resumes at a new epoch and a late end marker is dropped. A node that
-can't reach the Registry keeps the unit frozen.
+marker for that long (after an acked T, or since the last state that came for its grant), ask the Registry who owns the
+unit. A state answered with "building" counts too (SE-3407): the owner is still there, however long the target needs to
+build a grid again. While the grant is pending the Registry probes the target, and the answer binds it. "Started"
+commits the grant. "Not started" is a promise never to start at that grant, after which the owner resumes at a new epoch
+and a late end marker is dropped. A node that can't reach the Registry keeps the unit frozen.
 
 **A failure in the tick.** Each unit's flip, stop, resume, shadow stream and save, and each step of the ghost
 grid tick, catches its own exceptions (SE-3379, `GhostGrids.Guard.cs`), so one unit that fails can't hold up the
