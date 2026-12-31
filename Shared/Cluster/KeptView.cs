@@ -6,7 +6,9 @@ using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Replication;
 using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.World;
@@ -1241,6 +1243,27 @@ internal static partial class KeptView
         if (brings)
             Count("waitedForIds");
         return brings;
+    }
+
+    /// <summary>SE-2848: the grid is simulated from now on, and its ghost was built anew while clients kept their copy of the
+    /// one before. A ghost tells them nothing, since a client may know better from the grid's owner.</summary>
+    internal static void TellUnsynced(MyCubeGrid grid)
+    {
+        if (
+            !Enabled
+            || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || grid.GetFatBlocks().Where(block => block is MyGasTank or MyAssembler).ToList()
+                is not { Count: > 0 } blocks
+        )
+            return;
+        foreach (MyClient client in server.m_clientStates.Values.ToArray())
+        foreach (MyCubeBlock block in blocks)
+            if (
+                client.IsReady
+                && MyExternalReplicable.FindByObject(block) is IMyReplicable replicable
+                && client.Replicables.ContainsKey(replicable)
+            )
+                DeltaAppliers.TellUnsynced(client.State.EndpointId.Id.Value, block);
     }
 
     private static bool SitsIn(ulong clientId, MyCubeGrid grid) =>

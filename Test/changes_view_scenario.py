@@ -142,6 +142,7 @@ class Views(Rig):
         self.lagging: Counter = Counter()
         self.compared = 0
         self.built_again = False
+        self.hurt = False
         self.flips: list[dict] = []
         self.is_open = False  # A's terminal
         self.late = False  # at the first change A leaves the docked floor's node before the floor does
@@ -471,6 +472,7 @@ class Views(Rig):
         again, with flip.keepParts too."""
         main, floor = self.main["grid"], self.docked["grid"]
         owner = self.owner(main)
+        self.hurt = self.hurt or hurt
         skip = "" if hurt else REBUILDS
         self.node(
             owner,
@@ -525,7 +527,8 @@ class Views(Rig):
                 text,
             )
             starts[name] = [int(n) for n in found.groups()] if found else None
-        self.built_again = self.built_again or starts["main"][2] > 0
+        # A ghost that got damage is built again before the owner stops, which the line above doesn't count (SE-2848).
+        self.built_again = self.built_again or starts["main"][2] > 0 or self.hurt
         starts["causes"] = re.findall(
             r"grid (\d+) with \d+ blocks is built again from its shadow: ([^\r\n]{0,200})",
             text,

@@ -15,8 +15,7 @@ BASE-BUILD and has the numbers as JSON.
 --breaks then disturbs the builds, slowed down for it (ghost.buildMs=1): the link between the nodes is cut while the target
 builds the grids again that ran there; the target dies while the base stands still and is built after the end marker, and while
 it loads; and it gets the order to move back in the middle of that build. An explosion, a save and an order to move meet the
-base when some of its grids are loaded. A start that throws, and a mod's logic that fails in it, cost the base nothing. Ghosts
-that got damage are built again before the base stops. The base is whole after each. --old is for a build that makes the base
+base when some of its grids are loaded. A start that throws, and a mod's logic that fails in it, cost the base nothing. The base is whole after each. --old is for a build that makes the base
 in one frame.
 """
 
@@ -324,24 +323,6 @@ class BigBase(first.Base):
         restart(self.bench, target)
         time.sleep(10)
         self.config()
-
-        # The ghosts there got the damage too, and nobody knows what they show. The flip comes with the first state.
-        label = "a base that was hit moves at once"
-        self.run_move("so that ghosts stay behind")
-        source, target = self.at, first.OTHER[self.at]
-        node(self.bench, source, BLAST.replace("9000", "100"), "POST")
-        time.sleep(5)
-        before = self.state(source)
-        size = (self.bench.run_root / f"{target}.log").stat().st_size
-        self.shadow_on(target)
-        node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
-        self.settled(label, before)
-        late = [
-            line
-            for line in self.log(target, size)
-            if "is built again from its shadow" in line and "builder is unknown" in line
-        ]
-        self.check(f"{label}: they are built again before it stops", not late, str(len(late)))
 
         # The same blast does hit the base once it runs.
         node(self.bench, self.at, BLAST, "POST")
