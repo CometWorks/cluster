@@ -122,7 +122,9 @@ class BigBase(first.Base):
                 if now["Owner"]["Node"] == target and now["Grant"] is None:
                     state = self.state(target, True)
                     return state["present"] and state["physics"] == self.grids
-                if now["Owner"]["Node"] == source and time.time() - asked > 20:
+                if now["Grant"] is None:  # Given back, and the owner may not know the next one yet.
+                    shadow()
+                elif now["Owner"]["Node"] == source and time.time() - asked > 20:
                     asked = time.time()
                     node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
                 return False
@@ -320,6 +322,7 @@ class BigBase(first.Base):
         self.bench.cluster.kill(slot=target)
         self.settled(label, before)
         restart(self.bench, target)
+        time.sleep(10)
         self.config()
 
         # The ghosts there got the damage too, and nobody knows what they show. The flip comes with the first state.
