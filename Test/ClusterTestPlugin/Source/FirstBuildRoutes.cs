@@ -36,7 +36,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
 
     public static void Register()
     {
-        // POST /first-build-spawn?x=&y=&z=&blocks=&pilot=0|1&piston=0|1|2 (2: on the ship) -> {grid, blocks}: the base and a docked ship of a sixth of its size.
+        // POST /first-build-spawn?x=&y=&z=&blocks=&pilot=0|1&piston=0|1|2 (2: on the ship)&pair=0|1 -> {grid, blocks}: the base and a docked ship of a sixth of its size. A pair: a second one that touches the first.
         TestRoutes.Add(
             "POST",
             "/first-build-spawn",
@@ -50,10 +50,11 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 int blocks = (int)TestRoutes.Double(context, "blocks");
                 bool pilot = TestRoutes.Double(context, "pilot") != 0;
                 int piston = (int)TestRoutes.Double(context, "piston");
+                bool pair = context.Request.QueryString["pair"] == "1";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(at, blocks, pilot, piston))
+                    TestRoutes.OnGameThread(() => Spawn(at, blocks, pilot, piston, pair))
                 );
             }
         );
@@ -175,7 +176,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 yield return (block, component);
     }
 
-    private static object Spawn(Vector3D at, int blocks, bool pilot, int piston)
+    private static object Spawn(Vector3D at, int blocks, bool pilot, int piston, bool pair)
     {
         long[] owners = MySession
             .Static.Players.GetAllIdentities()
@@ -199,7 +200,9 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
             Base6Directions.Direction.Up,
             Base6Directions.Direction.Forward
         );
-        station.Add<MyObjectBuilder_ShipConnector>("Connector", 5, top, 5, up);
+        int[] docks = pair ? new[] { 5, 15 } : new[] { 5 };
+        foreach (int z in docks)
+            station.Add<MyObjectBuilder_ShipConnector>("Connector", 5, top, z, up);
         station.Add<MyObjectBuilder_MotorAdvancedStator>("LargeAdvancedStator", 20, top, 5);
         if (piston == 1)
             station.Add<MyObjectBuilder_ExtendedPistonBase>("LargePistonBase", 25, top, 5);
@@ -228,29 +231,35 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
         station.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", 35, top, 35);
 
         // Connector faces 0.3 m apart.
-        var ship = new RichTestHarness.GridBuilder(
-            "first-build-ship",
-            at + new Vector3D(5, top, 5) * 2.5 + new Vector3D(0, 2.8, 0),
-            0
-        );
-        ship.Add<MyObjectBuilder_ShipConnector>(
-            "Connector",
-            0,
-            0,
-            0,
-            new SerializableBlockOrientation(
-                Base6Directions.Direction.Down,
-                Base6Directions.Direction.Forward
-            )
-        );
-        ship.Armor(0, 1, 0);
-        int roof = Slab(ship, blocks / 6, 10, 2);
-        ship.Armor(0, roof, 0);
-        if (piston == 2)
-            ship.Add<MyObjectBuilder_ExtendedPistonBase>("LargePistonBase", 0, roof + 1, 0);
-        Own(owners, station, ship);
+        List<RichTestHarness.GridBuilder> ships = new();
+        foreach (int z in docks)
+        {
+            var ship = new RichTestHarness.GridBuilder(
+                "first-build-ship",
+                at + new Vector3D(5, top, z) * 2.5 + new Vector3D(0, 2.8, 0),
+                0
+            );
+            ship.Add<MyObjectBuilder_ShipConnector>(
+                "Connector",
+                0,
+                0,
+                0,
+                new SerializableBlockOrientation(
+                    Base6Directions.Direction.Down,
+                    Base6Directions.Direction.Forward
+                )
+            );
+            ship.Armor(0, 1, 0);
+            int roof = Slab(ship, blocks / 6, 10, 2);
+            ship.Armor(0, roof, 0);
+            if (piston == 2)
+                ship.Add<MyObjectBuilder_ExtendedPistonBase>("LargePistonBase", 0, roof + 1, 0);
+            ships.Add(ship);
+        }
+        Own(owners, ships.Prepend(station).ToArray());
         var grid = (MyCubeGrid)station.Build();
-        ship.Build();
+        foreach (RichTestHarness.GridBuilder ship in ships)
+            ship.Build();
         if (pilot)
             SeatPilot(grid);
         return new { grid = grid.EntityId, blocks = station.Builder.CubeBlocks.Count };

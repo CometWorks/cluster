@@ -14,6 +14,8 @@ ToolCore welders and blocks of two owners has a ship of a sixth of its size dock
   undock SE-3407: one of the two docked grids is built again at each change, and closed grids are swept every 2 s, so each
          start undocks what the last one docked. The links of the connectors stay whole, also when undocking throws
          (/unit-fault?failUndock=1). First with, then without unit.startOverFrames
+  close  SE-3407: two docked ships that touch, and the base, are built again in turn. None loses a block, gets a dent or
+         takes damage; prints in which frames after the start a ship was not held by its connector
   tool   a base without a piston: its tools are switched while the other node shows it, then it changes the node; there and
          back, twice
   hit    a base that nothing but the damage would build again: the other node shows it and gets the damage too, then
@@ -40,7 +42,7 @@ import bench as bench_module
 from cluster import wait_until
 from flip_scenario import CONFIG, N1, N2, node, row, units
 
-CASES = ("load", "move", "ship", "undock", "tool", "hit", "pilot")
+CASES = ("load", "move", "ship", "undock", "close", "tool", "hit", "pilot")
 MODS = ("3040438530", "3412657089")
 SOURCE = Path(os.environ.get("MODS_SOURCE", ""))
 # Optional: a folder with performance.cfg and mods.txt (one Workshop id per line, all in MODS_SOURCE), to measure with a
@@ -66,15 +68,16 @@ class Base:
         pilot: int = 0,
         piston: int = 1,
         big: bool = False,
+        pair: bool = False,
     ):
         self.bench, self.name, self.at = bench, name, N1
         made = node(
             bench,
             N1,
-            f"/{'big-base' if big else 'first-build'}-spawn?x={index * 200000}&y=300000&z=0&blocks={blocks}&pilot={pilot}&piston={piston}",
+            f"/{'big-base' if big else 'first-build'}-spawn?x={index * 200000}&y=300000&z=0&blocks={blocks}&pilot={pilot}&piston={piston}&pair={int(pair)}",
             "POST",
         )
-        self.grids = made["grids"] if big else 3 + (piston > 0)
+        self.grids = made["grids"] if big else 3 + (piston > 0) + pair
         self.grid = made["grid"]
         time.sleep(3)
         joined = {}
@@ -329,6 +332,45 @@ class Base:
             self.check(f"{label}: the links of the connectors are whole on {name}", torn == 0, torn)
         return built
 
+    def close(self, label: str, ships: list[int], again: list[int], before: dict) -> bool:
+        """Moves the base while the other node has to build some of its grids again. False when none of them was."""
+        source, target = self.at, OTHER[self.at]
+
+        def shadow() -> bool:
+            if row(self.bench, self.grid)["Grant"] is None:
+                self.bench.cluster.post(f"/registry/units/grant?unit={self.grid}&target={target}")
+            return units(self.bench, target, self.grid)["role"] == "shadow"
+
+        wait_until(shadow, 60, f"{label}: shadow on {target}", 1)
+        wait_until(lambda: self.state(target, True)["present"], 60, f"{label}: ghosts on {target}")
+        time.sleep(3)
+        size = self.size(target)
+        for grid in again:
+            node(self.bench, target, f"/first-build-outdate?grid={grid}&unit={self.grid}", "POST")
+        ids = ",".join(map(str, ships))
+        node(self.bench, target, f"/dock-watch?base={self.grid}&ships={ids}", "POST")
+        node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
+
+        def done() -> bool:
+            now = row(self.bench, self.grid)
+            return (
+                now["Owner"]["Node"] == target
+                and units(self.bench, target, self.grid)["role"] == "sim"
+            )
+
+        wait_until(done, 60, f"{label}: {target} simulates the base")
+        self.at = target
+        time.sleep(8)
+        seen = node(self.bench, target, "/dock-watch")
+        print(f"  {label} built again {again}: {json.dumps(seen)}", flush=True)
+        ways = [line for line in self.log(target, size) if "simulated here from" in line]
+        whole = {
+            ship: [now["blocks"], now["bones"]] for ship, now in seen["ships"].items()
+        } == before["ships"]
+        self.check(f"{label}: no ship lost a block or was dented", whole, seen["ships"])
+        self.check(f"{label}: nothing damaged a ship", not seen["damage"], seen["damage"])
+        return len(ways) == 1 and ", 0 built again" not in ways[0]
+
 
 def world(bench) -> Path:
     """Cluster-Simple with the two mods."""
@@ -361,7 +403,7 @@ def install_mods(bench, processes: list[str]) -> None:
             )
 
 
-def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str]) -> None:
+def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str], moves: int = 16) -> None:
     processes = [N1, N2, "wa-1"]
     bench.cluster.config.world_template = world(bench)
     bench.cluster.kill()
@@ -411,6 +453,21 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str]) -> Non
             base.check(f"change {i + 1}: one docked grid was built again", built)
         done(base)
     bench.cluster.handover_config(CONFIG)
+    if "close" in cases:
+        base = Base(bench, "close", 8, blocks, piston=0, pair=True)
+        loose = [g.split(":") for g in base.state(N1)["same"]["grids"] if g.endswith("False")]
+        ships = [int(g[0]) for g in sorted(loose, key=lambda g: -int(g[1]))[:2]]
+        ids = ",".join(map(str, ships))
+        node(bench, N1, f"/dock-watch?base={base.grid}&ships={ids}", "POST")
+        now = node(bench, N1, "/dock-watch")["ships"]
+        before = {"ships": {ship: [one["blocks"], one["bones"]] for ship, one in now.items()}}
+        print(f"  ships {before}", flush=True)
+        ways = [ships[:1], ships, [base.grid], [base.grid, *ships]]
+        built = sum(
+            base.close(f"change {i + 1}", ships, ways[i // 2 % 4], before) for i in range(moves)
+        )
+        base.check("most changes built a grid again", built > moves / 2, built)
+        done(base)
     if "tool" in cases:
         base = Base(bench, "tools", 3, blocks, piston=0)
         result["tool"] = [base.flip(f"change {i + 1}", (i + 1) % 2, old) for i in range(4)]
@@ -437,15 +494,18 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--blocks", type=int, default=12000)
     parser.add_argument("--loads", type=int, default=4)
+    parser.add_argument("--moves", type=int, default=16, help="of the case close")
     parser.add_argument("--expect", choices=("old", "new"), default="new")
     parser.add_argument("--cases", default=",".join(CASES))
     args = parser.parse_args()
 
     def run(bench):
-        scenario(bench, args.blocks, args.loads, args.expect == "old", args.cases.split(","))
+        scenario(
+            bench, args.blocks, args.loads, args.expect == "old", args.cases.split(","), args.moves
+        )
 
     run.regular_nodes = 2
-    if "undock" in args.cases:
+    if "undock" in args.cases or "close" in args.cases:
         os.environ["CLUSTER_GROUP_SCRUB_SECONDS"] = "2"
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-first-build")
     results = bench_module.HOST.results / label

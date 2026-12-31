@@ -153,6 +153,7 @@ internal static class TestRoutes
         DroneHubRoutes.Register(); // SE-3363 a base with docked drones, projectors and welders
         VoxelFlipWatch.Register(); // SE-2849 the rock under a mining ship at a flip
         ModsRoutes.Register(); // SE-3168 what the mods of the live world keep of a ship
+        DockWatchRoutes.Register(); // SE-3407 a docked ship in the first frames after a start
         FirstBuildRoutes.Register(); // SE-3335 a large base that loads and changes nodes
         BuildPhaseRoutes.Register(); // SE-2848
         ProjectorBaseRoutes.Register(); // SE-3377 a base with large blueprints that changes nodes
