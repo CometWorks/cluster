@@ -2845,7 +2845,10 @@ instead: the unit's own, else the one with the fewest units.
   to the far node with everyone aboard and its neighbors, and the region tier would take them back after
   `RegionConfirmSeconds`. So a unit loaded in the player's own region stays there too, and the session goes back to it
   (SE-3098). If its node retires, is a hot spare or is held in a link loss, the unit comes to the player. The same goes
-  for a unit that is offline or in another region, and for a respawn inside one region.
+  for a unit that is offline or in another region with nobody aboard, and for a respawn inside one region.
+- A dead player who selects a base in another region while someone else is aboard goes to the base (SE-3377). Brought to
+  the player, it took the one aboard along and stood still for the change. Aboard counts who is alive and connected,
+  seated or on foot on the unit. Without anyone aboard the base comes to the player, as before.
 - A terminal, camera or remote control request from a far node for a grid of the unit is refused: "This station runs on
   another server. Come closer to use it."
 - The region tier leaves the unit, a carrier within `unit.contactMeters` of it and a body on foot beside it where they
@@ -3032,7 +3035,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactRegionTakeoverSeconds` | 3.5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
 | `unit.contactAtRest` | true | units at rest within `unit.contactMeters` of a ship that a player is aboard or beside come onto one node before anything moves; false: only a unit that moves is brought over (Registry) |
 | `unit.regionOnFoot` | true | players on foot beside a unit count for its region, and a body alone beside a unit isn't sent to another region (SE-3026); false: only players aboard count (Registry) |
-| `unit.stayHome` | true | a unit that a plugin declares to stay in the home region is never moved to another one, and players and ships of other regions come to it; a dead player goes back to a unit in its own region (see "Units that stay home", SE-3063, SE-3098); false: a unit follows its players (Registry) |
+| `unit.stayHome` | true | a unit that a plugin declares to stay in the home region is never moved to another one, and players and ships of other regions come to it; a dead player goes back to a unit in its own region, and to one in another region while someone else is aboard (see "Units that stay home", SE-3063, SE-3098, SE-3377); false: a unit follows its players (Registry) |
 | `unit.keepMoved` | true | a player aboard a unit that has moved counts on its new node before that node reports the player, and the region tier leaves a pinned or summoned unit alone (SE-3026); false: a nearby player of another node can win the unit in those seconds (Registry) |
 | `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
 | `unit.contactTakeoverSeconds` | 2.5 | what a takeover may take: a pair on a contact course whose boxes touch sooner than this plus the age of its places, and that closes in at `unit.contactWaitMps` or faster, is not brought onto one node, by any rule, until the units have passed or slowed down (Registry, SE-3029) |

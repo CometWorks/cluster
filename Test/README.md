@@ -179,7 +179,8 @@ In `broken_crew` another player sits in a seat that stays with the ship and
 flies it on. In `remote` the ship stays whole, and its pilot flies another grid by remote control meanwhile. Run at most
 two of them in one run.
 In the `P2-STAYHOME-BASE*` rows (SE-3098) it selects a station and then a base in its own region with others there: the
-base stays, unless its node retires.
+base stays, unless its node retires. In `P2-STAYHOME-VISIT` (SE-3377) it selects a base of the other region where a
+friend stands: the base stays with the friend, and the player comes to it.
 `python Test/unit_respawn_scenario.py [--cases ...]` (P2-UNIT-RESPAWN, SE-2911) has a player with no client respawn at
 the medical room of a unit: offline, simulated on the other node, switched off, and pinned to the other node. The
 first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
