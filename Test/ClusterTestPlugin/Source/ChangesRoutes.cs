@@ -730,7 +730,7 @@ internal static class ChangesRoutes
                 prefix: new HarmonyMethod(typeof(ChangesRoutes), nameof(Saved))
             );
             harmony.Patch(
-                AccessTools.Method(type, "StartFromShadow"),
+                AccessTools.Method(type, "StartUnit"),
                 postfix: new HarmonyMethod(typeof(ChangesRoutes), nameof(Started))
             );
             harmony.Patch(

@@ -179,15 +179,15 @@ internal static partial class GhostGrids
     )
     {
         long unit = shadow.Unit;
-        MyObjectBuilder_CubeGrid[] anew = StartsOverFrames
-            ? builders.Where(builder => PartCause(unit, builder) != null).ToArray()
-            : [];
+        if (!StartsOverFrames)
+            return false;
+        Dictionary<MyObjectBuilder_CubeGrid, string> causes = builders
+            .Select(builder => (Builder: builder, Cause: PartCause(unit, builder)))
+            .Where(part => part.Cause != null)
+            .ToDictionary(part => part.Builder, part => part.Cause);
+        MyObjectBuilder_CubeGrid[] anew = causes.Keys.ToArray();
         if (anew.Sum(builder => builder.CubeBlocks.Count) < HeldStartBlocks)
             return false;
-        string causes = string.Join(
-            ", ",
-            anew.Select(builder => PartCause(unit, builder)).Distinct().Take(6)
-        );
         long epoch = UnitService.StateOf(unit).Epoch;
         long began = Environment.TickCount64;
         void Started()
@@ -204,8 +204,10 @@ internal static partial class GhostGrids
                 return;
             }
             Log(
-                $"unit {unit} stood still for {Environment.TickCount64 - began} ms while {anew.Length} of its grids with {anew.Sum(builder => builder.CubeBlocks.Count)} blocks were built: {causes}"
+                $"unit {unit} stood still for {Environment.TickCount64 - began} ms while {anew.Length} of its grids with {anew.Sum(builder => builder.CubeBlocks.Count)} blocks were built"
             );
+            foreach ((MyObjectBuilder_CubeGrid builder, string cause) in causes)
+                NoteRebuilt(unit, builder, cause);
             start();
             ClusterRuntime.WakeHeartbeat();
         }

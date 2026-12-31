@@ -497,6 +497,8 @@ internal static partial class GhostGrids
             }
         }
 
+        // A held grid was built for this start, only some frames earlier.
+        MyCubeGrid[] held = kept.Select(part => part.Ghost.Entity).Where(IsHeld).ToArray();
         List<MyEntity> created = Create(unit, anew.Select(part => part.Builder));
         SimulateKept(
             unit,
@@ -506,7 +508,7 @@ internal static partial class GhostGrids
             steady,
             (created, builders)
         );
-        Interlocked.Add(ref m_keptStarts, kept.Count);
+        Interlocked.Add(ref m_keptStarts, kept.Count - held.Length);
         AddCost(ref m_startTicks, ref m_startMaxTicks, started);
         Log(
             "unit "
@@ -516,15 +518,15 @@ internal static partial class GhostGrids
                 + " (stamp "
                 + shadow.Stamp
                 + ", "
-                + kept.Count
+                + (kept.Count - held.Length)
                 + " of "
                 + builders.Length
                 + " grids with "
-                + kept.Sum(part => part.Ghost.Entity.BlocksCount)
+                + kept.Select(part => part.Ghost.Entity).Except(held).Sum(grid => grid.BlocksCount)
                 + " blocks, "
-                + created.Count
+                + (created.Count + held.Length)
                 + " built again with "
-                + created.OfType<MyCubeGrid>().Sum(grid => grid.BlocksCount)
+                + created.OfType<MyCubeGrid>().Concat(held).Sum(grid => grid.BlocksCount)
                 + " blocks, "
                 + kept.Sum(part => part.Ended.Count)
                 + " mod logics started anew, "

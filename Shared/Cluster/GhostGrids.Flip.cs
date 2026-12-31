@@ -1557,25 +1557,8 @@ internal static partial class GhostGrids
             .ToArray();
         shadow.DecodeMs = Us(Stopwatch.GetTimestamp() - started) / 1000;
         ScriptMemory.Arrived(shadow.PluginStates, builders);
-        if (!StartOverFrames(shadow, builders, Start))
-            Start();
-        void Start()
-        {
-            // SE-2916: the shadow's entities become the simulated grids where they can.
-            if (!StartInPlace(shadow, builders, steady))
-                Materialize(
-                    shadow.Unit,
-                    builders,
-                    shadow.Stamp,
-                    "its shadow at the end marker",
-                    steady
-                );
-            BuildLoose(shadow.Unit, shadow.Loose, shadow.WallTicks);
-            PluginHandoverService.Arrived(
-                builders.Select(grid => grid.EntityId),
-                shadow.PluginStates
-            );
-        }
+        if (!StartOverFrames(shadow, builders, () => StartUnit(shadow, builders, steady)))
+            StartUnit(shadow, builders, steady);
         IgcDeliveryService.UnitArriving(
             shadow.Unit,
             builders
@@ -1584,6 +1567,26 @@ internal static partial class GhostGrids
                 .Select(block => block.EntityId)
         );
         Interlocked.Increment(ref m_flipStarts);
+    }
+
+    /// <summary>Game thread, the frame in which the unit of a flip starts here.</summary>
+    private static void StartUnit(
+        ShadowUnit shadow,
+        MyObjectBuilder_CubeGrid[] builders,
+        HashSet<long> steady
+    )
+    {
+        // SE-2916: the shadow's entities become the simulated grids where they can.
+        if (!StartInPlace(shadow, builders, steady))
+            Materialize(
+                shadow.Unit,
+                builders,
+                shadow.Stamp,
+                "its shadow at the end marker",
+                steady
+            );
+        BuildLoose(shadow.Unit, shadow.Loose, shadow.WallTicks);
+        PluginHandoverService.Arrived(builders.Select(grid => grid.EntityId), shadow.PluginStates);
     }
 
     // ------------------------------------------------------------------ both: the grids follow the role

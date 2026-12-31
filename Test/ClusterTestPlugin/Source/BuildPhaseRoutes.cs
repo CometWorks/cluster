@@ -20,7 +20,7 @@ internal static class BuildPhaseRoutes
         ("saves", "ClusterPlugin.GhostGrids", "TickUnitSaves"),
         ("conveyors", "Sandbox.Game.GameSystems.Conveyors.MyConveyorLine", "UpdateIsWorking"),
         ("slice", "ClusterPlugin.SlicedBuild", "Step"),
-        ("start", "ClusterPlugin.GhostGrids", "StartFromShadow"),
+        ("start", "ClusterPlugin.GhostGrids", "StartUnit"),
         ("load", "ClusterPlugin.GhostGrids", "MaterializeNow"),
         ("closeOld", "ClusterPlugin.GhostGrids", "CloseShadows"),
         ("make", "Sandbox.Game.Entities.MyEntities", "CreateFromObjectBuilder"),

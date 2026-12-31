@@ -604,11 +604,12 @@ unit in place as above, so no grid runs while one that it is docked or attached 
 final state and never ran, so nothing on it starts anew.
 
 - A load holds all grids of a unit of 2,000 blocks or more.
-- At a move the shadow phase has built anew what would not be kept (`RenewCause`). What changed after that, or is not ready
-  after `flip.readyWaitSeconds`, is built after the end marker: over several frames from 500 blocks on, else at once. The
-  unit stands still meanwhile, 0.5 s for 13,000 blocks on the test host, and counts as resuming, as a unit does that
-  loads: no place and no bodies are reported. The node lets the bodies and clients that follow the unit wait until it runs
-  (`StartsUnderWay`). The log line `stood still for` has the time and the causes.
+- At a move the shadow phase has built anew what would not be kept (`RenewCause`). What changed after that, or is not
+  ready after `flip.readyWaitSeconds`, is built after the end marker: over several frames from 500 blocks on, else at
+  once. The unit stands still meanwhile, 0.5 s for 13,000 blocks on the test host, and counts as resuming, as a unit
+  does that loads: no place and no bodies are reported. The node lets the bodies and clients that follow the unit wait
+  until it runs (`StartsUnderWay`). The log line `stood still for` has the time, and the lines `is built again from its
+  shadow` have the causes. The start counts these grids as built again.
 - A grid that can't be held is built in the frame of the start. If the unit is taken from the node meanwhile, its held
   grids go. An exception once the unit runs is logged and closes nothing. A node that dies meanwhile has started
   nothing: the unit goes on from its save, as after any crash.
