@@ -428,7 +428,10 @@ body arrives, with the grid's speed at that point added. A body in the air (jetp
 same way within 3 m of a grid when it is slower than 5 m/s against it. A faster one, one that
 stands on the ground or on a station next to the ship, and any body whose grid the node
 doesn't have, gets a place in the world: the one it had at T, or the last one on the ghost. The place goes behind the body's builder in an XML
-comment, which an older target ignores. Transfers from and to a ghost's inventories are
+comment, which an older target ignores. The unit is stopped by then, so nothing that goes wrong with one body may keep
+it there (SE-3372): a body whose place can't be read goes with the one in the world, and a body on foot that can't be
+taken at all stays on the source as a body alone, which hops after the unit about a second later. The pilots are looked
+up before the stop: when that fails, the grant is given back and the unit simulates on. The log says which. Transfers from and to a ghost's inventories are
 refused (`GhostGridPatches.cs`), since the ghost only shows what the target holds. A lethal hit between T and the
 release doesn't kill the body on the source, seated or standing: the hit goes along (`/cluster/character-die`) and the
 body dies on the target once its player controls it there, or on the source if the unit resumes. After the release the

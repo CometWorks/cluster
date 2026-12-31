@@ -70,6 +70,11 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             CLUSTER_TEST_UNDERWAY_PART picks parts: 1 = 30 m/s, 2 = beside another unit, 3 = 100 m/s, room and rest,
             4 = rotor, taken back, accelerating, 5 = on a loose block, 6 = the deck dropping, character.keepBody on,
             7 = taken back and built again 3 s later, 8 = the same with the player offline
+  beside    run alone. SE-3372: a station changes nodes while the player flies back and forth over its deck at 10 m/s, too
+            fast to go along on it and with nothing under its feet. The station stops once and is on the other node at
+            once; before, it stood still for 7 s and came back, again and again. Then the same with one part of taking a
+            body along failing (/stop-fault): its place on the station, then all of it
+  pilotfault run alone. The same with a pilot failing: the ship doesn't stop, and goes once the fault is gone
   hungaboard run alone. The game thread of the node with the pilot, its ship and a station hangs for good (the process and
             its heartbeats go on). The Registry must notice, the other node takes both units and the player over, each
             once and with what was saved, and the hung process ends by itself. The client is left alone meanwhile: the
@@ -150,6 +155,8 @@ ALONE = (
     "hops",
     "keepbody",
     "underway",
+    "beside",
+    "pilotfault",
     "wake",
     "hungaboard",
     "hungwakes",
@@ -3476,6 +3483,173 @@ def case_underway(run: Run) -> None:
     # Last: its client starts anew.
     if "8" in part:
         offline_leg(hold=3)
+
+
+def stops(bench, node: str, unit: int) -> dict:
+    """How often UNIT stopped on NODE, how often that led to an end marker, and its longest standstill that ended there."""
+    begun = finished = 0
+    longest, since = 0.0, None
+    # Two log files have each line, the node's own with "Thread".
+    for line in _lines(bench, node, rf"Thread.*ghost: unit {unit} "):
+        at = re.search(r"\d\d:\d\d:\d\d\.\d+", line)
+        at = datetime.strptime(at[0], "%H:%M:%S.%f") if at else None
+        if "sim -> stopped" in line:
+            begun, since = begun + 1, at
+        elif "stopped at T for" in line:
+            finished += 1
+        elif "stopped -> sim" in line and since and at:
+            longest = max(longest, round((at - since).total_seconds(), 1) % 86400)
+    return {"begun": begun, "finished": finished, "longestS": longest}
+
+
+def stop_leg(
+    run: Run, label: str, part: str = "", flier_body: int = 0
+) -> tuple[str, str]:
+    """One change of node, with PART of taking a body along failing: the unit must stop once and go. The source and the
+    target. FLIER_BODY flies back and forth meanwhile."""
+    bench = run.bench
+    source = unit_owner(bench, run.grid)
+    target = N1 if source == N2 else N2
+    bench.cluster.node(source, f"/stop-fault?part={part}", "POST")
+    before = stops(bench, source, run.grid)
+    stop = threading.Event()
+
+    def fly() -> None:
+        turn = 0
+        while not stop.is_set():
+            # 5 m each way; written often, as the dampeners brake.
+            speed = 10 if turn // 10 % 2 else -10
+            _try(
+                bench.cluster.node,
+                source,
+                f"/fast-test-velocity?entity={flier_body}&vx={speed}&vy=0&vz=0",
+                "POST",
+            )
+            turn += 1
+            time.sleep(0.05)
+
+    flier = threading.Thread(target=fly, daemon=True)
+    if flier_body:
+        flier.start()
+    bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node={target}")
+    moved = _poll(lambda: unit_owner(bench, run.grid) == target, 40, interval=0.1)
+    bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node=")
+    stop.set()
+    if flier_body:
+        flier.join(10)
+    thrown = bench.cluster.node(source, "/stop-fault", "POST")["thrown"]
+    after = stops(bench, source, run.grid)
+    begun = after["begun"] - before["begun"]
+    finished = after["finished"] - before["finished"]
+    run.check(
+        f"{label}: the unit stops once and goes",
+        moved and begun == finished == 1,
+        f"stopped {begun} times, {finished} with an end marker, longest standstill {after['longestS']} s, "
+        f"on {unit_owner(bench, run.grid)}, {thrown} faults",
+    )
+    if part:
+        run.check(f"{label}: the fault was there", thrown > 0, str(thrown))
+    # Until the unit is where it stays: without the fix it may still be on its way.
+    time.sleep(3)
+    return source, target
+
+
+def case_beside(run: Run) -> None:
+    bench, api = run.bench, run.api
+    x, y, z = _character(api)["position"]
+    here = node_of(bench)
+    run.grid = grid = bench.cluster.node(
+        here,
+        f"/shadow-test-spawn?x={x}&y={y + 4000}&z={z}&owner=0&pb=0&gravity=1&name=beside",
+        "POST",
+    )["grid"]
+    make_unit(bench, grid, here)
+    body = body_row(bench)["Character"]
+
+    def hover(node: str) -> None:
+        """Over the middle of the deck, on the jetpack."""
+        for at in ("", "&x=27.5&y=2.6&z=0"):
+            bench.cluster.node(
+                node,
+                f"/fast-test-aboard?ship={grid}&carrier={grid}&entity={body}{at}&vx=0&vy=0&vz=0",
+                "POST",
+            )
+            time.sleep(0.5)
+        for _ in range(4):
+            if (_character(api) or {}).get("jetpack"):
+                break
+            api.set_input_state(keys=["X"], mode="enqueue")
+            time.sleep(2)
+
+    def one_body(label: str, node: str) -> None:
+        there = _poll(
+            lambda: node_of(bench) == node and body_row(bench).get("Node") == node, 30
+        )
+        time.sleep(2)
+        found = {name: living(bench, body).get(name) for name in (N1, N2)}
+        run.check(
+            f"beside: {label}: the player is on {node}, alive in the same body",
+            there
+            and body_row(bench).get("Character") == body
+            and ((_character(api) or {}).get("health") or 0) > 0,
+            json.dumps(
+                {"session": node_of(bench), "row": body_row(bench), "bodies": found}
+            )[:400],
+        )
+
+    connected = connected_at(bench)
+    hover(here)
+    _, target = stop_leg(run, "beside: the player flies by", flier_body=body)
+    one_body("the player flies by", target)
+    if unit_owner(bench, grid) == here:
+        # What follows needs a unit that can move.
+        return
+    hover(target)
+    _, target = stop_leg(run, "beside: its place fails", part="place")
+    one_body("its place fails", target)
+    hover(target)
+    # It isn't taken along, and follows as a body alone.
+    _, target = stop_leg(run, "beside: its body fails", part="body")
+    one_body("its body fails", target)
+    run.check(
+        "beside: the client never reconnected",
+        connected_at(bench) == connected,
+        json.dumps([connected, connected_at(bench)]),
+    )
+
+
+def case_pilotfault(run: Run) -> None:
+    bench, api = run.bench, run.api
+    run.cockpit = _enter_nearest_cockpit(bench, api)
+    run.grid = run.cockpit["gridId"]
+    make_unit(bench, run.grid, N1)
+    _poll(lambda: body_row(bench).get("Carrier") == run.grid, 30)
+    connected = connected_at(bench)
+    bench.cluster.node(N1, "/stop-fault?part=pilot", "POST")
+    before = stops(bench, N1, run.grid)
+    bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node={N2}")
+    time.sleep(20)
+    during = stops(bench, N1, run.grid)
+    thrown = bench.cluster.node(N1, "/stop-fault", "POST")["thrown"]
+    run.check(
+        "pilotfault: the ship never stops while its pilot can't be read",
+        during == before and unit_owner(bench, run.grid) == N1 and thrown > 0,
+        json.dumps([before, during, unit_owner(bench, run.grid), thrown]),
+    )
+    # The pin is still there: with the fault gone it goes.
+    moved = _poll(lambda: unit_owner(bench, run.grid) == N2, 60, interval=0.2)
+    bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node=")
+    follows = _poll(
+        lambda: node_of(bench) == N2 and body_row(bench).get("Node") == N2, 30
+    )
+    run.check(
+        "pilotfault: afterwards the ship goes with its pilot in the seat",
+        moved
+        and follows
+        and (_character(api) or {}).get("state") == "sitting"
+        and connected_at(bench) == connected,
+        json.dumps([node_of(bench), body_row(bench), _character(api)])[:400],
+    )
 
 
 def bodyless_ms(api, stop: threading.Event, gaps: list) -> None:

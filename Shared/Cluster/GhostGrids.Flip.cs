@@ -947,6 +947,20 @@ internal static partial class GhostGrids
     private static void StopUnitNow(FlipState flip, long nowMs, VoxelCuts.Near cuts)
     {
         long started = Stopwatch.GetTimestamp();
+        List<CharacterUnits.Rider> pilots;
+        try
+        {
+            pilots = CharacterUnits.Pilots(UnitGrids(flip.Unit));
+        }
+        catch (Exception exception)
+        {
+            UnitService.Abandon(flip.Unit);
+            Interlocked.Increment(ref m_flipAbandons);
+            Log(
+                $"flip of unit {flip.Unit} to {flip.Target} abandoned, its pilots can't be read: grant {flip.Grant} given back: {exception}"
+            );
+            return;
+        }
         MyObjectBuilder_CubeGrid[] builders = CaptureUnit(flip.Unit, save: true);
         if (builders.Length == 0 || !UnitService.Stop(flip.Unit, flip.Grant))
             return;
@@ -973,7 +987,7 @@ internal static partial class GhostGrids
             PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)) ?? "{}"
         );
         // SE-2861: the bodies aboard go with the final state, and their clients follow once the target started.
-        CharacterUnits.AtStop(flip.Unit, flip.Target, flip.Grant, grids);
+        CharacterUnits.AtStop(flip.Unit, flip.Target, flip.Grant, grids, pilots);
         IgcDeliveryService.UnitStopped(flip.Unit, grids);
         LooseState[] loose =
             CarriesLoose && Volatile.Read(ref flip.TakesLoose) == flip.Attempt
