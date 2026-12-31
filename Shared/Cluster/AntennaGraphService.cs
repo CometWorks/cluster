@@ -1100,7 +1100,7 @@ public static class AntennaGraphService
     /// once it has been inside the zone for antenna.proxyColocationHideSeconds, and installed again as soon as it
     /// leaves it. A co-location that works brings the grid here within that grace and its real antenna replaces the
     /// proxy anyway, so only a stuck one is hidden. While hidden it also relays nothing here; the grid is in direct
-    /// reach of everything near it, on its own node.
+    /// reach of everything near it, on its own node. Laser antennas are left alone (SE-3285).
     /// </summary>
     private static double m_nextUnitSpheres;
 
@@ -1138,7 +1138,11 @@ public static class AntennaGraphService
             entries = m_entries;
         var candidates = new List<(long, Vector3D)>();
         foreach (KeyValuePair<long, Installed> proxy in InstalledProxies)
-            if (!proxy.Value.Entity.Closed)
+            // SE-3285: a laser antenna draws no HUD marker, and a link to it needs its proxy (MyLaserAntennaSeams).
+            if (
+                !proxy.Value.Entity.Closed
+                && proxy.Value.Entity is not MyProxyAntenna { Broadcaster: MyLaserBroadcaster }
+            )
                 candidates.Add((proxy.Key, proxy.Value.Entity.PositionComp.GetPosition()));
         // A hidden one has no entity: its position is in its entry. Few, so parsing them costs nothing.
         foreach (AntennaGraphEntry entry in entries)
