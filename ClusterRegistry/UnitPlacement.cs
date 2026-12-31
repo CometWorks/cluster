@@ -448,6 +448,7 @@ internal sealed partial class DirectGateway
             wake,
             now
         );
+        PlanHeld(registry, rows, SteadyNodes(rows, served, retiring, held), keep, now); // SE-3366
         _unitDrainFailed.IntersectWith(
             rows.Where(row => retiring.Contains(row.Owner.Node)).Select(row => row.Unit)
         );

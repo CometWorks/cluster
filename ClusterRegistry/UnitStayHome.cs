@@ -71,17 +71,30 @@ internal sealed partial class DirectGateway
             _homeNodes = _steadyNodes = [];
             return;
         }
+        _steadyNodes = SteadyNodes(rows, served, retiring, held);
+        _homeNodes = [.. _steadyNodes.Where(IsHome)];
+    }
+
+    /// <summary>The serving nodes that neither retire nor are held in a link loss, the home region's first, then the one
+    /// with the fewest units.</summary>
+    private string[] SteadyNodes(
+        UnitRow[] rows,
+        HashSet<string> served,
+        HashSet<string> retiring,
+        IReadOnlySet<string> held
+    )
+    {
         var units = rows.Where(row => !row.Offline)
             .GroupBy(row => row.Owner.Node)
             .ToDictionary(group => group.Key, group => group.Count());
-        _steadyNodes =
+        return
         [
             .. served
                 .Where(node => !retiring.Contains(node) && !held.Contains(node))
-                .OrderBy(node => units.GetValueOrDefault(node))
+                .OrderBy(node => IsHome(node) ? 0 : 1)
+                .ThenBy(node => units.GetValueOrDefault(node))
                 .ThenBy(node => node, StringComparer.Ordinal),
         ];
-        _homeNodes = [.. _steadyNodes.Where(IsHome)];
     }
 
     /// <summary>A unit that stays home and is abroad (the rule was off, no home node served, or the declaration is new)
