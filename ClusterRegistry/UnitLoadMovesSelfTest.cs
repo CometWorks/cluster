@@ -1,5 +1,6 @@
 using System.Net;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace ClusterRegistry;
 
@@ -51,6 +52,8 @@ internal static partial class SelfTest
             $"a player nearby gets it at once: {moves}\n{log}"
         );
 
+        TestNoReturnForNearerPlayer(Check);
+
         // The grouping: a unit that stays is left out; near a player of the group it holds the group.
         DirectGateway.GroupMember player = new(0, 0, 0, Client: 1, Near: 1000);
         DirectGateway.GroupMember far = new(3000, 0, 0, 0, 5, 100, Stays: true);
@@ -82,13 +85,133 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-3364: the base is spread to "two" at 101 s and there from 130 s on. At 150 s its player, who stayed on "one",
+    /// comes nearer, as on Octahedron, where 11 of 32 units moved for load came straight back for such a player.</summary>
+    private static void TestNoReturnForNearerPlayer(Action<bool, string> check)
+    {
+        const long ship = 9900;
+        // The moves of the base and the log, with the player's ship (or the player on foot) as "nearer" puts it.
+        (int Moves, string Log) Replay(
+            Func<int, UnitPlace> nearer,
+            bool onFoot = false,
+            double restAfter = 700000,
+            double simAfter = 1,
+            int seconds = 225,
+            bool kept = false,
+            UnitPlace? walker = null
+        )
+        {
+            (int moves, _, string log) = ReplayLoadMoves(
+                "100",
+                0,
+                seconds,
+                (second, scene) =>
+                {
+                    // Another load on "one": the base alone is under the budget.
+                    scene.Rest["one"] = second < 130 ? 700000 : restAfter;
+                    scene.Sim = second < 130 ? 1 : simAfter;
+                    if (kept && second is > 0 and < 150)
+                        scene.Places[ship] = At(9000);
+                    if (second < 150)
+                        return;
+                    if (onFoot)
+                        scene.OnFoot.Add(ship);
+                    if (walker is { } at)
+                    {
+                        scene.OnFoot.Add(ship + 2);
+                        scene.Places[ship + 2] = at;
+                    }
+                    scene.Places[ship] = nearer(second);
+                },
+                kept
+            );
+            return (moves, log);
+        }
+        // The sphere of the base has a radius of 40 m around [10, 20, 30].
+        static UnitPlace At(double gap, double y = 20, double speed = 0) =>
+            new(50 + gap, y, 30, 0, true, Speed: speed, LoadUs: 1000, AtRest: speed == 0);
+
+        // Flying past at 100 m/s, 900 m away: near by the player's speed, on a course that misses.
+        static UnitPlace Passing(int second) => At(900, 100 * (second - 190), 100);
+        (int moves, string log) = Replay(Passing);
+        check(
+            moves == 1 && log.Contains($"unit {TestUnit} stays on two, its player on one is "),
+            $"a player flying past doesn't bring the base back: {moves} moves\n{log}"
+        );
+        (moves, log) = Replay(_ => At(300));
+        check(moves == 1, $"nor one who stops 300 m away: {moves} moves\n{log}");
+
+        // The reasons to stay are gone: the node has room for the base, or the time is over.
+        (moves, log) = Replay(_ => At(300), restAfter: 100000);
+        check(moves == 2, $"a node with room gets the base back: {moves} moves\n{log}");
+        (moves, log) = Replay(_ => At(300), restAfter: 300000);
+        check(moves == 1, $"one that would be over its budget with it doesn't: {moves}\n{log}");
+        (moves, log) = Replay(_ => At(300), restAfter: 100000, simAfter: 0.5, seconds: 300);
+        check(
+            moves == 2 && log.Contains("stays on two") && log.Contains("is still too slow"),
+            $"a slow node waits as well, for unit.loadMoveQuietSeconds: {moves} moves\n{log}"
+        );
+
+        // Kept loaded for its owner with nobody near, and moved for load by that plan.
+        (moves, log) = Replay(Passing, kept: true);
+        check(
+            moves == 1 && log.Contains("its owner can use it") && log.Contains("stays on two"),
+            $"a kept unit stays too: {moves} moves\n{log}"
+        );
+
+        // In reach, a ghost is not enough.
+        (moves, log) = Replay(_ => At(80), onFoot: true);
+        check(moves == 1, $"on foot 80 m away: {moves} moves\n{log}");
+        (moves, log) = Replay(_ => At(60), onFoot: true);
+        check(moves == 2, $"on foot 60 m away, the base comes: {moves} moves\n{log}");
+        (moves, log) = Replay(_ => At(500, speed: 100), onFoot: true);
+        check(moves == 2, $"on a jetpack 5 s away, it comes too: {moves} moves\n{log}");
+        // Circling the base 250 m away at 100 m/s: it may be there in 2.5 s, the one on foot 30 m away in 3 s.
+        static UnitPlace Circling(int second)
+        {
+            (double sin, double cos) = Math.SinCos(second * 100 / 290.0);
+            return At(250, speed: 100) with { X = 10 + 290 * cos, Y = 20 + 290 * sin };
+        }
+        (moves, log) = Replay(Circling, walker: At(30));
+        check(moves == 2, $"on foot at the base while a ship flies past: {moves} moves\n{log}");
+        (moves, log) = Replay(Circling, walker: At(300));
+        check(moves == 1, $"with both out of reach it stays: {moves} moves\n{log}");
+        // A ship at the base joins it by the contact rules, on the base's node.
+        (moves, log) = Replay(second => At(Math.Max(20, 800 - 50 * (second - 150)), speed: 50));
+        check(
+            moves == 1 && log.Contains($"unit {ship} granted to two"),
+            $"a ship on a contact course goes to the base: {moves} moves\n{log}"
+        );
+    }
+
+    /// <summary>What a replay's scene may change each second.</summary>
+    private sealed class LoadScene(
+        Dictionary<long, UnitPlace> places,
+        Dictionary<string, double> rest
+    )
+    {
+        internal Dictionary<long, UnitPlace> Places => places;
+
+        /// <summary>Each node's load beside its units.</summary>
+        internal Dictionary<string, double> Rest => rest;
+
+        /// <summary>The simulation speed of "one".</summary>
+        internal double Sim = 1;
+
+        /// <summary>The ships that are gone, their players on foot on "one" in their place.</summary>
+        internal readonly HashSet<long> OnFoot = [];
+    }
+
     /// <summary>Runs placement for <paramref name="seconds"/>, a pass a second, and counts the grants of the base and of the
     /// others. A move of the base takes 29 s, one of another unit 3 s. With <paramref name="visitorAt"/>, a player of node
-    /// "two" is beside the base from that second on.</summary>
+    /// "two" is beside the base from that second on. A <paramref name="play"/> of its own replaces what happens in the
+    /// live case.</summary>
     private static (int Base, int Others, string Log) ReplayLoadMoves(
         string? quiet,
         int visitorAt,
-        int seconds
+        int seconds,
+        Action<int, LoadScene>? play = null,
+        bool kept = false
     )
     {
         using var bed = new UnitBed();
@@ -99,6 +222,8 @@ internal static partial class SelfTest
             {
                 ["unit.placement"] = "true",
                 ["unit.loadMoveQuietSeconds"] = quiet,
+                // A slow node is found out in 10 s.
+                ["unit.keepWindowSeconds"] = "20",
             }
         );
         // The base is parked at [10, 20, 30] with a radius of 40 m.
@@ -149,6 +274,32 @@ internal static partial class SelfTest
             ["three"] = 27719,
         };
         Dictionary<long, int> granted = [];
+        var scene = new LoadScene(places, rest);
+        if (kept)
+        {
+            // The player of the ship owns the base and has a world-ready session.
+            places[TestUnit] = places[TestUnit] with
+            {
+                Keep = new UnitKeep([ship], [], true),
+            };
+            Type sessionType = typeof(DirectGateway).GetNestedType("ClientSession", flags)!;
+            object session = Activator.CreateInstance(
+                sessionType,
+                flags | BindingFlags.Public,
+                null,
+                [(ulong)ship, new IPEndPoint(IPAddress.Loopback, 1), null],
+                null
+            )!;
+            sessionType
+                .GetField("Client")!
+                .SetValue(
+                    session,
+                    RuntimeHelpers.GetUninitializedObject(typeof(DirectClientChannel))
+                );
+            sessionType.GetField("WorldReady")!.SetValue(session, true);
+            object clients = typeof(DirectGateway).GetField("_clients", flags)!.GetValue(gateway)!;
+            clients.GetType().GetMethod("TryAdd")!.Invoke(clients, [(ulong)ship, session]);
+        }
         int baseMoves = 0,
             otherMoves = 0;
         var log = new StringWriter();
@@ -156,11 +307,12 @@ internal static partial class SelfTest
         for (int second = 0; second <= seconds; second++)
         {
             // The node gets over its budget, and later gets its second group of players.
-            if (second == 20)
+            play?.Invoke(second, scene);
+            if (play == null && second == 20)
                 rest["one"] = 700000;
-            if (second == 81)
+            if (play == null && second == 81)
                 rest["two"] = 100000;
-            if (second == 98)
+            if (play == null && second == 98)
             {
                 places[busy] = new(500000, 0, 0, 50, true, AtRest: true, LoadUs: 1000);
                 registry.CreateUnit(busy, "one");
@@ -188,7 +340,7 @@ internal static partial class SelfTest
                     node,
                     [
                         .. places
-                            .Where(x => On(x.Key) == node)
+                            .Where(x => On(x.Key) == node && !scene.OnFoot.Contains(x.Key))
                             .Select(x => new UnitReport(
                                 x.Key,
                                 UnitReport.Sim,
@@ -204,12 +356,15 @@ internal static partial class SelfTest
                     bed.Nodes[node].Epoch,
                     [
                         .. places
-                            .Where(x => x.Value.Aboard && On(x.Key) == node)
+                            .Where(x =>
+                                x.Value.Aboard
+                                && (scene.OnFoot.Contains(x.Key) ? "one" : On(x.Key)) == node
+                            )
                             .Select(x => new CharacterUnitReport(
                                 (ulong)x.Key,
                                 x.Key,
                                 x.Key + 50000,
-                                x.Key,
+                                scene.OnFoot.Contains(x.Key) ? 0 : x.Key,
                                 true,
                                 false,
                                 false,
@@ -217,7 +372,7 @@ internal static partial class SelfTest
                                 x.Value.X,
                                 x.Value.Y,
                                 x.Value.Z,
-                                0,
+                                x.Value.Speed,
                                 false
                             )),
                     ]
@@ -238,6 +393,7 @@ internal static partial class SelfTest
                             3000,
                             1000,
                             0,
+                            SimulationRatio: nodes[i] == "one" ? scene.Sim : 1,
                             UnitsLoadUs: rest[nodes[i]]
                                 + places.Where(x => On(x.Key) == nodes[i]).Sum(x => x.Value.LoadUs)
                         )

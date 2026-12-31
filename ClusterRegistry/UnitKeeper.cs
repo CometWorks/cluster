@@ -96,6 +96,9 @@ internal sealed class UnitKeeper
         public readonly Queue<(DateTime At, bool Slow)> Samples = [];
         public bool Stepped;
 
+        /// <summary>Below the wanted speed too often when last measured. The samples start over after a step.</summary>
+        public bool Late;
+
         /// <summary>Since when the node has been over its budget, null while it isn't.</summary>
         public DateTime? OverSince;
     }
@@ -107,6 +110,9 @@ internal sealed class UnitKeeper
 
     /// <summary>When each unit started, for as long as it can't lose its place.</summary>
     private readonly Dictionary<long, DateTime> _fresh = [];
+
+    /// <summary>SE-3364: whether the node was too slow when it was last measured.</summary>
+    internal bool TooSlow(string node) => _watch.TryGetValue(node, out Watch? watch) && watch.Late;
 
     /// <summary>The units that wait for room, for their cooldown or behind a limit, as of the last plan.</summary>
     internal HashSet<long> Waiting { get; } = [];
@@ -239,12 +245,14 @@ internal sealed class UnitKeeper
 
         foreach (KeepNode node in nodes)
         {
-            KeepUnit[] here = [.. running.Where(unit => unit.Node == node.Name).Reverse()];
-            if (here.Length == 0)
-                continue;
             (double slow, double seconds) = Slow(node.Name);
             bool measured = seconds >= settings.WindowSeconds / (_watch[node.Name].Stepped ? 5 : 2);
             bool late = measured && slow > settings.SlowShare;
+            if (measured)
+                _watch[node.Name].Late = late;
+            KeepUnit[] here = [.. running.Where(unit => unit.Node == node.Name).Reverse()];
+            if (here.Length == 0)
+                continue;
             bool over =
                 _watch[node.Name].OverSince is { } since
                 && (now - since).TotalSeconds >= settings.SettleSeconds;

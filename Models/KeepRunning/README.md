@@ -43,4 +43,29 @@ like a slow node, except that the plan doesn't wait for a `fresh` or `recent` un
 [GhostFlip](../GhostFlip/README.md). The self-test `unit-keeper` runs the plan for hours against nodes whose speed
 falls with their load and covers all of these but the last.
 
-Run `Models/check.sh KeepRunning`. The guarded run has 560,663 distinct states.
+## SentAway
+
+`SentAway.tla` has one unit, which load moves from node A to node B, and its player, who stays on A and then comes nearer
+([SE-3364](https://tasks.cometworks.se/tasks/SE-3364)). It covers `DirectGateway.StaysAway` in
+`ClusterRegistry/UnitGroupMoves.cs`.
+
+| Model | Code |
+|---|---|
+| `gap` | the player is beyond the near range (`UnitSpread.NearOf`), within it, or in reach (`unit.contactMeters`, `unit.contactSeconds`) |
+| `over` | A is too slow (`UnitKeeper.TooSlow`), or would be over `unit.nodeLoadUs` with the unit |
+| `sent` | the unit's last grant was for load: `_unitSentAway` |
+| `recent` | `unit.loadMoveQuietSeconds` aren't over: `LoadMoveWaits` |
+| `Spread`, `Pull` | the spread and the nearest player's rule of `DirectGateway.DecideUnit` |
+
+`SentAway.cfg` checks that the unit doesn't go straight back to a node that still has too much (`NoReturn`), that a unit in
+reach may come at once (`Touch`), that a player who stays near gets it in the end (`NearGets`) and that it comes to rest.
+
+| Defect | Without | Violates |
+|---|---|---|
+| `NoStay.cfg` | the wait | `NoReturn` |
+| `NoReach.cfg` | the exception for a player in reach | `Touch` |
+| `NoEnd.cfg` | the end of the wait | `NearGets` |
+
+Not modeled: contact courses, pins, summonses and retiring nodes, which move the unit whatever this rule says.
+
+Run `Models/check.sh KeepRunning`. The guarded runs have 560,663 and 118 distinct states.
