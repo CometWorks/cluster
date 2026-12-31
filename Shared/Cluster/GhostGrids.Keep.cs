@@ -68,6 +68,7 @@ internal static partial class GhostGrids
             upgrades = Interlocked.Read(ref m_keptUpgrades),
             starts = Interlocked.Read(ref m_keptStarts),
             rebuiltStarts = causes,
+            held = m_held.Count,
         };
         if (reset)
         {
@@ -188,6 +189,7 @@ internal static partial class GhostGrids
                 KeepIds = true,
                 Left = unit,
                 LeftMs = Environment.TickCount64,
+                Ran = true,
                 Disabled = disabled,
                 Blocks = grid.BlocksCount,
                 MaxSpeed = grid.IsStatic
@@ -396,6 +398,8 @@ internal static partial class GhostGrids
                 )
                     DeltaAppliers.ResumeTimer(timer, saved);
             }
+            if (!ghosts[i].Ran)
+                FirstStart(grid);
         }
         if (parts is { } mixed)
         {
@@ -404,8 +408,10 @@ internal static partial class GhostGrids
             DockAgain(ghosts.Select(ghost => ghost.Entity), builders);
             for (int i = 0; i < ghosts.Count; i++)
                 Seat(ghosts[i].Entity, builders[i]);
-            RelockGears(unit, mixed.Created);
+            RelockGears(unit, all);
         }
+        if (StartsOverFrames && whole.Length > 1)
+            PowerOnce.Begin();
         KeepAsleep(unit, whole, all, neighbors, steady);
         UnitService.SetUnitGrids(unit, whole.Select(builder => builder.EntityId));
         ContractOffers.AdoptStarted();

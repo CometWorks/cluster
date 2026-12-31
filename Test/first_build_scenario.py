@@ -7,10 +7,10 @@ extracted, in a folder of their id (or id.sbm). A static base with a rotor, a pi
 ToolCore welders and blocks of two owners has a ship of a sixth of its size docked.
 
   load   unload and load on the other node, --loads times: longest frame and time until it runs, the base is unchanged
-  pilot  the same twice for a base with a person in a seat: the grid with the seat is still made in one frame
-  move   the base changes the node there and back, twice. The grid with the piston is built again each time, and the docked
-         ship stays at its connector (SE-3343)
-  ship   the same with the piston on the docked ship: the base is kept and the ship is built again
+  pilot  the same twice for a base with a person in a seat
+  move   the base changes the node there and back, twice. No grid is built again at the start (SE-2848), and the docked ship
+         stays at its connector (SE-3343)
+  ship   the same with the piston on the docked ship
   tool   a base without a piston: its tools are switched while the other node shows it, then it changes the node; there and
          back, twice
 
@@ -37,27 +37,51 @@ from flip_scenario import CONFIG, N1, N2, node, row, units
 CASES = ("load", "move", "ship", "tool", "pilot")
 MODS = ("3040438530", "3412657089")
 SOURCE = Path(os.environ.get("MODS_SOURCE", ""))
+# Optional: a folder with performance.cfg and mods.txt (one Workshop id per line, all in MODS_SOURCE), to measure with a
+# live server's plugin settings and mods.
+LIVE_SETUP = Path(os.environ.get("LIVE_SETUP", "none"))
+
+
+def mods() -> list[str]:
+    listed = LIVE_SETUP / "mods.txt"
+    return listed.read_text().split() if listed.is_file() else list(MODS)
+
+
 OTHER = {N1: N2, N2: N1}
 
 
 class Base:
-    def __init__(self, bench, name: str, index: int, blocks: int, pilot: int = 0, piston: int = 1):
+    def __init__(
+        self,
+        bench,
+        name: str,
+        index: int,
+        blocks: int,
+        pilot: int = 0,
+        piston: int = 1,
+        big: bool = False,
+    ):
         self.bench, self.name, self.at = bench, name, N1
-        self.grids = 3 + (piston > 0)
         made = node(
             bench,
             N1,
-            f"/first-build-spawn?x={index * 200000}&y=300000&z=0&blocks={blocks}&pilot={pilot}&piston={piston}",
+            f"/{'big-base' if big else 'first-build'}-spawn?x={index * 200000}&y=300000&z=0&blocks={blocks}&pilot={pilot}&piston={piston}",
             "POST",
         )
+        self.grids = made["grids"] if big else 3 + (piston > 0)
         self.grid = made["grid"]
         time.sleep(3)
-        wait_until(
-            lambda: node(bench, N1, f"/first-build-join?grid={self.grid}", "POST")["docked"],
-            60,
-            f"{name}: the ship docks",
-            1,
-        )
+        joined = {}
+
+        def join() -> bool:
+            joined.update(node(bench, N1, f"/first-build-join?grid={self.grid}", "POST"))
+            return joined["docked"] and joined["geared"]
+
+        try:
+            wait_until(join, 60, f"{name}: the ships dock", 1)
+        except Exception:
+            print(joined, flush=True)
+            raise
         try:
             bench.cluster.post(f"/registry/units/create?unit={self.grid}&node={N1}")
         except Exception as exception:  # noqa: BLE001 - the unit pass was faster
@@ -80,14 +104,19 @@ class Base:
             and all(m.endswith("True") for m in state["same"]["merges"])
             and len(state["same"]["tools"]) == 2
             and state["powered"] == 2
+            and all("Locked" in g for g in state["same"]["gears"])
             and all(n > 0 for n in state["scripts"])
             and state["same"]["pilots"] == pilot
-            and state["same"]["grids"][0] == f"{self.grid}:{made['blocks']}:True",
+            and f"{self.grid}:{made['blocks']}:True" in state["same"]["grids"],
             state,
         )
 
-    def state(self, name: str) -> dict:
-        return node(self.bench, name, f"/first-build-state?grid={self.grid}")
+    def state(self, name: str, light: bool = False) -> dict:
+        return node(
+            self.bench,
+            name,
+            f"/first-build-state?grid={self.grid}{'&light=true' if light else ''}",
+        )
 
     def check(self, label: str, passed: bool, detail="") -> None:
         text = detail if isinstance(detail, str) else json.dumps(detail)
@@ -109,7 +138,9 @@ class Base:
         }
         self.check(f"{label}: nothing on the base changed", not differs, differs)
         self.check(
-            f"{label}: every grid has its physics", after["physics"] == self.grids, str(after["physics"])
+            f"{label}: every grid has its physics",
+            after["physics"] == self.grids,
+            str(after["physics"]),
         )
         time.sleep(3)
         later = self.state(self.at)["scripts"]
@@ -131,7 +162,7 @@ class Base:
         started = time.time()
         post(f"/registry/units/load?unit={self.grid}&node={target}")
         wait_until(
-            lambda: (s := self.state(target))["present"] and s["physics"] == self.grids,
+            lambda: (s := self.state(target, True))["present"] and s["physics"] == self.grids,
             120,
             f"{label}: loaded on {target}",
             0.1,
@@ -162,7 +193,7 @@ class Base:
 
         wait_until(shadow, 60, f"{label}: shadow on {target}")
         # The ghosts of a base this large take a while.
-        wait_until(lambda: self.state(target)["present"], 60, f"{label}: ghosts on {target}")
+        wait_until(lambda: self.state(target, True)["present"], 60, f"{label}: ghosts on {target}")
         time.sleep(6)
         if active is not None:
             switched = node(
@@ -199,7 +230,7 @@ class Base:
         kept = all(now.get(grid) == entity for grid, entity in ghost["entities"].items())
         print("\n".join("  " + line for line in again), flush=True)
         if active is None:
-            self.check(f"{label}: only the grid with the piston is built again", len(again) == 1, again)
+            self.check(f"{label}: no grid is built again at the start", not again, again)
         elif rebuilt:
             self.check(f"{label}: without the change the base is built again", again and not kept)
         else:
@@ -220,7 +251,7 @@ def world(bench) -> Path:
     items = "".join(
         f'<ModItem FriendlyName="{mod}"><Name>{mod}.sbm</Name><PublishedFileId>{mod}</PublishedFileId>'
         "<PublishedServiceName>Steam</PublishedServiceName></ModItem>"
-        for mod in MODS
+        for mod in mods()
     )
     for name in ("Sandbox.sbc", "Sandbox_config.sbc"):
         path = target / name
@@ -229,17 +260,26 @@ def world(bench) -> Path:
     return target
 
 
+def install_mods(bench, processes: list[str]) -> None:
+    for process in processes:
+        (bench.run_root / f"{process}-data").mkdir(parents=True, exist_ok=True)
+        if (LIVE_SETUP / "performance.cfg").is_file():
+            shutil.copy(
+                LIVE_SETUP / "performance.cfg", bench.run_root / f"{process}-data/Performance.cfg"
+            )
+        for mod in mods():
+            source = next(p for p in (SOURCE / mod, SOURCE / f"{mod}.sbm") if p.is_dir())
+            shutil.copytree(
+                source, bench.run_root / f"{process}-data/Mods/{mod}.sbm", dirs_exist_ok=True
+            )
+
+
 def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str]) -> None:
     processes = [N1, N2, "wa-1"]
     bench.cluster.config.world_template = world(bench)
     bench.cluster.kill()
     bench.cluster.prepare(wipe=True)
-    for process in processes:
-        for mod in MODS:
-            source = next(p for p in (SOURCE / mod, SOURCE / f"{mod}.sbm") if p.is_dir())
-            shutil.copytree(
-                source, bench.run_root / f"{process}-data/Mods/{mod}.sbm", dirs_exist_ok=True
-            )
+    install_mods(bench, processes)
     bench.cluster.start(processes)
     bench.cluster.wait_ready(nodes=processes)
     bench.cluster.handover_config(CONFIG)

@@ -2142,7 +2142,7 @@ class Rig:
                     # The pilot of a grid that stays sits down in the seat's next update.
                     and all(
                         re.search(
-                            rf"#{ship['plateSeat']}/ComponentContainer/Components(:|/ComponentData#MyHierarchy)",
+                            r"#\d+/ComponentContainer/Components(:|/ComponentData#MyHierarchy)",
                             line,
                         )
                         for line in result[0]["differsFirst"]

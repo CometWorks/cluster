@@ -160,6 +160,7 @@ internal static partial class GhostGrids
             return;
         foreach ((MyEntity holder, int count) in holders)
         {
+            SetHeld(holder.EntityId, false);
             if (ByEntity.TryRemove(holder.EntityId, out Ghost ghost))
             {
                 Interlocked.Decrement(ref m_count);

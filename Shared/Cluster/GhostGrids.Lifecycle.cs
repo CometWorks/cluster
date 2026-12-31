@@ -1011,11 +1011,12 @@ internal static partial class GhostGrids
     /// Game thread: the clean-ups for a unit built from a copy (its auto-save, its stopped
     /// or parked state): a pilot whose body is already on the node leaves its seat (a duplicate body otherwise), a
     /// seat's stray character goes, and a grid now counted in another unit here is left out (a stale member).
-    /// Returns the builders to build.
+    /// Returns the builders to build. Without <paramref name="pilots"/> the seats stay as they are.
     /// </summary>
     private static MyObjectBuilder_CubeGrid[] CleanResume(
         long unit,
-        MyObjectBuilder_CubeGrid[] builders
+        MyObjectBuilder_CubeGrid[] builders,
+        bool pilots = true
     )
     {
         if (builders == null)
@@ -1040,6 +1041,8 @@ internal static partial class GhostGrids
             }
             kept.Add(builder);
         }
+        if (!pilots)
+            return kept.ToArray();
         PartitionPersistence.StripPilots(
             scope,
             kept,

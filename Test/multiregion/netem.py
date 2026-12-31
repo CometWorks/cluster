@@ -143,7 +143,13 @@ def netem_handle(index: int) -> str:
 def netem_args(leg: Leg, extra_ms: int = 0, lost: bool = False) -> str:
     """The leg's netem settings: the delay, the profile's loss, and a spike or a cut on top."""
     loss = " loss 100%" if lost else (" " + LOSS[profile()] if profile() in LOSS else "")
-    return f"delay {leg.factor * (leg.delay_ms + extra_ms)}ms {leg.factor * leg.jitter_ms}ms limit 100000{loss}"
+    return f"delay {leg.factor * (leg.delay_ms + extra_ms)}ms {leg.factor * leg.jitter_ms}ms limit 100000{loss}{rate()}"
+
+
+def rate() -> str:
+    """CLUSTER_MR_RATE_MBIT: the link's bandwidth in each direction, unlimited without it."""
+    mbit = os.environ.get("CLUSTER_MR_RATE_MBIT")
+    return f" rate {int(mbit)}mbit" if mbit else ""
 
 
 def namespaced(side: Side) -> bool:

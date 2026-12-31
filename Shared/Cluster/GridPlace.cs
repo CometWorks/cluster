@@ -60,7 +60,9 @@ internal sealed record GridPlace(long Grid, MatrixD Pose, Vector3 Velocity)
                     == ContainmentType.Contains
                 && Speed(grid) < AlongMps
             )
-            .MinBy(Speed);
+            // Not MinBy(Speed): for a float the compiler takes the game's own, which throws on an empty list (SE-3372).
+            .OrderBy(Speed)
+            .FirstOrDefault();
         if (under == null)
             return null;
         MatrixD inverse = under.PositionComp.WorldMatrixNormalizedInv;

@@ -35,6 +35,8 @@ internal sealed class SlicedBuild
     public SlicedBuild(MyObjectBuilder_CubeGrid builder) => m_builder = builder;
 
     public MyCubeGrid Grid { get; private set; }
+    public bool Done => Volatile.Read(ref m_done);
+    public bool Started => m_thread != null;
     public int Slices { get; private set; }
     public double LongestMs { get; private set; }
     public double TotalMs { get; private set; }
@@ -56,7 +58,7 @@ internal sealed class SlicedBuild
         m_stopped.Wait();
         double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         (Slices, TotalMs, LongestMs) = (Slices + 1, TotalMs + ms, Math.Max(LongestMs, ms));
-        return Volatile.Read(ref m_done);
+        return Done;
     }
 
     private bool m_done;
@@ -127,7 +129,16 @@ internal static class SlicedBuildPatch
 
 internal static partial class GhostGrids
 {
-    private static readonly Queue<(SlicedBuild Build, Func<bool> Done)> SlicedBuilds = new();
+    private static readonly List<(SlicedBuild Build, Func<bool> Done, bool Start)> SlicedBuilds =
+        new();
+
+    /// <summary>SE-2848: a unit that starts waits for this grid, a ghost has time. It goes behind the build that is under way:
+    /// a mod may keep something in a static field while a grid is made.</summary>
+    private static void EnqueueStart(SlicedBuild build, Func<bool> done)
+    {
+        int at = SlicedBuilds.FindIndex(one => !one.Start && !one.Build.Started);
+        SlicedBuilds.Insert(at < 0 ? SlicedBuilds.Count : at, (build, done, true));
+    }
 
     /// <summary>Game thread: builds the grid over the next frames, then <paramref name="install"/> puts it into the world.
     /// False: it has no use any more. It gets null when <c>ghost.buildMs</c> is 0: then it builds the grid itself, in one
@@ -158,7 +169,7 @@ internal static partial class GhostGrids
             throw;
         }
         SlicedBuild build = new(builder);
-        SlicedBuilds.Enqueue((build, () => install((build, state))));
+        SlicedBuilds.Add((build, () => install((build, state)), false));
     }
 
     /// <summary>From this many blocks on, about 0.2 s, a unit's grids are made ahead.</summary>
@@ -171,12 +182,15 @@ internal static partial class GhostGrids
     /// last frame: whether the player's body is here already is known only then. False: nothing is made ahead.
     /// </summary>
     private static bool BuildAhead(
+        long unit,
+        long epoch,
         MyObjectBuilder_CubeGrid[] builders,
         Action<Dictionary<long, SlicedBuild>> done
     )
     {
+        bool hold = StartsOverFrames;
         MyObjectBuilder_CubeGrid[] grids = builders
-            .Where(builder => !Pilots([builder]).Any())
+            .Where(builder => hold || !Pilots([builder]).Any())
             .DistinctBy(builder => builder.EntityId)
             .ToArray();
         if (
@@ -185,36 +199,44 @@ internal static partial class GhostGrids
         )
             return false;
         Dictionary<long, SlicedBuild> made = new();
+        if (hold)
+        {
+            HoldAll(unit, grids, () => ToStart(unit, epoch), () => done(made));
+            return true;
+        }
         Builds.Held = true;
         foreach (MyObjectBuilder_CubeGrid builder in grids)
         {
             SlicedBuild build = new(builder);
-            SlicedBuilds.Enqueue(
-                (
-                    build,
-                    () =>
+            EnqueueStart(
+                build,
+                () =>
+                {
+                    made[builder.EntityId] = build;
+                    if (made.Count == grids.Length)
                     {
-                        made[builder.EntityId] = build;
-                        if (made.Count == grids.Length)
-                        {
-                            Builds.Held = false;
-                            Log(
-                                $"made {made.Count} grids with {grids.Sum(grid => grid.CubeBlocks.Count)} blocks ahead: slices={made.Values.Sum(one => one.Slices)} slicedMs={made.Values.Sum(one => one.TotalMs):0} longestSliceMs={made.Values.Max(one => one.LongestMs):0}"
-                            );
-                            done(made);
-                        }
-                        return true;
+                        Builds.Held = SlicedBuilds.Exists(one => one.Start);
+                        LogMade(made.Values, grids);
+                        done(made);
                     }
-                )
+                    return true;
+                }
             );
         }
         return true;
     }
 
+    private static void LogMade(ICollection<SlicedBuild> made, MyObjectBuilder_CubeGrid[] grids) =>
+        Log(
+            $"made {made.Count} grids with {grids.Sum(grid => grid.CubeBlocks.Count)} blocks ahead: slices={made.Sum(one => one.Slices)} slicedMs={made.Sum(one => one.TotalMs):0} longestSliceMs={made.Max(one => one.LongestMs):0}"
+        );
+
     private static void TickSlicedBuilds()
     {
         if (SlicedBuilds.Count == 0)
             return;
+        // An empty node runs a few frames a second: a large grid would take longer than its unit's move waits for it.
+        ClusterRuntime.Wake(2);
         // Units that wait behind a large one get here what a frame gives them otherwise (SE-3335).
         int budget = ClusterConfig.GetInt(
             Builds.Held && Builds.Count > 0 ? "unit.buildBudgetMs" : "ghost.buildMs"
@@ -225,10 +247,16 @@ internal static partial class GhostGrids
                 : Stopwatch.GetTimestamp() + budget * Stopwatch.Frequency / 1000;
         do
         {
-            (SlicedBuild build, Func<bool> done) = SlicedBuilds.Peek();
-            if (!build.Step(until))
-                return;
-            SlicedBuilds.Dequeue();
+            (SlicedBuild build, Func<bool> done, _) = SlicedBuilds[0];
+            if (!build.Done)
+            {
+                if (!build.Step(until))
+                    return;
+                // Its collision shape can take long, and so can the world's part.
+                if (Stopwatch.GetTimestamp() >= until)
+                    return;
+            }
+            SlicedBuilds.RemoveAt(0);
             try
             {
                 if (!done())

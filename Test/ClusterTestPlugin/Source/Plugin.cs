@@ -48,6 +48,7 @@ public class Plugin : IPlugin
         KeepViewRoutes.Update(); // SE-3007 a ship that docks as it arrives
         FlightTestRoutes.Update(); // SE-3050 where a flying ship is
         ChangesRoutes.Update(); // SE-3168
+        BuildPhaseRoutes.Update(); // SE-2848
     }
 
     public void Dispose() { }
