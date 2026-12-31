@@ -2723,6 +2723,9 @@ internal static partial class GhostGrids
                 entity.Close();
             MyEntities.DeleteRememberedEntities();
         });
+        // SE-3407: before a grid of the same id docks under the same connector ids.
+        foreach (MyCubeGrid grid in list.OfType<MyCubeGrid>())
+            FixedGridLinks.Release(grid);
     }
 
     private static void CloseNow(IEnumerable<MyCubeGrid> grids, bool returns = false) =>
@@ -2880,6 +2883,9 @@ internal static class UnitFaults
 
     /// <summary>SE-3168: end markers whose state loses a block at the target before it is compared.</summary>
     internal static int LoseBlock;
+
+    /// <summary>SE-3407: connectors that throw halfway through letting go before their grid is built again.</summary>
+    internal static int FailUndock;
 
     /// <summary>SE-2848: starts over frames that throw once the unit runs.</summary>
     internal static int FailStarted;

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using ClusterPlugin;
 using ObjectBuilders.SafeZone;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game;
@@ -106,6 +107,34 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                     })
                 );
             }
+        );
+        // POST /first-build-outdate?grid=&unit= (SE-3407): this node's ghost of that grid is built again at the next start.
+        TestRoutes.Add(
+            "POST",
+            "/first-build-outdate",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid"),
+                    unit = TestRoutes.Long(context, "unit");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        new { outdated = GhostGrids.Outdated(id, unit, "test") }
+                    )
+                );
+            }
+        );
+        // GET /first-build-links: links of connectors that are not whole on this node (SE-3407).
+        TestRoutes.Add(
+            "GET",
+            "/first-build-links",
+            context =>
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => new { torn = FixedGridLinks.Torn() })
+                )
         );
         // GET /first-build-state?grid=[&light=true]: the unit's grids and what connects them; light only what costs nothing.
         TestRoutes.Add(

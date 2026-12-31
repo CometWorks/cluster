@@ -1,6 +1,6 @@
 """SE-3335: a large base loads from its save without a long frame, and a switched tool doesn't make a handover build it again.
 
-    MODS_SOURCE=folder python Test/first_build_scenario.py [--blocks 12000] [--loads 4] [--expect old|new] [--cases load,move,ship,tool,hit,pilot]
+    MODS_SOURCE=folder python Test/first_build_scenario.py [--blocks 12000] [--loads 4] [--expect old|new] [--cases load,move,ship,undock,tool,hit,pilot]
 
 WA + node-1 + node-2, no client. MODS_SOURCE holds the Workshop mods ToolCore (3040438530) and OmniArc (3412657089),
 extracted, in a folder of their id (or id.sbm). A static base with a rotor, a piston, merge blocks, three counting scripts, two
@@ -11,6 +11,9 @@ ToolCore welders and blocks of two owners has a ship of a sixth of its size dock
   move   the base changes the node there and back, twice. No grid is built again at the start (SE-2848), and the docked ship
          stays at its connector (SE-3343)
   ship   the same with the piston on the docked ship
+  undock SE-3407: one of the two docked grids is built again at each change, and closed grids are swept every 2 s, so each
+         start undocks what the last one docked. The links of the connectors stay whole, also when undocking throws
+         (/unit-fault?failUndock=1). First with, then without unit.startOverFrames
   tool   a base without a piston: its tools are switched while the other node shows it, then it changes the node; there and
          back, twice
   hit    a base that nothing but the damage would build again: the other node shows it and gets the damage too, then
@@ -37,7 +40,7 @@ import bench as bench_module
 from cluster import wait_until
 from flip_scenario import CONFIG, N1, N2, node, row, units
 
-CASES = ("load", "move", "ship", "tool", "hit", "pilot")
+CASES = ("load", "move", "ship", "undock", "tool", "hit", "pilot")
 MODS = ("3040438530", "3412657089")
 SOURCE = Path(os.environ.get("MODS_SOURCE", ""))
 # Optional: a folder with performance.cfg and mods.txt (one Workshop id per line, all in MODS_SOURCE), to measure with a
@@ -272,6 +275,57 @@ class Base:
         print(f"  {self.name} {label} {target} {json.dumps(cost)}", flush=True)
         return cost
 
+    def undock(self, label: str, grid: int, fail: bool) -> None:
+        """Moves the base while the other node has to build one of its docked grids again."""
+        source, target = self.at, OTHER[self.at]
+        before = self.state(source)
+
+        def shadow() -> bool:
+            if row(self.bench, self.grid)["Grant"] is None:
+                self.bench.cluster.post(f"/registry/units/grant?unit={self.grid}&target={target}")
+            return units(self.bench, target, self.grid)["role"] == "shadow"
+
+        wait_until(shadow, 60, f"{label}: shadow on {target}", 1)
+        wait_until(lambda: self.state(target, True)["present"], 60, f"{label}: ghosts on {target}")
+        time.sleep(6)
+        size = self.size(target)
+        made = node(
+            self.bench, target, f"/first-build-outdate?grid={grid}&unit={self.grid}", "POST"
+        )
+        self.check(f"{label}: the ghost of {grid} is outdated", made["outdated"], made)
+        if fail:
+            node(self.bench, target, "/unit-fault?failUndock=1", "POST")
+        node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
+
+        def done() -> bool:
+            now = row(self.bench, self.grid)
+            return (
+                now["Owner"]["Node"] == target
+                and units(self.bench, target, self.grid)["role"] == "sim"
+            )
+
+        wait_until(done, 60, f"{label}: {target} simulates the base")
+        self.at = target
+        time.sleep(5)
+        lines = self.log(target, size)
+        if fail:
+            left = node(self.bench, target, "/unit-fault?failUndock=0", "POST")
+            hit = any("did not let go cleanly" in line for line in lines)
+            self.check(f"{label}: a connector threw while it let go", hit, left)
+        else:
+            errors = [line[:300] for line in lines if "NullReference" in line or "cleanly" in line]
+            self.check(f"{label}: no connector threw", not errors, errors)
+        ways = [line[:300] for line in lines if "simulated here from" in line]
+        self.check(
+            f"{label}: started from its shadow, one grid built again",
+            len(ways) == 1 and "in place" in ways[0] and ", 1 built again" in ways[0],
+            ways,
+        )
+        self.whole(label, before)
+        for name in (N1, N2):
+            torn = node(self.bench, name, "/first-build-links")["torn"]
+            self.check(f"{label}: the links of the connectors are whole on {name}", torn == 0, torn)
+
 
 def world(bench) -> Path:
     """Cluster-Simple with the two mods."""
@@ -335,6 +389,17 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str]) -> Non
         base = Base(bench, "ship", 2, blocks, piston=2)
         result["ship"] = [base.flip(f"move {i + 1}", None) for i in range(4)]
         done(base)
+    for index, over in enumerate(("true", "false")) if "undock" in cases else ():
+        bench.cluster.handover_config(CONFIG | {"unit.startOverFrames": over})
+        base = Base(bench, f"undock, over frames {over}", 6 + index, blocks, piston=0)
+        # The rotor's top is the third grid.
+        loose = [g.split(":") for g in base.state(N1)["same"]["grids"] if g.endswith("False")]
+        ship = int(max(loose, key=lambda g: int(g[1]))[0])
+        for i in range(6):
+            # Twice each, so that both nodes start over a link that the grid's last build left.
+            base.undock(f"change {i + 1}", ship if i % 4 < 2 else base.grid, fail=i in (3, 4))
+        done(base)
+    bench.cluster.handover_config(CONFIG)
     if "tool" in cases:
         base = Base(bench, "tools", 3, blocks, piston=0)
         result["tool"] = [base.flip(f"change {i + 1}", (i + 1) % 2, old) for i in range(4)]
@@ -369,6 +434,8 @@ def main() -> int:
         scenario(bench, args.blocks, args.loads, args.expect == "old", args.cases.split(","))
 
     run.regular_nodes = 2
+    if "undock" in args.cases:
+        os.environ["CLUSTER_GROUP_SCRUB_SECONDS"] = "2"
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-first-build")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)

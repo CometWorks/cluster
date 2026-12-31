@@ -154,8 +154,7 @@ internal static class GroupPoolScrubber
             fixedClosed = closed.Count;
             foreach (MyCubeGrid grid in closed)
             {
-                fixedGrids.BreakAllLinks(grid);
-                if (fixedGrids.GetNode(grid) == null)
+                if (FixedGridLinks.Release(grid))
                     fixedReleased++;
             }
         }
