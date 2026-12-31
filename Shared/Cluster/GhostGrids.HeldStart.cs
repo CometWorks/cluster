@@ -193,7 +193,6 @@ internal static partial class GhostGrids
         void Started()
         {
             Resuming.Remove(unit);
-            Interlocked.Decrement(ref m_starting);
             if (!ToStart(unit, epoch))
             {
                 Log("unit " + unit + " is no longer to be started here");
@@ -211,7 +210,19 @@ internal static partial class GhostGrids
             start();
             ClusterRuntime.WakeHeartbeat();
         }
-        HoldAll(unit, anew, () => ToStart(unit, epoch), Started);
+        void Done()
+        {
+            try
+            {
+                Started();
+            }
+            finally
+            {
+                // Not before: the seats that still wait for their pilots are known only once the unit runs.
+                Interlocked.Decrement(ref m_starting);
+            }
+        }
+        HoldAll(unit, anew, () => ToStart(unit, epoch), Done);
         Resuming.Add(unit);
         Interlocked.Increment(ref m_starting);
         Shadows.Remove(unit);
@@ -232,7 +243,28 @@ internal static partial class GhostGrids
 
     /// <summary>A flip's unit is built here after its end marker. The Gateway takes it as started: a body that arrived now
     /// would stand in a ghost, and a client that came now would find no body in the seat.</summary>
-    internal static bool StartsUnderWay => Volatile.Read(ref m_starting) > 0;
+    internal static bool StartsUnderWay =>
+        Volatile.Read(ref m_starting) > 0 || Array.Exists(m_seats, AwaitsPilot);
+
+    /// <summary>Seats of the units that started here last. Replaced, never changed.</summary>
+    private static volatile MyCockpit[] m_seats = [];
+
+    /// <summary>SE-3416: a seat takes the pilot of the unit's state in its first update after the start. Until then the body
+    /// is in no seat, and a client adopted now would be bound to the body instead of the ship.</summary>
+    private static bool AwaitsPilot(MyCockpit seat) =>
+        seat.m_savedPilot != null && !seat.MarkedForClose && !IsGhost(seat);
+
+    /// <summary>Game thread, the frame of the unit's start.</summary>
+    private static void AwaitPilots(MyObjectBuilder_CubeGrid[] builders) =>
+        m_seats = builders
+            .SelectMany(builder => builder.CubeBlocks)
+            .OfType<MyObjectBuilder_Cockpit>()
+            .Where(seat => seat.Pilot != null)
+            .Select(seat => MyEntities.GetEntityById(seat.EntityId))
+            .OfType<MyCockpit>()
+            .Concat(m_seats)
+            .Where(AwaitsPilot)
+            .ToArray();
 
     /// <summary>Listener thread: a body's arrival is served on another thread once the unit runs, 20 s later at most. The
     /// adoption of its client asks <see cref="StartsUnderWay"/> itself.</summary>

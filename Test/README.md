@@ -372,6 +372,9 @@ landing gear that holds a plate, a station with pistons and a bare piston, ten t
 without the Bugfixes plugin, whose guard in the game's piston code hides a start that attaches a top too early. `--legs
 pistons_plate` seats the player in the plate, which stays while the ship is built again.
 
+`CLUSTER_TEST_KEEP_LEGS=built_late CLUSTER_TEST_KEEP_SHIP_EXTRA=3000` with P2-KEEP-VIEW (SE-3416) moves a seated player's
+ship that the target builds again after each stop, and checks that the player's session follows it.
+
 `python Test/keep_view_scenario.py --legs fresh` (SE-3200) builds a grid of 6,000 blocks and changes the player's node while
 the client's confirmation of it is still missing: the probe in the client holds it back. The grid has to stay on the
 screen and be right on the new node. Other rounds go back at once, change with the player in the new grid's seat, have the

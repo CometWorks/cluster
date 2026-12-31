@@ -1655,6 +1655,7 @@ internal static partial class GhostGrids
                 "its shadow at the end marker",
                 steady
             );
+        AwaitPilots(builders);
         BuildLoose(shadow.Unit, shadow.Loose, shadow.WallTicks);
         PluginHandoverService.Arrived(builders.Select(grid => grid.EntityId), shadow.PluginStates);
     }

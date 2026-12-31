@@ -59,6 +59,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
              same,storage,fuel): the steps of each change, what the target built again, and how long the
              Gateway doesn't know that the ship runs there (SE-3074, ask for it)
+  built_late  A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks (500 or more), CLUSTER_TEST_KEEP_ROUNDS times there and
+             back, and the target builds it again after each stop: A is adopted in its seat (SE-3416, ask for it)
   region     A's view goes from node-2 to node-3 while the Gateway is in another region: straight, through the Gateway when
              that fails or is off, and on to node-1 (SE-3074, ask for it; the two-region rig with
              CLUSTER_MR_REMOTE_SERVING=2)
@@ -195,6 +197,7 @@ ON_REQUEST = (
     "many_texts",
     "streamed",
     "outdated",
+    "built_late",
     "region",
 )
 # A value that a plugin keeps on a grid and reads there each time (Octahedron's cleanup rules).
@@ -737,7 +740,7 @@ class Rig:
             # The gyros of a ship of thousands of blocks don't turn it in that time.
             row["steers"] = (
                 client not in travelers
-                or name.startswith("outdated")
+                or name.startswith(("outdated", "built_late"))
                 or bool(_poll(lambda: self.steers(client), 15))
             )
             row["differs"] = self.differs(client)
@@ -923,6 +926,50 @@ class Rig:
             max(waits) < 500,
             f"ms after the ship ran on the target: {waits}",
         )
+
+    def outdate(self, ship: int, target: str) -> None:
+        """Until the ship has changed its node its shadow there is outdated again and again."""
+        path = f"/first-build-outdate?grid={ship}&unit={ship}"
+        end = time.time() + 60
+        while time.time() < end and self.owner(ship) != target:
+            _try(self.node, target, path, "POST")  # refused while there is no shadow
+            time.sleep(0.01)
+
+    def built_late(self) -> None:
+        """SE-3416: the client's adoption waits for a ship that is built again after its stop, and follows its start at once,
+        before the seat's first update has taken the pilot."""
+        self.sit()
+        ship, bench = self.ship["grid"], self.bench
+        config = {**CONFIG, "npc.sweepSeconds": "0"}
+        # The stop doesn't wait for a build ahead of it.
+        bench.cluster.handover_config(config | {"flip.readyWaitSeconds": "0"})
+        for _ in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS") or 3)):
+            for target in (N2, N1):
+                name = f"built_late, to {target}"
+                outdating = threading.Thread(target=self.outdate, args=(ship, target))
+                outdating.start()
+                leg = self.leg(name, ship, target)
+                outdating.join()
+                start = _lines(
+                    bench, target, rf"unit {ship} simulated here from its shadow"
+                )[-1]
+                blocks = int(re.search(r"built again with (\d+) blocks", start)[1])
+                bench.check(
+                    f"{name}: the ship was built again after the stop",
+                    blocks >= 500,
+                    start,
+                )
+                row = leg["clients"]["A"]
+                bench.check(
+                    f"{name}: A's session follows its ship",
+                    "outcome=switched" in leg["follow"][-1] and not row["reconnected"],
+                    leg["follow"][-1],
+                )
+                lost = _lines(bench, target, rf"no longer in the ship {ship} ")
+                bench.check(
+                    f"{name}: A is adopted in its seat", not lost, str(lost)[:400]
+                )
+        bench.cluster.handover_config(config)
 
     def sender(self) -> None:
         """As seated, while the nodes send what they queued only every 60 ms: the removals a node queues last still reach
