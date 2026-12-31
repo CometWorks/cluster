@@ -1,6 +1,6 @@
 """SE-3421: the calculation of a base's offline production is cut off by OfflineCompensationMaxSeconds halfway.
 
-    python Test/offline_cutoff_scenario.py [--hours 72]
+    python Test/offline_cutoff_scenario.py [--hours 70]
 
 WA + node-1 + node-2, no client. A made-up base with 72 refineries and assemblers with stock, 240 reactors, 180 batteries and
 300 containers is unloaded. The accounting clock of the nodes then jumps ahead (/accounting-clock-shift), and node-2 loads it.
@@ -11,6 +11,7 @@ and load credits only its own time.
 import argparse
 import json
 import re
+import shutil
 import sys
 import time
 from datetime import datetime, timezone
@@ -24,6 +25,14 @@ FRAMES_AN_HOUR = 225000
 
 def scenario(bench, hours: float) -> None:
     c = bench.cluster
+    # In Creative there is nothing to calculate.
+    world = bench.run_root.parent / f"{bench.run_root.name}-templates" / "survival"
+    shutil.rmtree(world, ignore_errors=True)
+    shutil.copytree(bench_module.HOST.package / "examples/Cluster-Simple", world)
+    for name in ("Sandbox.sbc", "Sandbox_config.sbc"):
+        text = (world / name).read_text()
+        (world / name).write_text(text.replace("<GameMode>Creative<", "<GameMode>Survival<"))
+    c.config.world_template = world
     c.kill()
     c.prepare(wipe=True)
     c.start([N1, N2, "wa-1"])
@@ -46,6 +55,7 @@ def scenario(bench, hours: float) -> None:
 
     def away(label: str, source: str, target: str, shift: float) -> tuple[dict, str, dict, dict]:
         first, at = state(source), time.time()
+        bench.check(f"{label}: the base works", first["producing"] > 0 and first["energy"] > 0, [first["producing"], first["energy"]])
         time.sleep(5)
         before, online = state(source), time.time()
         pace = {k: abs(v - first["items"].get(k, 0)) / (online - at) for k, v in before["items"].items()}
@@ -93,7 +103,7 @@ def scenario(bench, hours: float) -> None:
     shift = hours * FRAMES_AN_HOUR
     result, wake, _, after = away("hours offline", N1, N2, shift)
     cut = re.search(r"cut off by OfflineCompensationMaxSeconds=(\S+) after (\d+) events: (\d+) of (\d+) frames", wake)
-    bench.check("the calculation was cut off", cut, wake)
+    bench.check("the calculation was cut off", cut is not None, wake)
     done, whole = int(cut[3]), int(cut[4])
     bench.check("a part of the time was credited", 0 < done < whole and whole >= shift, [done, whole])
     time.sleep(20)
@@ -108,7 +118,7 @@ def scenario(bench, hours: float) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--hours", type=float, default=72)
+    parser.add_argument("--hours", type=float, default=70)
     args = parser.parse_args()
 
     def run(bench):
