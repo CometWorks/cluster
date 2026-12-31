@@ -90,6 +90,8 @@ def scenario(bench, hours: float) -> None:
             got = after["items"].get(item, 0) - before["items"].get(item, 0)
             due = float(result["ItemDelta"].get(item.replace("MyObjectBuilder_", ""), result["ItemDelta"].get(item, 0)))
             room = 1.5 * pace.get(item, 0) * seconds + 0.01 * abs(due) + 1
+            if item.endswith("/Uranium"):
+                room += 0.1 * 240  # each reactor takes its fuel for a while at once
             off[item] = [round(got, 1), round(due, 1), round(room, 1), abs(got - due) <= room]
         bench.check(f"{label}: the stock changed by what was credited", all(x[3] for x in off.values()), json.dumps(off))
         energy = after["energy"] - before["energy"]
