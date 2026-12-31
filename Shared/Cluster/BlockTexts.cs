@@ -349,15 +349,16 @@ internal static class BlockTexts
             string.Join(',', ids),
             () =>
             {
-                remove(
-                    MyCubeGridGroups
-                        .Static.Logical.GetGroupNodes(controller.CubeGrid)
-                        .SelectMany(grid => grid.GetFatBlocks())
-                        .OfType<MyTerminalBlock>()
-                        .Select(block => block.EntityId)
-                        .Except(ids)
-                        .ToList()
-                );
+                List<long> others = MyCubeGridGroups
+                    .Static.Logical.GetGroupNodes(controller.CubeGrid)
+                    .SelectMany(grid => grid.GetFatBlocks())
+                    .OfType<MyTerminalBlock>()
+                    .Select(block => block.EntityId)
+                    .Except(ids)
+                    .ToList();
+                // Up to 8 bytes each, for every block of the ship.
+                m_sent += 8 * others.Count;
+                remove(others);
                 add(ids);
             }
         );
