@@ -132,13 +132,13 @@ class ManagedPreparationTest(unittest.TestCase):
         auto = config("Auto")
         auto["configuration"]["values"]["pinHavokThreads"] = False
         resolved = managed.node_havok(auto)
-        self.assertEqual(("Manual", 2), workers(resolved))
+        self.assertEqual(("Manual", 4), workers(resolved))
         self.assertIs(resolved["configuration"]["values"]["pinHavokThreads"], False)
         self.assertEqual(("Auto", 15), workers(auto))
         for mode in ("Manual", "Game"):
             self.assertEqual((mode, 15), workers(managed.node_havok(config(mode))))
         multi = managed.node_havok({"configurations": [config("Auto")]})
-        self.assertEqual(("Manual", 2), workers(multi["configurations"][0]))
+        self.assertEqual(("Manual", 4), workers(multi["configurations"][0]))
         self.assertEqual({}, managed.node_havok({}))
 
     def test_per_host_manifests_replay_and_tamper_rejection(self):
@@ -331,7 +331,7 @@ class ManagedPreparationTest(unittest.TestCase):
                         )
                         settings = performance["configuration"]["values"]
                         self.assertEqual(
-                            ("Manual", 2),
+                            ("Manual", 4),
                             (
                                 settings["havokThreadCountMode"],
                                 settings["havokThreadCount"],

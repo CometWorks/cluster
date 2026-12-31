@@ -321,7 +321,7 @@ designated spares now, its spares target the ones that are); `PUT .../hosts/{hos
 envelope. Plugins with several configuration types use `configurations: [{configType,
 configuration}, ...]`, producing canonical schema 2; single-type flat entries retain
 schema 1. Mixed forms and duplicate configuration types are rejected.
-Managed nodes translate Performance's `Auto` setting to `Manual` with two Havok workers.
+Managed nodes translate Performance's `Auto` setting to `Manual` with four Havok workers.
 The game thread also processes physics jobs. Set an explicit `Manual` count or select `Game`
 to override this default. Secrets are resolved only at launch and never embedded in generated files.
 
