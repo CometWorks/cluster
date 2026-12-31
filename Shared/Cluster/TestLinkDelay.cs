@@ -132,6 +132,26 @@ internal static class TestLinkDelay
             Thread.Sleep((int)wait);
     }
 
+    /// <summary>The action with what this thread knows of the request it serves, for another thread to run.</summary>
+    internal static Action Carry(Action serve)
+    {
+        if (!t_serving)
+            return serve;
+        long due = t_bodyDue;
+        return () =>
+        {
+            (t_serving, t_bodyDue) = (true, due);
+            try
+            {
+                serve();
+            }
+            finally
+            {
+                (t_serving, t_bodyDue) = (false, 0);
+            }
+        };
+    }
+
     /// <summary>The extra round trips a body of <paramref name="bytes"/> takes in slow start.</summary>
     internal static int BodyRounds(long bytes)
     {

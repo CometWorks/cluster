@@ -88,6 +88,8 @@ internal static partial class ClusterSelfTest
         ToolRules();
         HandlerRules();
         GhostGrids.OutdatedShadowSelfTest();
+        GhostGrids.ShadowTurnsSelfTest();
+        GhostGrids.BlueprintSelfTest();
         GhostGrids.SumSelfTest();
         Assert(GhostGrids.Lead(500, 220) == 500, "a target that answers in time changes no T");
         Assert(GhostGrids.Lead(500, 800) == 1200, "T is later for one that answers slowly");

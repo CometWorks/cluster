@@ -615,6 +615,73 @@ internal static partial class SelfTest
         RestAssert(Pass() is { Target.Node: "two" }, "a ship that moved is granted again");
         RestAssert(GiveBack(34) == null, "and refused again");
 
+        // SE-3377: the ship stood still for a flip and the target did not start it.
+        void Probed()
+        {
+            long grant = registry.UnitOwner(ship)!.Grant!.Epoch;
+            bed.Beat(
+                "two",
+                new UnitReport(
+                    ship,
+                    UnitReport.Shadow,
+                    grant,
+                    Answer: new UnitAnswer(grant, false, true)
+                )
+            );
+        }
+        UnitGrant? Fail()
+        {
+            bed.Beat(
+                "one",
+                new UnitReport(
+                    ship,
+                    UnitReport.Stopped,
+                    registry.UnitOwner(ship)!.Epoch,
+                    Query: true
+                )
+            );
+            Probed();
+            return Pass();
+        }
+        var failed =
+            (Dictionary<long, (string Node, int Count, DateTime At)>)
+                typeof(GatewayRegistry).GetField("_unitFailed", flags)!.GetValue(registry)!;
+        void Later(double seconds) =>
+            failed[ship] = failed[ship] with
+            {
+                At = failed[ship].At - TimeSpan.FromSeconds(seconds),
+            };
+        at = 2;
+        RestAssert(Pass() is { Target.Node: "two" }, "the ship moved once more");
+        RestAssert(Fail() == null, "a flip that failed is not ordered again at once");
+        at = 3;
+        RestAssert(Pass() == null, "nor when the ship moves meanwhile");
+        var summons = (System.Collections.Concurrent.ConcurrentDictionary<
+            long,
+            (string Node, DateTime Until)
+        >)
+            typeof(DirectGateway).GetField("_unitSummons", flags)!.GetValue(gateway)!;
+        summons[ship] = ("two", DateTime.UtcNow.AddMinutes(5));
+        RestAssert(Pass() == null, "nor for a player who summons it");
+        Later(16);
+        RestAssert(Pass() is { Target.Node: "two" }, "after 15 s it is");
+        RestAssert(Fail() == null, "it fails again");
+        Later(16);
+        RestAssert(Pass() == null, "the second wait is longer");
+        Later(15);
+        RestAssert(Pass() is { Target.Node: "two" }, "and ends after 30 s");
+        summons.Clear();
+        registry.WithdrawUnit(ship);
+        Probed();
+        RestAssert(failed[ship].Count == 2, "a grant that placement withdrew is no failure");
+        failed.Clear();
+        at = 4;
+        RestAssert(
+            GatewayRegistry.FailedFlipWaitOf(40, TimeSpan.FromMinutes(5))
+                == TimeSpan.FromMinutes(5),
+            "the wait ends at unit.refusedSeconds"
+        );
+
         // Its node retires: the drain moves it, and the refused pair does not hold it back.
         object scale = state.GetType().GetProperty("Scale")!.GetValue(state)!;
         ((ICollection<string>)scale.GetType().GetProperty("Retiring")!.GetValue(scale)!).Add("one");

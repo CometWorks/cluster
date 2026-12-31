@@ -379,6 +379,10 @@ internal static partial class GhostGrids
         public long DueMs;
         public int Sending;
 
+        /// <summary>SE-3377: the last state got through quickly, or only had to say what changed since one before. After a
+        /// large first one the final state would have to carry everything that changed while it was on its way.</summary>
+        public bool Fresh;
+
         /// <summary>What the target holds, as it acknowledged it; null until a snapshot got through.</summary>
         public Dictionary<long, GridState> Acked;
         public long AckedStamp;
@@ -389,6 +393,9 @@ internal static partial class GhostGrids
         public long Refusals;
         public string LastError;
     }
+
+    /// <summary>A first state the target took within this time (ms) is fresh enough to flip from.</summary>
+    private const int FreshStateMs = 1000;
 
     private static readonly ConcurrentDictionary<long, ShadowStream> Streams = new();
 
@@ -430,6 +437,7 @@ internal static partial class GhostGrids
                 stream.Target = target;
                 stream.Acked = null;
                 stream.AckedStamp = 0;
+                stream.Fresh = false;
                 added = true;
             }
         if (added)
@@ -523,6 +531,9 @@ internal static partial class GhostGrids
         foreach (ShadowStream stream in Streams.Values)
         {
             if (nowMs < stream.DueMs || Volatile.Read(ref stream.Sending) == 1)
+                continue;
+            // SE-3377: at T no state may be on its way. The end marker would queue behind it, with the unit standing still.
+            if (Flips.TryGetValue(stream.Unit, out FlipState flip) && flip.Announced)
                 continue;
             stream.DueMs = nowMs + interval;
             long started = Stopwatch.GetTimestamp();
@@ -1514,13 +1525,16 @@ internal static partial class GhostGrids
                 target = stream.Target;
             }
             byte[] body = WriteShadow(stream.Unit, grant, stamp, wall, baseStamp, grids, baseline);
+            long sentMs = Environment.TickCount64;
             Interlocked.Add(ref m_shadowEncodeTicks, Stopwatch.GetTimestamp() - started);
             UnitFaults.LinkDelay();
             string control = SpawnDirectorService.ResolveNodeControl(target).Control;
             using HttpResponseMessage response = Http.PostAsync(
                     control.TrimEnd('/')
                         + "/cluster/ghost-shadow?source="
-                        + Uri.EscapeDataString(NodeId),
+                        + Uri.EscapeDataString(NodeId)
+                        + "&unit="
+                        + stream.Unit.ToString(CultureInfo.InvariantCulture),
                     new ByteArrayContent(body)
                 )
                 .GetAwaiter()
@@ -1538,7 +1552,12 @@ internal static partial class GhostGrids
                     stream.AckedStamp = stamp;
                     stream.AckedBuilders = builders;
                     stream.States++;
+                    stream.Fresh =
+                        baseline != null || Environment.TickCount64 - sentMs < FreshStateMs;
                     stream.LastError = null;
+                    // What changed meanwhile goes at once, and the flip after it.
+                    if (!stream.Fresh)
+                        stream.DueMs = 0;
                 }
                 else if (
                     (int)response.StatusCode == 409
@@ -2164,6 +2183,8 @@ internal static partial class GhostGrids
             return new();
         left.CubeBlocks = before;
         right.CubeBlocks = after;
+        // SE-3377: the blueprints are looked at only when nothing else decides.
+        List<BlueprintPair> blueprints = TakeBlueprints(before, after);
         bool keepParts = KeepParts;
         bool liveStorage = keepParts && FollowLiveStorage(left, right);
         if (keepParts && StorageChange(left, right) is { } changedKey)
@@ -2185,6 +2206,8 @@ internal static partial class GhostGrids
             .ToArray();
         if (causes.Length > 0)
             return new() { Cause = string.Join(" + ", causes) };
+        if (BlueprintChanged(blueprints))
+            return new() { Cause = "blueprint" };
         return new()
         {
             Left = left,

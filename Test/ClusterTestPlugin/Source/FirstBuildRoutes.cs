@@ -24,7 +24,7 @@ internal static class FirstBuildRoutes
         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private static readonly Guid ToolKey = new("75BBB4F5-4FB9-4230-AAAA-BB79C9811618");
 
-    private const string Script =
+    internal const string Script =
         @"int n;
 public Program() { int.TryParse(Storage, out n); Runtime.UpdateFrequency = UpdateFrequency.Update10; }
 public void Main(string argument, UpdateType updateSource) { n++; Storage = n.ToString(); Me.CustomData = Storage; }";
@@ -234,7 +234,7 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
 
     /// <summary>A solid slab from <paramref name="low"/> up, as in big_base_scenario.py: four blocks in ten are armor.
     /// The first free layer above it.</summary>
-    private static int Slab(RichTestHarness.GridBuilder grid, int blocks, int side, int low)
+    internal static int Slab(RichTestHarness.GridBuilder grid, int blocks, int side, int low)
     {
         int layer = side * side,
             layers = (blocks + layer - 1) / layer;

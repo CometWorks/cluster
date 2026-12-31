@@ -135,6 +135,9 @@ internal static partial class GhostGrids
             Shown;
         public GridState Next;
 
+        /// <summary>SE-3377: why the grid already waits for the end marker, null when it follows.</summary>
+        public string Stale;
+
         /// <summary>No full ghost of it is here yet, and whether its build is still to be started.</summary>
         public bool Missing,
             ToBuild;
@@ -187,6 +190,8 @@ internal static partial class GhostGrids
             shadow?.Grids.TryGetValue(grid, out one.Held);
             if (Ghosts.TryGetValue(grid, out Ghost ghost))
             {
+                if (ghost.Unit == message.Unit && one.Held != null && !message.End)
+                    one.Stale = ghost.Stale;
                 if (ghost.Stale != null || one.Held == null && ghost.Unit == 0 && !one.Missing)
                     one.Shown = ghost.State;
                 else if (one.Held != null)
@@ -235,7 +240,10 @@ internal static partial class GhostGrids
                 // The final state is built or started from, the first one of a grid that isn't here is built.
                 if (message.End || one.ToBuild)
                     ahead.Builders[one.Next] = Assemble(one.Next);
-                if (one.Shown != null && !(message.End && RebuildsAtEnd(message)))
+                // A large grid that waits for the end marker is compared then, once.
+                if (one.Stale != null)
+                    one.Change = new() { Cause = one.Stale };
+                else if (one.Shown != null && !(message.End && RebuildsAtEnd(message)))
                     one.Change = CompareSent(
                         message,
                         one.Held,
