@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 import time
@@ -290,7 +291,18 @@ class Views(Rig):
                     if near == owner
                     else _try(self.node, near, f"/changes-view?grid={grid}") or {}
                 )
-                speed = float(ours.get("grid speed", 0))
+                # A ship that spins has no speed, but its origin moves: 37 m from the center it made 4 m between the
+                # client's reading and the node's.
+                asked = time.time()
+                again = self.node(owner, f"/changes-view?grid={grid}")
+                moved = math.dist(
+                    *(
+                        [float(v[f"grid {axis}"]) for axis in "xyz"]
+                        for v in (ours, again)
+                    )
+                )
+                pace = moved / max(time.time() - asked, 0.05)
+                speed = max(float(ours.get("grid speed", 0)), pace / 4)
                 for key in {*theirs, *ours}:
                     mine = theirs.get(key)
                     if re.search(r" items\d$", key) and mine != nears.get(key):
