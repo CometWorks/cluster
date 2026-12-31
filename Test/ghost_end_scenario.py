@@ -32,6 +32,8 @@ WA + node-1 + node-2, no client, with flip_scenario.py's timeouts and a 60 s Reg
                    unloaded: node-1 drops its ghost, and a load on node-1 builds the grid once. One is unloaded and
                    loaded on node-1 at once: the Registry's answer to node-1's question must not take the new grid. The
                    third stays loaded, and so does its ghost, until it flips back
+  moved-on         a unit goes from node-1 to node-2 and on to node-3, with no player near (SE-3336). node-1's ghost
+                   follows it to node-3 and becomes a shell from there; before, it asked node-2 every second for good
 
 Prints a line per check and PASS or FAIL.
 """
@@ -84,13 +86,16 @@ CASES = [
     "gateway-swap",
     "unloaded",
     "moved-unloaded",
+    "moved-on",
 ]
+N3 = "node-3"
 LEASE_SECONDS = "60"
 # The Registry names an ended unit's grids for 15 s; a silent ghost is asked about after ghost.leaseSeconds (10 s).
 GONE_SECONDS = 25
 # A unit offline for a moment keeps its ghosts; the Registry names its grids after 60 s (OfflineGhostsFor).
 OFFLINE_KEPT_SECONDS, OFFLINE_GONE_SECONDS = 50, 90
 HUNG_SECONDS = 30
+SHELL_AFTER_SECONDS = 20
 CROWD = 20
 
 
@@ -597,6 +602,53 @@ def case_moved_unloaded(bench, index: int) -> None:
     cases[2].owner_is(N1)
 
 
+def ghost_row(bench, name: str, grid: int) -> dict:
+    ghosts = node(bench, name, "/ghosts")["ghosts"]
+    return next((row for row in ghosts if row["grid"] == grid), {})
+
+
+def refusals(bench, name: str, grid: int) -> int:
+    """How often the node could not build its ghost of the grid again, by its log."""
+    return sum(
+        path.read_text(errors="replace").count(f"rebuild of ghost {grid} failed")
+        for path in bench.run_root.glob(f"{name}.log*")
+    )
+
+
+def case_moved_on(bench, index: int) -> None:
+    label = "moved-on"
+    case = Case(bench, label, index)
+    case.grant(N2)
+    case.flip(N1)
+    case.owner_is(N2)
+    wait_until(
+        lambda: ghost_row(bench, N1, case.grid).get("source") == N2,
+        30,
+        f"{label}: node-1 shows node-2's unit",
+    )
+    case.grant(N3)
+    case.flip(N2)
+    case.owner_is(N3)
+    time.sleep(SHELL_AFTER_SECONDS + 20)
+    row = ghost_row(bench, N1, case.grid)
+    refused = refusals(bench, N1, case.grid)
+    bench.check(
+        f"{label}: node-1's ghost follows the unit to node-3",
+        row.get("source") == N3,
+        json.dumps(row),
+    )
+    bench.check(
+        f"{label}: it gets node-3's poses",
+        0 <= row.get("poseAgeMs", -1) < 5000,
+        f"{row.get('poseAgeMs')} ms",
+    )
+    bench.check(
+        f"{label}: node-1 asked no wrong node for a snapshot",
+        refused == 0,
+        f"{refused} refused",
+    )
+
+
 def run(bench, selected: list[str]) -> None:
     spawn = bench.cluster._spawn
 
@@ -618,6 +670,7 @@ def run(bench, selected: list[str]) -> None:
                 "flip.overlapWaitSeconds": "1",
                 # The node's delete route waits this long after a unit's load otherwise.
                 "gridDelete.linkSettleSeconds": "0",
+                "ghost.shellAfterSeconds": str(SHELL_AFTER_SECONDS),
             }
         ),
     )
@@ -652,7 +705,7 @@ def main() -> int:
     def scenario(bench):
         run(bench, selected)
 
-    scenario.regular_nodes = 2
+    scenario.regular_nodes = 3 if "moved-on" in selected else 2
     outcome = bench_module.run_scenario(
         scenario,
         "P2-GHOST-END",

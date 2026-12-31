@@ -334,7 +334,8 @@ and a collector and a merge block that were switched off stay off.
 merged after node-2 refused it or gave its grant back, one grid of a living unit is deleted (after a flip, and as a
 docked ship), or a unit is unloaded, also on a node it left before (SE-3169): the ghost on the other node goes within
 25 s, that of an unloaded unit after a minute and within 90 s. All 20 ghosts stay while node-1 or the Gateway hangs for
-30 s and through a Gateway kill and a planned Gateway swap.
+30 s and through a Gateway kill and a planned Gateway swap. The case `moved-on` (SE-3336) starts a third node: a unit goes
+from node-1 to node-2 and on to node-3, and node-1's ghost must follow it there without a refused snapshot.
 
 `python Test/ghost_leftover_scenario.py` (P2-GHOST-LEFTOVER, SE-3169) has one client and three nodes. A station leaves the
 player's node and goes offline. When the player later comes to its old place, the copy it left behind must be gone: it can't
@@ -419,7 +420,8 @@ stall; once the node has started, the Registry closes it for a step of 70 s.
 
 `python Test/offline_encounters_scenario.py` (P2-OFFLINE-ENCOUNTERS, SE-2130) needs no client and no MES: the test plugin
 spawns NPC grids with the record MES writes. Two nodes ask for places in the same cube of space at once, and the cleanup
-of offline encounters goes down to its limit while a unit is called up and the Gateway is killed. A few minutes.
+of offline encounters goes down to its limit while a unit is called up and the Gateway is killed. A few minutes. Run it
+with `--control-address` and a LAN address of the machine as well: on loopback the Gateway asks for no token (SE-3344).
 `python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
 antennas must keep its frames under `--limit` ms.
 

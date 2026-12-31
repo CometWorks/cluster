@@ -26,6 +26,15 @@ waiting once a minute ("has not reported its grids"). A node or Gateway that han
 their rows, and without an answer the ghost stays. The question adds no request, only up to 200 ids to a heartbeat.
 With more silent ghosts than that on a node, each is asked about less often: 5,000 take 25 heartbeats.
 
+For the grids that do have a unit, the same answer names the node that owns it (`GridSources`, SE-3336). A node that gave
+a unit away shows its grids as ghosts of the new owner. When the unit goes on to a third node and no player is near, only
+this answer tells the first node: its ghost follows the new owner (`GhostGrids.TakeSources`). For that the ghost has to
+fall silent, so a node feeds a grid it gave away for 5 s only (`GhostGrids.PassedOn`). That bridges the time until the
+nodes with players near get the new owner in their list. Before, the second node passed the poses of its own ghost on for
+good, and the first one asked it for the grid's shell every second, for up to 82 minutes in a live log. A snapshot for a rebuild that fails is asked
+for again after 3 s, then after twice as long each time, up to 48 s. When a player is near and the full grid is wanted, it is
+asked for every 3 s.
+
 A node that stands still for some seconds (a long frame, a garbage collection) sends no report, but it still owns its
 units. Until the Registry holds it for dead, its grids stay in the lists with `Silent` set, at the places it reported
 last, and its players keep their own list (SE-3007, `DirectGateway.NodeSilences`). A viewer keeps the ghosts of a
@@ -387,8 +396,11 @@ closes the grids it simulates.
 
 A node given many units at once (a cluster start, the units of a dead node) builds them over several frames (SE-3016,
 `Shared/Cluster/UnitBuildQueue.cs`). Each resume reads its copy off the game thread and then queues its build. A frame
-builds queued units until `unit.buildBudgetMs` has passed, at least one, and leaves the rest to the next frames. A
-unit is never split over frames, so one that takes longer than the budget builds alone in its frame. Of the waiting
+builds queued units until `unit.buildBudgetMs` has passed, at least one, and leaves the rest to the next frames. All
+grids of a unit enter the world in one frame, so one that takes longer than the budget builds alone in its frame. When a
+unit of 2,000 blocks or more loads from its save, its grids are made over the frames before that one, like ghosts, for
+`ghost.buildMs` per frame, or `unit.buildBudgetMs` when other units wait (SE-3335, `BuildAhead`). Those wait until it is
+done. A grid with a pilot is still made in the last frame. With `ghost.buildMs` 0 all are. Of the waiting
 units the next is one with a static grid before one without, then the one with the most blocks, then the one that
 arrived first: the Gateway's rule for supports, "static and bigger first" (`UnitRestPlacement.Neighbors`, SE-2943), so
 a pad is built before the ship resting on it. The order the Gateway decided the loads in does not reach the queue,
@@ -558,6 +570,10 @@ target decides for each grid, and one that can't be kept is built again alone:
 - **Subgrids.** Rotors, hinges and wheels attach once all grids of the unit are in the world. A piston, whose grid is built
   again, does it in its first update, when the game has loaded its moving parts. A block that throws there is logged and
   left to the game's next try.
+- **Connectors.** When a docked grid is built again, its shadow's connectors let go of the kept grids first (`Undock`,
+  SE-3343). On a node that had the unit before, both halves are still docked, but their constraint left the world with
+  the bodies and the game can't detach it. The kept connectors then take the unit's state as new ones do and connect in
+  their next update (`DockAgain`).
 - **Pilots.** The bodies come from the unit's state and sit down in the seats that are there.
 - **Mods' logic.** The logic of a block or grid ends and starts anew from the unit's state, as a build does it, since its
   memory is that of a copy that did nothing. All of the unit's logic ends before any starts: a mod can keep a table of
@@ -568,6 +584,8 @@ target decides for each grid, and one that can't be kept is built again alone:
   read from the mod storage of the shadow has to be the unit's: when a stored value other than custom data changes, the
   shadow is outdated, and the grid is built again. A plugin that reads its value from the entity each time has no such
   table. The keys of those are in `flip.liveStorageKeys`, and the shadow takes their values in place (SE-3074).
+  ToolCore keeps the state of each tool block (active, mode, targets) in memory, and it changes whenever a tool is
+  switched. The shadow takes that value in place too, and at the start each tool reads it again (`RereadTools`, SE-3335).
 
 The log line of the start counts the grids kept and built again, the logic started anew and the time it took.
 

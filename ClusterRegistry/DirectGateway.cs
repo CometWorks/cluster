@@ -4078,6 +4078,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         GridsGone: _registry.GridsGone(request.SilentGrids) is { Length: > 0 } gone
                             ? gone
                             : null,
+                        GridSources: _registry.SourcesOf(request.SilentGrids, node.Node),
                         RegistryMilliseconds: _registry.NowMs,
                         NearbyCharacters: _nearbyCharacters.GetValueOrDefault(node.Node)
                     )
@@ -7830,7 +7831,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         CharacterUnitReport[]? Characters = null,
         // SE-2982: the RegistryMilliseconds the node last had when it sampled them.
         long? CharactersAsOf = null,
-        // SE-2849: grids the node shows as ghosts and gets no feed for; GridsGone names those in no unit.
+        // SE-2849: grids the node shows as ghosts and gets no feed for; GridsGone names those in no unit,
+        // GridSources the owners of the others.
         long[]? SilentGrids = null
     );
 
@@ -7884,6 +7886,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         GridView[]? NearbyGrids = null,
         // SE-2997: grids of units that ended lately with no grid left; null when there are none.
         long[]? GridsGone = null,
+        // SE-3336: the nodes that have the grids of SilentGrids; null when there are none.
+        GridSource[]? GridSources = null,
         long RegistryMilliseconds = 0,
         // SE-3032: the characters of other nodes the node shows as ghosts; null when there are none.
         CharacterView[]? NearbyCharacters = null

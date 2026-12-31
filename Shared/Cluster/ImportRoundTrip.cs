@@ -1351,7 +1351,7 @@ internal static class ImportRoundTrip
     private const int MesLastChangeToDataField = 25;
 
     /// <summary>ToolCore (workshop 3040438530) block storage: SessionFields.CompDataGuid, a ToolRepo message.</summary>
-    private const string ToolCoreCompDataKey = "75bbb4f5-4fb9-4230-aaaa-bb79c9811618";
+    internal const string ToolCoreCompDataKey = "75bbb4f5-4fb9-4230-aaaa-bb79c9811618";
     private const int ToolCoreActivatedField = 1;
 
     /// <summary>

@@ -85,6 +85,7 @@ internal static partial class ClusterSelfTest
             "custom data follows in place"
         );
         LiveStorageRules();
+        ToolRules();
         HandlerRules();
         GhostGrids.OutdatedShadowSelfTest();
         GhostGrids.SumSelfTest();
@@ -230,6 +231,66 @@ internal static partial class ClusterSelfTest
             DeltaClassifier.Classify(Block + "/Capacity: 1 != 2") == DeltaClassifier.Tier.Scalar,
             "the fuel an engine burned is applied in place"
         );
+    }
+
+    /// <summary>What ToolCore's ToolComp does with its stored state.</summary>
+    private sealed class Tool
+    {
+        internal bool FullInit = true;
+        internal bool Powered;
+        public bool Active;
+        public bool Stored = true;
+        public int Reads;
+
+        private void StorageInit()
+        {
+            Reads++;
+            Active = Stored && Powered;
+        }
+    }
+
+    /// <summary>SE-3335: a tool that was switched makes no shadow outdated, and reads its state again at the start.</summary>
+    private static void ToolRules()
+    {
+        const string Key = ImportRoundTrip.ToolCoreCompDataKey;
+        // On and off, as live had them (SE-1601).
+        MyObjectBuilder_CubeGrid on = Stored(Key, "CAEQABgQ"),
+            off = Stored(Key, "CAAQABgQ");
+        Assert(GhostGrids.FollowLiveStorage(on, off), "a switched tool is noticed");
+        Assert(
+            GhostGrids.StorageChange(on, off) == null
+                && ImportRoundTrip.DiffPaths(on, off).Count == 0,
+            "a switched tool builds its grid again"
+        );
+        Assert(
+            GhostGrids.FollowLiveStorage(Stored(null, null), off),
+            "a tool's first value is followed"
+        );
+        MyObjectBuilder_CubeGrid had = Stored(Key, "CAEQABgQ");
+        Assert(
+            !GhostGrids.FollowLiveStorage(had, Stored(null, null))
+                && GhostGrids.StorageChange(had, Stored(null, null)) == Key,
+            "a tool's value that went is no change in place"
+        );
+        var tool = new Tool();
+        GhostGrids.RereadTool(tool);
+        Assert(tool.Active && tool.Reads == 1, "an active tool stays active over the start");
+        tool.Stored = false;
+        GhostGrids.RereadTool(tool);
+        Assert(!tool.Active, "a tool that was switched off meanwhile stays on");
+        tool = new Tool { FullInit = false };
+        GhostGrids.RereadTool(tool);
+        Assert(tool.Reads == 0, "a tool that hasn't started yet reads by itself");
+        bool refused = false;
+        try
+        {
+            GhostGrids.RereadTool(new Mod());
+        }
+        catch (MissingMemberException)
+        {
+            refused = true;
+        }
+        Assert(refused, "a changed ToolCore goes unnoticed");
     }
 
     private sealed class Mod

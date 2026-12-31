@@ -1656,6 +1656,10 @@ internal static partial class GhostGrids
                 long WallTicks
             ) saved = (null, 0, null, null, null, 0);
             object wake = null;
+            // SE-3335: the grids of a large unit that were made over the frames before the one that adds them.
+            Dictionary<long, SlicedBuild> ahead = new();
+            bool sliced = false;
+            string credited = "";
             try
             {
                 // A unit whose flip came back has its final state here and needs no second try.
@@ -1740,19 +1744,27 @@ internal static partial class GhostGrids
                     unit,
                     known.Sum(grid => grid.CubeBlocks.Count),
                     known.Any(grid => grid.IsStatic),
-                    () =>
-                    {
-                        try
-                        {
-                            BuildResumed();
-                        }
-                        catch (Exception exception)
-                        {
-                            Log("build of unit " + unit + " failed: " + exception);
-                        }
-                    }
+                    Build
                 );
             });
+            void Build()
+            {
+                try
+                {
+                    BuildResumed();
+                }
+                catch (Exception exception)
+                {
+                    Log("build of unit " + unit + " failed: " + exception);
+                }
+                finally
+                {
+                    // What the unit didn't take.
+                    foreach (SlicedBuild unused in ahead.Values)
+                        unused.Close();
+                    ahead.Clear();
+                }
+            }
             // Game thread: the copy the unit will be built from, as its final state.
             FinalSave Newest()
             {
@@ -1844,13 +1856,37 @@ internal static partial class GhostGrids
                             builders = builders
                                 .Select(grid => (MyObjectBuilder_CubeGrid)entities[grid.EntityId])
                                 .ToArray();
-                            from += " (offline interval credited)";
+                            credited = " (offline interval credited)";
                             Interlocked.Increment(ref m_unitCredits);
                         }
                         catch (Exception exception)
                         {
                             Log("offline credit of unit " + unit + " failed: " + exception.Message);
                         }
+                    wake = null;
+                    from += credited;
+                    if (!sliced)
+                    {
+                        sliced = true;
+                        if (LifecycleOn)
+                            builders = CleanResume(unit, builders);
+                        saved.Builders = builders;
+                        // The unit still counts as resuming until its grids are in the world.
+                        if (
+                            BuildAhead(
+                                builders,
+                                made =>
+                                {
+                                    ahead = made;
+                                    Build();
+                                }
+                            )
+                        )
+                        {
+                            Resuming.Add(unit);
+                            return;
+                        }
+                    }
                 }
                 else if (
                     parkedStamp >= Math.Max(ownStamp, shadowStamp)
@@ -1910,7 +1946,7 @@ internal static partial class GhostGrids
                     var seated = SeatedIn(builders);
                     if (copy && LifecycleOn)
                         builders = CleanResume(unit, builders);
-                    Materialize(unit, builders, stamp, from);
+                    Materialize(unit, builders, stamp, from, ahead: ahead);
                     SeatAgain(unit, seated);
                 }
                 foreach (var pilot in Pilots(builders))
@@ -1957,7 +1993,7 @@ internal static partial class GhostGrids
     /// <c>unit.buildBudgetMs</c>, at least one, and leaves the rest to the next frames.</summary>
     private static void TickBuilds(long nowMs)
     {
-        if (Builds.Count == 0)
+        if (Builds.Count == 0 || Builds.Held)
             return;
         int budget = ClusterConfig.GetInt("unit.buildBudgetMs");
         int built = Builds.RunFrame(budget).Count;
@@ -2145,7 +2181,8 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid[] builders,
         long stamp,
         string from,
-        HashSet<long> steady = null
+        HashSet<long> steady = null,
+        Dictionary<long, SlicedBuild> ahead = null
     )
     {
         long started = Stopwatch.GetTimestamp();
@@ -2153,7 +2190,7 @@ internal static partial class GhostGrids
         CharacterRegistryService.NoteHandedOver(Pilots(builders));
         try
         {
-            MaterializeNow(unit, builders, stamp, from, steady);
+            MaterializeNow(unit, builders, stamp, from, steady, ahead);
         }
         finally
         {
@@ -2193,12 +2230,13 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid[] builders,
         long stamp,
         string from,
-        HashSet<long> steady
+        HashSet<long> steady,
+        Dictionary<long, SlicedBuild> ahead
     )
     {
         CloseShadows(unit, builders);
         Shadows.Remove(unit);
-        List<MyEntity> created = Create(unit, builders);
+        List<MyEntity> created = Create(unit, builders, ahead);
         List<MyCubeGrid> neighbors = SleepingNeighbors(created);
         ProtectStart(builders);
         AddBuilt(created);
@@ -2296,15 +2334,28 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: the unit's grids from their builders, not in the world yet.</summary>
-    private static List<MyEntity> Create(long unit, IEnumerable<MyObjectBuilder_CubeGrid> builders)
+    private static List<MyEntity> Create(
+        long unit,
+        IEnumerable<MyObjectBuilder_CubeGrid> builders,
+        Dictionary<long, SlicedBuild> ahead = null
+    )
     {
         List<MyEntity> created = new List<MyEntity>();
         foreach (MyObjectBuilder_CubeGrid builder in builders)
-            if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
+        {
+            MyEntity made =
+                ahead != null && ahead.Remove(builder.EntityId, out SlicedBuild build)
+                    ? build.Register()
+                    : null;
+            if (
+                (made ?? MyEntities.CreateFromObjectBuilder(builder, fadeIn: false))
+                is MyEntity entity
+            )
             {
                 created.Add(entity);
                 LogMissing(unit, builder, entity);
             }
+        }
         return created;
     }
 
@@ -2647,7 +2698,7 @@ internal static partial class GhostGrids
             resumesInPlace = Interlocked.Read(ref m_keptResumes),
             scripts = ScriptMemory.Status(),
             refusedResumesRebuilt = Interlocked.Read(ref m_rebuiltResumes),
-            buildsWaiting = Builds.Count,
+            buildsWaiting = Builds.Count + (Builds.Held ? 1 : 0),
             overlapHolds = Interlocked.Read(ref m_overlapHolds),
             overlapShapeTests = Interlocked.Read(ref m_overlapShapeTests),
             heldAnnouncements = Interlocked.Read(ref m_flipHolds),

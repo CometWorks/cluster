@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
 using ClusterProtocol;
@@ -10,9 +11,10 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// T-0321: every HTTP client the node opens to the registry or to a peer node. One handler in front of all of
-/// them, so three rules hold for every route without touching each call site:
+/// them, so four rules hold for every route without touching each call site:
 /// <list type="bullet">
 /// <item>the node's identity headers (node, epoch, host, pid) ride along, so the other side can log who asked;</item>
+/// <item>a request to the registry without a credential of its own gets the join token (SE-3344);</item>
 /// <item>each call is counted under its CHANNELS.md id and path, local or lan (<see cref="TransportCounters"/>);</item>
 /// <item>an explicit credential rejection (<see cref="ClusterNet.RejectionCode"/>) is acted on: from the REGISTRY it
 /// fences and exits this node; from a PEER it is reported to the registry and the caller carries on.</item>
@@ -21,11 +23,10 @@ namespace ClusterPlugin;
 /// </summary>
 internal static class ClusterHttp
 {
-    internal static HttpClient Client(TimeSpan timeout) =>
-        new HttpClient(new Handler { InnerHandler = new HttpClientHandler() })
-        {
-            Timeout = timeout,
-        };
+    internal static HttpClient Client(TimeSpan timeout) => Client(timeout, new HttpClientHandler());
+
+    internal static HttpClient Client(TimeSpan timeout, HttpMessageHandler inner) =>
+        new HttpClient(new Handler { InnerHandler = inner }) { Timeout = timeout };
 
     private static string s_registryAuthority;
 
@@ -79,6 +80,14 @@ internal static class ClusterHttp
             ClusterNet.PidHeader,
             Environment.ProcessId.ToString(CultureInfo.InvariantCulture)
         );
+    }
+
+    /// <summary>SE-3344: a client that nobody authorized worked in every test, since the Gateway lets loopback in without
+    /// a token, and was refused on a cluster with a LAN address. Peers never get the token from here.</summary>
+    internal static void Authorize(HttpRequestMessage request, bool registry, string token)
+    {
+        if (registry && request.Headers.Authorization == null && !string.IsNullOrWhiteSpace(token))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
 
     private static void Observe(
@@ -160,6 +169,7 @@ internal static class ClusterHttp
                 await Task.Delay(System.Threading.Timeout.Infinite, cancellationToken)
                     .ConfigureAwait(false);
             Stamp(request);
+            Authorize(request, IsRegistry(request.RequestUri), ClusterRuntime.RegistryToken);
             long started = Stopwatch.GetTimestamp();
             if (TestLinkDelay.Group != null)
                 request.Headers.TryAddWithoutValidation(

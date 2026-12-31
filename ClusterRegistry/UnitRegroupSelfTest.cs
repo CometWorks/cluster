@@ -417,6 +417,17 @@ internal static partial class SelfTest
             [new UnitRegroupEnd(9102, 1)]
         );
         UnitAssert(Ask(9102).Length == 0, "a merged unit's grid is not gone");
+        // SE-3336: who has a grid now. The unit's own node, an unknown grid and an empty question get no answer.
+        UnitAssert(
+            bed.Registry.SourcesOf([91, 92], "two") is [{ Source: "one", Grids: [91L] }],
+            "the owner of a silent grid is named"
+        );
+        UnitAssert(
+            bed.Registry.SourcesOf([91], "one") == null
+                && bed.Registry.SourcesOf([92], "two") == null
+                && bed.Registry.SourcesOf(null, "two") == null,
+            "nobody else has it"
+        );
         // One of its grids is deleted; the unit lives on.
         Tell(9101, 9101, 91);
         UnitAssert(Ask(9101, 91, 9102).SequenceEqual([9102L]), "a deleted grid of a unit is gone");

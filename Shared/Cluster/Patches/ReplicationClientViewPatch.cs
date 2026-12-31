@@ -726,6 +726,21 @@ public static class ReplicationClientViewPatch
                         layer.LayerPCU -= extra.PCU ?? 0;
             }
             int destroyedRoots = 0;
+            // SE-3341: a pilot's body can reach the client long before its ship. The client drops a ship that it hasn't
+            // built yet without looking for what hangs under it, so such a body needs a removal of its own.
+            foreach (IMyReplicable extra in extras)
+                if (
+                    extra is MyCharacterReplicable
+                    && ReplicationNetworkIdPatch.ParentOf(server, extra) is IMyReplicable ship
+                    && extraSet.Contains(ship)
+                    && spared?.Contains(ship) != true
+                    && client.Replicables.TryGetValue(ship, out MyReplicableClientData sent)
+                    && (sent.IsPending || sent.IsStreaming)
+                )
+                {
+                    server.RemoveForClient(extra, client, true);
+                    destroyedRoots++;
+                }
             foreach (IMyReplicable extra in extras)
             {
                 if (

@@ -81,6 +81,10 @@ internal static partial class GhostGrids
         public bool Placed;
         public bool Rebuilding;
 
+        /// <summary>SE-3336: how often in a row its source didn't give a snapshot, and when (ms) it last didn't.</summary>
+        public int Refusals;
+        public long RefusedMs;
+
         /// <summary>SE-3116: its block count is still to be compared with the owner's, until this time with a
         /// subscription every half second; 0 when that is done.</summary>
         public long CompareMs;
@@ -591,7 +595,7 @@ internal static partial class GhostGrids
                 : Detail.Shell;
         if (wanted == Detail.Full)
             ghost.PlayerMs = now;
-        if (wanted == ghost.Built || Occupied(ghost.Entity))
+        if (wanted == ghost.Built || Pauses(ghost, wanted, now) || Occupied(ghost.Entity))
             return;
         if (
             wanted == Detail.Shell
@@ -603,6 +607,35 @@ internal static partial class GhostGrids
             return;
         (ghost.Refreshes, ghost.RefreshAfterMs, ghost.Differed) = (0, 0, default);
         Rebuild(ghost, wanted);
+    }
+
+    /// <summary>SE-3336: after a refused snapshot the source is asked again after 3 s, then after twice as long each time, up
+    /// to 48 s. The full grid is for a player who is near and sees only the shell: every 3 s.</summary>
+    private static bool Pauses(Ghost ghost, Detail wanted, long now) =>
+        ghost.Refusals != 0
+        && now - ghost.RefusedMs
+            < 3000L << (wanted == Detail.Full ? 0 : Math.Min(ghost.Refusals - 1, 4));
+
+    /// <summary>Self-test <c>ghost-rebuild-pause</c>.</summary>
+    internal static void RebuildPauseRules()
+    {
+        var ghost = new Ghost { SourceGrid = 1 };
+        long Pause(Detail wanted) =>
+            Enumerable.Range(0, 100).First(s => !Pauses(ghost, wanted, 1000L * s));
+        void Check(string what, params long[] pauses)
+        {
+            long[] now = [Pause(Detail.Shell), Pause(Detail.Full)];
+            if (!now.SequenceEqual(pauses))
+                throw new InvalidOperationException(
+                    "ghost-rebuild-pause: " + what + ": " + string.Join(", ", now)
+                );
+        }
+        Check("no refusal", 0, 0);
+        foreach (long shell in new long[] { 3, 6, 12, 24, 48, 48 })
+        {
+            ghost.Refusals++;
+            Check("refusal " + ghost.Refusals, shell, 3);
+        }
     }
 
     /// <summary>Game thread: the ghost is fetched and built again.</summary>
@@ -627,6 +660,7 @@ internal static partial class GhostGrids
                     && !Occupied(ghost.Entity);
                 MySandboxGameInvoke(() =>
                 {
+                    ghost.Refusals = 0;
                     if (!Still())
                     {
                         ghost.Rebuilding = false;
@@ -669,7 +703,15 @@ internal static partial class GhostGrids
             catch (Exception exception)
             {
                 Log("rebuild of ghost " + grid + " failed: " + exception.Message);
-                MySandboxGameInvoke(() => ghost.Rebuilding = false);
+                MySandboxGameInvoke(() =>
+                {
+                    if (ghost.Source == source)
+                    {
+                        ghost.Refusals++;
+                        ghost.RefusedMs = Environment.TickCount64;
+                    }
+                    ghost.Rebuilding = false;
+                });
             }
         });
     }
@@ -1206,7 +1248,9 @@ internal static partial class GhostGrids
             {
                 if (!measured.TryGetValue(grid, out GhostPose? current))
                 {
-                    current = measured[grid] = Measure(grid, now, wall);
+                    current = measured[grid] = PassedOn(grid, nowMs)
+                        ? null
+                        : Measure(grid, now, wall);
                     if (current is GhostPose measuredPose)
                         RecordPose(
                             grid,
@@ -1260,6 +1304,12 @@ internal static partial class GhostGrids
         foreach (long gone in Rates.Keys.Where(grid => !measured.ContainsKey(grid)).ToArray())
             Rates.Remove(gone);
     }
+
+    /// <summary>Game thread (SE-3336): the grid is another node's by now, and only a ghost here. Its last poses bridge the
+    /// time until a viewer hears of the new owner. A feed for longer than that would hide from the viewer that it asks the
+    /// wrong node: it would never count as silent (<see cref="AskSilent"/>).</summary>
+    private static bool PassedOn(long grid, long nowMs) =>
+        Ghosts.TryGetValue(grid, out Ghost ghost) && ghost.Unit == 0 && nowMs - ghost.LeftMs > 5000;
 
     /// <summary>SE-3004, game thread: the simulated grids <see cref="Measure"/> found out of the Havok world.</summary>
     private static readonly HashSet<long> OutOfWorld = new();
