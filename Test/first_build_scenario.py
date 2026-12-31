@@ -329,6 +329,57 @@ class Base:
             self.check(f"{label}: no connector is stuck on {name}", stuck == 0, stuck)
         return built
 
+    def hurt(self, label: str) -> dict:
+        """The base changes the node while something still hits it, so that the ghost's builder is unknown again at the
+        first state. Numbers only: how long it stood still and the longest frame of the other node.
+        """
+        source, target = self.at, OTHER[self.at]
+        self.hit()
+        size, from_ = self.size(target), self.size(source)
+        node(self.bench, target, "/test-frames?reset=true")
+        self.bench.cluster.post(f"/registry/units/grant?unit={self.grid}&target={target}")
+        asked, hits = 0.0, 0
+        end = time.time() + 90
+        while time.time() < end:
+            now = row(self.bench, self.grid)
+            if now["Owner"]["Node"] == target and now["Grant"] is None:
+                if units(self.bench, target, self.grid)["role"] == "sim":
+                    break
+            elif now["Owner"]["Node"] == source:
+                blast = f"x={5 * 40000}&y=300000&z=0&radius=8&damage=20&blocks=true"
+                node(self.bench, source, f"/body-blast-test-explode?client=1&{blast}", "POST")
+                hits += 1
+                role = units(self.bench, target, self.grid)["role"]
+                if role == "shadow" and time.time() - asked > 20:
+                    asked = time.time()
+                    node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(f"{label}: the base did not move")
+        self.at = target
+        wait_until(
+            lambda: self.state(target)["physics"] == self.grids, 60, f"{label}: its physics", 0.2
+        )
+        time.sleep(3)
+
+        def when(lines: list[str], text: str) -> datetime:
+            line = [x for x in lines if f"unit {self.grid} {text}" in x][-1]
+            return datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S.%f")
+
+        lines = self.log(target, size)
+        stood = when(lines, "simulated here ") - when(self.log(source, from_), "stopped at T ")
+        shadow = next((i for i, x in enumerate(lines) if "ghost -> shadow" in x), 0)
+        cost = {
+            "stoodMs": round(stood.total_seconds() * 1000),
+            "maxFrameMs": node(self.bench, target, "/test-frames?reset=true")["maxMs"],
+            "race": any("its builder is unknown" in x for x in lines[shadow:]),
+            "rebuilt": sum("built again from its shadow" in x for x in lines),
+            "hits": hits,
+        }
+        print(f"  HURT {label} {target} {json.dumps(cost)}", flush=True)
+        self.check(f"{label}: every grid has its physics", True)
+        return cost
+
     def moved(self, label: str, source: str, target: str) -> None:
         """Waits for the start on target. A move that failed is asked for again, as placement does."""
         asked = time.time()
@@ -617,6 +668,11 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str], moves:
         # Whether the build after the stop takes long depends on the host. This line is there each time.
         late = [line[:300] for line in base.log(target, size) if "its builder is unknown" in line]
         base.check("the damaged ghost was built again before its first state", not late, late)
+        done(base)
+    if "hurt" in cases:
+        base = Base(bench, "hurt", 5, blocks, piston=0)
+        base.flip("so that a ghost stays behind", None, old)
+        result["hurt"] = [base.hurt(f"hurt {i + 1}") for i in range(4)]
         done(base)
     if "pilot" in cases:
         base = Base(bench, "pilot", 4, blocks, pilot=1)
