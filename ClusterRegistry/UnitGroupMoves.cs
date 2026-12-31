@@ -297,11 +297,17 @@ internal sealed partial class DirectGateway
         (string? Node, DateTime At, bool Loaded, bool Noted)
     > _unitArrived = [];
 
-    private void NoteArrivals(UnitRow[] rows, DateTime now)
+    /// <summary>The load each unit last had, us/s: a node reports none for a unit that is offline or started a few seconds
+    /// ago.</summary>
+    private readonly Dictionary<long, double> _unitLoads = [];
+
+    private void NoteArrivals(GatewayRegistry registry, UnitRow[] rows, DateTime now)
     {
         foreach (UnitRow row in rows)
         {
             string? node = row.Offline ? null : row.Owner.Node;
+            if (node != null && registry.UnitPlaceOf(row.Unit) is { LoadUs: > 0 and var load })
+                _unitLoads[row.Unit] = load;
             if (!_unitArrived.TryGetValue(row.Unit, out var known))
                 _unitArrived[row.Unit] = (node, default, false, false);
             else if (known.Node != node)
@@ -318,6 +324,7 @@ internal sealed partial class DirectGateway
         {
             _unitArrived.Remove(gone);
             _unitSentAway.Remove(gone);
+            _unitLoads.Remove(gone);
         }
     }
 
@@ -367,7 +374,7 @@ internal sealed partial class DirectGateway
         bool slow = _keeper.TooSlow(sent.From);
         if (
             !slow
-            && _spreadLoad.GetValueOrDefault(sent.From) + at.LoadUs
+            && _spreadLoad.GetValueOrDefault(sent.From) + _unitLoads.GetValueOrDefault(row.Unit)
                 <= HandoverSetting("unit.nodeLoadUs", 600000)
         )
             return false;

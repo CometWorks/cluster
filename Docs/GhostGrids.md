@@ -2092,7 +2092,9 @@ only when all of these hold:
   another host of the region (its ghosts answer over the network). A unit never moves to another region this way.
 
 The cheapest route wins, then the least loaded node. Each move counts against both nodes' loads from its grant on, so
-the spread stops once the player's node is back under its budget. A unit off the player's node stays where it is until the
+the spread stops once the player's node is back under its budget. A node measures a unit from 5 s after it started
+there. A node that has nothing else to measure reports the load 0 until then, and for the first 10 s its new units count with the load they last
+had, so it doesn't get the next large unit, too (SE-3363). A unit off the player's node stays where it is until the
 player comes within the near range, then flips to the player's node, whatever the load: what a player may touch has to
 be simulated there.
 

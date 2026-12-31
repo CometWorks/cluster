@@ -141,6 +141,27 @@ internal static partial class SelfTest
         (moves, log) = Replay(_ => At(300));
         check(moves == 1, $"nor one who stops 300 m away: {moves} moves\n{log}");
 
+        // SE-3363: near from the start, while "two" hasn't measured the base yet and reports the load 0 for it.
+        (int early, _, string earlyLog) = ReplayLoadMoves(
+            "100",
+            0,
+            225,
+            (second, scene) =>
+            {
+                scene.Rest["one"] = second < 130 ? 700000 : 300000;
+                scene.Places[TestUnit] = scene.Places[TestUnit] with
+                {
+                    LoadUs = second is >= 130 and < 137 ? 0 : 352040,
+                };
+                if (second >= 130)
+                    scene.Places[ship] = At(300);
+            }
+        );
+        check(
+            early == 1,
+            $"nor while the base's load isn't measured yet: {early} moves\n{earlyLog}"
+        );
+
         // The reasons to stay are gone: the node has room for the base, or the time is over.
         (moves, log) = Replay(_ => At(300), restAfter: 100000);
         check(moves == 2, $"a node with room gets the base back: {moves} moves\n{log}");

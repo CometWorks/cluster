@@ -110,9 +110,6 @@ internal sealed partial class DirectGateway
 
     private static readonly TimeSpan KeepMemory = TimeSpan.FromSeconds(120);
 
-    /// <summary>The last measured load of each unit in the plan: an offline one reports none.</summary>
-    private readonly Dictionary<long, double> _keepLoads = [];
-
     /// <summary>What a unit costs before it was measured, us/s: about the mean of the players' drones on Octahedron.</summary>
     private const double KeepLoadUs = 15000;
 
@@ -196,8 +193,6 @@ internal sealed partial class DirectGateway
             long[] owners = [.. keep.Owners.Where(online.Contains)];
             if (owners.Length == 0)
                 continue;
-            if (at is { LoadUs: > 0 })
-                _keepLoads[row.Unit] = at.LoadUs;
             bool isFixed =
                 !row.Offline
                 && (
@@ -216,7 +211,7 @@ internal sealed partial class DirectGateway
                         row.Unit,
                         player,
                         row.Offline ? null : row.Owner.Node,
-                        _keepLoads.GetValueOrDefault(row.Unit, KeepLoadUs),
+                        _unitLoads.GetValueOrDefault(row.Unit, KeepLoadUs),
                         staysHome
                             ? _options.Region
                             : RegionOfNode(row.Offline ? row.Previous.Node : row.Owner.Node),
@@ -240,8 +235,6 @@ internal sealed partial class DirectGateway
                 .ToArray()
         )
             _keepSeen.Remove(gone);
-        foreach (long gone in _keepLoads.Keys.Where(x => registry.UnitOwner(x) == null).ToArray())
-            _keepLoads.Remove(gone);
         Dictionary<long, KeepOrder> orders = _keeper.Plan(
             now,
             units,

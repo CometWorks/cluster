@@ -109,12 +109,16 @@ internal sealed partial class DirectGateway
     /// placement moved in the pass.</summary>
     private readonly Dictionary<string, double> _spreadLoad = [];
 
+    /// <summary>A node's first figure for a unit comes 5 s after the start, plus the time until its next report.</summary>
+    private static readonly TimeSpan UnmeasuredTime = TimeSpan.FromSeconds(10);
+
     private UnitSpread Spread(
         GatewayRegistry registry,
         UnitRow[] rows,
         (ServedNode Node, PartitionReport Report)[] reports,
         HashSet<string> served,
-        HashSet<string> retiring
+        HashSet<string> retiring,
+        DateTime now
     )
     {
         var hosts = registry
@@ -124,6 +128,19 @@ internal sealed partial class DirectGateway
         _spreadLoad.Clear();
         foreach ((ServedNode node, PartitionReport report) in reports)
             _spreadLoad[node.Node] = report.UnitsLoadUs;
+        // SE-3363: a node measures a unit from 5 s after its start. Where nothing else is measured it reports no load at
+        // all until then, and it would get the next large unit, too.
+        var idle = reports
+            .Where(x => x.Report.UnitsLoadUs == 0)
+            .Select(x => x.Node.Node)
+            .ToHashSet();
+        foreach (UnitRow row in rows)
+            if (
+                !row.Offline
+                && now - _unitArrived[row.Unit].At < UnmeasuredTime
+                && idle.Contains(row.Owner.Node)
+            )
+                _spreadLoad[row.Owner.Node] += _unitLoads.GetValueOrDefault(row.Unit);
         // SE-3358: a unit on its way counts on its target. A large one takes half a minute to go, and its node gave more
         // away meanwhile.
         foreach (UnitRow row in rows)
@@ -246,7 +263,7 @@ internal sealed partial class DirectGateway
         int cap = Math.Max(1, (int)HandoverSetting("unit.maxPendingMoves", 8));
         var retiring = registry.RetiringNodes().ToHashSet();
         UnitRow[] rows = registry.Units();
-        NoteArrivals(rows, now);
+        NoteArrivals(registry, rows, now);
         DiscoverGrids(registry, rows, served, fastMps, wake, now);
         DiscoverCharacters(registry, rows, served);
         var pending = rows.Where(row => row.Grant != null)
@@ -254,7 +271,7 @@ internal sealed partial class DirectGateway
             .ToDictionary(group => group.Key, group => group.Count());
         var pacer = new UnitMovePacer(cap, retiring, pending);
         UnitSpread? spread = UnitSpreadOn
-            ? Spread(registry, rows, reports, served, retiring)
+            ? Spread(registry, rows, reports, served, retiring, now)
             : null;
         // SE-2943: no move into or out of a node cut off inside a link-loss window (the Registry refuses it too).
         IReadOnlySet<string> held = registry.LapsedHeldNodes();
