@@ -140,13 +140,7 @@ internal static class GroupPoolScrubber
         if (FixedGridsStatic?.GetValue(null) is MyFixedGrids fixedGrids)
         {
             dropped += DropPool(fixedGrids);
-            List<MyCubeGrid> closed = ClosedGrids(fixedGrids);
-            fixedClosed = closed.Count;
-            foreach (MyCubeGrid grid in closed)
-            {
-                if (GroupLinks.Release(fixedGrids, grid))
-                    fixedReleased++;
-            }
+            (fixedClosed, fixedReleased, _) = ReleaseClosedNodes(fixedGrids);
         }
 
         int projectorsForgotten = 0,

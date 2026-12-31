@@ -275,8 +275,10 @@ class Base:
         print(f"  {self.name} {label} {target} {json.dumps(cost)}", flush=True)
         return cost
 
-    def undock(self, label: str, grid: int, fail: bool) -> None:
-        """Moves the base while the other node has to build one of its docked grids again."""
+    def undock(self, label: str, grid: int, fail: bool) -> bool:
+        """Moves the base while the other node has to build one of its docked grids again. False when a new state of that
+        grid came after the test marked its ghost as outdated: then the ghost follows again and is kept.
+        """
         source, target = self.at, OTHER[self.at]
         before = self.state(source)
 
@@ -308,23 +310,24 @@ class Base:
         self.at = target
         time.sleep(5)
         lines = self.log(target, size)
+        ways = [line[:300] for line in lines if "simulated here from" in line]
+        self.check(
+            f"{label}: started from its shadow", len(ways) == 1 and "in place" in ways[0], ways
+        )
+        built = ", 1 built again" in ways[0]
         if fail:
-            left = node(self.bench, target, "/unit-fault?failUndock=0", "POST")
+            node(self.bench, target, "/unit-fault?failUndock=0", "POST")
+        if fail and built:
             hit = any("did not let go cleanly" in line for line in lines)
-            self.check(f"{label}: a connector threw while it let go", hit, left)
+            self.check(f"{label}: a connector threw while it let go", hit)
         else:
             errors = [line[:300] for line in lines if "NullReference" in line or "cleanly" in line]
             self.check(f"{label}: no connector threw", not errors, errors)
-        ways = [line[:300] for line in lines if "simulated here from" in line]
-        self.check(
-            f"{label}: started from its shadow, one grid built again",
-            len(ways) == 1 and "in place" in ways[0] and ", 1 built again" in ways[0],
-            ways,
-        )
         self.whole(label, before)
         for name in (N1, N2):
             torn = node(self.bench, name, "/first-build-links")["torn"]
             self.check(f"{label}: the links of the connectors are whole on {name}", torn == 0, torn)
+        return built
 
 
 def world(bench) -> Path:
@@ -400,7 +403,12 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str]) -> Non
         ship = int(max(loose, key=lambda g: int(g[1]))[0])
         for i in range(6):
             # Twice each, so that both nodes start over a link that the grid's last build left.
-            base.undock(f"change {i + 1}", ship if i % 4 < 2 else base.grid, fail=i in (3, 4))
+            grid = ship if i % 4 < 2 else base.grid
+            built = any(
+                base.undock(f"change {i + 1}{' again' * n}", grid, fail=i in (3, 4))
+                for n in range(3)
+            )
+            base.check(f"change {i + 1}: one docked grid was built again", built)
         done(base)
     bench.cluster.handover_config(CONFIG)
     if "tool" in cases:

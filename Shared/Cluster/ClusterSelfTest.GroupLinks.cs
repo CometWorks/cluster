@@ -97,5 +97,20 @@ internal static partial class ClusterSelfTest
             groups.GetNode("empty").m_group.m_members.Add(groups.GetNode("empty"));
             Assert(GroupLinks.Release(groups, "empty"), "one without links is gone " + name);
         }
+
+        // Linked twice, one of the links ends up as a child of both.
+        var hierarchy = new MyGroups<string, NoData>(true) { SupportsChildToChild = true };
+        hierarchy.CreateLink(1, "a", "b");
+        hierarchy.CreateLink(2, "a", "b");
+        hierarchy.ReplaceRoot("a");
+        Assert(
+            hierarchy.GetNode("b").m_children.Count == 1,
+            "the hierarchy has a link that is a child on both ends"
+        );
+        Assert(GroupLinks.Torn(hierarchy) == 0, "such a link is whole");
+        GroupLinks.Mend(hierarchy);
+        Assert(hierarchy.GetNode("a").LinkCount == 2, "and stays when the groups are mended");
+        Assert(GroupLinks.Release(hierarchy, "b"), "the closed grid is gone from the hierarchy");
+        Assert(hierarchy.GetNode("a").LinkCount == 0, "and nothing links to it any more");
     }
 }

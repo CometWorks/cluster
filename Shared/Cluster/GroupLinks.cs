@@ -85,11 +85,24 @@ internal static class GroupLinks
         where TData : IGroupData<TNode>, new() =>
         groups.m_nodes.Values.Sum(node =>
             node.m_parents.Count(link => !Has(link.Value.m_children, link.Key, node))
-            + node.m_children.Count(link => !Has(link.Value.m_parents, link.Key, node))
+            + node.m_children.Count(link => !HasChild(link.Value, link.Key, node))
         );
 
     private static bool Has<T>(IDictionary<long, T> links, long id, T node)
         where T : class => links.TryGetValue(id, out T held) && held == node;
+
+    /// <summary>
+    /// The other end of a link to a child. <c>ReplaceRoot</c> of the physical hierarchy leaves a link as a child on both
+    /// ends when two grids are linked twice or docked in a ring.
+    /// </summary>
+    private static bool HasChild<TNode, TData>(
+        MyGroups<TNode, TData>.Node child,
+        long id,
+        MyGroups<TNode, TData>.Node node
+    )
+        where TNode : class
+        where TData : IGroupData<TNode>, new() =>
+        Has(child.m_parents, id, node) || Has(child.m_children, id, node);
 
     private static List<MyGroups<TNode, TData>.Node> DropTornHalves<TNode, TData>(
         MyGroups<TNode, TData>.Node node
@@ -102,7 +115,7 @@ internal static class GroupLinks
             if (!Has(parent.m_children, id, node) && node.m_parents.Remove(id))
                 others.Add(parent);
         foreach (var (id, child) in node.m_children.ToArray())
-            if (!Has(child.m_parents, id, node) && node.m_children.Remove(id))
+            if (!HasChild(child, id, node) && node.m_children.Remove(id))
                 others.Add(child);
         return others;
     }
