@@ -2977,7 +2977,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactHeld` | true | a unit comes to a ship that a summons holds on its node (remote control, a terminal or camera used from afar, a respawn) when that ship approaches it to dock; false: such a ship passes through a unit of another node until the hold ends (Registry, SE-3026) |
 | `unit.contactHeldSeconds` | 120 | a unit comes to a held ship at most once in this time (Registry, SE-3026) |
 | `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
-| `unit.refusedSeconds` | 300 | a takeover its target refused for 20 s or longer, for a grid in the way as a rule, is not ordered again for this long unless the unit moves; 0: at once (Registry, SE-3230) |
+| `unit.refusedSeconds` | 300 | the longest wait after a move that failed with the unit standing still (SE-3377, see "Large units over a slow link"), and a takeover its target refused for 20 s or longer, for a grid in the way as a rule, is not ordered again for this long unless the unit moves; 0: at once (Registry, SE-3230) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
 | `unit.keepPerHost` | 9999 | at most this many units stay loaded with nobody near on the nodes of one host; 0: off (Registry, SE-3262; see "Units kept loaded with nobody near") |
@@ -3016,7 +3016,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-subscribe?node=[&anew=ids]` | source, peer | body: comma-separated grid ids this node ghosts. `anew`: those whose ghost it built since it last asked |
 | `GET /cluster/keep-view` | target, operator | whether this node keeps views, the calculated and taken ids, what waits per client, and the counters (`claimedSplit`: grids kept for a client while they were falling apart, whose other changes are left for later) |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
-| `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
+| `POST /cluster/ghost-shadow?source=&unit=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
 | `POST /cluster/voxel-applied` | target, peer | body `{storage: sequence}`: `true` once this node has applied the voxel journal up to there |
 | `GET /cluster/ghost-shadow-sent?unit=` | owner, peer | the builders of the state the target acknowledged last, stamp in `X-Shadow-Stamp` |
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
