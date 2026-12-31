@@ -267,7 +267,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         _snapshotPath = Path.Combine(directory, "registry.json");
         _walPath = Path.Combine(directory, "registry.wal");
         CheckProvenance(directory, admission);
-        _store = new RegistryStore(directory, typeof(RegistryState));
+        _store = new RegistryStore(directory, typeof(RegistryState)) { Written = LeaveStoredTexts };
         bool migrate = false;
         try
         {

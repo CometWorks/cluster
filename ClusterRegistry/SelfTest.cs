@@ -71,6 +71,7 @@ internal static partial class SelfTest
         ("control-payload", TestControlPayload),
         ("store-audit-bytes", TestStoreAuditBytes),
         ("long-save-text", TestLongSaveText),
+        ("stored-save-texts", TestStoredSaveTexts),
         ("control-body-stall", TestControlBodyStall),
         ("admin-auth", TestAdminAuth),
         ("admin-events", TestAdminEvents),

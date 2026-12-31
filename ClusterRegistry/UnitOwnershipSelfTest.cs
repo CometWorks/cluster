@@ -97,6 +97,8 @@ internal static partial class SelfTest
             Registry = Open();
         }
 
+        public string StorePath => Path.Combine(m_directory, RegistryStore.FileName);
+
         public UnitRow Row => Registry.UnitOwner(TestUnit)!;
 
         public void Dispose()
