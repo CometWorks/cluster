@@ -487,6 +487,7 @@ internal sealed class GridBlocks
     /// would be compiled and started again.</summary>
     internal static void Only(ulong client, Action raise)
     {
+        (ulong client, bool only) before = (OnlyClient, ClientsOnly);
         OnlyClient = client;
         ClientsOnly = true;
         try
@@ -495,8 +496,7 @@ internal sealed class GridBlocks
         }
         finally
         {
-            OnlyClient = 0;
-            ClientsOnly = false;
+            (OnlyClient, ClientsOnly) = before;
         }
     }
 }
