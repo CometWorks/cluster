@@ -707,6 +707,9 @@ internal static class BlockCoverageHarness
     private static MyObjectBuilder_CubeGrid ProjectionBlueprint(MyCubeSize size)
     {
         var blueprint = NewGrid("blk-projection", Vector3D.Zero, size, false);
+        // A player's blueprint has the id of the grid it was copied from. The comparison can't pair a grid with id 0 with
+        // the one the projector remapped (SE-3390).
+        blueprint.EntityId = MyEntityIdentifier.AllocateId();
         for (int x = 0; x < 3; x++)
         {
             var armor = (MyObjectBuilder_CubeBlock)
