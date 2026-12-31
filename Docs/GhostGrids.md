@@ -247,6 +247,13 @@ pending the Registry probes the target, and the answer binds it. "Started" commi
 never to start at that grant, after which the owner resumes at a new epoch and a late end marker is dropped. A node that
 can't reach the Registry keeps the unit frozen.
 
+**A failure in the tick.** Each unit's flip, stop, resume, shadow stream and save, and each step of the ghost
+grid tick, catches its own exceptions (SE-3379, `GhostGrids.Guard.cs`), so one unit that fails can't hold up the
+others. The unit pass that groups all units together is one step. The part is tried again on the next frame, a save
+after 10 s. The log has `tick failed at <part> <unit or grid>` once a minute
+for each part. With `flip.auto` or `unit.placement` the owner asks for the flip only with a stream of the unit's current
+grant: a grant that was given back leaves its stream running until the Registry has heard of it.
+
 **A grant that is over.** The answer to a query names the owner at the row's epoch. A grant given back leaves that
 epoch as it was, so a target that had seen it ignored the answer and kept its shadow, also after the unit was deleted.
 A shadow is a ghost that nothing closes, so players saw the grid until the node restarted. The Registry now answers
@@ -434,7 +441,10 @@ body arrives, with the grid's speed at that point added. A body in the air (jetp
 same way within 3 m of a grid when it is slower than 5 m/s against it. A faster one, one that
 stands on the ground or on a station next to the ship, and any body whose grid the node
 doesn't have, gets a place in the world: the one it had at T, or the last one on the ghost. The place goes behind the body's builder in an XML
-comment, which an older target ignores. Transfers from and to a ghost's inventories are
+comment, which an older target ignores. The unit is stopped by then, so nothing that goes wrong with one body may keep
+it there (SE-3372): a body whose place can't be read goes with the one in the world, and a body on foot that can't be
+taken at all stays on the source as a body alone, which hops after the unit about a second later. The pilots are looked
+up before the stop: when that fails, the grant is given back and the unit simulates on. The log says which. Transfers from and to a ghost's inventories are
 refused (`GhostGridPatches.cs`), since the ghost only shows what the target holds. A lethal hit between T and the
 release doesn't kill the body on the source, seated or standing: the hit goes along (`/cluster/character-die`) and the
 body dies on the target once its player controls it there, or on the source if the unit resumes. After the release the

@@ -133,7 +133,7 @@ when it is removed. It runs only by itself (`--cases overlap-placed`); `--red` s
 `drain-idle` (SE-3231) runs by itself too: node-1 is removed while it simulates 12 idle ships with a refinery and an
 assembler (`--idle-ships`). They go to node-2, node-1 closes within a minute, and they unload on node-2.
 `inside-rest` puts the second station's armor into the unit's functional blocks (the
-shapes decide at rest), `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
+shapes decide at rest), `given-back` and `tick-fault` (SE-3379) turn `flip.auto` on and check that a grant given back, or one unit that fails in every tick, holds up no other unit, `save-fault` the same for a unit whose save fails, `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
 `inside-fly-out` flies the unit with its pilot into the ghost and stops it there with the soft wall off, as by default
 (held, refused, then flown out and taken over), and with `ghost.softWallMps` at 15 `wall-stop` lets the unit drift at a
 ghost at 3 m/s, and `wall-eject` flies it in at 16 m/s and stops it inside. The

@@ -203,6 +203,37 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
+        // POST /stop-fault?part=place|body|pilot (SE-3372): from now on that part of taking a body along fails when a unit
+        // stops here; without part it works again. Answers how often it failed since the last call.
+        TestRoutes.Add(
+            "POST",
+            "/stop-fault",
+            context =>
+            {
+                string part = TestRoutes.Query(context, "part", "");
+                int thrown = StopFault.Thrown;
+                TestRoutes.OnGameThread<object>(() =>
+                {
+                    StopFault.Set(part);
+                    return null;
+                });
+                TestRoutes.Json(context, 200, new { thrown });
+            }
+        );
+        // POST /tick-fault?unit=&save= (SE-3379): the ghost grid tick fails each time it looks up this unit's grant, or
+        // with save=1 each time it takes the unit's state for a save; unit 1, which is none, ends it.
+        // Answers how often it failed since the last call.
+        TestRoutes.Add(
+            "POST",
+            "/tick-fault",
+            context =>
+            {
+                long unit = TestRoutes.Long(context, "unit");
+                bool save = context.Request.QueryString["save"] == "1";
+                int thrown = TestRoutes.OnGameThread(() => TickFault.Set(unit, save));
+                TestRoutes.Json(context, 200, new { thrown });
+            }
+        );
         // POST /started-report-hold?unit=&ms= (SE-3243): once this node simulates the unit after a flip, its heartbeat goes on
         // to report what the node had of it before, for ms: the Registry commits the flip that much later. One flip per
         // request.
