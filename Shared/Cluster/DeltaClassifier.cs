@@ -139,6 +139,7 @@ internal static class DeltaClassifier
         "BroadcastRadius",
         "IsStockpiling",
         "IsActive",
+        "IsSurvivalModeForced",
     };
 
     /// <summary>SE-3168: what is applied in place only with <c>flip.keepParts</c>. Without it the grid is built again, as
@@ -170,6 +171,7 @@ internal static class DeltaClassifier
         "BroadcastRadius",
         "IsStockpiling",
         "IsActive",
+        "IsSurvivalModeForced",
     };
 
     internal static bool NeedsParts(string path) =>

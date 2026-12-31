@@ -55,6 +55,7 @@ LOOSE = {
     "ratio": 0.3,
     "charge": 0.1,
     "filled": 0.05,
+    "m_countdownMs": 1000,
 }
 
 # The view has these with a tolerance, or nobody sees them: where a pilot gets out, a timer's frames, the id a server gives
@@ -79,8 +80,6 @@ GHOST = re.compile(
 )
 # SE-3184: a bystander's copy of a toolbar isn't renewed when the target builds the grid again.
 TOOLBAR = "CubeGrid/CubeBlocks/CubeBlock/Toolbar/Slots/Slot: present on "
-# SE-3369: nor is a tank's stockpile setting, which the clients know from an event only.
-STOCKPILE = "CubeGrid/CubeBlocks/CubeBlock/IsStockpiling: "
 
 
 # Where a pilot last looked, how fast a searchlight turns, and the speed, which the place's tolerance needs.
@@ -129,7 +128,10 @@ def items_of(text: str | None) -> dict[str, float]:
 
 
 # After these the next start builds the ship again, with flip.keepParts too (SE-3184).
-REBUILDS = "Raze,Grind,Damage,AddBlock,AddLight,Bar,Paint,Group,Door,CustomData"
+REBUILDS = (
+    "Raze,Grind,Damage,AddBlock,AddLight,Bar,Paint,Group,Door,CustomData,"
+    "Filter,AssemblerMode,Projection,Image,Watched,Tools,Countdown"
+)
 
 # The number of stacks in a container.
 STACKS = re.compile(r"/Component/Items: \w+ != \w+ child elements$")
@@ -446,7 +448,7 @@ class Views(Rig):
         known = [line for line in values if GHOST.match(line)]
         values = [line for line in values if line not in known]
         if self.built_again:
-            known += [f for f in fields if f.startswith((TOOLBAR, STOCKPILE))]
+            known += [f for f in fields if f.startswith(TOOLBAR)]
         fields = [f for f in fields if f not in known]
         return values, fields, known
 
@@ -502,7 +504,7 @@ class Views(Rig):
         made = self.node(owner, f"/changes-stop?grid={main}", "POST")
         self.bench.check(
             f"round {seed}: every kind of change was made",
-            len(made) == (32 - len(skip.split(",")) * (not hurt)),
+            len(made) == (39 - len(skip.split(",")) * (not hurt)),
             str(made),
         )
 

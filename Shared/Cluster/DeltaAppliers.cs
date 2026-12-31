@@ -864,6 +864,14 @@ internal static class DeltaAppliers
             case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "ShowInInventory"):
                 terminal.ShowInInventory = tb.ShowInInventory;
                 return;
+            // SE-3369: set once, when an NPC's block becomes a player's.
+            case (
+                MyTerminalBlock terminal,
+                MyObjectBuilder_TerminalBlock tb,
+                "IsSurvivalModeForced"
+            ):
+                terminal.m_isSurvivalModeForced.Value = tb.IsSurvivalModeForced;
+                return;
             case (MyFunctionalBlock functional, MyObjectBuilder_FunctionalBlock fb, "Enabled"):
                 functional.Enabled = fb.Enabled;
                 return;

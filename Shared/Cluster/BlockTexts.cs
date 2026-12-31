@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using Sandbox.Definitions;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
@@ -9,7 +10,9 @@ using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
 using Sandbox.Game.GameSystems;
 using Sandbox.Game.Replication;
+using Sandbox.ModAPI.Ingame;
 using SpaceEngineers.Game.Entities.Blocks;
+using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Network;
@@ -22,6 +25,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-3107: what a player replaces as a whole by editing it: texts and block groups. A player who edits an old one overwrites the newer
 /// one, so a client has to have the current ones. A text is no synced property: the game sends it once, when it changes.
+/// SE-3369: the same goes for the settings here, like a sorter's filter.
 /// </summary>
 internal static class BlockTexts
 {
@@ -87,6 +91,24 @@ internal static class BlockTexts
                     text,
                     () => MyMultiplayer.RaiseEvent(panels, x => x.OnChangeTextRequest, screen, text)
                 );
+                if (panels.GetPanelComponent(i) is { } images)
+                    yield return Images(
+                        images,
+                        old =>
+                            MyMultiplayer.RaiseEvent(
+                                panels,
+                                x => x.OnRemoveSelectedImageSuccess,
+                                screen,
+                                old
+                            ),
+                        now =>
+                            MyMultiplayer.RaiseEvent(
+                                panels,
+                                x => x.OnSelectImageSuccess,
+                                screen,
+                                now
+                            )
+                    );
             }
         switch (block)
         {
@@ -102,6 +124,17 @@ internal static class BlockTexts
                     title,
                     () => MyMultiplayer.RaiseEvent(panel, x => x.OnChangeTitle, title, true)
                 );
+                if (panel.PanelComponent is { } images)
+                    yield return Images(
+                        images,
+                        old =>
+                            MyMultiplayer.RaiseEvent(
+                                panel,
+                                x => x.OnRemoveSelectedImageRequest,
+                                old
+                            ),
+                        now => MyMultiplayer.RaiseEvent(panel, x => x.OnSelectImageRequest, now)
+                    );
                 break;
             }
             // Without a program the client's editor shows the template.
@@ -166,7 +199,168 @@ internal static class BlockTexts
                 );
                 break;
             }
+            case MyGasTank tank:
+            {
+                bool stockpile = tank.m_isStockpiling;
+                yield return (
+                    stockpile ? "stockpile" : "",
+                    () => MyMultiplayer.RaiseEvent(tank, x => x.OnStockpileModeCallback, stockpile)
+                );
+                break;
+            }
+            case MyAssembler assembler:
+            {
+                bool taking = assembler.m_disassembleEnabled,
+                    repeat = assembler.m_repeatAssembleEnabled,
+                    repeatTaking = assembler.m_repeatDisassembleEnabled;
+                yield return (
+                    $"{taking} {repeat} {repeatTaking}",
+                    () =>
+                    {
+                        MyMultiplayer.RaiseEvent(assembler, x => x.ModeSwitchClient, taking);
+                        MyMultiplayer.RaiseEvent(
+                            assembler,
+                            x => x.RepeatEnabledCallback,
+                            false,
+                            repeat
+                        );
+                        MyMultiplayer.RaiseEvent(
+                            assembler,
+                            x => x.RepeatEnabledCallback,
+                            true,
+                            repeatTaking
+                        );
+                        // The client swaps its two queues with the mode.
+                        DeltaAppliers.TellUnsynced(GridBlocks.OnlyClient, assembler);
+                    }
+                );
+                break;
+            }
+            case MyConveyorSorter sorter:
+            {
+                MyConveyorSorterMode mode = sorter.IsWhitelist
+                    ? MyConveyorSorterMode.Whitelist
+                    : MyConveyorSorterMode.Blacklist;
+                List<MyInventoryItemFilter> filter = new();
+                ((Sandbox.ModAPI.Ingame.IMyConveyorSorter)sorter).GetFilterList(filter);
+                yield return (
+                    mode
+                        + string.Join(
+                            ',',
+                            filter
+                                .Select(item => $"{item.ItemId} {item.AllSubTypes}")
+                                .Order(StringComparer.Ordinal)
+                        ),
+                    () =>
+                        MyMultiplayer.RaiseEvent(
+                            sorter,
+                            x => x.DoSetupFilter,
+                            mode,
+                            filter
+                                .Select(item => new MyTuple<SerializableDefinitionId, bool>(
+                                    item.ItemId,
+                                    item.AllSubTypes
+                                ))
+                                .ToList()
+                        )
+                );
+                break;
+            }
+            // The blueprint is not sent.
+            case MyProjectorBase projector:
+            {
+                Vector3I offset = projector.m_projectionOffset,
+                    turned = projector.m_projectionRotation;
+                float scale = projector.m_projectionScale;
+                bool buildable = projector.m_showOnlyBuildable;
+                yield return (
+                    FormattableString.Invariant($"{offset} {turned} {scale:R} {buildable}"),
+                    () =>
+                        MyMultiplayer.RaiseEvent(
+                            projector,
+                            x => x.OnOffsetChangedSuccess,
+                            offset,
+                            turned,
+                            scale,
+                            buildable
+                        )
+                );
+                break;
+            }
+            case MyWarhead warhead:
+            {
+                bool counting = warhead.IsCountingDown;
+                yield return (
+                    counting ? "counting" : "",
+                    () => MyMultiplayer.RaiseEvent(warhead, x => x.SetCountdownClient, counting)
+                );
+                break;
+            }
+            case MyEventControllerBlock controller:
+                yield return Chosen(
+                    controller,
+                    controller.m_selectedBlocks.Keys.Union(
+                        controller.m_selectedBlockIds ?? Enumerable.Empty<long>()
+                    ),
+                    old => MyMultiplayer.RaiseEvent(controller, x => x.RemoveBlocks, old),
+                    now => MyMultiplayer.RaiseEvent(controller, x => x.AddBlocks, now)
+                );
+                break;
+            case MyTurretControlBlock turret:
+                yield return Chosen(
+                    turret,
+                    turret.m_boundTools.Keys,
+                    old => MyMultiplayer.RaiseEvent(turret, x => x.ToolUnselectionRequest, old),
+                    now => MyMultiplayer.RaiseEvent(turret, x => x.ToolSelectionRequest, now)
+                );
+                break;
         }
+    }
+
+    /// <summary>The images a screen shows. The events only add and remove, and nobody knows what the client has: all go,
+    /// then the right ones come.</summary>
+    private static (string, Action) Images(
+        MyTextPanelComponent screen,
+        Action<int[]> remove,
+        Action<int[]> add
+    )
+    {
+        List<MyLCDTextureDefinition> shown = screen.SelectedTexturesToDraw;
+        return (
+            string.Join(',', shown.Select(image => image.Id.SubtypeName)),
+            () =>
+            {
+                remove(Enumerable.Range(0, screen.Definitions.Count).ToArray());
+                add(shown.Select(image => screen.Definitions.IndexOf(image)).ToArray());
+            }
+        );
+    }
+
+    /// <summary>The blocks a player picked for a controller, sent the same way.</summary>
+    private static (string, Action) Chosen(
+        MyTerminalBlock controller,
+        IEnumerable<long> picked,
+        Action<List<long>> remove,
+        Action<List<long>> add
+    )
+    {
+        List<long> ids = picked.Order().ToList();
+        return (
+            string.Join(',', ids),
+            () =>
+            {
+                remove(
+                    MyCubeGridGroups
+                        .Static.Logical.GetGroupNodes(controller.CubeGrid)
+                        .SelectMany(grid => grid.GetFatBlocks())
+                        .OfType<MyTerminalBlock>()
+                        .Select(block => block.EntityId)
+                        .Except(ids)
+                        .ToList()
+                );
+                add(ids);
+            }
+        );
     }
 
     /// <summary>The grid or the terminal block that a cell of <see cref="HashesOf"/> stands for.</summary>

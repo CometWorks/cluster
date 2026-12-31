@@ -977,6 +977,19 @@ internal static class ChangesRoutes
         ship.Add<MyObjectBuilder_Searchlight>("LargeSearchlight", 15, 1, 11);
         ship.Add<MyObjectBuilder_SensorBlock>("LargeBlockSensor", 17, 1, 11);
         ship.Add<MyObjectBuilder_TerminalBlock>("LargeBlockAccessPanel3", 19, 1, 11);
+        // SE-3369: with settings that no Sync carries. On a strip beside the hull, between armor blocks.
+        for (int z = 0; z <= 10; z++)
+        {
+            ship.Armor(-1, 0, z);
+            ship.Armor(-2, 0, z);
+            if (z % 2 == 0)
+                ship.Armor(-2, 1, z);
+        }
+        ship.Add<MyObjectBuilder_ConveyorSorter>("LargeBlockConveyorSorter", -2, 1, 1);
+        ship.Add<MyObjectBuilder_Projector>("LargeProjector", -2, 1, 3);
+        ship.Add<MyObjectBuilder_EventControllerBlock>("EventControllerLarge", -2, 1, 5);
+        ship.Add<MyObjectBuilder_TurretControlBlock>("LargeTurretControlBlock", -2, 1, 7);
+        ship.Add<MyObjectBuilder_Warhead>("LargeWarhead", -2, 1, 9).CountdownMs = 3600000;
         var grid = (MyCubeGrid)ship.Build();
         // A shadow that used the toolbar of its sensor would switch its light, which the owner has done.
         First<MySensorBlock>(grid)
@@ -1260,7 +1273,89 @@ internal static class ChangesRoutes
     ];
 
     /// <summary>What a shadow doesn't follow in place, made after a start only.</summary>
-    private static readonly Action<MyCubeGrid, Random>[] Others = [Door, Group];
+    private static readonly Action<MyCubeGrid, Random>[] Others =
+    [
+        Door,
+        Group,
+        Filter,
+        AssemblerMode,
+        Projection,
+        Image,
+        Watched,
+        Tools,
+        Countdown,
+    ];
+
+    private static void Filter(MyCubeGrid grid, Random random) =>
+        ((Sandbox.ModAPI.Ingame.IMyConveyorSorter)First<MyConveyorSorter>(grid)).SetFilter(
+            random.Next(2) == 0
+                ? Sandbox.ModAPI.Ingame.MyConveyorSorterMode.Whitelist
+                : Sandbox.ModAPI.Ingame.MyConveyorSorterMode.Blacklist,
+            [
+                new(
+                    new MyDefinitionId(
+                        typeof(MyObjectBuilder_Ingot),
+                        random.Next(2) == 0 ? "Iron" : "Nickel"
+                    )
+                ),
+            ]
+        );
+
+    private static void AssemblerMode(MyCubeGrid grid, Random random)
+    {
+        MyAssembler assembler = First<MyAssembler>(grid);
+        assembler.RequestDisassembleEnabled(false);
+        assembler.RequestRepeatEnabled(!assembler.RepeatEnabled);
+        // The client swaps its queues with this one.
+        assembler.RequestDisassembleEnabled(assembler.RepeatEnabled);
+    }
+
+    private static void Projection(MyCubeGrid grid, Random random) =>
+        First<MyProjectorBase>(grid)
+            .SendNewOffset(
+                new Vector3I(random.Next(9), random.Next(9), random.Next(9)),
+                new Vector3I(random.Next(3), 0, 0),
+                1,
+                random.Next(2) == 0
+            );
+
+    private static void Image(MyCubeGrid grid, Random random)
+    {
+        var screen = (Sandbox.ModAPI.Ingame.IMyTextSurface)First<MyTextPanel>(grid);
+        var all = new List<string>();
+        screen.GetSelectedImages(all);
+        screen.RemoveImagesFromSelection(all);
+        screen.AddImageToSelection(random.Next(2) == 0 ? "Danger" : "Arrow");
+    }
+
+    /// <summary>One block instead of the one before.</summary>
+    private static void Watched(MyCubeGrid grid, Random random)
+    {
+        MyEventControllerBlock controller = First<MyEventControllerBlock>(grid);
+        List<long> before = controller.m_selectedBlocks.Keys.ToList();
+        MyMultiplayer.RaiseEvent(controller, x => x.RemoveBlocks, before);
+        MyMultiplayer.RaiseEvent(
+            controller,
+            x => x.AddBlocks,
+            new List<long> { Any(grid, random).EntityId }
+        );
+    }
+
+    private static void Tools(MyCubeGrid grid, Random random)
+    {
+        MyTurretControlBlock turret = First<MyTurretControlBlock>(grid);
+        long gun = First<Sandbox.Game.Weapons.MySmallMissileLauncher>(grid).EntityId;
+        if (turret.m_boundTools.ContainsKey(gun))
+            MyMultiplayer.RaiseEvent(turret, x => x.ToolUnselectionRequest, new List<long> { gun });
+        else
+            MyMultiplayer.RaiseEvent(turret, x => x.ToolSelectionRequest, new List<long> { gun });
+    }
+
+    private static void Countdown(MyCubeGrid grid, Random random)
+    {
+        MyWarhead warhead = First<MyWarhead>(grid);
+        MyMultiplayer.RaiseEvent(warhead, x => x.SetCountdown, !warhead.IsCountingDown);
+    }
 
     private static void Door(MyCubeGrid grid, Random random)
     {

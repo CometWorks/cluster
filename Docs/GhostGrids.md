@@ -668,8 +668,16 @@ that scripts write to. Four cases need more:
 - An edit that reaches the old node while the unit is stopped for the change is refused. The player's screen shows it as
   saved, so the node sends that player the texts that count, and the edit has to be made again.
 
-Not covered: an LCD's images and script drawings, toolbars, sorter filters, waypoints, a projector's offsets, store
-offers, and a group or button name that was removed.
+**Settings without a synced property** (SE-3369). The game also tells the clients of some settings by an event only, so
+a client that keeps its copy shows the old ones. They are compared and sent with the texts: a tank's stockpile setting,
+an assembler's disassembly and repeat modes, a sorter's filter, a projector's offset, rotation and scale, the images of
+an LCD, a warhead's countdown, and the blocks chosen in an event controller or a custom turret controller. A tank's
+level and an assembler's queue change all the time and go to every client that takes over its copy
+(`DeltaAppliers.TellUnsynced`).
+
+Not covered: toolbars, waypoints of remote control and AI blocks, a projector's blueprint, an LCD's script drawings, a
+laser antenna's target, a timer's running countdown, a parachute that opens, a jukebox's list of songs, the queue of an
+assembler's other mode, store offers, and a group or button name that was removed.
 
 **Integrity** (`LateIntegrity`, SE-3106). The game sends a hit as the damage and a repair as the integrity after it. A
 client that still loads the grid loses the hit. A client that gets a hit and a later repair in one frame, which happens
