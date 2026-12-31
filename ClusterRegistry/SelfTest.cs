@@ -263,6 +263,7 @@ internal static partial class SelfTest
         ("units-blocked-place", TestBlockedPlace), // SE-2945
         ("unit-group-moves", TestUnitGroupMoves), // SE-3293
         ("unit-load-moves", TestUnitLoadMoves), // SE-3358
+        ("unit-load-unmeasured", TestUnitLoadUnmeasured), // SE-3363
         ("unit-control-reassign", TestUnitControlReassign),
         ("unit-control-retiring-target", TestUnitControlRetiringTarget),
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),
