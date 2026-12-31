@@ -9,8 +9,9 @@ namespace ClusterPlugin;
 /// node given many units at once (a cluster start, the units of a dead node) built all of them in the frame their
 /// saves arrived in: 48 units with 79,440 blocks held one frame for 28 s, and the Gateway closes a node after 45 s
 /// without a frame. Now a frame builds units until <c>unit.buildBudgetMs</c> is spent and leaves the rest to the next
-/// frames. A unit is never split, so one that takes longer than the budget builds alone in its frame. Game thread
-/// only, except <see cref="Count"/>. Without the game.
+/// frames. A unit's grids enter the world in one frame, so one that takes longer than the budget builds alone in its
+/// frame. The grids of a large one are made over the frames before (SE-3335), and the queue is <see cref="Held"/>
+/// meanwhile. Game thread only, except <see cref="Count"/>. Without the game.
 /// </summary>
 internal sealed class UnitBuildQueue
 {
@@ -24,6 +25,10 @@ internal sealed class UnitBuildQueue
 
     /// <summary>Any thread: the units waiting, with the one a frame is building right now.</summary>
     internal int Count => Volatile.Read(ref m_count);
+
+    /// <summary>A build that goes on over the next frames sets this: no other unit is built until it is done, so the order
+    /// stays.</summary>
+    internal bool Held { get; set; }
 
     /// <summary>The blocks of the waiting units, as far as their saves told.</summary>
     internal long Blocks { get; private set; }
@@ -51,7 +56,7 @@ internal sealed class UnitBuildQueue
     {
         List<long> built = new();
         long started = m_nowMs();
-        while (m_waiting.Count > 0)
+        while (m_waiting.Count > 0 && !Held)
         {
             int next = 0;
             for (int i = 1; i < m_waiting.Count; i++)

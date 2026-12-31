@@ -161,13 +161,68 @@ internal static partial class GhostGrids
         SlicedBuilds.Enqueue((build, () => install((build, state))));
     }
 
+    /// <summary>From this many blocks on, about 0.2 s, a unit's grids are made ahead.</summary>
+    private const int BuildAheadBlocks = 2000;
+
+    /// <summary>
+    /// SE-3335, game thread: makes a large unit's grids over the next frames, then <paramref name="done"/>, which must not
+    /// throw, adds them to the world in one. An outpost of 16,875 blocks held a frame for 5 s, about half of it for this.
+    /// The units queued behind it wait, so a pad still comes before the ship on it. A grid with a pilot is left to that
+    /// last frame: whether the player's body is here already is known only then. False: nothing is made ahead.
+    /// </summary>
+    private static bool BuildAhead(
+        MyObjectBuilder_CubeGrid[] builders,
+        Action<Dictionary<long, SlicedBuild>> done
+    )
+    {
+        MyObjectBuilder_CubeGrid[] grids = builders
+            .Where(builder => !Pilots([builder]).Any())
+            .DistinctBy(builder => builder.EntityId)
+            .ToArray();
+        if (
+            ClusterConfig.GetInt("ghost.buildMs") <= 0
+            || grids.Sum(builder => builder.CubeBlocks.Count) < BuildAheadBlocks
+        )
+            return false;
+        Dictionary<long, SlicedBuild> made = new();
+        Builds.Held = true;
+        foreach (MyObjectBuilder_CubeGrid builder in grids)
+        {
+            SlicedBuild build = new(builder);
+            SlicedBuilds.Enqueue(
+                (
+                    build,
+                    () =>
+                    {
+                        made[builder.EntityId] = build;
+                        if (made.Count == grids.Length)
+                        {
+                            Builds.Held = false;
+                            Log(
+                                $"made {made.Count} grids with {grids.Sum(grid => grid.CubeBlocks.Count)} blocks ahead: slices={made.Values.Sum(one => one.Slices)} slicedMs={made.Values.Sum(one => one.TotalMs):0} longestSliceMs={made.Values.Max(one => one.LongestMs):0}"
+                            );
+                            done(made);
+                        }
+                        return true;
+                    }
+                )
+            );
+        }
+        return true;
+    }
+
     private static void TickSlicedBuilds()
     {
         if (SlicedBuilds.Count == 0)
             return;
+        // Units that wait behind a large one get here what a frame gives them otherwise (SE-3335).
+        int budget = ClusterConfig.GetInt(
+            Builds.Held && Builds.Count > 0 ? "unit.buildBudgetMs" : "ghost.buildMs"
+        );
         long until =
-            Stopwatch.GetTimestamp()
-            + ClusterConfig.GetInt("ghost.buildMs") * Stopwatch.Frequency / 1000;
+            budget <= 0
+                ? long.MaxValue
+                : Stopwatch.GetTimestamp() + budget * Stopwatch.Frequency / 1000;
         do
         {
             (SlicedBuild build, Func<bool> done) = SlicedBuilds.Peek();

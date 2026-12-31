@@ -1547,6 +1547,17 @@ def check_arrival(case: Case, rows: list, start: str) -> None:
     case.bench.record(f"{case.name}-{start}", rows)
 
 
+def after_grace(bench, name: str) -> list:
+    """The trash's view of the grids once their grace is over, or 15 s later if it never ends. The grace starts at the
+    arrival on ``name``, some time after the flip or the load was asked for."""
+    deadline = time.monotonic() + ARRIVAL_GRACE + 15
+    while True:
+        rows = node(bench, name, "/trash-test-arrival-watch")
+        if not any(r["graceNow"] for r in rows) or time.monotonic() > deadline:
+            return rows
+        time.sleep(0.25)
+
+
 def case_trash_arrival(bench, case: Case) -> None:
     arrival_grace(bench)
     watch_arrival(bench, N2, case.grid)
@@ -1561,12 +1572,10 @@ def case_trash_arrival(bench, case: Case) -> None:
         60,
         "trash-arrival: the Registry takes the unit offline",
     )
-    loaded = time.monotonic()
     bench.cluster.post(f"/registry/units/load?unit={case.grid}&node={N1}")
     case.owner_is(N1, timeout=60)
     check_arrival(case, arrival(bench, case, N1, 2), "load on node-1")
-    time.sleep(max(0.0, loaded + ARRIVAL_GRACE + 2 - time.monotonic()))
-    rows = node(bench, N1, "/trash-test-arrival-watch")
+    rows = after_grace(bench, N1)
     case.check(
         "after the grace the rotor link keeps both grids",
         len(rows) == 2 and not any(r["graceNow"] or r["eligibleNow"] for r in rows),
@@ -1578,12 +1587,10 @@ def case_trash_debris(bench, case: Case) -> None:
     arrival_grace(bench)
     watch_arrival(bench, N2, case.grid)
     case.grant()
-    started = time.monotonic()
     case.flip()
     case.owner_is(N2)
     check_arrival(case, arrival(bench, case, N2, 1), "flip to node-2")
-    time.sleep(max(0.0, started + ARRIVAL_GRACE + 2 - time.monotonic()))
-    rows = node(bench, N2, "/trash-test-arrival-watch")
+    rows = after_grace(bench, N2)
     case.check(
         "abandoned debris is the trash's again once the grace ends",
         len(rows) == 1 and rows[0]["eligibleNow"] and not rows[0]["graceNow"],
