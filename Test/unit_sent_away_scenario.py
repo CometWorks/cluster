@@ -20,7 +20,7 @@ import time
 from datetime import datetime, timezone
 
 import bench as bench_module
-from cluster import wait_until
+from cluster import ClusterError, wait_until
 from ghost_character_hits_scenario import equip
 from ghost_money_scenario import GRINDER, Rig as MoneyRig
 from ghost_seat_request_scenario import CONFIG, N1, N2, SITE
@@ -50,12 +50,16 @@ class Rig(MoneyRig):
             and (_try(lambda: self.state_of(name, station)) or {}).get("copy") is False
         )
 
-    def loads(self) -> dict[int, float]:
-        rows = self.bench.cluster.get("/admin/v1/units").get("data") or []
-        return {int(r["unit"]): r.get("loadUs") or 0 for r in rows}
+    def report(self, name: str) -> float:
+        """The load the node reports, which the budget is for. It is more than the sum of its units'."""
+        return self.node(name, "/cluster/partitions")["unitsLoadUs"]
 
-    def spread(self, station: dict, name: str, timeout: float) -> float | None:
-        """Seconds until the station has gone to node-1 for load."""
+    def load(self, unit: int) -> float:
+        rows = self.bench.cluster.get("/admin/v1/units").get("data") or []
+        return next((r.get("loadUs") or 0 for r in rows if int(r["unit"]) == unit), 0)
+
+    def spread(self, station: dict, name: str, timeout: float) -> None:
+        """The station goes to node-1 for load; the other steps need it there."""
         started = time.monotonic()
         self.away(station, FAR_METERS)
         gone = _poll(lambda: self.simulated(N1, station), timeout, interval=0.5)
@@ -63,7 +67,21 @@ class Rig(MoneyRig):
         self.check(
             f"{name}: the station goes to node-1 for load", gone, {"seconds": seconds}
         )
-        return seconds if gone else None
+        if not gone:
+            raise ClusterError(
+                f"{name}: the station did not move: {self.seen(station)}"
+            )
+
+    def seen(self, station: dict) -> dict:
+        """What placement sees of the station and the player."""
+        rows = self.bench.cluster.get("/admin/v1/units").get("data") or []
+        return {
+            "station": next(
+                (r for r in rows if int(r["unit"]) == station["unit"]), None
+            ),
+            "player": self.row(),
+            "load": {name: self.report(name) for name in (N1, N2)},
+        }
 
     def watch(self, station: dict, seconds: float) -> list[str]:
         """The station's owners over the time, each named once in a row."""
@@ -93,7 +111,7 @@ def run(bench) -> None:
     unit = station["unit"]
     rig.away(station, FAR_METERS)
     others = []
-    for i in range(6):
+    for i in range(12):
         grid = rig.node(
             N2,
             f"/shadow-test-spawn?x={SITE[0]}&y={SITE[1] - 20000}&z={SITE[2] + 300 * i}&owner=0&name=se3364-{i}",
@@ -104,15 +122,19 @@ def run(bench) -> None:
         bench.cluster.post(f"/registry/units/pin?unit={grid}&node={N2}")
         others.append(grid)
     time.sleep(25)  # the loads settle (the node smooths them over 10 s)
-    loads = rig.loads()
-    pinned = sum(loads.get(grid, 0) for grid in others)
-    there = sum(load for x, load in loads.items() if rig.owner(x) == N1)
-    # The loads of small stations are uneven: node-2 is far over the budget, and node-1 has room for the station.
-    budget = pinned / 2
+    # The most and the least of 20 s: the loads of small stations are uneven.
+    seen = []
+    for _ in range(20):
+        seen.append((rig.report(N1), rig.report(N2), rig.load(unit)))
+        time.sleep(1)
+    there, here = max(x[0] for x in seen), min(x[1] for x in seen)
+    station_load = max(x[2] for x in seen)
+    low, high = (there + station_load) / 0.85, here - station_load
+    budget = (low + high) / 2
     rig.check(
-        "SETUP: node-2 is over the budget without the station, and node-1 has room for it",
-        loads.get(unit, 0) > 0 and there + 2 * loads[unit] < 0.85 * budget,
-        {"station": loads.get(unit), "pinned": pinned, "node-1": there},
+        "SETUP: a budget node-2 is over without the station, and node-1 has room for it",
+        station_load > 0 and high > 1.2 * low,
+        {"station": station_load, N1: there, N2: here, "budget": budget},
     )
     bench.cluster.handover_config({"unit.nodeLoadUs": str(budget)})
     _unpin(bench, unit)
@@ -164,7 +186,7 @@ def run(bench) -> None:
         any("gave it away for load" in str(line) for line in lines),
         lines[-6:],
     )
-    bench.exercised(loads=loads, budget=budget)
+    bench.exercised(budget=budget)
 
 
 run.regular_nodes = 2
