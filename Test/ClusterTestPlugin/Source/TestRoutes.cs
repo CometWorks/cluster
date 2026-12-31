@@ -150,10 +150,10 @@ internal static class TestRoutes
         AdminSyncRoutes.Register(); // SE-1596 Alt-F10 trash settings and admin weather changes made on a node
         HelmetTestRoutes.Register(); // SE-1976 the server's copy of a client's helmet
         VoxelFenceRoutes.Register(); // SE-2263 a grid in a fresh pit under a planet surface across a handover
+        DroneHubRoutes.Register(); // SE-3363 a base with docked drones, projectors and welders
         VoxelFlipWatch.Register(); // SE-2849 the rock under a mining ship at a flip
         ModsRoutes.Register(); // SE-3168 what the mods of the live world keep of a ship
         FirstBuildRoutes.Register(); // SE-3335 a large base that loads and changes nodes
-        DroneHubRoutes.Register(); // SE-3363 a base with docked drones, projectors and welders
         PrunedRemovals.Register(); // SE-3200 what a client that leaves is told to remove
         KeepViewRoutes.Register(); // SE-3007 grids a client keeps over a change of its node
         ChangesRoutes.Register();

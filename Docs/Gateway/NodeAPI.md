@@ -112,7 +112,7 @@ The slot answers from the last sample on any thread.
 
 ### Slow game thread
 
-SE-3363. The figures above hold what the grids' own updates cost, not everything the game thread does. A node below `mainThread.logBelowSimSpeed` (default 0.95, 0 = off) logs where that thread's time went, for a window of 10 s and at most once every `mainThread.logSeconds` (default 60). The first slow window only starts the sampling, so a slowdown needs about 20 s to show. A dormant spare logs nothing.
+SE-3363. The figures above hold what the grids' own updates cost, not everything the game thread does. A node below `mainThread.logBelowSimSpeed` (default 0.95, 0 = off) logs where that thread's time went, for a window of 10 s and at most once every `mainThread.logSeconds` (default 60, at least 5). The first slow window only starts the sampling, so a slowdown needs about 20 s to show. A dormant spare logs nothing.
 
 `[ClusterPlugin] slow_main_thread sim=0.71 seconds=10 ms_per_s: idle=0 other=21 network_in=8 ... cluster=35 of_it: gc=12/3 cpu=880 queued=60 grids=ID:ms,... types=MyThrust:ms,... session=MySessionComponent:ms,...`
 

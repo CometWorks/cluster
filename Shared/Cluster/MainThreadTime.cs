@@ -146,7 +146,7 @@ internal static class MainThreadTime
         double seconds = (now - s_started) / (double)Stopwatch.Frequency;
         if (seconds < 1)
             return;
-        int every = ClusterConfig.GetInt("mainThread.logSeconds");
+        int every = Math.Max(5, ClusterConfig.GetInt("mainThread.logSeconds"));
         if (seconds < Math.Min(WindowSeconds, every))
             return;
         double below = Below();

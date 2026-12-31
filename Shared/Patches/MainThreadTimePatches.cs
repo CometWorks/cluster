@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using ClusterPlugin;
 using HarmonyLib;
@@ -104,7 +105,8 @@ internal static class MainThreadComponentsPatch
     {
         if (!session.m_sessionComponentsForUpdate.TryGetValue(phase, out var components))
             return;
-        foreach (MySessionComponentBase component in components)
+        // A copy: a component may add or remove one while it updates.
+        foreach (MySessionComponentBase component in components.ToArray())
             if (component.UpdatedBeforeInit() || MySandboxGame.IsGameReady)
                 MainThreadTime.SampleComponent(component, () => update(component));
     }
