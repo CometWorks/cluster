@@ -146,6 +146,7 @@ internal static partial class ClusterSelfTest
         ("unit-save-order", GhostGrids.SaveOrderSelfTest),
         ("unit-save-late", GhostGrids.LateSaveSelfTest), // SE-3088
         ("closed-grid-links", ClosedGridLinksSection), // SE-3259
+        ("group-links", GroupLinksSection), // SE-3407
         ("ghost-rebuild-pause", GhostGrids.RebuildPauseRules), // SE-3336
         ("stale-grant", GhostGrids.StaleGrantSelfTest), // SE-3379
         ("ghost-seats", GhostGrids.EmptySeatsRules), // SE-2955

@@ -133,7 +133,9 @@ public void Main(string argument, UpdateType updateSource) { n++; Storage = n.To
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => new { torn = FixedGridLinks.Torn() })
+                    TestRoutes.OnGameThread(() =>
+                        new { torn = GroupLinks.Torn(Sandbox.Engine.Physics.MyFixedGrids.Static) }
+                    )
                 )
         );
         // GET /first-build-state?grid=[&light=true]: the unit's grids and what connects them; light only what costs nothing.

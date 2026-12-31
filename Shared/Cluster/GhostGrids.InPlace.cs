@@ -687,7 +687,7 @@ internal static partial class GhostGrids
                     if (UnitFaults.Take(ref UnitFaults.FailUndock))
                         throw new InvalidOperationException("test fault");
                 },
-                FixedGridLinks.Mend
+                () => GroupLinks.Mend(MyFixedGrids.Static)
             );
             Try(from, () => MyGridPhysicalHierarchy.Static.BreakLink(from.EntityId, grid, linked));
         }

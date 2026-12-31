@@ -2723,9 +2723,6 @@ internal static partial class GhostGrids
                 entity.Close();
             MyEntities.DeleteRememberedEntities();
         });
-        // SE-3407: before a grid of the same id docks under the same connector ids.
-        foreach (MyCubeGrid grid in list.OfType<MyCubeGrid>())
-            FixedGridLinks.Release(grid);
     }
 
     private static void CloseNow(IEnumerable<MyCubeGrid> grids, bool returns = false) =>

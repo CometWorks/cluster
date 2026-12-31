@@ -389,6 +389,9 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str]) -> Non
         base = Base(bench, "ship", 2, blocks, piston=2)
         result["ship"] = [base.flip(f"move {i + 1}", None) for i in range(4)]
         done(base)
+    if "undock" in cases:
+        rules = node(bench, N1, "/self-test?section=group-links")
+        bench.check("the self-test of links between grids passes", rules.get("ok"), str(rules))
     for index, over in enumerate(("true", "false")) if "undock" in cases else ():
         bench.cluster.handover_config(CONFIG | {"unit.startOverFrames": over})
         base = Base(bench, f"undock, over frames {over}", 6 + index, blocks, piston=0)
