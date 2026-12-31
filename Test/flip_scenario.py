@@ -961,7 +961,9 @@ def case_given_back(bench, case: Case) -> None:
     before = failed_ticks(bench, N1)
     bench.cluster.handover_config({"flip.auto": "true", "flip.readyWaitSeconds": "0"})
     try:
-        fault(bench, N2, ackDelayMs=4000)
+        # Longer than the longest lead (2 s), shorter than flip.queryMs: a target that asks the Registry first ends the
+        # grant another way.
+        fault(bench, N2, ackDelayMs=2500)
         abandons = flips(bench, N1)["abandons"]
         bench.cluster.post(f"/registry/units/grant?unit={case.grid}&target={N2}")
         wait_until(
