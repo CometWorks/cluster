@@ -524,7 +524,8 @@ public static class ClusterConfig
         // within unownedVisitRadius metres - a fly-by at the sync distance is not a visit - divided by gapRemovalFactor in a
         // gap band; 0 = never. A static one only with unownedStatic, and never one a player built a block of (armor-only
         // walls and pads have no owner) or one holding a block of unownedStaticKeepBlocks, a comma list of block subtype
-        // ids (the world's trade lane computers are static and ownerless; SE-2480).
+        // ids (the world's trade lane computers are static and ownerless; SE-2480). No cleanup takes a grid a server plugin
+        // says is in use (CleanupGroup.InUseSlot, SE-1711).
         // A grid of a live global encounter is never taken by this sweep or the wreck cleanup: vanilla's removal timer ends it.
         ["npc.sweepKeepFactions"] = "OCT",
         // SE-2487: a static NPC grid (MES installations and stations; MES never removes its IgnoreCleanupRules groups) also goes

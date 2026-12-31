@@ -2732,6 +2732,16 @@ wait is off with `unit.contactRegionSeconds` or `unit.contactSeconds` at 0.
 connected players whose body (or carrier) is on a node of another region than their relay's, from the character rows,
 and `balancingPaused` is this tier's pause. Self-test: `regions-units`.
 
+### Grids in use
+
+The cleanups remove a grid with no owner after some minutes with nobody near, and small groups of cheap blocks sooner,
+whoever owns them. A server plugin can say that such a grid is still needed (SE-1711): Octahedron does it for a ship
+that is being built or waits in a shipyard for the player who paid for it, as a ship of armor blocks alone has no block
+that could have an owner. The plugin sets `CometWorks.Cluster.GridInUse.v1` in the AppDomain to a `Func<long, bool>`:
+true for the entity id of a grid that stays. The node asks on the game thread, for grids that are due only. What is
+attached to the grid stays with it. The slot holds one function: a second plugin has to call the one it finds there.
+Only removals outside the world's bounds don't ask.
+
 ### Units that stay home
 
 A station that belongs to one region can be declared to stay there (SE-3063, `ClusterRegistry/UnitStayHome.cs`). On a
