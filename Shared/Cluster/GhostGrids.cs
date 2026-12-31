@@ -230,7 +230,7 @@ internal static partial class GhostGrids
 
     private static HttpClient PeerClient()
     {
-        HttpClient client = ClusterHttp.Client(TimeSpan.FromSeconds(10));
+        HttpClient client = ClusterHttp.Client(TimeSpan.FromMilliseconds(PeerTimeoutMs));
         ClusterRuntime.AuthorizeRegistryClient(client);
         return client;
     }

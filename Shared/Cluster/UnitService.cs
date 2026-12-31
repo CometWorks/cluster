@@ -396,6 +396,8 @@ internal static class UnitService
         IEnumerable<(long Unit, string Type, long Epoch, string Node, long Number)> messages
     )
     {
+        // SE-3377: the Registry repeats a probe until it is answered.
+        messages = messages.Where(m => m.Type != "probe" || !GhostGrids.WorksOn(m.Unit)).ToList();
         lock (Lock)
         {
             HashSet<long> heard = new();

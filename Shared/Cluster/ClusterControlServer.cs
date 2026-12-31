@@ -295,6 +295,8 @@ internal sealed partial class ClusterControlServer
             CountServed(context, started);
         }
 
+        if (GhostGrids.DispatchShadow(context, Respond))
+            return false;
         if (
             ClusterProtocol.ControlBody.DispatchAdoption(
                 context,

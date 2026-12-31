@@ -172,7 +172,9 @@ the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings")
 1. Placement asks the owner to flip a granted unit (`POST /cluster/unit-flip?unit=`; `flip.auto` flips every granted unit
    once its shadow holds a state). The owner waits until the target has acknowledged a state. Players aboard go with
    the unit (see "Players aboard" below).
-2. The owner announces "I release at wall time T", `flip.leadMs` ahead, and simulates on. The target's shadow acks
+2. The owner announces "I release at wall time T", `flip.leadMs` ahead, and simulates on. It announces only when the
+   target has a recent state and no state is on its way, and sends no further state until the flip is over (see "Large
+   units over a slow link" below). The target's shadow acks
    that T (`POST /cluster/ghost-announce`), unless the unit will be inside a grid it simulates then (see "No start
    inside another grid" below).
 3. At T the owner stops only with the ack for that T. It takes the final state (the scripts' `Save()` runs), turns its
@@ -253,6 +255,26 @@ others. The unit pass that groups all units together is one step. The part is tr
 after 10 s. The log has `tick failed at <part> <unit or grid>` once a minute
 for each part. With `flip.auto` or `unit.placement` the owner asks for the flip only with a stream of the unit's current
 grant: a grant that was given back leaves its stream running until the Registry has heard of it.
+
+**Large units over a slow link** (SE-3377). A base of 14,000 blocks with 12 projectors failed its move from one region to
+the other again and again, and stood still for 11 to 13 s each time. The target took seconds to compare one state,
+because of the projectors' blueprints, and it did so on the only thread that answers the other nodes. At T another state
+was on its way, so the end marker waited behind it. After `flip.queryMs` the owner asked the Registry, the probe bound
+the target, and the end marker came too late. Then placement ordered the same move again.
+
+- The target takes the states of a unit in order, away from the thread that answers requests
+  (`Shared/Cluster/GhostGrids.ShadowTurns.cs`), so a large unit no longer delays anyone else's request.
+- It looks at a projector's blueprint only when nothing else tells whether the block has changed, and then compares the two as
+  bytes first (`GhostGrids.Blueprints.cs`).
+- While a state is arriving or being worked on, the target doesn't answer the Registry's probe and doesn't ask on its own,
+  for at most 10 s. The Registry repeats the probe.
+- Any refusal of the end marker, apart from `base`, makes the owner ask at once instead of after `flip.queryMs`.
+- After a failed flip the unit isn't granted to that node again for 15 s, then 30 s, 60 s and so on up to
+  `unit.refusedSeconds`. A summons waits too; a retiring owner and an administrator's pin don't. The count is forgotten
+  10 minutes after the last wait. The Gateway logs `grant N failed, node-X did not start it (2 in a row)`.
+
+Scenario: `Test/large_move_scenario.py` (P2-LARGE-MOVE-REGION between two regions). Self-tests:
+`ShadowTurnsSelfTest` and `BlueprintSelfTest` on the node, `TestUnitRestPairRefused` in the Registry.
 
 **A grant that is over.** The answer to a query names the owner at the row's epoch. A grant given back leaves that
 epoch as it was, so a target that had seen it ignored the answer and kept its shadow, also after the unit was deleted.
@@ -3000,7 +3022,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.contactHeld` | true | a unit comes to a ship that a summons holds on its node (remote control, a terminal or camera used from afar, a respawn) when that ship approaches it to dock; false: such a ship passes through a unit of another node until the hold ends (Registry, SE-3026) |
 | `unit.contactHeldSeconds` | 120 | a unit comes to a held ship at most once in this time (Registry, SE-3026) |
 | `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
-| `unit.refusedSeconds` | 300 | a takeover its target refused for 20 s or longer, for a grid in the way as a rule, is not ordered again for this long unless the unit moves; 0: at once (Registry, SE-3230) |
+| `unit.refusedSeconds` | 300 | the longest wait after a move that failed with the unit standing still (SE-3377, see "Large units over a slow link"), and a takeover its target refused for 20 s or longer, for a grid in the way as a rule, is not ordered again for this long unless the unit moves; 0: at once (Registry, SE-3230) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
 | `unit.keepPerHost` | 9999 | at most this many units stay loaded with nobody near on the nodes of one host; 0: off (Registry, SE-3262; see "Units kept loaded with nobody near") |
@@ -3039,7 +3061,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-subscribe?node=[&anew=ids]` | source, peer | body: comma-separated grid ids this node ghosts. `anew`: those whose ghost it built since it last asked |
 | `GET /cluster/keep-view` | target, operator | whether this node keeps views, the calculated and taken ids, what waits per client, and the counters (`claimedSplit`: grids kept for a client while they were falling apart, whose other changes are left for later) |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
-| `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
+| `POST /cluster/ghost-shadow?source=&unit=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
 | `POST /cluster/voxel-applied` | target, peer | body `{storage: sequence}`: `true` once this node has applied the voxel journal up to there |
 | `GET /cluster/ghost-shadow-sent?unit=` | owner, peer | the builders of the state the target acknowledged last, stamp in `X-Shadow-Stamp` |
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |

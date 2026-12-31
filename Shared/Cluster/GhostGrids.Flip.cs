@@ -378,15 +378,25 @@ internal static partial class GhostGrids
         };
     }
 
-    private static bool StreamAcked(long unit, long grant) =>
-        Streams.TryGetValue(unit, out ShadowStream stream) && MayFlip(stream, grant);
-
     /// <summary>The target holds a state of the unit's current <paramref name="grant"/>. A stream outlives a grant that
     /// was given back until the Registry has heard of it (SE-3379).</summary>
     private static bool MayFlip(ShadowStream stream, long grant)
     {
         lock (stream)
             return stream.Grant == grant && stream.Acked != null;
+    }
+
+    /// <summary>SE-3377: the target has all it was sent and it is recent, so T can be announced: until then no further state
+    /// goes out.</summary>
+    private static bool StreamSettled(long unit, long grant)
+    {
+        if (!Streams.TryGetValue(unit, out ShadowStream stream))
+            return false;
+        lock (stream)
+            return stream.Grant == grant
+                && stream.Acked != null
+                && stream.Fresh
+                && Volatile.Read(ref stream.Sending) == 0;
     }
 
     /// <summary>A player in a seat of the unit (placement's report). The flip no longer waits for it (SE-2861).</summary>
@@ -481,7 +491,7 @@ internal static partial class GhostGrids
         }
         if (!flip.Announced)
         {
-            if (nowMs < flip.NotBeforeMs || !StreamAcked(flip.Unit, flip.Grant))
+            if (nowMs < flip.NotBeforeMs || !StreamSettled(flip.Unit, flip.Grant))
                 return;
             // SE-3168: a target that has not answered the last one is asked again when it has.
             if (AwaitsAnswer(flip, nowMs))
@@ -635,6 +645,7 @@ internal static partial class GhostGrids
             since > 0
             && nowMs - since > queryMs
             && UnitService.StateOf(shadow.Unit).Role == UnitNodeState.Shadow
+            && !WorksOn(shadow.Unit)
         )
             UnitService.SetQuery(shadow.Unit);
     }
@@ -1150,6 +1161,8 @@ internal static partial class GhostGrids
                         control.TrimEnd('/')
                             + "/cluster/ghost-shadow?source="
                             + Uri.EscapeDataString(NodeId)
+                            + "&unit="
+                            + stopped.Unit.ToString(CultureInfo.InvariantCulture)
                             + PositionQuery(stopped.Position)
                             + "&sum="
                             + Sum(grids),
@@ -1181,10 +1194,9 @@ internal static partial class GhostGrids
                     else
                     {
                         // Refused: the target promised the Registry not to start, or the unit would start inside a
-                        // grid the target simulates (SE-3029) or in rock it lacks the cuts of, which is no reason to
-                        // wait. The query decides.
-                        if (Unready(answer))
-                            Volatile.Write(ref stopped.Refused, 1);
+                        // grid the target simulates (SE-3029) or in rock it lacks the cuts of. Either way it did not
+                        // start, which is no reason to wait. The query decides.
+                        Volatile.Write(ref stopped.Refused, 1);
                         Volatile.Write(ref stopped.EndAnswered, 1);
                     }
                 }

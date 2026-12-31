@@ -36,6 +36,9 @@ internal static partial class GhostGrids
 
     private const int ShadowBuildRetryMs = 1000;
 
+    /// <summary>The stale mark of a ghost built anew for the grant: it shows the state it was built from.</summary>
+    private const string Renewed = "renewed";
+
     /// <summary>How much longer than its lease a ghost stays after its shadow ended: an abandoned flip is mostly tried
     /// again, 14 s later on the live cluster.</summary>
     private const int NextGrantMs = 20000;
@@ -175,6 +178,9 @@ internal static partial class GhostGrids
             Shown;
         public GridState Next;
 
+        /// <summary>SE-3377: why the grid already waits for the end marker, null when it follows.</summary>
+        public string Stale;
+
         /// <summary>No full ghost of it is here yet, or one that is built anew, and whether its build is still to be
         /// started.</summary>
         public bool Missing,
@@ -241,6 +247,14 @@ internal static partial class GhostGrids
             if (Ghosts.TryGetValue(grid, out Ghost ghost))
             {
                 one.Revision = ghost.Revision;
+                // A renewed one catches up with the next state (SE-2848).
+                if (
+                    ghost.Unit == message.Unit
+                    && one.Held != null
+                    && !message.End
+                    && ghost.Stale != Renewed
+                )
+                    one.Stale = ghost.Stale;
                 if (ghost.Stale != null || one.Held == null && ghost.Unit == 0 && !one.Missing)
                     one.Shown = ghost.State;
                 else if (one.Held != null)
@@ -289,7 +303,14 @@ internal static partial class GhostGrids
                 // The final state is built or started from, the first one of a grid that isn't here is built.
                 if (message.End || one.ToBuild)
                     ahead.Builders[one.Next] = Assemble(one.Next);
-                if (one.Shown != null && !one.ToBuild && !(message.End && RebuildsAtEnd(message)))
+                // A large grid that waits for the end marker is compared then, once.
+                if (one.Stale != null)
+                    one.Change = new() { Cause = one.Stale };
+                else if (
+                    one.Shown != null
+                    && !one.ToBuild
+                    && !(message.End && RebuildsAtEnd(message))
+                )
                     one.Change = CompareSent(
                         message,
                         one.Held,
@@ -346,7 +367,7 @@ internal static partial class GhostGrids
             );
             // It shows the state it was built from. The unit's shadow holds an older one.
             if (shadowed)
-                Ghosts[grid].Stale = "renewed";
+                Ghosts[grid].Stale = Renewed;
             Ghosts[grid].BuiltFor = grant;
             Ghosts[grid].Discovered = true;
             Ghosts[grid].LastNear = Environment.TickCount64;

@@ -311,6 +311,11 @@ internal sealed partial class DirectGateway
         HashSet<(long Unit, string Node)> refused = registry.RefusedGrants(
             TimeSpan.FromSeconds(HandoverSetting("unit.refusedSeconds", 300))
         );
+        // SE-3377: nor is a flip that failed with the unit standing still.
+        HashSet<(long Unit, string Node)> failed = registry.FailedFlips(
+            TimeSpan.FromSeconds(HandoverSetting("unit.refusedSeconds", 300))
+        );
+        refused.UnionWith(failed);
         // SE-2943: units resting on each other on two nodes come together first, ahead of every rule below; until then
         // (and until a node's unit pass merged a pair on one node) the rules below move neither.
         HashSet<long> restBound = PlaceRestPairs(
@@ -482,6 +487,15 @@ internal sealed partial class DirectGateway
                             )
                                 return false;
                             if (LoadingKeepsUnit(row, decision))
+                                return false;
+                            // SE-3377: a summons waits, too: the player it is for may be aboard. An administrator's pin
+                            // and a node that closes don't.
+                            if (
+                                decision is { Move: UnitMove.Grant, Node: { } next }
+                                && failed.Contains((row.Unit, next))
+                                && !retiring.Contains(row.Owner.Node)
+                                && !_unitPins.ContainsKey(row.Unit)
+                            )
                                 return false;
                             // SE-3026: a unit the contact rule brought to its partner is not granted away by another
                             // rule, and none is granted to the node of a unit it touches before the takeover is
