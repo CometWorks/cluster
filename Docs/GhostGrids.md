@@ -2759,7 +2759,10 @@ instead: the unit's own, else the one with the fewest units.
   to the far node with everyone aboard and its neighbors, and the region tier would take them back after
   `RegionConfirmSeconds`. So a unit loaded in the player's own region stays there too, and the session goes back to it
   (SE-3098). If its node retires, is a hot spare or is held in a link loss, the unit comes to the player. The same goes
-  for a unit that is offline or in another region, and for a respawn inside one region.
+  for a unit that is offline or in another region with nobody aboard, and for a respawn inside one region.
+- A dead player who selects a base in another region while someone else is aboard goes to the base (SE-3377). Brought to
+  the player, it took the one aboard along and stood still for the change. Aboard counts who is alive and connected,
+  seated or on foot on the unit. Without anyone aboard the base comes to the player, as before.
 - A terminal, camera or remote control request from a far node for a grid of the unit is refused: "This station runs on
   another server. Come closer to use it."
 - The region tier leaves the unit, a carrier within `unit.contactMeters` of it and a body on foot beside it where they
