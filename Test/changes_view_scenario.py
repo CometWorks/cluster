@@ -543,16 +543,17 @@ class Views(Rig):
             )
             starts[name] = [int(n) for n in found.groups()] if found else None
         # The target may also have built the whole ghost again before the start, which then has nothing left to build.
-        self.built_again = (
-            self.built_again
-            or starts["main"][2] > 0
-            or f"grid-add entity={self.main['grid']} " in text
-        )
+        anew = f"grid-add entity={self.main['grid']} " in text
+        self.built_again = self.built_again or starts["main"][2] > 0 or anew
         starts["causes"] = re.findall(
             r"grid (\d+) with \d+ blocks is built again from its shadow: ([^\r\n]{0,200})",
             text,
         )
-        print(f"  flip {number} to {target}: {json.dumps(starts)}", flush=True)
+        print(
+            f"  flip {number} to {target}: {json.dumps(starts)}"
+            + (", main built again before the start" if anew else ""),
+            flush=True,
+        )
         self.flips.append(starts)
         self.compare(f"flip {number} to {target}")
         self.each(number, hurt)
