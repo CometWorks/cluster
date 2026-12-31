@@ -95,6 +95,25 @@ internal static class ChangesRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Watch(dir)));
             }
         );
+        // GET /changes-storage?grid= -> {key: value}: what mods and plugins keep on the grid.
+        TestRoutes.Add(
+            "GET",
+            "/changes-storage",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        MyEntities
+                            .GetEntityById(id)
+                            .Storage?.ToDictionary(one => one.Key.ToString(), one => one.Value)
+                        ?? new()
+                    )
+                );
+            }
+        );
         // GET /changes-results: the comparisons so far.
         TestRoutes.Add(
             "GET",

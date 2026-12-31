@@ -1037,6 +1037,10 @@ class Views(Rig):
             self.compare(f"the {what} is open")
             print(f"  {what}: {self.act(grid, on)}", flush=True)
             self.compare(f"the {what} is closed again")
+        for name, unit in self.units().items():
+            for grid in self.grids_of(name):
+                kept = self.node(self.owner(unit), f"/changes-storage?grid={grid}")
+                print(f"  storage of {name} {grid}: {json.dumps(kept)}", flush=True)
 
 
 def scenario(
