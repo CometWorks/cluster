@@ -39,6 +39,9 @@ the client becomes world-ready and is never force-reconnected,
 the ship never goes offline under a connected client (``rejoin-early``: an unload may finish before the client is let
 in), it reaches another node with the player seated in it, by a grant or by that unload, and the node closes.
 
+``--player seated`` (SE-3416): the client sits in a base of 3,000 blocks, and the node that takes the base builds it again
+after its stop. Its session follows at once.
+
 ``--idle-ships N`` (SE-3231, with ``--player standing``): the node also simulates N ships with a refinery and an
 assembler 20 km away, and three more within ``unit.wakeMeters`` of the player, all nodes switched to survival first. Extra checks: all of
 them went to the player's new node by a grant, none was asked to unload, and the node closed within a minute. Before the
@@ -51,6 +54,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import threading
 import time
@@ -982,6 +986,86 @@ def scenario_rejoin(bench, player: str) -> None:
     )
 
 
+def scenario_seated(bench) -> None:
+    """SE-3416: 5 of 16 clients of a rotated node failed to follow their base, which was built again after its stop."""
+    api, ship = setup(bench)
+    if not api or not ship or not stand_up(bench, api, ship):
+        return
+    node = owner(bench, ship)
+    x, y, z = bench.living_character(CLIENT_ID)["position"]
+    made = bench.cluster.node(
+        node,
+        f"/keep-view-spawn?x={x + 300}&y={y}&z={z}&name=base&static=true&extra=3000",
+        "POST",
+    )
+    base = made["grid"]
+    wait_until(lambda: owner(bench, base) == node, 60, f"the base is a unit of {node}")
+    seat = f"/keep-view-seat?client={CLIENT_ID}&block={made['blocks']['seat']}"
+    bench.cluster.node(node, seat, "POST")
+    aboard = _poll(lambda: row(bench).get("Carrier") == base, 60)
+    bench.check("setup: the client sits in the base", bool(aboard), str(row(bench)))
+    start, forced = session(bench), len(_lines(bench, "gateway", FORCED))
+    # The stop doesn't wait for a build ahead of it.
+    bench.cluster.handover_config(CONFIG | {"flip.readyWaitSeconds": "0"})
+    left = threading.Event()
+
+    def outdate(other: str) -> None:
+        path = f"/first-build-outdate?grid={base}&unit={base}"
+        while not left.is_set():
+            _try(bench.cluster.node, other, path, "POST")  # no shadow there: refused
+            time.sleep(0.01)
+
+    others = [
+        str(_field(r, "node"))
+        for r in nodes(bench)
+        if _field(r, "node") != node and str(_field(r, "state")) in ("Active", "0")
+    ]
+    for other in others:
+        threading.Thread(target=outdate, args=(other,), daemon=True).start()
+    bench.cluster.nodes_stop("recycle", node, reason="SE-3416: a seated player")
+
+    def moved():
+        _try(bench.cluster.actualize_step)
+        now = owner(bench, base)
+        return now not in (None, node) and now
+
+    receiver = _poll(moved, 600, 0.5)
+    left.set()
+    follow = rf"character_follow client={CLIENT_ID} unit={base} "
+    lines = _poll(lambda: _lines(bench, "gateway", follow), 60) or []
+    built = _lines(bench, receiver, rf"unit {base} simulated here from its shadow")
+    blocks = re.findall(r"built again with (\d+) blocks", " ".join(built))
+    bench.check(
+        "the base was built again after its stop",
+        bool(blocks) and int(blocks[-1]) >= 3000,
+        str(built)[:400],
+    )
+    bench.check(
+        "the client follows its base at once",
+        bool(lines) and all("outcome=switched" in line for line in lines),
+        str(lines)[:600],
+    )
+    there = _poll(
+        lambda: row(bench).get("Node") == receiver
+        and node_at(bench, session(bench).get("backend")) == receiver,
+        60,
+    )
+    bench.check("the client is on the base's node", bool(there), str(row(bench)))
+    bench.check(
+        "the client kept its session",
+        session(bench).get("connectedAt") == start.get("connectedAt")
+        and len(_lines(bench, "gateway", FORCED)) == forced,
+        json.dumps([start, session(bench)])[:400],
+    )
+    bench.check(
+        "the client still sits in the base",
+        row(bench).get("Carrier") == base
+        and (_character(api) or {}).get("state") == "sitting",
+        json.dumps({"row": row(bench), "character": _character(api)})[:400],
+    )
+    bench.exercised(route=f"seated in {base} on {node} -> recycle -> {receiver}")
+
+
 def main() -> int:
     global IDLE_SHIPS
     parser = argparse.ArgumentParser()
@@ -994,6 +1078,7 @@ def main() -> int:
         "--player",
         choices=(
             "standing",
+            "seated",
             "offline",
             "offline-gone",
             "offline-dead",
@@ -1013,6 +1098,8 @@ def main() -> int:
     def run(bench):
         if args.player.startswith("rejoin"):
             scenario_rejoin(bench, args.player)
+        elif args.player == "seated":
+            scenario_seated(bench)
         elif args.player.startswith("offline"):
             scenario_offline(bench, args.player)
         else:

@@ -658,8 +658,10 @@ final state and never ran, so nothing on it starts anew.
   ready after `flip.readyWaitSeconds`, is built after the end marker: over several frames from 500 blocks on, else at
   once. The unit stands still meanwhile, 0.5 s for 13,000 blocks on the test host, and counts as resuming, as a unit
   does that loads: no place and no bodies are reported. The node lets the bodies and clients that follow the unit wait
-  until it runs (`StartsUnderWay`). The log line `stood still for` has the time, and the lines `is built again from its
-  shadow` have the causes. The start counts these grids as built again.
+  until it runs and its seats have their pilots, which they take in their first update after the start
+  (`StartsUnderWay`, SE-3416). After 10 s they no longer wait for a seat, and a log line names it. The log line `stood
+  still for` has the time, and the lines `is built again from its shadow` have the causes. The start counts these grids
+  as built again.
 - A client that watches a ghost keeps its copy when the ghost is built anew. A tank's level and an assembler's queue
   reach it only as changes, so it is told both when such a grid starts (`KeptView.TellUnsynced`).
 - A grid that can't be held is built in the frame of the start. If the unit is taken from the node meanwhile, its held

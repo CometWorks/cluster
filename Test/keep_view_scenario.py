@@ -59,6 +59,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
              same,storage,fuel): the steps of each change, what the target built again, and how long the
              Gateway doesn't know that the ship runs there (SE-3074, ask for it)
+  built_late  A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks (500 or more), CLUSTER_TEST_KEEP_ROUNDS times there and
+             back, and the target builds it again after each stop: A is adopted in its seat (SE-3416, ask for it)
   region     A's view goes from node-2 to node-3 while the Gateway is in another region: straight, through the Gateway when
              that fails or is off, and on to node-1 (SE-3074, ask for it; the two-region rig with
              CLUSTER_MR_REMOTE_SERVING=2)
@@ -195,6 +197,7 @@ ON_REQUEST = (
     "many_texts",
     "streamed",
     "outdated",
+    "built_late",
     "region",
 )
 # A value that a plugin keeps on a grid and reads there each time (Octahedron's cleanup rules).
@@ -737,7 +740,7 @@ class Rig:
             # The gyros of a ship of thousands of blocks don't turn it in that time.
             row["steers"] = (
                 client not in travelers
-                or name.startswith("outdated")
+                or name.startswith(("outdated", "built_late"))
                 or bool(_poll(lambda: self.steers(client), 15))
             )
             row["differs"] = self.differs(client)
@@ -923,6 +926,85 @@ class Rig:
             max(waits) < 500,
             f"ms after the ship ran on the target: {waits}",
         )
+
+    def outdate(self, ship: int, target: str) -> None:
+        """Until the ship has changed its node its shadow there is outdated again and again."""
+        path = f"/first-build-outdate?grid={ship}&unit={ship}"
+        end = time.time() + 60
+        while time.time() < end and self.owner(ship) != target:
+            _try(self.node, target, path, "POST")  # refused while there is no shadow
+            time.sleep(0.01)
+
+    def built_late(self) -> None:
+        """SE-3416: the client's adoption waits for a ship that is built again after its stop, and follows its start at once,
+        before the seat's first update has taken the pilot. CLUSTER_TEST_KEEP_LATE names where B is: `alone` on node-2,
+        `standing` on the ship, `subgrid` in the seat there; with `held` the seats never count as taken.
+        """
+        self.sit()
+        ship, bench = self.ship["grid"], self.bench
+        kinds = os.environ.get("CLUSTER_TEST_KEEP_LATE")
+        config = {**CONFIG, "npc.sweepSeconds": "0"}
+        for pair in filter(
+            None, os.environ.get("CLUSTER_TEST_KEEP_CONFIG", "").split(",")
+        ):
+            config.update([pair.split("=")])
+        # The stop doesn't wait for a build ahead of it.
+        bench.cluster.handover_config(config | {"flip.readyWaitSeconds": "0"})
+        for kind in (kinds or "alone,standing,subgrid,held").split(","):
+            if kind == "standing":
+                self.leg("built_late-fetch", ship, N2)
+                self.stand(B, ship, x=-1, z=2.5)
+                self.leg("built_late-return", ship, N1)
+            if kind == "subgrid":
+                self.both_seated()
+            if kind == "held":
+                for node in (N1, N2):
+                    self.node(node, "/unit-fault?holdSeats=2000", "POST")
+            rounds = int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS") or 3)
+            built = [
+                self.late(f"built_late {kind}, to {target}", ship, target, kind)
+                for target in (N2, N1) * (1 if kind == "held" else rounds)
+            ]
+            # The stop can come between a build ahead of it and the next mark: that move keeps its grids.
+            bench.check(
+                f"built_late {kind}: at least half of the moves built the ship again after the stop",
+                2 * sum(blocks >= 500 for blocks in built) >= len(built),
+                str(built),
+            )
+        for node in (N1, N2):
+            self.node(node, "/unit-fault?holdSeats=0", "POST")
+        bench.cluster.handover_config(config)
+
+    def late(self, name: str, ship: int, target: str, kind: str) -> int:
+        """How many blocks were built again."""
+        bench = self.bench
+        gave_up = "has not taken its pilot in"
+        known = len(_lines(bench, target, gave_up))
+        outdating = threading.Thread(target=self.outdate, args=(ship, target))
+        outdating.start()
+        leg = self.leg(name, ship, target)
+        outdating.join()
+        start = _lines(bench, target, rf"unit {ship} simulated here from its shadow")[
+            -1
+        ]
+        blocks = int(re.search(r"built again with (\d+) blocks", start)[1])
+        aboard = 2 if kind in ("standing", "subgrid") else 1
+        bench.check(
+            f"{name}: the sessions follow the ship",
+            leg["travelers"] >= aboard
+            and all("outcome=switched" in line for line in leg["follow"])
+            and not any(row["reconnected"] for row in leg["clients"].values()),
+            str(leg["follow"])[:600],
+        )
+        lost = _lines(bench, target, rf"no longer in the ship {ship} ")
+        bench.check(f"{name}: A is adopted in its seat", not lost, str(lost)[:400])
+        warned = _lines(bench, target, gave_up)[known:]
+        bench.check(
+            f"{name}: the node waits for a seat only for a time",
+            bool(warned) == (kind == "held"),
+            str(warned)[:400],
+        )
+        return blocks
 
     def sender(self) -> None:
         """As seated, while the nodes send what they queued only every 60 ms: the removals a node queues last still reach
