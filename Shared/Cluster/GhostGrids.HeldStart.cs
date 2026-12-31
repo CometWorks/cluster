@@ -309,12 +309,29 @@ internal static partial class GhostGrids
                         LogMade(made, grids);
                         var seated = SeatedIn(occupied.Select(one => one.Builder).ToArray());
                         occupied.ForEach(one => one.Hold());
-                        done();
-                        SeatAgain(unit, seated);
+                        // Whatever fails from here on, this grid may be simulated by now and must not be closed as unused.
+                        Try(() =>
+                        {
+                            done();
+                            if (UnitFaults.Take(ref UnitFaults.FailStarted))
+                                throw new InvalidOperationException("test fault");
+                        });
+                        Try(() => SeatAgain(unit, seated));
                     }
                     return used;
                 }
             );
+        }
+        void Try(Action act)
+        {
+            try
+            {
+                act();
+            }
+            catch (Exception exception)
+            {
+                Log("start of unit " + unit + " over frames failed: " + exception);
+            }
         }
     }
 }
@@ -345,7 +362,12 @@ internal static class PowerOnce
     private static readonly HashSet<MyResourceDistributorComponent> Waiting = new();
     private static volatile int m_frames;
 
-    internal static void Begin() => m_frames = 2;
+    /// <summary>Starts that follow each other closely don't put it off.</summary>
+    internal static void Begin()
+    {
+        if (m_frames == 0)
+            m_frames = 2;
+    }
 
     /// <summary>Game thread, once a frame.</summary>
     internal static void Tick()

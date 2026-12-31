@@ -15,7 +15,8 @@ BASE-BUILD and has the numbers as JSON.
 --breaks then disturbs the builds, slowed down for it (ghost.buildMs=1): the link between the nodes is cut while the target
 builds the grids again that ran there; the target dies while the base stands still and is built after the end marker, and while
 it loads; and it gets the order to move back in the middle of that build. An explosion, a save and
-an order to move meet the base when some of its grids are loaded. The base is whole after each. --old is for a build that makes the base in one frame.
+an order to move meet the base when some of its grids are loaded. A start that throws, and a mod's logic that
+fails in it, cost the base nothing. The base is whole after each. --old is for a build that makes the base in one frame.
 """
 
 from __future__ import annotations
@@ -211,8 +212,35 @@ class BigBase(first.Base):
         self.shadow_on(target)
         node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
 
+    def failed(self, label: str, target: str) -> None:
+        left = node(self.bench, target, "/unit-fault", "POST")
+        self.check(f"{label}: both did fail", left["failLogic"] == left["failStarted"] == 0)
+        held = node(self.bench, target, "/ghosts")["kept"].get("held", 0)
+        self.check(f"{label}: no grid counts as held any more", held == 0, str(held))
+
     def run_breaks(self) -> None:
         slow = {"ghost_buildMs": "1"}
+
+        # What fails in the frame of the start costs the base nothing.
+        label = "a mod's logic and the start of a load throw"
+        source, target = self.at, first.OTHER[self.at]
+        before = self.state(source)
+        fault(self.bench, target, failLogic=1, failStarted=1)
+        self.bench.cluster.post(f"/registry/units/unload?unit={self.grid}")
+        first.wait_until(lambda: row(self.bench, self.grid)["Offline"], 120, f"{label}: offline")
+        self.bench.cluster.post(f"/registry/units/load?unit={self.grid}&node={target}")
+        self.settled(label, before)
+        self.failed(label, target)
+
+        label = "a mod's logic and the start of a move throw"
+        self.run_move("back to a node that ran it")
+        self.config(flip_readyWaitSeconds="0", **slow)
+        source, target = self.at, first.OTHER[self.at]
+        before = self.state(source)
+        fault(self.bench, target, failLogic=1, failStarted=1)
+        self.flip_until_building(label, target)
+        self.settled(label, before)
+        self.failed(label, target)
 
         label = "the link is cut while the ghosts are built again"
         self.config(**slow)

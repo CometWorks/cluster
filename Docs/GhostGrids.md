@@ -610,7 +610,8 @@ final state and never ran, so nothing on it starts anew.
   loads: no place and no bodies are reported. The node lets the bodies and clients that follow the unit wait until it runs
   (`StartsUnderWay`). The log line `stood still for` has the time and the causes.
 - A grid that can't be held is built in the frame of the start. If the unit is taken from the node meanwhile, its held
-  grids go. A node that dies meanwhile has started nothing: the unit goes on from its save, as after any crash.
+  grids go. An exception once the unit runs is logged and closes nothing. A node that dies meanwhile has started
+  nothing: the unit goes on from its save, as after any crash.
 - The owner's report of a hit on a held grid is refused, as the unit isn't simulated yet, so nothing damages the base until
   it runs. A save in between has the state it started from.
 - When a unit comes back to the node it left, someone may still sit in its old ghost. That ghost stays until the frame of

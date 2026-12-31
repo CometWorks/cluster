@@ -68,6 +68,7 @@ internal static partial class GhostGrids
             upgrades = Interlocked.Read(ref m_keptUpgrades),
             starts = Interlocked.Read(ref m_keptStarts),
             rebuiltStarts = causes,
+            held = m_held.Count,
         };
         if (reset)
         {

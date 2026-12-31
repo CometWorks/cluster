@@ -484,6 +484,8 @@ internal static partial class GhostGrids
             SetStorage(ghost.Entity, builder);
             try
             {
+                if (IsHeld(ghost.Entity) && UnitFaults.Take(ref UnitFaults.FailLogic))
+                    throw new InvalidOperationException("test fault");
                 NewLogic(ghost.Entity, builder, ended);
                 RereadTools(builder);
             }

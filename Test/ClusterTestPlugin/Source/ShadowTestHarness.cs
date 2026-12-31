@@ -176,6 +176,8 @@ public void Main(string argument, UpdateType updateSource) {
                 Set(context, "blindAnnounce", ref UnitFaults.BlindAnnounce);
                 Set(context, "regroup", ref UnitFaults.DropRegroup);
                 Set(context, "loseBlock", ref UnitFaults.LoseBlock);
+                Set(context, "failStarted", ref UnitFaults.FailStarted);
+                Set(context, "failLogic", ref UnitFaults.FailLogic);
                 TestRoutes.Json(
                     context,
                     200,
@@ -195,6 +197,8 @@ public void Main(string argument, UpdateType updateSource) {
                         reconcileDelayMs = UnitFaults.ReconcileDelayMs,
                         blindAnnounce = UnitFaults.BlindAnnounce,
                         regroup = UnitFaults.DropRegroup,
+                        failStarted = UnitFaults.FailStarted,
+                        failLogic = UnitFaults.FailLogic,
                     }
                 );
             }

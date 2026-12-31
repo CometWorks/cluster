@@ -2306,6 +2306,7 @@ internal static partial class GhostGrids
         foreach (MyObjectBuilder_CubeGrid builder in builders)
         {
             Watched.TryRemove(builder.EntityId, out _);
+            SetHeld(builder.EntityId, false);
             if (Ghosts.Remove(builder.EntityId, out Ghost ghost) && ghost.Entity != null)
             {
                 if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
@@ -2806,6 +2807,12 @@ internal static class UnitFaults
 
     /// <summary>SE-3168: end markers whose state loses a block at the target before it is compared.</summary>
     internal static int LoseBlock;
+
+    /// <summary>SE-2848: starts over frames that throw once the unit runs.</summary>
+    internal static int FailStarted;
+
+    /// <summary>SE-2848: held grids whose mod logic throws at the start, so they are built again.</summary>
+    internal static int FailLogic;
 
     internal static void LinkDelay()
     {
