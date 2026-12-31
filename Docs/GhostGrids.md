@@ -624,6 +624,17 @@ target decides for each grid, and one that can't be kept is built again alone:
   table. The keys of those are in `flip.liveStorageKeys`, and the shadow takes their values in place (SE-3074).
   ToolCore keeps the state of each tool block (active, mode, targets) in memory, and it changes whenever a tool is
   switched. The shadow takes that value in place too, and at the start each tool reads it again (`RereadTools`, SE-3335).
+  The last use of a bot ship (`cleanup.botShips`) follows in place as well: the cluster plugin keeps it by grid and takes
+  the new one from the state (SE-3358).
+
+**What a base changes all the time** (SE-3358). A live base moved twice, and most of its grids that were built again
+have causes that follow in place now (`DeltaAppliers`): the radius of an antenna or a beacon, a searchlight that turns, a tank that
+stockpiles, a sensor that detects something, and a block with a maintenance panel. The sensor's toolbar isn't used when
+the value arrives, since the node that simulated the grid has done that. A change to one component of a block, such as
+its custom data, no longer needs an applier for the others.
+
+A grid that is built again is logged with every cause, the outdated shadow's and the grid's own. One gap is left: an
+applier that doesn't take a value for the block's class shows up only when no other cause has outdated the shadow.
 
 The log line of the start counts the grids kept and built again, the logic started anew and the time it took.
 

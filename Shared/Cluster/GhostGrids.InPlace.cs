@@ -53,34 +53,40 @@ internal static partial class GhostGrids
             return "no shadow entity";
         if (IsHeld(grid))
             return null;
+        // SE-3358: every cause, so that the log says what else would have to follow in place.
+        List<string> causes = new();
         if (ghost.Stale != null)
-            return "outdated, " + ghost.Stale;
+            causes.Add("outdated, " + ghost.Stale);
         if (grid.BlocksCount != builder.CubeBlocks.Count)
-            return "block count";
+            causes.Add("block count");
         foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
             switch (block)
             {
                 case MyObjectBuilder_SafeZoneBlock when ghost.Ran || !StartsOverFrames:
-                    return "safe zone block";
+                    causes.Add("safe zone block");
+                    break;
                 // Its parts have a constraint of their own, which goes with the ghost's body.
                 // One that never ran makes them in its first update, as a new one does.
                 case MyObjectBuilder_PistonBase when ghost.Ran || !StartsOverFrames:
-                    return "piston";
+                    causes.Add("piston");
+                    break;
                 case MyObjectBuilder_LandingGear { IsLocked: true }
                     when !StartsOverFrames
                         || MyEntities.GetEntityById(block.EntityId) is not MyLandingGear gear
                         || !LandingGearRelock.Pending(gear):
-                    return "landing gear locked";
+                    causes.Add("landing gear locked");
+                    break;
                 case MyObjectBuilder_ShipConnector { Connected: true }:
-                    return "connector connected";
+                    causes.Add("connector connected");
+                    break;
             }
         foreach (MyEntity entity in Tree(grid))
             if (
                 ModLogic(entity.GameLogic) is { } type
                 && !Renewable(entity, entity == grid || entity is MyCubeBlock)
             )
-                return "mod logic " + type;
-        return null;
+                causes.Add("mod logic " + type);
+        return causes.Count == 0 ? null : string.Join(" + ", causes.Distinct());
     }
 
     // ------------------------------------------------------------------ a mod's logic
@@ -182,8 +188,8 @@ internal static partial class GhostGrids
     /// <summary>Where a terminal block keeps its custom data (MyTerminalBlock), which is no mod's state.</summary>
     private static readonly Guid CustomDataKey = new("74DE02B3-27F9-4960-B1C4-27351F2B06D1");
 
-    /// <summary>The key of a value that a mod stored in the grid or in one of its blocks and that differs between two states
-    /// (<paramref name="old"/> and <paramref name="next"/> have the same blocks), else null. A mod that keeps a table of
+    /// <summary>The keys of the values that mods stored in the grid or in one of its blocks and that differ between two states
+    /// (<paramref name="old"/> and <paramref name="next"/> have the same blocks), null when none does. A mod that keeps a table of
     /// grids or blocks (MES) read the old value when it saw the shadow, and would go on with it and write it
     /// back: the grid is built again, and the mod reads the new one. <see cref="FollowLiveStorage"/> goes first.</summary>
     internal static string StorageChange(
@@ -191,42 +197,32 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid next
     )
     {
-        if (Changed(old.ComponentContainer, next.ComponentContainer) is { } key)
-            return key;
+        HashSet<Guid> changed = new();
+        Compare(old.ComponentContainer, next.ComponentContainer);
         for (int i = 0; i < old.CubeBlocks.Count; i++)
-            if (
-                Changed(
-                    old.CubeBlocks[i].ComponentContainer,
-                    next.CubeBlocks[i].ComponentContainer
-                ) is
-                { } blockKey
-            )
-                return blockKey;
-        return null;
+            Compare(old.CubeBlocks[i].ComponentContainer, next.CubeBlocks[i].ComponentContainer);
+        return changed.Count == 0 ? null : string.Join(", ", changed);
 
-        static string Changed(
-            MyObjectBuilder_ComponentContainer a,
-            MyObjectBuilder_ComponentContainer b
-        )
+        void Compare(MyObjectBuilder_ComponentContainer a, MyObjectBuilder_ComponentContainer b)
         {
             Dictionary<Guid, string> was = StorageOf(a),
                 now = StorageOf(b);
             if (was.Count == 0 && now.Count == 0)
-                return null;
+                return;
             foreach (Guid key in was.Keys.Union(now.Keys))
                 if (
                     key != CustomDataKey
                     && was.GetValueOrDefault(key) != now.GetValueOrDefault(key)
                 )
-                    return key.ToString();
-            return null;
+                    changed.Add(key);
         }
     }
 
     /// <summary>SE-3074: the values of <c>flip.liveStorageKeys</c> in the grid and its blocks count as unchanged:
     /// <paramref name="old"/> gets those of <paramref name="next"/> (both have the same blocks). Their plugins read them from
     /// the entity each time, so the shadow takes them in place (<see cref="SetStorage(MyCubeGrid, MyObjectBuilder_CubeGrid)"/>).
-    /// SE-3335: so does ToolCore's value, which its tools read again at the start (<see cref="RereadTools"/>).</summary>
+    /// SE-3335: so does ToolCore's value, which its tools read again at the start (<see cref="RereadTools"/>). SE-3358: and a
+    /// bot ship's last use, which this plugin keeps by grid.</summary>
     /// <returns>Whether one differed.</returns>
     internal static bool FollowLiveStorage(
         MyObjectBuilder_CubeGrid old,
@@ -238,6 +234,7 @@ internal static partial class GhostGrids
             .Split(',', StringSplitOptions.RemoveEmptyEntries)
             .Select(Guid.Parse)
             .Append(ToolCoreKey)
+            .Append(BotShipCleaner.Key)
             .ToHashSet();
         bool any = Follow(ref old.ComponentContainer, next.ComponentContainer);
         for (int i = 0; i < old.CubeBlocks.Count; i++)
@@ -309,9 +306,10 @@ internal static partial class GhostGrids
 
     /// <summary>What the mods stored in the grid and its blocks, custom data too, is the unit's. A mod's logic that ran on the
     /// shadow may have written its own.</summary>
-    private static void SetStorage(MyCubeGrid grid, MyObjectBuilder_CubeGrid builder)
+    internal static void SetStorage(MyCubeGrid grid, MyObjectBuilder_CubeGrid builder)
     {
         SetStorage(grid, builder.ComponentContainer);
+        BotShipCleaner.Initialized(grid, builder);
         foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
             if (block.EntityId != 0 && MyEntities.GetEntityById(block.EntityId) is { } entity)
                 SetStorage(entity, block.ComponentContainer);

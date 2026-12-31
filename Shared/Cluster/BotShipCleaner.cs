@@ -88,7 +88,8 @@ internal static class BotShipCleaner
     internal static bool Abandoned(long lastUse, long backupAt, long idleSeconds) =>
         lastUse > 0 && backupAt > 0 && idleSeconds > 0 && backupAt - lastUse >= idleSeconds;
 
-    /// <summary>MyCubeGrid.Init postfix, any thread: take the carried stamp, out of the grid's runtime storage.</summary>
+    /// <summary>MyCubeGrid.Init postfix, any thread, and a ghost that takes a newer state in place (SE-3358): take the carried
+    /// stamp, out of the grid's runtime storage.</summary>
     internal static void Initialized(MyCubeGrid grid, MyObjectBuilder_EntityBase builder)
     {
         if (grid == null || builder == null || !ClusterRuntime.IsClustered)
