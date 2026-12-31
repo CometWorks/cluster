@@ -290,9 +290,7 @@ internal static partial class GhostGrids
                 Log(
                     $"WARNING: seat {seat.EntityId} on grid {seat.CubeGrid.EntityId} has not taken its pilot in {now - since} ms: clients no longer wait for it"
                 );
-        m_seats = m_seats
-            .Where(one => AwaitsPilot(one) && now - one.SinceMs < limitMs)
-            .ToArray();
+        m_seats = m_seats.Where(one => AwaitsPilot(one) && now - one.SinceMs < limitMs).ToArray();
     }
 
     /// <summary>Listener thread: a body's arrival is served on another thread once the unit runs, 20 s later at most. The
