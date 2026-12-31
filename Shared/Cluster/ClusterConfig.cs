@@ -362,6 +362,10 @@ public static class ClusterConfig
         // long hitch names what it waits on. At most once per 30 min per process (the capture stops it for a moment);
         // Linux only. 0 = off. Read every 0.5 s.
         ["hitch.stackMs"] = "3000",
+        // SE-3363: a node below this simulation speed logs where its game thread's time goes ("slow_main_thread", see
+        // MainThreadTime), at most once per mainThread.logSeconds. 0 = off, nothing is timed.
+        ["mainThread.logBelowSimSpeed"] = "0.95",
+        ["mainThread.logSeconds"] = "60",
         // HotSpareNodes.md dormant spares: a registry-enabled regular node with no clients throttles the whole main
         // loop to dormant.hz.
         ["dormant.enabled"] = "true",
@@ -895,6 +899,7 @@ public static class ClusterConfig
         "cleanup.wreckAggressiveSimSpeed",
         "cleanup.wreckTouchMeters",
         "unit.keepStartShare",
+        "mainThread.logBelowSimSpeed",
         "unit.keepSlowSim",
         "unit.keepSlowShare",
         "unit.keepSteadyShare",

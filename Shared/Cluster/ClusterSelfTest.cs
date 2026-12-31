@@ -119,6 +119,7 @@ internal static partial class ClusterSelfTest
         ("registry-token", RegistryToken),
         ("wreck-cleanup", WreckCleanupRules),
         ("meteor-lifetime", MeteorLifetimeRules),
+        ("main-thread-time", MainThreadTimeRules), // SE-3363
         ("bot-ship-cleanup", BotShipCleanupRules),
         ("drop-cap", DropCapRules),
         ("config-defaults", ConfigDefaultsRules),
