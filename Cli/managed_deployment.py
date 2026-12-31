@@ -33,6 +33,14 @@ NODE_GC_ENVIRONMENT = {
     "workstation": {"DOTNET_gcServer": "0"},
 }
 
+# SE-3374: how long the .NET runtime of the node processes waits without new methods before it optimizes the ones
+# called often, spec field nodeFastTierUp. A fresh node keeps meeting new methods while it builds its first large
+# base, so with the runtime's 100 ms the whole build ran unoptimized. The runtime reads the value as hexadecimal.
+NODE_TIER_UP_ENVIRONMENT = {
+    True: {"DOTNET_TC_CallCountingDelayMs": "0"},
+    False: {"DOTNET_TC_CallCountingDelayMs": "64"},
+}
+
 # The game thread also processes Havok jobs. More workers than four gain little and compete with other nodes.
 # Needs linux-native-wrappers v1.0.86: before it, all workers waited on one lock and four were slower than two.
 PERFORMANCE_ID = "454B0F55-C727-4DAB-B1A9-5AE6050A0932"
@@ -486,6 +494,10 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
     node_gc = NODE_GC_ENVIRONMENT.get(spec.get("nodeGarbageCollector", "server"))
     if node_gc is None:
         raise ValueError("nodeGarbageCollector must be 'server' or 'workstation'")
+    fast_tier_up = spec.get("nodeFastTierUp", True)
+    if not isinstance(fast_tier_up, bool):
+        raise ValueError("nodeFastTierUp must be true or false")
+    node_runtime = {**node_gc, **NODE_TIER_UP_ENVIRONMENT[fast_tier_up]}
     # SE-1830: every node's dedicated server log limits, WA included; Magnetar's defaults when unset.
     log_args = magnetar_config.log_retention_args(root / "Dependencies/payload/Magnetar/MagnetarInterim.bin",
                                                   magnetar_config.log_retention(spec.get("logRetention")))
@@ -671,7 +683,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                     "-profile", magnetar_config.PROFILES[role], "-noupdate", "-multiInstance", "-noconsent",
                     "-noconsole", "-ignorelastsession", "-port", str(endpoint(node["backend"])),
                     "-path", str(slot_dir / "data"), *log_args],
-                "environment": {**environment, **node_gc, "SE_DIRECT_TRANSPORT": "1", "CLUSTER_NODE_ENDPOINT": node["backend"],
+                "environment": {**environment, **node_runtime, "SE_DIRECT_TRANSPORT": "1", "CLUSTER_NODE_ENDPOINT": node["backend"],
                     "CLUSTER_CONTROL_BIND": node["control"].rpartition(":")[0].strip("[]"),
                     "CLUSTER_CONTROL_PORT": str(endpoint(node["control"])), "CLUSTER_NODE_EPOCH": str(node["catalogSlot"]),
                     "CLUSTER_VOXEL_BASE_CACHE": str(run / "voxel-base-cache"),

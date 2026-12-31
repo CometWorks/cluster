@@ -40,6 +40,7 @@ Every variable read by the node plugins, the Gateway, and the cluster CLI.
 | `CLUSTER_STORAGE_TOKEN` | the storage service's token, for the service and its command line client; nodes send their join token |
 | `CLUSTER_SAVE_FOLDER` | folder under `Saves` a premade world loads into and the mods' world storage lives in; `managed_deployment.py` sets the world id (SE-788). Unset: vanilla, the cfg's `WorldName`. The session's name stays `WorldName` either way. |
 | `DOTNET_gcServer` / `DOTNET_GCDynamicAdaptationMode` / `DOTNET_GCNoAffinitize` | node .NET GC (#1246); a managed deployment sets Server GC with DATAS, unpinned, unless `nodeGarbageCollector` is `workstation` (ManagedDeployment.md); `cluster.py` passes the operator's `DOTNET_*` through |
+| `DOTNET_TC_CallCountingDelayMs` | node .NET JIT (SE-3374); a managed deployment sets `0`, or the runtime default `64` (hexadecimal, 100 ms) when `nodeFastTierUp` is `false` (ManagedDeployment.md) |
 
 ## Node behavior knobs
 

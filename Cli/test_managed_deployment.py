@@ -734,16 +734,24 @@ class ManagedPreparationTest(unittest.TestCase):
                 for n in nodes:
                     self.assertEqual({"1"}, {n["environment"][k] for k in
                         ("DOTNET_gcServer", "DOTNET_GCDynamicAdaptationMode", "DOTNET_GCNoAffinitize")})
+                    # SE-3374: called methods are optimized without waiting for a pause in new ones.
+                    self.assertEqual("0", n["environment"]["DOTNET_TC_CallCountingDelayMs"])
                 gateway = managed.read_json(Path(results[0]["manifest"]))["gateway"]
                 self.assertFalse([k for k in gateway["environment"] if k.startswith("DOTNET_")])
                 gc_spec = json.loads(json.dumps(spec))
                 gc_spec["nodeGarbageCollector"] = "workstation"
+                gc_spec["nodeFastTierUp"] = False
                 managed.write_json(base / "workstation.json", gc_spec)
                 workstation = managed.prepare(root, base / "workstation.json", managed.digest(base / "workstation.json"), "host-1", world, base / "workstation-config")
                 nodes = managed.read_json(Path(workstation["manifest"]))["nodes"]
                 self.assertTrue(nodes)
                 self.assertTrue(all({k: v for k, v in n["environment"].items() if k.startswith("DOTNET_")}
-                    == {"DOTNET_gcServer": "0"} for n in nodes))
+                    == {"DOTNET_gcServer": "0", "DOTNET_TC_CallCountingDelayMs": "64"} for n in nodes))
+                tier_spec = json.loads(json.dumps(spec))
+                tier_spec["nodeFastTierUp"] = "no"
+                managed.write_json(base / "tier-invalid.json", tier_spec)
+                with self.assertRaisesRegex(ValueError, "nodeFastTierUp"):
+                    managed.prepare(root, base / "tier-invalid.json", managed.digest(base / "tier-invalid.json"), "host-1", world, base / "tier-invalid-config")
                 # SE-1830: every node (the WA on host-2 too) gets Magnetar's log limits by default, or the spec's.
                 for result in results:
                     arguments = managed.read_json(Path(result["manifest"]))["nodes"][0]["arguments"]
