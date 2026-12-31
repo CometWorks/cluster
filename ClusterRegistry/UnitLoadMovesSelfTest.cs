@@ -68,6 +68,21 @@ internal static partial class SelfTest
                 is [{ Fixed: true }],
             "one within a player's near range would follow, so the group stays"
         );
+        Check(
+            DirectGateway.PlayerGroups(
+                [player],
+                [far with { X = 900, Loaded = true }, ship],
+                [],
+                9000
+            )
+                is [{ Fixed: false, LoadUs: 110, Units: [5, 6] }],
+            "one that was only loaded goes along: after a start all of them were"
+        );
+        Check(
+            DirectGateway.PlayerGroups([player], [far with { Loaded = true }, ship], [], 9000)
+                is [{ Fixed: false, Units: [6] }],
+            "out of reach it stays behind"
+        );
     }
 
     /// <summary>SE-3364: the base is spread to "two" at 101 s and there from 130 s on. At 150 s its player, who stayed on "one",

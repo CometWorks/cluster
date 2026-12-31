@@ -2034,7 +2034,7 @@ A unit that was loaded on a node or moved there stays for `unit.loadMoveQuietSec
 group moves below and the plan for units kept loaded for their owner. All else moves such a unit as before: a player
 nearby (except back to the node that gave it away, see above), a contact course, a unit it rests on, a retiring node, a pin, a summons, the region tier and a host that runs
 out of memory. The Gateway's log names a unit that waits, once per arrival. A restarted Gateway takes the units it finds
-loaded for settled, except in the plan for units kept loaded.
+loaded for settled.
 
 An overloaded node whose largest unit has to wait gives away others that qualify, if there are any. Each of them then
 waits on its new node as well, so none is moved for load more than once in that time. If nothing else qualifies, the
@@ -2052,8 +2052,10 @@ group to another node when:
 - no player of another node is within three times `unit.wakeMeters` of the group. A move would keep apart, or tear
   apart, players who are near each other;
 - nothing holds the group on its node: a pin, a summons, or a client of the group still loading the world;
-- no unit within a player's near range is on its way to another node or came within `unit.loadMoveQuietSeconds`. It
-  would follow the player to the target. Farther away such a unit is left out of the group, and its load isn't counted;
+- no unit within a player's near range is on its way to another node or moved there within `unit.loadMoveQuietSeconds`.
+  It would follow the player to the target. One that was loaded there in that time goes along: after a start all of them
+  were, and their players would share a slow node. Farther away both are left out of the group, and their load isn't
+  counted;
 - the target stays at 85% of the budget or under with the group on it, and the group's load over
   `unit.moveHorizonSeconds` pays for the moves of its units. It is a node of the same region, and the route's cost
   counts as in the spread.
@@ -2663,7 +2665,8 @@ On every placement pass the Registry plans which units load or stay loaded for t
 - A node over `unit.nodeLoadUs` for `unit.spreadSeconds` moves them to nodes with room. Without any they stay, as long as
   the node keeps up.
 - A unit stays on a node for at least `unit.loadMoveQuietSeconds` before it moves on, and for `unit.spreadSeconds` before
-  a slow node pauses it, unless the host runs out of memory. Building a large unit's grids
+  a slow node pauses it, unless the host runs out of memory. A node over its budget that keeps up gives away higher ones
+  past a unit that still has to stay. Building a large unit's grids
   counts as load on its new node: 2 to 5 times the budget, which the report's 10 s average shows for up to half a minute.
   Without the two waits a base of 9,463 blocks went through five nodes in 77 s (SE-3335).
 - A node below `unit.keepSlowSim` for more than `unit.keepSlowShare` of the window moves or pauses `unit.keepStepUnits` of

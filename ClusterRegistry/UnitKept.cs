@@ -227,7 +227,9 @@ internal sealed partial class DirectGateway
                             ),
                         keep.Script,
                         at is { LoadUs: > 0 },
-                        staysHome
+                        staysHome,
+                        _unitArrived.GetValueOrDefault(row.Unit).At,
+                        spread != null && row.Grant != null
                     )
                 );
         }
