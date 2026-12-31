@@ -152,6 +152,8 @@ internal static partial class GhostGrids
             return null;
         return ghost.Stale
             ?? change
+            // Damage, repairs or new blocks came since: the first state can't be compared with it.
+            ?? (ghost.Unit == 0 && ghost.State == null ? "its builder is unknown" : null)
             ?? (
                 ghost.Ran
                 && entity
