@@ -196,7 +196,7 @@ class Base:
         node(
             self.bench,
             self.at,
-            "/body-blast-test-explode?client=1&x=1000000&y=300000&z=0&radius=60&damage=100&blocks=true",
+            f"/body-blast-test-explode?client=1&x={5 * 40000}&y=300000&z=0&radius=60&damage=100&blocks=true",
             "POST",
         )
         shown = {}
@@ -505,11 +505,10 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str], moves:
         node(bench, N1, watch, "POST")
         time.sleep(STAY)
         print(f"  settled {json.dumps(node(bench, N1, '/dock-watch'))}", flush=True)
+        node(bench, N1, watch, "POST")  # what it broke while it settled doesn't count
         # The docked ship alone first: what happened on the base of SE-3407.
         ways = [[docked]] * 2 + [[loose], [base.grid], [docked, loose]]
-        built = sum(
-            base.near(f"change {i + 1}", ways[i // 2 % len(ways)], i // 4 % 2) for i in range(moves)
-        )
+        built = sum(base.near(f"change {i + 1}", ways[i // 2 % len(ways)]) for i in range(moves))
         base.check("most changes built a grid again", built > moves / 2, built)
         done(base)
     if "tool" in cases:
