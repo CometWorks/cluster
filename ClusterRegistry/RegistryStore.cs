@@ -378,6 +378,10 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
 
     private readonly Dictionary<string, int> _auditCursor = new(StringComparer.Ordinal);
     private readonly Dictionary<string, object[]> _auditKeys = new(StringComparer.Ordinal);
+
+    /// <summary>Where an audit ends a table's slice, on top of its row budget: 50 unit saves are 5 MB on average, all
+    /// of it garbage after the comparison.</summary>
+    internal const int AuditBytes = 512 * 1024;
     public long AuditedRows { get; private set; }
     public long AuditRepairs { get; private set; }
 
@@ -816,37 +820,49 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
     /// The live safety net for change tracking (the self-test's full verifier is too expensive to run
     /// in production): compares the stored bytes of <paramref name="hot"/> rows and of the next
     /// <paramref name="budget"/> rows of every tracked table (a rotating cursor, so every row is
-    /// re-checked over time) with their live serialisation. A row that differs was changed without
+    /// re-checked over time) with their live serialisation. A table's slice ends early once it compared
+    /// <see cref="AuditBytes"/> (SE-3423). A row that differs was changed without
     /// being reported: it is logged and marked, and the next <see cref="Write"/> repairs it.
     /// Returns the rows repaired.
     /// </summary>
     public int Audit(object state, int budget, IEnumerable<(string Table, object Key)> hot)
     {
         int repaired = 0;
-        void Check(string table, ITrackedCollection collection, object key, object? row)
+        // Returns the bytes compared.
+        int Check(string table, ITrackedCollection collection, object key, object? row)
         {
             if (collection.RowType == typeof(bool))
-                return; // a set's rows carry no value
+                return 0; // a set's rows carry no value
             if (
                 _reset.Contains(table)
                 || _dirty.TryGetValue(table, out HashSet<object>? pending) && pending.Contains(key)
             )
-                return;
+                return 0;
             Statements statements = _statements[table];
             statements.Select.Transaction = null;
             statements.Select.Parameters[0].Value = FormatKey(key);
-            byte[]? stored = statements.Select.ExecuteScalar() as byte[];
             byte[] live = JsonSerializer.SerializeToUtf8Bytes(row, collection.RowType);
             AuditedRows++;
-            if (stored != null && stored.AsSpan().SequenceEqual(live))
-                return;
+            bool missing,
+                same;
+            using (SqliteDataReader reader = statements.Select.ExecuteReader())
+            {
+                missing = !reader.Read();
+                // SQLite's own memory, valid until the reader moves: no copy of the stored row on the heap.
+                same =
+                    !missing
+                    && SQLitePCL.raw.sqlite3_column_blob(reader.Handle, 0).SequenceEqual(live);
+            }
+            if (same)
+                return live.Length;
             Console.WriteLine(
                 $"WARNING: registry store audit: {table}[{FormatKey(key)}] changed without being recorded"
-                    + (stored == null ? " (row missing from the store)" : "")
+                    + (missing ? " (row missing from the store)" : "")
                     + "; repairing on the next write"
             );
             Changed(table, key);
             repaired++;
+            return live.Length;
         }
         foreach ((string table, object key) in hot)
         {
@@ -865,10 +881,10 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
             if (cursor == 0 || !_auditKeys.TryGetValue(table, out object[]? keys))
                 _auditKeys[table] = keys = collection.Rows().Select(row => row.Key).ToArray();
             int end = Math.Min(keys.Length, cursor + budget);
-            for (int index = cursor; index < end; index++)
-                if (collection.TryGetRow(keys[index], out object? row))
-                    Check(table, collection, keys[index], row);
-            _auditCursor[table] = end >= keys.Length ? 0 : end;
+            for (int bytes = 0; cursor < end && bytes < AuditBytes; cursor++)
+                if (collection.TryGetRow(keys[cursor], out object? row))
+                    bytes += Check(table, collection, keys[cursor], row);
+            _auditCursor[table] = cursor >= keys.Length ? 0 : cursor;
         }
         AuditRepairs += repaired;
         return repaired;
