@@ -733,6 +733,7 @@ internal sealed partial class DirectGateway
             try
             {
                 long epoch = registry.GrantUnit(pair.Mover.Unit, decision.Node!);
+                _unitSentAway.Remove(pair.Mover.Unit);
                 string from = RegionOfNode(pair.Mover.Node),
                     to = RegionOfNode(decision.Node!);
                 bool regions = pair.Course != null && from != to;
@@ -1259,10 +1260,11 @@ internal sealed partial class DirectGateway
                     : (player, gap, seconds) =>
                         StaysAway(
                             row,
+                            registry.UnitPlaceOf(row.Unit),
+                            players,
                             player,
                             gap,
                             seconds,
-                            registry.UnitPlaceOf(row.Unit)?.LoadUs ?? 0,
                             now
                         )
             );
@@ -1404,6 +1406,7 @@ internal sealed partial class DirectGateway
                 return $"granted to {decision.Node} at {epoch}: {decision.Why}";
             case UnitMove.Withdraw:
                 registry.WithdrawUnit(row.Unit);
+                _unitSentAway.Remove(row.Unit);
                 if (retiring.Contains(row.Owner.Node))
                     _unitDrainFailed.Add(row.Unit);
                 return "grant withdrawn: " + decision.Why;

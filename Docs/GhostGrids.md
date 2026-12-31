@@ -2017,8 +2017,8 @@ straight back, 11 of them for a nearer player, and half of the 14 within 1.6 min
 - it came there within `unit.loadMoveQuietSeconds`;
 - the node that gave it away would be over its budget with it, or was below `unit.keepSlowSim` too often when it was last
   measured (see "Units kept loaded with nobody near");
-- the player is out of reach: at least `unit.contactMeters` away, and on foot also at least `unit.contactSeconds` (at a
-  speed of 10 m/s or more, so 70 m for a player who stands still). With `unit.contactSeconds` at 0 no unit waits.
+- every player on that node is out of reach: at least `unit.contactMeters` away, and on foot also at least
+  `unit.contactSeconds` (at a speed of 10 m/s or more, so 70 m for a player who stands still). With `unit.contactSeconds` at 0 no unit waits.
 
 Until then the player has the unit's ghost, which they see and can shoot. Tools, seats and inventories don't work on a
 ghost, so a unit in reach comes to the player as before. A ship that flies at the unit is on a contact course, which goes

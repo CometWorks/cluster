@@ -82,7 +82,8 @@ internal static partial class SelfTest
             double restAfter = 700000,
             double simAfter = 1,
             int seconds = 225,
-            bool kept = false
+            bool kept = false,
+            UnitPlace? walker = null
         )
         {
             (int moves, _, string log) = ReplayLoadMoves(
@@ -98,7 +99,13 @@ internal static partial class SelfTest
                         scene.Places[ship] = At(9000);
                     if (second < 150)
                         return;
-                    scene.OnFoot = onFoot;
+                    if (onFoot)
+                        scene.OnFoot.Add(ship);
+                    if (walker is { } at)
+                    {
+                        scene.OnFoot.Add(ship + 2);
+                        scene.Places[ship + 2] = at;
+                    }
                     scene.Places[ship] = nearer(second);
                 },
                 kept
@@ -144,6 +151,16 @@ internal static partial class SelfTest
         check(moves == 2, $"on foot 60 m away, the base comes: {moves} moves\n{log}");
         (moves, log) = Replay(_ => At(500, speed: 100), onFoot: true);
         check(moves == 2, $"on a jetpack 5 s away, it comes too: {moves} moves\n{log}");
+        // Circling the base 250 m away at 100 m/s: it may be there in 2.5 s, the one on foot 30 m away in 3 s.
+        static UnitPlace Circling(int second)
+        {
+            (double sin, double cos) = Math.SinCos(second * 100 / 290.0);
+            return At(250, speed: 100) with { X = 10 + 290 * cos, Y = 20 + 290 * sin };
+        }
+        (moves, log) = Replay(Circling, walker: At(30));
+        check(moves == 2, $"on foot at the base while a ship flies past: {moves} moves\n{log}");
+        (moves, log) = Replay(Circling, walker: At(300));
+        check(moves == 1, $"with both out of reach it stays: {moves} moves\n{log}");
         // A ship at the base joins it by the contact rules, on the base's node.
         (moves, log) = Replay(second => At(Math.Max(20, 800 - 50 * (second - 150)), speed: 50));
         check(
@@ -166,8 +183,8 @@ internal static partial class SelfTest
         /// <summary>The simulation speed of "one".</summary>
         internal double Sim = 1;
 
-        /// <summary>The players are beside their ships, which are gone.</summary>
-        internal bool OnFoot;
+        /// <summary>The ships that are gone, their players on foot on "one" in their place.</summary>
+        internal readonly HashSet<long> OnFoot = [];
     }
 
     /// <summary>Runs placement for <paramref name="seconds"/>, a pass a second, and counts the grants of the base and of the
@@ -308,7 +325,7 @@ internal static partial class SelfTest
                     node,
                     [
                         .. places
-                            .Where(x => On(x.Key) == node && !(scene.OnFoot && x.Value.Aboard))
+                            .Where(x => On(x.Key) == node && !scene.OnFoot.Contains(x.Key))
                             .Select(x => new UnitReport(
                                 x.Key,
                                 UnitReport.Sim,
@@ -325,13 +342,14 @@ internal static partial class SelfTest
                     [
                         .. places
                             .Where(x =>
-                                x.Value.Aboard && (scene.OnFoot ? "one" : On(x.Key)) == node
+                                x.Value.Aboard
+                                && (scene.OnFoot.Contains(x.Key) ? "one" : On(x.Key)) == node
                             )
                             .Select(x => new CharacterUnitReport(
                                 (ulong)x.Key,
                                 x.Key,
                                 x.Key + 50000,
-                                scene.OnFoot ? 0 : x.Key,
+                                scene.OnFoot.Contains(x.Key) ? 0 : x.Key,
                                 true,
                                 false,
                                 false,

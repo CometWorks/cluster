@@ -326,32 +326,41 @@ internal sealed partial class DirectGateway
     ///
     /// The player has to be out of reach, since tools, seats and inventories don't work on a ghost: farther away than
     /// <c>unit.contactMeters</c>, and on foot also more than <c>unit.contactSeconds</c>. A ship that flies at the unit is
-    /// on a contact course, which has its real heading and comes first.
+    /// on a contact course, which has its real heading and comes first. All players of that node count: the nearest is the
+    /// one who may arrive first, so a ship flying past would keep the unit from someone on foot beside it.
     /// </summary>
     private bool StaysAway(
         UnitRow row,
+        UnitPlace? place,
+        IReadOnlyList<PlayerPlace> players,
         PlayerPlace player,
         double gap,
         double seconds,
-        double load,
         DateTime now
     )
     {
         if (
-            !_unitSentAway.TryGetValue(row.Unit, out var sent)
+            place is not { } at
+            || !_unitSentAway.TryGetValue(row.Unit, out var sent)
             || sent.From != player.Node
             || sent.To != row.Owner.Node
             || !LoadMoveWaits(row.Unit, now)
-            || gap < HandoverSetting("unit.contactMeters", 50)
         )
             return false;
+        double reach = HandoverSetting("unit.contactMeters", 50);
         double horizon = HandoverSetting("unit.contactSeconds", 7);
-        if (seconds < horizon && !player.Aboard || horizon <= 0)
+        bool Reaches(Func<PlayerPlace, bool> which, double meters, double seconds) =>
+            Soonest(players, at.X, at.Y, at.Z, at.Radius, which, meters).Seconds < seconds;
+        if (
+            horizon <= 0
+            || Reaches(x => x.Node == sent.From, reach, double.MaxValue)
+            || Reaches(x => x.Node == sent.From && !x.Aboard, double.MaxValue, horizon)
+        )
             return false;
         bool slow = _keeper.TooSlow(sent.From);
         if (
             !slow
-            && _spreadLoad.GetValueOrDefault(sent.From) + load
+            && _spreadLoad.GetValueOrDefault(sent.From) + at.LoadUs
                 <= HandoverSetting("unit.nodeLoadUs", 600000)
         )
             return false;
