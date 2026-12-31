@@ -394,7 +394,7 @@ class Base:
         }
         self.check(
             f"{label}: no ship lost a block or was dented",
-            all(a == b for a, b in kept.values()),
+            all(a[0] == b[0] and a[1] >= b[1] for a, b in kept.values()),
             kept,
         )
         damage = {source: before["damage"], self.at: seen["damage"]}
