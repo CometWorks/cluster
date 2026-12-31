@@ -346,8 +346,8 @@ class Base:
                 if units(self.bench, target, self.grid)["role"] == "sim":
                     break
             elif now["Owner"]["Node"] == source:
-                blast = f"x={5 * 40000}&y=300000&z=0&radius=8&damage=20&blocks=true"
-                node(self.bench, source, f"/body-blast-test-explode?client=1&{blast}", "POST")
+                # Scratches: a block that breaks off would be a new grid, and the unit would be grouped again.
+                node(self.bench, source, f"/projector-base-damage?grid={self.grid}", "POST")
                 hits += 1
                 role = units(self.bench, target, self.grid)["role"]
                 if role == "shadow" and time.time() - asked > 20:
