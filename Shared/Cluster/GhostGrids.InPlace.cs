@@ -7,6 +7,7 @@ using System.Threading;
 using Havok;
 using ObjectBuilders.SafeZone;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Physics;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
@@ -17,6 +18,7 @@ using VRage.Game;
 using VRage.Game.Components;
 using VRage.Game.Entity;
 using VRage.Game.Entity.EntityComponents.Interfaces;
+using VRage.Game.ModAPI;
 using VRage.Game.ObjectBuilders.ComponentSystem;
 using VRage.ModAPI;
 using VRage.ObjectBuilders;
@@ -617,20 +619,89 @@ internal static partial class GhostGrids
                 .SelectMany(grid => grid.GetFatBlocks<MyShipConnector>())
         )
         {
-            block.Detach(synchronize: false);
             if (block.m_other is not { } other)
                 continue;
-            HkConstraint constraint = block.m_constraint;
-            foreach (MyShipConnector half in new[] { block, other })
-            {
-                half.CubeGrid.Physics?.RemoveConstraint(constraint);
-                half.m_hasConstraint = false;
-                half.m_welded = false;
-                half.Connected = false;
-                half.UnsetConstraint();
-            }
-            constraint?.Dispose();
-            block.RemoveLinks(other);
+            Try(block, () => block.Detach(synchronize: false));
+            // The game breaks the links under the id of one of the two. They are under the other's when that one connected.
+            if (block.m_other == other)
+                LetGo(block, other);
+            DropLinks(block, other);
+            DropLinks(other, block);
+        }
+    }
+
+    /// <summary>What <c>Detach</c> leaves when the constraint is no longer in the world, or when it threw.</summary>
+    private static void LetGo(MyShipConnector block, MyShipConnector other)
+    {
+        HkConstraint constraint = block.m_constraint;
+        foreach (MyShipConnector half in new[] { block, other })
+        {
+            if (constraint != null)
+                Try(half, () => half.CubeGrid.Physics?.RemoveConstraint(constraint));
+            half.m_detaching = false;
+            half.m_hasConstraint = false;
+            half.m_welded = false;
+            Try(half, () => half.Connected = false);
+            Try(half, half.UnsetConstraint);
+            half.m_other = null;
+        }
+        Try(block, () => constraint?.Dispose());
+    }
+
+    /// <summary>SE-3407: <c>MyShipConnector.RemoveLinks</c>, but a step that throws doesn't keep the others from being done.
+    /// A link that isn't there is no error.</summary>
+    private static void DropLinks(MyShipConnector from, MyShipConnector to)
+    {
+        MyCubeGrid grid = from.CubeGrid,
+            linked = to.CubeGrid;
+        Try(from, () => from.m_attachableConveyorEndpoint.Detach(to.m_attachableConveyorEndpoint));
+        if (grid != linked)
+        {
+            foreach (
+                GridLinkTypeEnum type in new[]
+                {
+                    GridLinkTypeEnum.Logical,
+                    GridLinkTypeEnum.Physical,
+                    GridLinkTypeEnum.Electrical,
+                }
+            )
+                Try(from, () => from.OnConstraintRemoved(type, linked));
+            Try(
+                from,
+                () =>
+                {
+                    MyFixedGrids.BreakLink(grid, linked, from);
+                    if (UnitFaults.Take(ref UnitFaults.FailUndock))
+                        throw new InvalidOperationException("test fault");
+                },
+                FixedGridLinks.Mend
+            );
+            Try(from, () => MyGridPhysicalHierarchy.Static.BreakLink(from.EntityId, grid, linked));
+        }
+        Try(from, grid.GridSystems.ConveyorSystem.FlagForRecomputation);
+        Try(from, () => from.TimeOfConnection.ValidateAndSet(0));
+    }
+
+    /// <summary>One connector that throws must not stop the start of its unit: the base stood still for seconds or went
+    /// offline over it.</summary>
+    private static void Try(MyShipConnector block, Action step, Action mend = null)
+    {
+        try
+        {
+            step();
+        }
+        catch (Exception exception)
+        {
+            Log(
+                "connector "
+                    + block.EntityId
+                    + " of grid "
+                    + block.CubeGrid.EntityId
+                    + " did not let go cleanly: "
+                    + exception
+            );
+            if (mend != null)
+                Try(block, mend);
         }
     }
 

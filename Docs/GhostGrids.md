@@ -573,7 +573,10 @@ target decides for each grid, and one that can't be kept is built again alone:
 - **Connectors.** When a docked grid is built again, its shadow's connectors let go of the kept grids first (`Undock`,
   SE-3343). On a node that had the unit before, both halves are still docked, but their constraint left the world with
   the bodies and the game can't detach it. The kept connectors then take the unit's state as new ones do and connect in
-  their next update (`DockAgain`).
+  their next update (`DockAgain`). A step of `Undock` that throws is logged, the others are still done, and the start
+  goes on. The game doesn't clear the links of `MyFixedGrids` when a grid closes, so `FixedGridLinks` does it as soon as a
+  shadow closes. Left there, the closed grid's link shares its id with the new grid's, and the sweep of closed grids
+  (`GroupPoolScrubber`) broke half of the new one: a NullReferenceException at a later start (SE-3407).
 - **Pilots.** The bodies come from the unit's state and sit down in the seats that are there.
 - **Mods' logic.** The logic of a block or grid ends and starts anew from the unit's state, as a build does it, since its
   memory is that of a copy that did nothing. All of the unit's logic ends before any starts: a mod can keep a table of
