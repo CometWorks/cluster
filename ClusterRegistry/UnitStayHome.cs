@@ -18,7 +18,7 @@ namespace ClusterRegistry;
 /// the EU with everyone aboard until the region tier brought it back.
 ///
 /// SE-3377: the same when another player is aboard the unit, whatever region the dead player is from. An EU player
-/// selected a friend's base in the US 29 times, and it left with the friend aboard.
+/// selected a friend's base in the US again and again, and it left with the friend aboard each time.
 ///
 /// An administrator's pin and the lobby's win. Without a serving home node that stays, the declaration doesn't count.
 /// Off with <c>unit.stayHome</c> false.
