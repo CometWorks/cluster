@@ -125,6 +125,8 @@ internal sealed class WorldAuthorityPersistence
             }
             else if (DateTime.UtcNow < m_exitDeadline && !m_peersDrained)
                 return;
+            if (!ClusterRuntime.PluginStop.Over())
+                return;
             m_exitRequested = false;
             string why =
                 m_swapExit ? "a swap handed the World Authority to the standby"
@@ -181,7 +183,13 @@ internal sealed class WorldAuthorityPersistence
         && !string.IsNullOrWhiteSpace(m_gateway)
         && !string.IsNullOrWhiteSpace(m_node);
 
-    public void RequestShutdown() => m_shutdownRequested = true;
+    public void RequestShutdown()
+    {
+        if (m_shutdownRequested)
+            return;
+        ClusterRuntime.StopPlugins();
+        m_shutdownRequested = true;
+    }
 
     private volatile bool m_swapExit;
     private volatile bool m_swapRunning;

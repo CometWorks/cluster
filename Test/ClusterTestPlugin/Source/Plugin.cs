@@ -21,6 +21,7 @@ public class Plugin : IPlugin
     {
         TestRoutes.RegisterAll();
         SlowLoadHarness.Install(); // SE-2511 a world load longer than the stall kill
+        PluginStopHarness.Install(); // SE-3353 handlers of ServerControl.Terminating
         ClusterControlServer.AddRouteExtension(TestRoutes.Dispatch);
         // The mod-side harness has to register where a mod would: at session init, not here - it needs
         // MyAPIUtilities.Static, which does not exist yet. ClusterRuntime raises this seam at the end
