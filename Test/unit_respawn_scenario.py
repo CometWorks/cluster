@@ -427,7 +427,7 @@ def case_retiring(bench, case: Case) -> None:
         "retiring: node-2 owns the unit",
     )
     now = row(bench, case.grid)
-    granted = _lines(bench, "gateway", rf"unit {case.grid} granted to {N2} .*pinned")
+    granted = _lines(bench, "gateway", rf"unit {case.grid} granted to {N2} .*summoned")
     offline = _lines(bench, "gateway", rf"Unit {case.grid}: offline at epoch")
     case.check(
         "the summons got the unit by a grant, and nothing asked it to unload",

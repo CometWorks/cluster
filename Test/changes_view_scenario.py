@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 import time
@@ -54,6 +55,7 @@ LOOSE = {
     "ratio": 0.3,
     "charge": 0.1,
     "filled": 0.05,
+    "m_countdownMs": 1000,
 }
 
 # The view has these with a tolerance, or nobody sees them: where a pilot gets out, a timer's frames, the id a server gives
@@ -61,9 +63,10 @@ LOOSE = {
 # real one), and the songs of a jukebox are put into the node's list without the event that tells the clients, so they are
 # missing on the owner's node as well. An empty storage of
 # custom data (the view has the text), a production queue, items and the charge
-# (the view has them), a timer's and a landing gear's frame flags.
+# (the view has them), a timer's and a landing gear's frame flags. Each client turns a searchlight by itself.
 POSE = re.compile(
     r"CubeGrid/(PositionAndOrientation|LinearVelocity|AngularVelocity)\b"
+    r"|.*CubeBlock/(Rotation|Elevation): -?N != -?N$"
     r"|.*CubeBlock/(CurrentAngle: N != N|SelectedSounds: N != N child elements)$"
     r"|.*ComponentContainer/Components(: N != N child elements|/ComponentData#MyModStorageComponent: absent .*)$"
     r"|.*CubeBlock/ComponentContainer: absent on the source side, present on the target side$"
@@ -79,8 +82,8 @@ GHOST = re.compile(
 TOOLBAR = "CubeGrid/CubeBlocks/CubeBlock/Toolbar/Slots/Slot: present on "
 
 
-# Where a pilot last looked, and the speed, which the place's tolerance needs.
-UNSEEN = re.compile(r" sync m_camera|^grid speed$")
+# Where a pilot last looked, how fast a searchlight turns, and the speed, which the place's tolerance needs.
+UNSEEN = re.compile(r" sync (m_camera|m_rotationVelocitySync)|^grid speed$")
 
 
 GHOST_ITEMS = (
@@ -125,7 +128,10 @@ def items_of(text: str | None) -> dict[str, float]:
 
 
 # After these the next start builds the ship again, with flip.keepParts too (SE-3184).
-REBUILDS = "Raze,Grind,Damage,AddBlock,AddLight,Bar,Paint,Group,Door,CustomData"
+REBUILDS = (
+    "Raze,Grind,Damage,AddBlock,AddLight,Bar,Paint,Group,Door,CustomData,"
+    "Filter,AssemblerMode,Projection,Image,Watched,Tools,Countdown"
+)
 
 # The number of stacks in a container.
 STACKS = re.compile(r"/Component/Items: \w+ != \w+ child elements$")
@@ -287,7 +293,18 @@ class Views(Rig):
                     if near == owner
                     else _try(self.node, near, f"/changes-view?grid={grid}") or {}
                 )
-                speed = float(ours.get("grid speed", 0))
+                # A ship that spins has no speed, but its origin moves: 37 m from the center it made 4 m between the
+                # client's reading and the node's.
+                asked = time.time()
+                again = self.node(owner, f"/changes-view?grid={grid}")
+                moved = math.dist(
+                    *(
+                        [float(v[f"grid {axis}"]) for axis in "xyz"]
+                        for v in (ours, again)
+                    )
+                )
+                pace = moved / max(time.time() - asked, 0.05)
+                speed = max(float(ours.get("grid speed", 0)), pace / 4)
                 for key in {*theirs, *ours}:
                     mine = theirs.get(key)
                     if re.search(r" items\d$", key) and mine != nears.get(key):
@@ -487,7 +504,7 @@ class Views(Rig):
         made = self.node(owner, f"/changes-stop?grid={main}", "POST")
         self.bench.check(
             f"round {seed}: every kind of change was made",
-            len(made) == (27 - len(skip.split(",")) * (not hurt)),
+            len(made) == (39 - len(skip.split(",")) * (not hurt)),
             str(made),
         )
 
@@ -525,12 +542,18 @@ class Views(Rig):
                 text,
             )
             starts[name] = [int(n) for n in found.groups()] if found else None
-        self.built_again = self.built_again or starts["main"][2] > 0
+        # The target may also have built the whole ghost again before the start, which then has nothing left to build.
+        anew = f"grid-add entity={self.main['grid']} " in text
+        self.built_again = self.built_again or starts["main"][2] > 0 or anew
         starts["causes"] = re.findall(
             r"grid (\d+) with \d+ blocks is built again from its shadow: ([^\r\n]{0,200})",
             text,
         )
-        print(f"  flip {number} to {target}: {json.dumps(starts)}", flush=True)
+        print(
+            f"  flip {number} to {target}: {json.dumps(starts)}"
+            + (", main built again before the start" if anew else ""),
+            flush=True,
+        )
         self.flips.append(starts)
         self.compare(f"flip {number} to {target}")
         self.each(number, hurt)
@@ -1013,6 +1036,10 @@ class Views(Rig):
             self.compare(f"the {what} is open")
             print(f"  {what}: {self.act(grid, on)}", flush=True)
             self.compare(f"the {what} is closed again")
+        for name, unit in self.units().items():
+            for grid in self.grids_of(name):
+                kept = self.node(self.owner(unit), f"/changes-storage?grid={grid}")
+                print(f"  storage of {name} {grid}: {json.dumps(kept)}", flush=True)
 
 
 def scenario(

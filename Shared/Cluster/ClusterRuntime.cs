@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -319,6 +320,47 @@ public static class ClusterRuntime
     [DllImport("libc", EntryPoint = "gettid")]
     private static extern int LibcGetTid();
 
+    /// <summary>SE-3353: the other plugins' stop, begun when the Registry closes this node.</summary>
+    internal static readonly PluginStop PluginStop = new PluginStop(line =>
+        LogNodeLine("[ClusterPlugin] " + line)
+    );
+
+    /// <summary>
+    /// SE-3353: tells the plugins that this node stops, as Magnetar does on a server of its own: the subscribers of
+    /// ServerControl.Terminating, before the final saves. Their Dispose is not called, as they still run until the
+    /// process exits. A fenced node and a local stop (T-0347) skip this: the first may write nothing any more, the
+    /// second has no Gateway to send anything to.
+    /// </summary>
+    internal static void StopPlugins()
+    {
+        long limitMs = ClusterConfig.GetInt("drain.pluginStopSeconds") * 1000L;
+        if (limitMs <= 0)
+            return;
+        // The SDK raises the event for its host alone, one handler after the other, so read its handlers instead.
+        FieldInfo terminating = typeof(PluginSdk.ServerControl).GetField(
+            nameof(PluginSdk.ServerControl.Terminating),
+            BindingFlags.Static | BindingFlags.NonPublic
+        );
+        if (terminating == null)
+            LogNodeLine(
+                "[ClusterPlugin] ERROR: plugin stop: this Plugin SDK has no Terminating handlers to read"
+            );
+        PluginStop.Begin(
+            (terminating?.GetValue(null) as Action<PluginSdk.ServerTerminationKind>)
+                ?.GetInvocationList()
+                .Cast<Action<PluginSdk.ServerTerminationKind>>()
+                .Select(handler =>
+                    (
+                        handler.Method.DeclaringType?.Assembly.GetName().Name ?? "?",
+                        (Action)(() => handler(PluginSdk.ServerTerminationKind.Shutdown))
+                    )
+                )
+                .ToArray()
+                ?? [],
+            limitMs
+        );
+    }
+
     /// <summary>
     /// Ends the process with <paramref name="code"/> once the plugin has decided to leave (drain
     /// complete, World Authority empty or fenced). T-0162: on Linux the LinuxCompat hub plugin
@@ -599,7 +641,10 @@ public static class ClusterRuntime
         OfflineUnitService.Install(); // SE-2941
         NpcCensusService.Install(); // #1354: the census slots for mod-mes; unset without a registry
         if (IsClustered && IsWorldAuthority)
+        {
             ContractTargets.Install(); // SE-2130
+            KeepLoaded.Install(); // SE-3366
+        }
         RemotePullService.Install();
         OfflineRateCache.Install();
         AccountingClock.Install();
@@ -1997,7 +2042,10 @@ public static class ClusterRuntime
         OfflineUnitService.Update(); // SE-2941: offline units' ledgers, reported by their owners, read by the World Authority
         OfflineUnitGrids.Update(); // SE-2945: the offline units' grid rows a park didn't report, read from their saves
         if (IsWorldAuthority)
+        {
             ContractTargets.Update(); // SE-2130: the grids contracts point at, for the offline NPC cleanup
+            KeepLoaded.Update(); // SE-3366: the grids a plugin keeps loaded
+        }
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s
         OfflineUnitNpc.Update(); // SE-2941: census rows of offline units nobody reported, read from their saves
         UnknownOwnerGuard.Update(); // #1365: grids owned by an identity this node does not know, one walk a minute

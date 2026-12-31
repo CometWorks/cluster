@@ -71,7 +71,11 @@ internal static class MyEntitySimCostPatch
         // updates itself, so a grid's programmable blocks, AI blocks, turrets and thrusters were charged to block
         // entities nobody reads, and the grid's own ticks held only its grid-level update. The parent walk is two
         // or three field reads.
-        entity.GetTopMostParent().AddSimCostTicks(Stopwatch.GetTimestamp() - started);
+        long ticks = Stopwatch.GetTimestamp() - started;
+        MyEntity top = entity.GetTopMostParent();
+        top.AddSimCostTicks(ticks);
+        if (MainThreadTime.Sampling) // SE-3363
+            MainThreadTime.Sample(entity, top, ticks);
     }
 
     public static void UpdateBeforeSimulation(MyEntity entity)

@@ -24,6 +24,8 @@ region is far, and nobody plays from home. The region tier's confirm and dwell a
                        on node-2 with everyone. -NEIGHBOR has a grid 40 m from the base, -DWELL a base that the region
                        tier has just moved, and in -RETIRES node-2 retires before the second click, so the base comes
                        to the player. CLUSTER_TEST_BASE_SECONDS (60) is how long they are watched.
+  P2-STAYHOME-VISIT    SE-3377: the dead player selects a base of the home region that no plugin declares, where a friend
+                       stands: the base stays with the friend and the player comes to it. 0.4.54 brings it to node-2.
   P2-STAYHOME-DOCK     the player's ship flies at the station: both are on node-1 before they touch, with the pilot.
                        The ship stands beside the station for 70 s and stays. A docked pair, station and ship, is one
                        unit that stays home; undocked, the ship is a unit of its own that may leave. 400 m away the
@@ -972,6 +974,56 @@ def case_base(bed: Bed, also: str = "ship") -> None:
         bed.check("the rider is still seated", seated(), bed.row(rider))
 
 
+def case_visit(bed: Bed) -> None:
+    """SE-3377: the dead player of the far region selects a base of the home region where a friend stands."""
+    bench, friend = bed.bench, 2
+    home = bed.active(HOME)[0]
+    bed.play_far()
+    # An undeclared base: only the friend aboard keeps it.
+    spawned = bed.node(
+        home,
+        f"/shadow-test-spawn?x={STATION_X}&y=15000&z=0&owner=0&pb=0&antenna=1&medbay=1&name=friends-base",
+        "POST",
+    )
+    base, bed.room = spawned["grid"], spawned["medbay"]
+    bench.cluster.post(f"/registry/units/create?unit={base}&node={home}")
+    bed.station = base
+    (name,) = bed.points(bed.room)
+    bench.start_client(friend, remote_port=24157 + friend)
+    bench.wait_spawned(friend, timeout=420)
+    for _ in range(4):
+        # The game may respawn it at its nearest room by itself first
+        here, _ = wait_until(lambda: bed.bound_body(friend), 60, "the friend's body")
+        bed.node(here, f"/respawn-test-kill?userId={friend}", "POST")
+        screen = _try(lambda: _medical_click(bench, bench.apis[friend], name))
+        if screen:
+            time.sleep(3)
+            bench.apis[friend].control_click(text="Respawn", screen=screen)
+        if bed.until(lambda: bed.row(friend).get("Carrier") == base, 30):
+            break
+    aboard = lambda: (  # noqa: E731
+        bed.row(friend).get("Carrier") == base
+        and bed.region(bed.row(friend).get("Node")) == HOME
+    )
+    bed.check("the friend stands on the base at home", aboard(), bed.row(friend))
+    time.sleep(12)  # past the summons of the friend's own respawn
+    since = (_session(bench, friend) or {}).get("connectedAt")
+    grants = lambda: _lines(bench, "gateway", rf"unit {base} granted to")  # noqa: E731
+    before = len(grants())
+    bed.respawn("the player selects the friend's base", HOME)
+    bed.stays("the base stays with both", HOME, base, seconds=20)
+    bed.check(
+        "the base was never granted to another node",
+        len(grants()) == before,
+        grants()[-3:],
+    )
+    bed.check("the friend is still aboard", aboard(), bed.row(friend))
+    bed.check(
+        "the friend didn't reconnect",
+        since and since == (_session(bench, friend) or {}).get("connectedAt"),
+    )
+
+
 def case_neighbor(bed: Bed) -> None:
     case_base(bed, "neighbor")
 
@@ -1291,6 +1343,12 @@ SCENARIOS_STAY_HOME = {
             case_retires,
             0,
             "the same while the base's node retires: the base comes to the player",
+        ),
+        (
+            "VISIT",
+            case_visit,
+            0,
+            "a far player selects a home base where a friend stands: it stays, the player comes to it",
         ),
         (
             "DOCK",

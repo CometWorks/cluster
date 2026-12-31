@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace ClusterTestPlugin;
 
@@ -12,6 +14,7 @@ internal static class NpcCensusRoutes
     private const string CountSlot = "CometWorks.Cluster.NpcCensus.v1";
     private const string AgeSlot = "CometWorks.Cluster.NpcCensus.Age.v1";
     private const string InGapSlot = "CometWorks.ModMes.InGap.v1";
+    private const string InUseSlot = "CometWorks.Cluster.GridInUse.v1";
 
     public static void Register()
     {
@@ -61,6 +64,24 @@ internal static class NpcCensusRoutes
                     );
                 }
                 TestRoutes.Json(context, 200, new { slot = InGapSlot, minX = raw });
+            }
+        );
+        // POST /grid-test-in-use?grids=1,2 - a stand-in plugin that says these grids are in use (SE-1711). None clears the slot.
+        TestRoutes.Add(
+            "POST",
+            "/grid-test-in-use",
+            context =>
+            {
+                string raw = context.Request.QueryString["grids"];
+                HashSet<long> grids = (raw ?? "")
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(x => long.Parse(x, CultureInfo.InvariantCulture))
+                    .ToHashSet();
+                AppDomain.CurrentDomain.SetData(
+                    InUseSlot,
+                    grids.Count == 0 ? null : (Func<long, bool>)grids.Contains
+                );
+                TestRoutes.Json(context, 200, new { slot = InUseSlot, grids });
             }
         );
     }

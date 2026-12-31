@@ -108,6 +108,7 @@ internal static partial class SelfTest
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("respawn-neighbors", TestRespawnNeighbors), // SE-3020
         ("stay-home", TestUnitStayHome), // SE-3063
+        ("unit-hold", TestUnitHold), // SE-3366
         ("players-meet", TestPlayersMeet), // SE-3020
         ("contact-course", TestContactCourse), // SE-3026
         ("contact-course-regions", TestContactCourseRegions), // SE-3026
@@ -225,6 +226,7 @@ internal static partial class SelfTest
         ("unit-save-clean-stop", TestUnitSaveCleanStop),
         ("unit-empty-holds", TestUnitEmptyHolds),
         ("lost-empty-answer", TestLostEmptyAnswer), // SE-3181
+        ("plugin-stop", TestPluginStop), // SE-3353
         ("lost-final-answer", TestLostFinalAnswer), // SE-3181
         ("unit-grant-lost-closed", TestUnitGrantLostClosed), // SE-2943
         ("unit-save-copies", TestUnitSaveCopies),
@@ -262,6 +264,8 @@ internal static partial class SelfTest
         ("unit-placement", TestUnitPlacement),
         ("units-blocked-place", TestBlockedPlace), // SE-2945
         ("unit-group-moves", TestUnitGroupMoves), // SE-3293
+        ("unit-load-moves", TestUnitLoadMoves), // SE-3358
+        ("unit-load-unmeasured", TestUnitLoadUnmeasured), // SE-3363
         ("unit-control-reassign", TestUnitControlReassign),
         ("unit-control-retiring-target", TestUnitControlRetiringTarget),
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),

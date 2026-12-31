@@ -151,7 +151,7 @@ internal static class ApplyTwinRoutes
         };
     }
 
-    /// <summary>The fields that differ, null when the change changes nothing that is saved. cause: why the grid is built again
+    /// <summary>The fields and saved values that differ, null when the change changes nothing that is saved. cause: why the grid is built again
     /// for it, so that there is no second copy.</summary>
     private static string[] Try(
         MyObjectBuilder_CubeGrid plain,
@@ -211,11 +211,26 @@ internal static class ApplyTwinRoutes
                 cause = exception.Message;
                 return null;
             }
+            // SE-3358: what the block saves, which the next node gets, is the new state too. A block just built can save
+            // something else than it was built from.
+            HashSet<string> own = Saved(twin, state).Select(DeltaClassifier.Where).ToHashSet();
+            string[] unsaved =
+            [
+                .. Saved(kept, state)
+                    .Where(path => !own.Contains(DeltaClassifier.Where(path)))
+                    .Select(path =>
+                        "saved "
+                        + DeltaClassifier.Where(path)
+                        + " is not "
+                        + Cut(path[path.IndexOf(": ")..])
+                    ),
+            ];
             Dictionary<string, string> a = Fields(kept),
                 b = Fields(built),
                 c = Fields(twin);
             return
             [
+                .. unsaved,
                 .. b
                     .Keys.Union(a.Keys)
                     .Where(key =>
@@ -233,6 +248,16 @@ internal static class ApplyTwinRoutes
             built?.Close();
             twin?.Close();
         }
+    }
+
+    private static List<string> Saved(MyCubeGrid grid, MyObjectBuilder_CubeGrid state)
+    {
+        var saved = (MyObjectBuilder_CubeGrid)grid.GetObjectBuilder();
+        saved.EntityId = state.EntityId;
+        saved.Name = state.Name;
+        saved.CubeBlocks[0].EntityId = state.CubeBlocks[0].EntityId;
+        saved.CubeBlocks[0].Name = state.CubeBlocks[0].Name;
+        return DeltaClassifier.WithoutCounts(ImportRoundTrip.DiffPaths(state, saved));
     }
 
     private static string Cut(string text) =>

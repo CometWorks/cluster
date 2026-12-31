@@ -284,26 +284,33 @@ internal static partial class GhostGrids
         );
         foreach ((long unit, BoundingSphereD sphere) in spheres)
         {
-            UnitRest rest = RestOf(UnitGrids(unit)) ?? default;
-            Places[unit] = new UnitPlace(
-                sphere.Center.X,
-                sphere.Center.Y,
-                sphere.Center.Z,
-                sphere.Radius,
-                Aboard(unit),
-                UnitMotion.IsFast(unit),
-                UnitMotion.SpeedOf(unit),
-                UnitLoadUs(unit),
-                rest.Box,
-                rest.GridBoxes,
-                rest.AtRest,
-                rest.Static,
-                UnitBlocker(unit),
-                StayHomeOf(unit),
-                RidersTold.ContainsKey(unit),
-                KeepOf(unit, nowMs)
-            );
-            simulated.Add(unit);
+            try
+            {
+                UnitRest rest = RestOf(UnitGrids(unit)) ?? default;
+                Places[unit] = new UnitPlace(
+                    sphere.Center.X,
+                    sphere.Center.Y,
+                    sphere.Center.Z,
+                    sphere.Radius,
+                    Aboard(unit),
+                    UnitMotion.IsFast(unit),
+                    UnitMotion.SpeedOf(unit),
+                    UnitLoadUs(unit),
+                    rest.Box,
+                    rest.GridBoxes,
+                    rest.AtRest,
+                    rest.Static,
+                    UnitBlocker(unit),
+                    StayHomeOf(unit),
+                    RidersTold.ContainsKey(unit),
+                    KeepOf(unit, nowMs)
+                );
+                simulated.Add(unit);
+            }
+            catch (Exception exception)
+            {
+                Failed("unit place", unit, exception);
+            }
         }
         foreach (long unit in Places.Keys)
             if (!simulated.Contains(unit))

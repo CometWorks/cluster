@@ -20,6 +20,7 @@ using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.Screens.Helpers;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
+using SpaceEngineers.Game.EntityComponents.Blocks;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -92,6 +93,25 @@ internal static class ChangesRoutes
             {
                 string dir = TestRoutes.Query(context, "dir");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Watch(dir)));
+            }
+        );
+        // GET /changes-storage?grid= -> {key: value}: what mods and plugins keep on the grid.
+        TestRoutes.Add(
+            "GET",
+            "/changes-storage",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        MyEntities
+                            .GetEntityById(id)
+                            .Storage?.ToDictionary(one => one.Key.ToString(), one => one.Value)
+                        ?? new()
+                    )
+                );
             }
         );
         // GET /changes-results: the comparisons so far.
@@ -730,7 +750,7 @@ internal static class ChangesRoutes
                 prefix: new HarmonyMethod(typeof(ChangesRoutes), nameof(Saved))
             );
             harmony.Patch(
-                AccessTools.Method(type, "StartFromShadow"),
+                AccessTools.Method(type, "StartUnit"),
                 postfix: new HarmonyMethod(typeof(ChangesRoutes), nameof(Started))
             );
             harmony.Patch(
@@ -964,7 +984,44 @@ internal static class ChangesRoutes
         ship.Add<MyObjectBuilder_AirtightSlideDoor>("LargeBlockSlideDoor", 1, 1, 11);
         ship.Add<MyObjectBuilder_Cockpit>("OpenCockpitLarge", 3, 1, 11);
         ship.Add<MyObjectBuilder_Cockpit>("PassengerSeatLarge", 5, 1, 11);
+        // SE-3358: each between armor blocks, whichever side it holds on to.
+        for (int x = 12; x <= 20; x += 2)
+            ship.Armor(x, 1, 11);
+        for (int x = 17; x <= 19; x += 2)
+        {
+            ship.Armor(x, 1, 10);
+            ship.Armor(x, 1, 12);
+        }
+        ship.Add<MyObjectBuilder_Beacon>("LargeBlockBeacon", 13, 1, 11);
+        ship.Add<MyObjectBuilder_Searchlight>("LargeSearchlight", 15, 1, 11);
+        ship.Add<MyObjectBuilder_SensorBlock>("LargeBlockSensor", 17, 1, 11);
+        ship.Add<MyObjectBuilder_TerminalBlock>("LargeBlockAccessPanel3", 19, 1, 11);
+        // SE-3369: with settings that no Sync carries. On a strip beside the hull, between armor blocks.
+        for (int z = 0; z <= 10; z++)
+        {
+            ship.Armor(-1, 0, z);
+            ship.Armor(-2, 0, z);
+            if (z % 2 == 0)
+                ship.Armor(-2, 1, z);
+        }
+        ship.Add<MyObjectBuilder_ConveyorSorter>("LargeBlockConveyorSorter", -2, 1, 1);
+        ship.Add<MyObjectBuilder_Projector>("LargeProjector", -2, 1, 3);
+        ship.Add<MyObjectBuilder_EventControllerBlock>("EventControllerLarge", -2, 1, 5);
+        ship.Add<MyObjectBuilder_TurretControlBlock>("LargeTurretControlBlock", -2, 1, 7);
+        ship.Add<MyObjectBuilder_Warhead>("LargeWarhead", -2, 1, 9).CountdownMs = 3600000;
         var grid = (MyCubeGrid)ship.Build();
+        // A shadow that used the toolbar of its sensor would switch its light, which the owner has done.
+        First<MySensorBlock>(grid)
+            .Toolbar.SetItemAtIndex(
+                0,
+                MyToolbarItemFactory.CreateToolbarItem(
+                    new MyObjectBuilder_ToolbarItemTerminalBlock
+                    {
+                        _Action = "OnOff",
+                        BlockEntityId = First<MyInteriorLight>(grid).EntityId,
+                    }
+                )
+            );
         foreach (MyRefinery refinery in grid.GetFatBlocks<MyRefinery>())
             refinery.InputInventory.AddItems(
                 5000,
@@ -1227,10 +1284,97 @@ internal static class ChangesRoutes
         Music,
         Thrust,
         Dampeners,
+        Radius,
+        Searchlight,
+        Stockpile,
+        Sensor,
+        Panel,
     ];
 
     /// <summary>What a shadow doesn't follow in place, made after a start only.</summary>
-    private static readonly Action<MyCubeGrid, Random>[] Others = [Door, Group];
+    private static readonly Action<MyCubeGrid, Random>[] Others =
+    [
+        Door,
+        Group,
+        Filter,
+        AssemblerMode,
+        Projection,
+        Image,
+        Watched,
+        Tools,
+        Countdown,
+    ];
+
+    private static void Filter(MyCubeGrid grid, Random random) =>
+        ((Sandbox.ModAPI.Ingame.IMyConveyorSorter)First<MyConveyorSorter>(grid)).SetFilter(
+            random.Next(2) == 0
+                ? Sandbox.ModAPI.Ingame.MyConveyorSorterMode.Whitelist
+                : Sandbox.ModAPI.Ingame.MyConveyorSorterMode.Blacklist,
+            [
+                new(
+                    new MyDefinitionId(
+                        typeof(MyObjectBuilder_Ingot),
+                        random.Next(2) == 0 ? "Iron" : "Nickel"
+                    )
+                ),
+            ]
+        );
+
+    private static void AssemblerMode(MyCubeGrid grid, Random random)
+    {
+        MyAssembler assembler = First<MyAssembler>(grid);
+        assembler.RequestDisassembleEnabled(false);
+        assembler.RequestRepeatEnabled(!assembler.RepeatEnabled);
+        // The client swaps its queues with this one.
+        assembler.RequestDisassembleEnabled(assembler.RepeatEnabled);
+    }
+
+    private static void Projection(MyCubeGrid grid, Random random) =>
+        First<MyProjectorBase>(grid)
+            .SendNewOffset(
+                new Vector3I(random.Next(9), random.Next(9), random.Next(9)),
+                new Vector3I(random.Next(3), 0, 0),
+                1,
+                random.Next(2) == 0
+            );
+
+    private static void Image(MyCubeGrid grid, Random random)
+    {
+        var screen = (Sandbox.ModAPI.Ingame.IMyTextSurface)First<MyTextPanel>(grid);
+        var all = new List<string>();
+        screen.GetSelectedImages(all);
+        screen.RemoveImagesFromSelection(all);
+        screen.AddImageToSelection(random.Next(2) == 0 ? "Danger" : "Arrow");
+    }
+
+    /// <summary>One block instead of the one before.</summary>
+    private static void Watched(MyCubeGrid grid, Random random)
+    {
+        MyEventControllerBlock controller = First<MyEventControllerBlock>(grid);
+        List<long> before = controller.m_selectedBlocks.Keys.ToList();
+        MyMultiplayer.RaiseEvent(controller, x => x.RemoveBlocks, before);
+        MyMultiplayer.RaiseEvent(
+            controller,
+            x => x.AddBlocks,
+            new List<long> { Any(grid, random).EntityId }
+        );
+    }
+
+    private static void Tools(MyCubeGrid grid, Random random)
+    {
+        MyTurretControlBlock turret = First<MyTurretControlBlock>(grid);
+        long gun = First<Sandbox.Game.Weapons.MySmallMissileLauncher>(grid).EntityId;
+        if (turret.m_boundTools.ContainsKey(gun))
+            MyMultiplayer.RaiseEvent(turret, x => x.ToolUnselectionRequest, new List<long> { gun });
+        else
+            MyMultiplayer.RaiseEvent(turret, x => x.ToolSelectionRequest, new List<long> { gun });
+    }
+
+    private static void Countdown(MyCubeGrid grid, Random random)
+    {
+        MyWarhead warhead = First<MyWarhead>(grid);
+        MyMultiplayer.RaiseEvent(warhead, x => x.SetCountdown, !warhead.IsCountingDown);
+    }
 
     private static void Door(MyCubeGrid grid, Random random)
     {
@@ -1483,4 +1627,37 @@ internal static class ChangesRoutes
 
     private static void Dampeners(MyCubeGrid grid, Random random) =>
         grid.EnableDampingInternal(!grid.DampenersEnabled, true);
+
+    private static void Radius(MyCubeGrid grid, Random random) =>
+        First<MyBeacon>(grid).m_radius.Value = 100 + random.Next(5000);
+
+    private static void Searchlight(MyCubeGrid grid, Random random)
+    {
+        MySearchlight light = First<MySearchlight>(grid);
+        light.Rotation = (float)random.NextDouble() * 3;
+        light.Elevation = (float)random.NextDouble();
+        light.SyncRotationAndOrientation();
+    }
+
+    private static void Stockpile(MyCubeGrid grid, Random random)
+    {
+        MyGasTank tank = First<MyGasTank>(grid);
+        tank.ChangeStockpileMode(!tank.m_isStockpiling);
+    }
+
+    private static void Sensor(MyCubeGrid grid, Random random)
+    {
+        MySensorBlock sensor = First<MySensorBlock>(grid);
+        sensor.m_active.Value = !sensor.m_active.Value;
+    }
+
+    private static void Panel(MyCubeGrid grid, Random random)
+    {
+        MyMaintenancePanelComponent panel = grid.GetFatBlocks()
+            .Select(block =>
+                block.Components.TryGet(out MyMaintenancePanelComponent one) ? one : null
+            )
+            .First(one => one != null);
+        panel.SetOpen(random.Next(2) == 0);
+    }
 }
