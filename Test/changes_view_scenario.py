@@ -61,7 +61,7 @@ LOOSE = {
 # The view has these with a tolerance, or nobody sees them: where a pilot gets out, a timer's frames, the id a server gives
 # the next item, how a body's stats are computed. A client's builder of a rotor always has the angle 0 (the view has the
 # real one), and the songs of a jukebox are put into the node's list without the event that tells the clients, so they are
-# missing on the owner's node as well. An empty storage of
+# missing on the owner's node as well. A plugin's storage on a grid, which the game sends only with a new grid. An empty storage of
 # custom data (the view has the text), a production queue, items and the charge
 # (the view has them), a timer's and a landing gear's frame flags. Each client turns a searchlight by itself.
 POSE = re.compile(
@@ -69,6 +69,7 @@ POSE = re.compile(
     r"|.*CubeBlock/(Rotation|Elevation): -?N != -?N$"
     r"|.*CubeBlock/(CurrentAngle: N != N|SelectedSounds: N != N child elements)$"
     r"|.*ComponentContainer/Components(: N != N child elements|/ComponentData#MyModStorageComponent: absent .*)$"
+    r"|CubeGrid/ComponentContainer: present on the source side, absent on the target side$"
     r"|.*CubeBlock/ComponentContainer: absent on the source side, present on the target side$"
     r"|.*(PilotRelativeWorld|PilotJetpackEnabled|MyTimerComponent|FramesFromLastTrigger|NextItemId|ScriptNames.*|AutoenableJetpackDelay|Queue|CurrentStoredPower|Inventories/.*Items.*|TimerEnabled|FirstLockAttempt)\b"
 )
