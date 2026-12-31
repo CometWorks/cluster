@@ -196,11 +196,11 @@ def make(world: World) -> None:
     for key, z, static in (("station", 0, "true"), ("ship", 3000, "false")):
         world.grids[key] = world.node(
             N1,
-            f"/trash-test-spawn?x=700000&y=0&z={z}&static={static}&blocks=27",
+            f"/trash-test-spawn?x=150000&y=0&z={z}&static={static}&blocks=27",
             "POST",
         )["grid"]
     pair = world.node(
-        N1, "/lifecycle-test-pair?x=700000&y=0&z=9000&name=return-pair", "POST"
+        N1, "/lifecycle-test-pair?x=150000&y=0&z=9000&name=return-pair", "POST"
     )
     bench.record("pair", pair)
     time.sleep(3)
@@ -322,7 +322,7 @@ def play(world: World) -> None:
             answer["before"] == answer["after"] == 27,
             json.dumps(answer),
         )
-    changed = world.node(N1, "/changes-ship?x=700000&y=0&z=20000&armor=300", "POST")[
+    changed = world.node(N1, "/changes-ship?x=150000&y=0&z=20000&armor=300", "POST")[
         "grid"
     ]
     world.grids["changed"] = changed
