@@ -246,10 +246,11 @@ such units until its drain's patience runs out, and a closing one saves them in 
 waits up to 10 s for a unit it has stopped and the target has not started yet.
 
 **Frozen units.** A stopped owner that hasn't heard "started" within `flip.queryMs`, and a shadow with no state or end
-marker for that long (after an acked T, or since its last state), ask the Registry who owns the unit. While the grant is
-pending the Registry probes the target, and the answer binds it. "Started" commits the grant. "Not started" is a promise
-never to start at that grant, after which the owner resumes at a new epoch and a late end marker is dropped. A node that
-can't reach the Registry keeps the unit frozen.
+marker for that long (after an acked T, or since the last state that came for its grant), ask the Registry who owns the
+unit. A state answered with "building" counts too (SE-3407): the owner is still there, however long the target needs to
+build a grid again. While the grant is pending the Registry probes the target, and the answer binds it. "Started"
+commits the grant. "Not started" is a promise never to start at that grant, after which the owner resumes at a new epoch
+and a late end marker is dropped. A node that can't reach the Registry keeps the unit frozen.
 
 **A failure in the tick.** Each unit's flip, stop, resume, shadow stream and save, and each step of the ghost
 grid tick, catches its own exceptions (SE-3379, `GhostGrids.Guard.cs`), so one unit that fails can't hold up the
@@ -613,7 +614,10 @@ target decides for each grid, and one that can't be kept is built again alone:
 - **Connectors.** When a docked grid is built again, its shadow's connectors let go of the kept grids first (`Undock`,
   SE-3343). On a node that had the unit before, both halves are still docked, but their constraint left the world with
   the bodies and the game can't detach it. The kept connectors then take the unit's state as new ones do and connect in
-  their next update (`DockAgain`).
+  their next update (`DockAgain`). A step of `Undock` that throws is logged, the others are still done, and the start
+  goes on. The game doesn't clear the links of `MyFixedGrids` when a grid closes, so `GroupLinks` does it when the grid
+  leaves the scene, where the game empties the other groups. Left there, the closed grid's link shares its id with the new grid's, and the sweep of closed grids
+  (`GroupPoolScrubber`) broke half of the new one: a NullReferenceException at a later start (SE-3407).
 - **Pilots.** The bodies come from the unit's state and sit down in the seats that are there.
 - **Mods' logic.** The logic of a block or grid ends and starts anew from the unit's state, as a build does it, since its
   memory is that of a copy that did nothing. All of the unit's logic ends before any starts: a mod can keep a table of

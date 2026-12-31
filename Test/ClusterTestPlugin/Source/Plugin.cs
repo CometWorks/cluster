@@ -51,6 +51,7 @@ public class Plugin : IPlugin
         FlightTestRoutes.Update(); // SE-3050 where a flying ship is
         ChangesRoutes.Update(); // SE-3168
         BuildPhaseRoutes.Update(); // SE-2848
+        DockWatchRoutes.Update(); // SE-3407
     }
 
     public void Dispose() { }

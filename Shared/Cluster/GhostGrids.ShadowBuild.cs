@@ -414,7 +414,7 @@ internal static partial class GhostGrids
 
     /// <summary>Game thread: the ghost can't follow the unit's state in place. False when there is none to keep: the grid
     /// is built now.</summary>
-    private static bool Outdated(long grid, long unit, string cause)
+    internal static bool Outdated(long grid, long unit, string cause)
     {
         if (
             !Ghosts.TryGetValue(grid, out Ghost ghost)

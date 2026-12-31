@@ -1756,6 +1756,10 @@ internal static partial class GhostGrids
             return (409, new { applied = false, reason = "players" });
         // SE-3168: nothing of it is applied until all of its grids stand here, each built over several frames.
         if (!message.End && BuildsMissing(source, message, shadow, ahead) is > 0 and var missing)
+        {
+            // SE-3407: the owner isn't silent (AskIfSilent), however long a build takes that a later state brought.
+            if (shadow?.Grant == message.Grant)
+                shadow.LastStateMs = Environment.TickCount64;
             return (
                 409,
                 new
@@ -1765,6 +1769,7 @@ internal static partial class GhostGrids
                     missing,
                 }
             );
+        }
         if (
             !UnitService.OnShadowState(
                 message.Unit,
