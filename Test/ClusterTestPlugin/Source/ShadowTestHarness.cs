@@ -180,6 +180,7 @@ public void Main(string argument, UpdateType updateSource) {
                 Set(context, "failUndock", ref UnitFaults.FailUndock);
                 Set(context, "failStarted", ref UnitFaults.FailStarted);
                 Set(context, "failLogic", ref UnitFaults.FailLogic);
+                Set(context, "holdSeats", ref UnitFaults.HoldSeats);
                 TestRoutes.Json(
                     context,
                     200,
@@ -202,6 +203,7 @@ public void Main(string argument, UpdateType updateSource) {
                         failUndock = UnitFaults.FailUndock,
                         failStarted = UnitFaults.FailStarted,
                         failLogic = UnitFaults.FailLogic,
+                        holdSeats = UnitFaults.HoldSeats,
                     }
                 );
             }
