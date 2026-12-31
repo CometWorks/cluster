@@ -110,6 +110,7 @@ internal sealed partial class DirectGateway
 
     private UnitSpread Spread(
         GatewayRegistry registry,
+        UnitRow[] rows,
         (ServedNode Node, PartitionReport Report)[] reports,
         HashSet<string> served,
         HashSet<string> retiring
@@ -122,6 +123,15 @@ internal sealed partial class DirectGateway
         _spreadLoad.Clear();
         foreach ((ServedNode node, PartitionReport report) in reports)
             _spreadLoad[node.Node] = report.UnitsLoadUs;
+        // SE-3358: a unit on its way counts on its target. A large one takes half a minute to go, and its node gave more
+        // away meanwhile.
+        foreach (UnitRow row in rows)
+            if (
+                row is { Offline: false, Grant.Target.Node: var to }
+                && _spreadLoad.ContainsKey(row.Owner.Node)
+                && _spreadLoad.ContainsKey(to)
+            )
+                CountMoved(row.Owner.Node, to, registry.UnitPlaceOf(row.Unit)?.LoadUs ?? 0);
         string[] candidates =
         [
             .. hosts.Keys.Where(node =>
@@ -208,6 +218,9 @@ internal sealed partial class DirectGateway
             && !on
         );
 
+    /// <summary>The clock of the placement pass, for a self-test that replays minutes.</summary>
+    internal DateTime? TestPlacementNow { get; set; }
+
     private void PlaceUnits((ServedNode Node, PartitionReport Report)[] reports)
     {
         GatewayRegistry? registry = _registry;
@@ -215,7 +228,7 @@ internal sealed partial class DirectGateway
             return;
         double wake = HandoverSetting("unit.wakeMeters", 3000);
         TimeSpan idle = TimeSpan.FromSeconds(HandoverSetting("unit.idleSeconds", 120));
-        DateTime now = DateTime.UtcNow;
+        DateTime now = TestPlacementNow ?? DateTime.UtcNow;
         var served = reports.Select(x => x.Node.Node).ToHashSet();
         foreach ((ServedNode node, _) in reports)
             _nodeSilences.Heard(node.Node, node.Epoch, now);
@@ -232,13 +245,16 @@ internal sealed partial class DirectGateway
         int cap = Math.Max(1, (int)HandoverSetting("unit.maxPendingMoves", 8));
         var retiring = registry.RetiringNodes().ToHashSet();
         UnitRow[] rows = registry.Units();
+        NoteArrivals(rows, now);
         DiscoverGrids(registry, rows, served, fastMps, wake, now);
         DiscoverCharacters(registry, rows, served);
         var pending = rows.Where(row => row.Grant != null)
             .GroupBy(row => row.Grant!.Target.Node)
             .ToDictionary(group => group.Key, group => group.Count());
         var pacer = new UnitMovePacer(cap, retiring, pending);
-        UnitSpread? spread = UnitSpreadOn ? Spread(registry, reports, served, retiring) : null;
+        UnitSpread? spread = UnitSpreadOn
+            ? Spread(registry, rows, reports, served, retiring)
+            : null;
         // SE-2943: no move into or out of a node cut off inside a link-loss window (the Registry refuses it too).
         IReadOnlySet<string> held = registry.LapsedHeldNodes();
         FindHomeNodes(rows, served, retiring, held);
@@ -1234,7 +1250,8 @@ internal sealed partial class DirectGateway
                 registry.UnitGrantAge(row.Unit),
                 served,
                 idleUnload,
-                retiring.Contains(row.Owner.Node)
+                retiring.Contains(row.Owner.Node),
+                PinReason(row.Unit, pin)
             )
             : DecideUnit(
                 row,
@@ -1347,6 +1364,11 @@ internal sealed partial class DirectGateway
                 _unitFarSince[row.Unit] = far = now;
             if (now - far < TimeSpan.FromSeconds(HandoverSetting("unit.spreadSeconds", 60)))
                 return null;
+            if (LoadMoveWaits(row.Unit, now))
+            {
+                NoteLoadMoveWait(row, decision.Node, now);
+                return null;
+            }
         }
         else
             _unitFarSince.Remove(row.Unit);
@@ -1627,13 +1649,14 @@ internal sealed partial class DirectGateway
         TimeSpan? grantAge,
         ISet<string> served,
         bool idleUnload = false,
-        bool ownerRetiring = false
+        bool ownerRetiring = false,
+        string why = "pinned"
     )
     {
         if (!served.Contains(pin))
             return default;
         if (row.Offline)
-            return new UnitDecision(UnitMove.Load, pin, "pinned");
+            return new UnitDecision(UnitMove.Load, pin, why);
         if (!served.Contains(row.Owner.Node))
             return default;
         // SE-2981: a retiring owner's unload stays, but the unit pinned or summoned to another node is granted there,
@@ -1648,7 +1671,7 @@ internal sealed partial class DirectGateway
             return grant.Target.Node != pin && grantAge > UnitGrantPatience
                 ? new UnitDecision(UnitMove.Withdraw, grant.Target.Node, "pinned elsewhere")
                 : default;
-        return new UnitDecision(UnitMove.Grant, pin, "pinned");
+        return new UnitDecision(UnitMove.Grant, pin, why);
     }
 
     /// <summary>SE-2911: units a respawn asked for, held on the respawning player's node until the time given.</summary>

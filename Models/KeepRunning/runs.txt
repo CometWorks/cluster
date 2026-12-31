@@ -4,3 +4,5 @@ SlowStarts.cfg KeepRunning.tla violates:Settles ci
 AnyFirst.cfg KeepRunning.tla violates:NamedLast ci
 NoReserve.cfg KeepRunning.tla violates:NamedRun ci
 NoWait.cfg KeepRunning.tla violates:MovesForLoad ci
+NoQuiet.cfg KeepRunning.tla violates:MovesForLoad ci
+AllWait.cfg KeepRunning.tla violates:GivesAway ci
