@@ -363,23 +363,39 @@ class Base:
         self.check(f"{label}: the ghost is outdated", made["outdated"], made)
         start = time.time()
         if silent:
-            node(self.bench, source, "/unit-fault?cut=1", "POST")
+            # The state that has the base built again still comes, the ones after it don't: a cut link drops them there.
+            wait_until(
+                lambda: at("waits for the end marker: test") is not None, 30, f"{label}: build", 0.1
+            )
+            start = time.time()
+            for name in (N1, N2):
+                node(self.bench, name, "/unit-fault?cut=1", "POST")
             try:
                 wait_until(lambda: at(asks) is not None, 30, f"{label}: {target} asks", 0.2)
             finally:
-                node(self.bench, source, "/unit-fault?cut=0", "POST")
+                for name in (N1, N2):
+                    node(self.bench, name, "/unit-fault?cut=0", "POST")
             took = round(time.time() - start, 1)
             self.check(f"{label}: {target} asked within 5 s", took < 5, took)
+            self.check(f"{label}: it asked during the build", at(built) is None)
             wait_until(
                 lambda: row(self.bench, self.grid)["Grant"] is None, 60, f"{label}: no grant"
             )
             role = units(self.bench, source, self.grid)["role"]
             self.check(f"{label}: {source} simulates on", role == "sim", role)
         else:
-            wait_until(lambda: at(built) is not None, 60, f"{label}: {target} built it", 0.2)
+            wait_until(
+                lambda: at(built) is not None or at(asks) is not None,
+                60,
+                f"{label}: {target} built it",
+                0.2,
+            )
             took = round(time.time() - start, 1)
+            asked = at(asks) is not None
+            self.check(f"{label}: {target} did not ask the Registry", not asked)
+            if asked:
+                raise RuntimeError(f"{label}: {target} takes the owner for silent after {took} s")
             self.check(f"{label}: the build took longer than flip.queryMs", took > 2, took)
-            self.check(f"{label}: {target} did not ask the Registry", at(asks) is None)
             now = row(self.bench, self.grid)["Grant"]
             self.check(f"{label}: the grant is the same", now and now["Epoch"] == grant, now)
             node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
