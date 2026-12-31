@@ -2011,8 +2011,8 @@ player comes within the near range, then flips to the player's node, whatever th
 be simulated there.
 
 A unit that was moved for load waits a little longer before it goes back to the node that gave it away (SE-3364). The near
-range of a player at 100 m/s is 1,000 m, and most who came that near only flew past: on Octahedron 11 of 32 such units came
-straight back, half of them within 1.6 minutes. The unit stays on its new node while all of these hold:
+range of a player at 100 m/s is 1,000 m, and most who came that near only flew past: on Octahedron 14 of 32 such units came
+straight back, 11 of them for a nearer player, and half of the 14 within 1.6 minutes. The unit stays on its new node while all of these hold:
 
 - it came there within `unit.loadMoveQuietSeconds`;
 - the node that gave it away would be over its budget with it, or was below `unit.keepSlowSim` too often when it was last
