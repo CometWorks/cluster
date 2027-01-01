@@ -123,6 +123,7 @@ internal static partial class SelfTest
         ("rider-in-transit", TestRiderInTransit), // SE-3026
         ("region-on-foot", TestRegionOnFoot), // SE-3026
         ("start-wait", TestStartWait), // SE-3008
+        ("start-split", TestStartSplit), // SE-3439
         ("units-held-aboard", TestHeldAboard), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),
         ("thaw-disconnected-link", TestThawDisconnectedLink),

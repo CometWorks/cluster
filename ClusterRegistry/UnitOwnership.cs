@@ -290,7 +290,23 @@ internal sealed partial class GatewayRegistry
             Body = body,
             Sha256 = sha256,
             Received = _clock(),
+            // SE-3439: a part that is new is beside the unit it came from.
+            Place =
+                LastPlace(row.Unit)
+                ?? part.From?.Select(LastPlace).FirstOrDefault(place => place != null),
+            LoadUs = LastLoad(row.Unit),
         };
+
+    /// <summary>SE-3439: the unit's sphere [x, y, z, r] as its owner last reported it, else as its save has it.</summary>
+    private double[]? LastPlace(long unit) =>
+        _unitPlaces.TryGetValue(unit, out var seen)
+            ? [seen.Place.X, seen.Place.Y, seen.Place.Z, seen.Place.Radius]
+            : _state.UnitSaves.GetValueOrDefault(unit)?.Place;
+
+    private double LastLoad(long unit) =>
+        _unitPlaces.TryGetValue(unit, out var seen) && seen.Place.LoadUs is > 0 and var load
+            ? load
+            : _state.UnitSaves.GetValueOrDefault(unit)?.LoadUs ?? 0;
 
     /// <summary>Review finding 5: lineage is kept this long (by the node's wall time) and at most this many entries.</summary>
     private static readonly long LineageKeepTicks = TimeSpan.FromDays(30).Ticks;
@@ -857,6 +873,8 @@ internal sealed partial class GatewayRegistry
                 Bodies = bodies,
                 // SE-2939: every later save carries the unit's newest regroup lineage on (SE-2942's import).
                 Lineage = stored?.Lineage,
+                Place = LastPlace(unit),
+                LoadUs = LastLoad(unit),
             };
             DropSavesIn(_state.UnitSaves[unit]);
             if (durable)
@@ -1267,6 +1285,7 @@ internal sealed partial class GatewayRegistry
     /// RegLost and RegReassign, from the lease sweep: a lost grant target returns the unit to its owner at a new epoch; a
     /// lost owner with a pending grant has its target probed; a lost owner without one gives the unit to the owner before
     /// the last flip if that node is live (decision 2), otherwise to the live regular node that owns the fewest units.
+    /// SE-3439: at a start the units loaded at the stop are divided over their region's nodes (<see cref="StartTargets"/>).
     /// </summary>
     private bool ReconcileUnits()
     {
@@ -1293,14 +1312,23 @@ internal sealed partial class GatewayRegistry
                 row.Probing = true;
                 rowChanged = true;
             }
-            if (row.Grant == null && UnitNodeLost(row.Owner) && ReassignTarget(row) is { } next)
-            {
-                SetUnitOwner(row, next, row.Next, []);
-                rowChanged = true;
-            }
             if (rowChanged)
                 TouchUnit(row);
             changed |= rowChanged;
+        }
+        // SE-3439: a start divides its units as a whole, so after every grant of a lost target is over.
+        Dictionary<long, UnitNode?> start = StartTargets();
+        foreach (UnitRow row in _state.Units.Values)
+        {
+            if (row.Offline || row.Grant != null || !UnitNodeLost(row.Owner))
+                continue;
+            if (!start.TryGetValue(row.Unit, out UnitNode? next))
+                next = ReassignTarget(row);
+            if (next == null)
+                continue;
+            SetUnitOwner(row, next, row.Next, []);
+            TouchUnit(row);
+            changed = true;
         }
         return changed;
     }
@@ -1326,10 +1354,7 @@ internal sealed partial class GatewayRegistry
     {
         if (_maintenanceId != null)
             return null;
-        if (
-            LiveUnitNode(row.Previous.Node) == row.Previous
-            && !_state.Scale.Retiring.Contains(row.Previous.Node)
-        )
+        if (PreviousTakesBack(row))
             return row.Previous;
         string? region = UnitNodeRegion(row.Owner.Node);
         bool waits = !_registeredHere.Contains(row.Owner) && StartWaitHolds();
@@ -1369,6 +1394,12 @@ internal sealed partial class GatewayRegistry
                 !waits || !_state.SpareNodes.Contains(x.Node) && UnitNodeRegion(x.Node) == region
             );
     }
+
+    /// <summary>The owner before the unit's last flip is live and may take it (decision 2, <see cref="ReassignTarget"/>).
+    /// Caller holds _lock.</summary>
+    private bool PreviousTakesBack(UnitRow row) =>
+        LiveUnitNode(row.Previous.Node) == row.Previous
+        && !_state.Scale.Retiring.Contains(row.Previous.Node);
 
     /// <summary>SE-3008: the regular node epochs registered with this Registry process, and when the first one did.
     /// Not persisted: a unit whose owner is not among them was loaded when the cluster stopped, or its node kept
@@ -1789,6 +1820,11 @@ internal sealed partial class UnitSave
 
     /// <summary>SE-2982: the entity ids of the characters in it, when its node named them.</summary>
     public long[]? Bodies { get; set; }
+
+    /// <summary>SE-3439: the unit's sphere [x, y, z, r] and its load in us/s as its owner last reported them before this
+    /// save; a start divides the loaded units by them. Null and 0 on a save of an older version.</summary>
+    public double[]? Place { get; set; }
+    public double LoadUs { get; set; }
 }
 
 /// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>

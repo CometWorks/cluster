@@ -220,6 +220,11 @@ end up within the budget and all drones stay loaded.
 them on one of four nodes, with scripts that burn more game time than a frame has. It shows with the production timings
 that the groups leave the slow node one by one, that the switch works on a running cluster, and that nothing moves
 afterwards. Two pilots steer all the time, four groups have a docked ship. Needs about 40 GB of memory and half an hour.
+`python Test/start_split_scenario.py [--ships 30] [--blocks 3000] [--watch 240] [--clients 2]` (P2-START-SPLIT, SE-3439):
+a cluster of three nodes with many loaded grids stops and starts, with `unit.startSplit` off and then on. It compares
+the blocks per node and the time until every node runs at 0.95 or more, and checks that no unit is on two nodes, that
+close and docked ships start together, and that a seated player and one on foot join where their ships are. In a third
+start the node of the ship serves late, and the player on foot, who asks to join before, waits for it.
 `python Test/unit_sent_away_scenario.py` (P2-UNIT-SENT-AWAY, SE-3364): a station leaves an overloaded node, and its player
 comes nearer. The station stays away while the player is 300 m from it, comes when the player stands at it, where the
 player's grinder has to work, and comes after the quiet time otherwise.
