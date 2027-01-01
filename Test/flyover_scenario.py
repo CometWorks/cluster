@@ -66,7 +66,7 @@ class Flight:
             self.push(vx)
             each()
             motion = self.motion()
-            speeds.append(abs(motion["velocity"][0]))
+            speeds.append(motion["speed"])
             if until(motion["position"][0]):
                 return speeds
             time.sleep(0.25)
