@@ -3505,9 +3505,10 @@ class Rig:
         seconds = int(os.environ.get("CLUSTER_TEST_KEEP_WAIT", "300"))
         rest, feed = self.rest["grid"], self.bench.cluster.handover_config
         self.sit()
-        for made in (self.station, self.ship):
-            if self.owner(made["grid"]) != N1:
-                self.pin(made["grid"], N1)
+        made = {self.station["grid"], self.ship["grid"]}
+        for grid in made:
+            if self.owner(grid) != N1:
+                self.pin(grid, N1)
         x, y, z = self.ship["at"]
 
         def away() -> None:
@@ -3519,8 +3520,13 @@ class Rig:
 
         def drop() -> None:
             feed({"ghost.staticLeaseSeconds": "10"})
+            # A grid that node-2 owned before, like the rest, stays there as a ghost without a lease.
             wait_until(
-                lambda: not self.node(N2, "/ghosts")["ghosts"], 90, "no ghost is left"
+                lambda: not {
+                    g["grid"] for g in self.node(N2, "/ghosts")["ghosts"]
+                }.intersection(made),
+                90,
+                "the ghosts of the station, the ship and the kept grid are gone",
             )
             feed({"ghost.staticLeaseSeconds": "3600"})
 
@@ -3564,6 +3570,7 @@ class Rig:
                     f"/keep-view-spawn?x={x}&y={y + 150}&z={z}&name=kept&static=true&extra={extra}",
                     "POST",
                 )["grid"]
+                made.add(kept)
                 self.pin(kept, N1)
                 self.pin(rest, N2)
                 self.follow(B, N2)
