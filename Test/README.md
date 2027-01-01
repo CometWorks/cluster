@@ -107,6 +107,9 @@ short runs refused, key and request layout. In a real cluster, `P2-VOX-REGIONS` 
 as a client mod. Set `SE2534_MOD_DIR` to the `octahedron/octahedron-mod` folder in the worlds checkout.
 The client must receive every edited 16 m region of a 64 m pit, including the empty interior
 that the octree stores in parent nodes.
+`P2-VOX-RESPAWN` (SE-3339) needs the same setting. It digs a hole, kills the player and compares the hole's voxels on
+both nodes and on the client after the respawn: nearby, 5 km away, with a handover, at an asteroid, and for a client
+without the mod. VoxelViewProbe, a client plugin, reads the client's voxels.
 
 Ghost grids (SE-2849, `Docs/GhostGrids.md`): `dotnet run -c Release --project Test/GhostGrids/GhostGridsChecks.csproj`
 checks the movement record's codec and prediction (thrust, the speed cap, braking, rotation about the centre of mass)
