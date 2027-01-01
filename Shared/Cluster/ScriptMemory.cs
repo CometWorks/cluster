@@ -41,8 +41,9 @@ internal static class ScriptMemory
     /// that doesn't know the key starts the script.</summary>
     private const string StoppedKey = "cluster.stopped:";
 
-    /// <summary>A script can throw an error with a text of any length; an echo ends at this many characters.</summary>
-    private const int MaxStoppedText = 8000;
+    /// <summary>The terminal shows the echo, which ends at 8,000 characters, and then the error, which can have any
+    /// length. This leaves the error as much room as the echo.</summary>
+    private const int MaxStoppedText = 16000;
 
     /// <summary>All scripts of one unit, compressed. They ride in the end marker, which the unit waits for.</summary>
     private const int MaxUnitBytes = 1024 * 1024;
@@ -98,7 +99,14 @@ internal static class ScriptMemory
         {
             if (Stopped(block))
             {
-                Add(grid, StoppedKey + block.EntityId, PackStop(block));
+                // Memory that still waited here for the script is of no use any more.
+                Recompiled(block);
+                byte[] stop = PackStop(block);
+                // Over the unit's limit it stays stopped all the same, only without the text.
+                if (total + stop.Length > MaxUnitBytes)
+                    stop = stop[..1];
+                total += stop.Length;
+                Add(grid, StoppedKey + block.EntityId, stop);
                 continue;
             }
             byte[] memory = Enabled ? Take(block) : null;

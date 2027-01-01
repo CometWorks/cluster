@@ -6,7 +6,7 @@
 WA + node-1 + node-2 in survival, no client. Six ships with one programmable block each, three scripts in two arms:
 
   run    runs all the time
-  error  throws in its 20th run, which stops it
+  error  throws in its 20th run, which stops it, with the longest echo the game takes, so the error comes after it
   owner  is stopped by a change of owner while it runs
 
   kept     one grid: the target simulates the grid its players see already
@@ -71,6 +71,11 @@ PERFORMANCE = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 
+def shown(states: list[dict]) -> str:
+    """The states as JSON, with the repeated letters of a long echo left out."""
+    return re.sub("e{100,}", "e...e", json.dumps(states))[:900]
+
+
 class Ships:
     def __init__(self, bench):
         self.bench = bench
@@ -78,7 +83,7 @@ class Ships:
         self.home = N1
 
     def program(self, name: str) -> str:
-        fails = 'if (n == 20) throw new Exception("probe");'
+        fails = "if (n == 20) { Echo(new string('e', 7990)); throw new Exception(\"probe\"); }"
         # Its own text for every ship and run: a compiled script is cached by it.
         return SCRIPT.replace("RUN", f"{uuid.uuid4().hex} {name}").replace(
             "THROW", fails if name.startswith("error") else ""
@@ -148,7 +153,7 @@ class Ships:
             else:
                 label = "stays stopped, with its reason and text"
                 ok = b == a
-            self.bench.check(f"{step}: {name} {label}", ok, json.dumps([a, b])[:900])
+            self.bench.check(f"{step}: {name} {label}", ok, shown([a, b]))
         return after
 
     def flip(self, target: str) -> dict[str, int]:
@@ -204,6 +209,11 @@ def start(bench, ships: Ships) -> dict:
             s["reason"] == reasons[name.split()[0]]
             and s["runs on"] == name.startswith("run")
             and s["starts"] == 1
+            and (
+                not name.startswith("error")
+                or len(s["text"]) > 8000
+                and "probe" in s["text"][7990:]
+            )
             for name, s in now.items()
         ),
         json.dumps(now),
