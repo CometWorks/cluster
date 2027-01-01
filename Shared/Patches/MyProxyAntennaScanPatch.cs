@@ -221,6 +221,18 @@ internal static class MyProxyAntennaScanPatch
         return 10 * multiplier; // 10 = vanilla's own UpdateAfterSimulation10 cadence
     }
 
+    /// <summary>SE-3479: a skipped scan left the set as it was, so this has nothing to add then.</summary>
+    [HarmonyPostfix]
+    [HarmonyPatch(nameof(MyDataReceiver.UpdateBroadcastersInRange))]
+    private static void UpdateBroadcastersInRangePostfix(
+        MyDataReceiver __instance,
+        bool __runOriginal
+    )
+    {
+        if (__runOriginal)
+            GhostGrids.JoinLaserProxy(__instance);
+    }
+
     [HarmonyPrefix]
     [HarmonyPatch(nameof(MyDataReceiver.UpdateBroadcastersInRange))]
     private static bool UpdateBroadcastersInRangePrefix(MyDataReceiver __instance)

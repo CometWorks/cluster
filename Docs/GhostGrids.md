@@ -1533,6 +1533,18 @@ The cluster services see units (SE-2941):
 - Proxy antenna scan throttle and co-location hide (SE-2941). A node publishes the places of the units it simulates,
   once a second, so the throttle (T-0138) bands the proxies by their distance to them and the co-location hide
   (SE-2294) sees them. `/antenna-graph` shows the spheres the scan sees (`scan`).
+- Antennas of ghosts (SE-3479, `GhostGrids.Antennas.cs`). The game finds who reaches whom by walking from antenna to
+  antenna: for messages between programmable blocks, remote access, remote control and the antenna signals of players.
+  A ghost's radio antenna takes the place of its proxy antenna, and a ghost gets no updates, in which an antenna
+  switches itself on and looks for others. So the receiver's tick does both, as often as for a proxy near this node's
+  units (`antenna.proxyScanNearMultiplier`). The antenna graph says whether an antenna is on, since a ghost has no
+  power system of its own. After a flip an antenna stays as it was until the new node has reported it, for 20 s at most.
+
+  A ghost's laser antenna stays out of the antenna system, and its proxy stays beside the ghost: the far end of a link
+  reads the link's state from the graph, which it does for a proxy only. The proxy counts as an antenna of the ghost's
+  grid, so a connection that comes in by laser goes on by radio. Closing a ghost leaves the proxy alone.
+
+  A player's suit antenna relays nothing on other nodes yet.
 - Plugin views (SE-2891, SE-2995). `LocateEntity` of the PluginSdk answers per entity on the node:
 
   | Entity | Residence | Partition |

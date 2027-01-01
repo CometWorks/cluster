@@ -145,6 +145,28 @@ public static class AntennaGraphService
             return m_entries;
     }
 
+    private static AntennaGraphEntry[] m_onOf;
+    private static readonly Dictionary<long, string> m_on = new Dictionary<long, string>();
+
+    /// <summary>
+    /// SE-3479, game thread: true when the graph has the antenna, which its node reports only while it works and broadcasts;
+    /// null when it doesn't. <paramref name="elsewhere"/>: another node reported it.
+    /// </summary>
+    internal static bool? IsOn(long antennaId, out bool elsewhere)
+    {
+        AntennaGraphEntry[] entries = Entries();
+        if (!ReferenceEquals(entries, m_onOf))
+        {
+            m_onOf = entries;
+            m_on.Clear();
+            foreach (AntennaGraphEntry entry in entries)
+                m_on[entry.AntennaEntityId] = entry.Origin;
+        }
+        bool on = m_on.TryGetValue(antennaId, out string origin);
+        elsewhere = on && origin != Node;
+        return on ? true : null;
+    }
+
     public static void Register(MyDataBroadcaster broadcaster)
     {
         if (!IsLocal(broadcaster))
