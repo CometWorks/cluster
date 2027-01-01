@@ -1655,6 +1655,7 @@ internal static partial class GhostGrids
                 "its shadow at the end marker",
                 steady
             );
+        ScriptMemory.KeepStopped(shadow.PluginStates);
         AwaitPilots(builders);
         BuildLoose(shadow.Unit, shadow.Loose, shadow.WallTicks);
         PluginHandoverService.Arrived(builders.Select(grid => grid.EntityId), shadow.PluginStates);
@@ -1917,7 +1918,8 @@ internal static partial class GhostGrids
                 long parkedTicks = ParkedUnits.TryGetValue(unit, out ParkedUnit kept)
                     ? kept.WallTicks
                     : 0;
-                if (saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp))
+                bool loaded = saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp);
+                if (loaded)
                 {
                     (from, builders, stamp) = ("the auto-save", saved.Builders, saved.Stamp);
                     loose = saved.Loose;
@@ -2037,6 +2039,8 @@ internal static partial class GhostGrids
                     Materialize(unit, builders, stamp, from, ahead: ahead);
                     SeatAgain(unit, seated);
                 }
+                if (!loaded)
+                    ScriptMemory.KeepStopped(returning?.PluginStates ?? pluginStates);
                 foreach (var pilot in Pilots(builders))
                     ContractLedger.CharacterBuilt(pilot, savedTicks);
                 if (LifecycleOn)
