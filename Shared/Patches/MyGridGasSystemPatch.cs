@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using ClusterPlugin;
 using HarmonyLib;
@@ -7,6 +10,7 @@ using Sandbox.Engine.Utils;
 using Sandbox.Game;
 using Sandbox.Game.GameSystems;
 using VRage.Game;
+using VRage.Game.ModAPI;
 using VRageMath;
 
 namespace Shared.Patches;
@@ -22,7 +26,8 @@ namespace Shared.Patches;
 /// physics body yet - an imported, not yet activated grid - instead of being consumed by a refused
 /// ShouldPressurize(). Prefix/postfix pair: vanilla still clears the flag; the postfix restores it.</item>
 /// <item>GetOxygenAmount: unapplied saved rooms are the freshest pressure and are returned as-is; a capture
-/// landing inside a room rebuild waits the pool task out (the engine's own OnGridClosing idiom).</item>
+/// landing inside a room rebuild returns the rooms from just before it (SE-3460), and waits the pool task out
+/// (the engine's own OnGridClosing idiom) only if that rebuild changes a room with oxygen in it.</item>
 /// <item>Trace: one <c>[Airtight]</c> line per imported grid when its first pass completes (consumed by
 /// ~/ws/se/se1/cluster-regression/bin/airtight-*; keep the format).</item>
 /// </list>
@@ -36,6 +41,9 @@ public static class MyGridGasSystemPatch
     /// activation is a handful of frames; this is generous without being unbounded.
     /// </summary>
     private const int MaxPendingRetries = 600;
+
+    /// <summary>How long a cell takes to reach its new room's oxygen (MyOxygenBlock.CalculateOxygenAmount).</summary>
+    private const int UniformizationMs = 1500;
 
     private sealed class State
     {
@@ -51,6 +59,9 @@ public static class MyGridGasSystemPatch
         public int FirstUpdateAtMs = -1;
         public int PassStartedAtMs = -1;
         public bool Traced;
+
+        // SE-3460: the rooms from just before the running rebuild, null if a capture has to wait for it.
+        public Func<OxygenRoom[]> RoomsBefore;
     }
 
     private static readonly ConditionalWeakTable<MyGridGasSystem, State> States = new();
@@ -157,10 +168,16 @@ public static class MyGridGasSystemPatch
             __result = saved;
             return false;
         }
-        // GenerateAirtightData clears and refills m_rooms on a pool thread; a capture landing inside a
-        // rebuild would read a half-built list. Wait it out; a capture is already a frozen moment.
+        // A rebuild changes m_rooms on a pool thread, so a capture landing inside one must not read it. It took
+        // up to 1.25 s on a large small-grid ship being built (SE-3460).
         if (__instance.m_isProcessingData && !__instance.m_backgroundTask.IsComplete)
         {
+            if (TryGet(__instance, out var state) && state.RoomsBefore != null)
+            {
+                __result = state.RoomsBefore();
+                return false;
+            }
+            long start = Stopwatch.GetTimestamp();
             try
             {
                 __instance.m_backgroundTask.WaitOrExecute();
@@ -171,9 +188,103 @@ public static class MyGridGasSystemPatch
                     "MyGridGasSystem.GetOxygenAmount: " + ex.Message + ", " + ex.StackTrace
                 );
             }
+            double ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (ms > 100)
+                MySandboxGame.Log.WriteLineAndConsole(
+                    $"[Airtight] grid={__instance.CubeGrid?.EntityId} a copy waited {ms:0} ms for its rooms"
+                );
         }
         return true;
     }
+
+    // ---- SE-3460: keep the rooms from before a rebuild for the captures during it ----
+
+    // All four Start methods run on the game thread, before the pool task exists.
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(MyGridGasSystem.StartRefreshRoomData))]
+    private static void StartRefreshRoomDataPrefix(MyGridGasSystem __instance) =>
+        KeepRooms(__instance, __instance.m_addedBlocks);
+
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(MyGridGasSystem.StartRemoveBlocks))]
+    private static void StartRemoveBlocksPrefix(MyGridGasSystem __instance) =>
+        KeepRooms(__instance, __instance.m_deletedBlocks);
+
+    // Trims the outside only
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(MyGridGasSystem.StartShrinkData))]
+    private static void StartShrinkDataPrefix(MyGridGasSystem __instance) =>
+        KeepRooms(__instance, null);
+
+    /// <summary>
+    /// The grid's new node builds the rooms from the blocks and sets each saved amount on the room at its starting
+    /// position. So a room the rebuild may split, join, open or cover at that position must not be saved as it was.
+    /// If it has just the outside air (none in space) it is left out, as the new node makes the same room itself.
+    /// With other oxygen in it a capture waits for the rebuild. The rebuild leaves the other rooms alone, so a
+    /// capture reads their amounts live, with what vents and characters did since.
+    /// </summary>
+    internal static void KeepRooms(MyGridGasSystem system, List<IMySlimBlock> changed)
+    {
+        if (!ClusterRuntime.IsClustered || system.m_isProcessingData)
+            return;
+        var state = Of(system);
+        state.RoomsBefore = null;
+        if (system.m_rooms == null || system.m_rooms.Count == 0 || BringsOxygen(system))
+            return;
+        int now = system.GetTotalGamePlayTimeInMilliseconds();
+        float size = system.m_context.GridSize;
+        var touched = new HashSet<MyOxygenRoom>();
+        foreach (var block in changed ?? [])
+        {
+            Vector3I min = block.Min - 1,
+                max = block.Max + 1;
+            var cells = new Vector3I_RangeIterator(ref min, ref max);
+            for (Vector3I cell = min; cells.IsValid(); cells.GetNext(out cell))
+            {
+                var room = system.GetOxygenRoomForCubeGridPosition(ref cell);
+                if (room == null)
+                    continue;
+                // What a cell still has of a room opened a moment ago goes into the room closed around it
+                if (
+                    system.GetPreviousOxygenAmount(cell) > 0
+                    && now - system.GetOxygenChangeTime(cell) < UniformizationMs
+                )
+                    return;
+                if (!touched.Add(room) || !room.IsAirtight)
+                    continue;
+                float full = room.MaxOxygen(size);
+                if (Math.Abs(room.OxygenAmount - full * room.EnvironmentOxygen) > full * 0.001f)
+                    return;
+            }
+        }
+        // The outside (the first room) always stays: Init asks for the first pass only if it gets any room
+        var outside = system.m_rooms[0];
+        var kept = new List<(MyOxygenRoom Room, Vector3I Start)>();
+        foreach (var room in system.m_rooms)
+            if (room == outside || !touched.Contains(room))
+                kept.Add((room, room.StartingPosition));
+        state.RoomsBefore = () =>
+            kept.Select(k => new OxygenRoom
+                {
+                    OxygenAmount = k.Room.OxygenAmount,
+                    StartingPosition = k.Start,
+                })
+                .ToArray();
+    }
+
+    /// <summary>
+    /// A full pass starts from no rooms and ends with the saved amounts, or with none. Without this a capture could
+    /// also come after the pass took m_savedRooms and before it is done.
+    /// </summary>
+    private static void KeepSavedRooms(MyGridGasSystem system)
+    {
+        var rooms = system.m_savedRooms ?? [new OxygenRoom { StartingPosition = system.GridMin() }];
+        Of(system).RoomsBefore = BringsOxygen(system) ? null : () => rooms;
+    }
+
+    // A vent that came from another grid with the oxygen of its room there
+    private static bool BringsOxygen(MyGridGasSystem system) =>
+        system.m_gasBlocks.Exists(b => b.GenerateAirtightAfterMerge && b.InitialOxygenAmount > 0);
 
     // ---- Trace ----
 
@@ -181,8 +292,10 @@ public static class MyGridGasSystemPatch
     [HarmonyPatch(nameof(MyGridGasSystem.StartGenerateAirtightData))]
     private static void StartGenerateAirtightDataPrefix(MyGridGasSystem __instance)
     {
-        if (!ClusterRuntime.IsClustered || !TryGet(__instance, out var state))
+        if (!ClusterRuntime.IsClustered)
             return;
+        KeepSavedRooms(__instance);
+        var state = Of(__instance);
         if (state.SavedRoomsAtMs >= 0 && state.PassStartedAtMs < 0)
             state.PassStartedAtMs = __instance.GetTotalGamePlayTimeInMilliseconds();
     }
@@ -238,6 +351,7 @@ public static class MyGridGasSystemPatch
     {
         if (!ClusterRuntime.IsClustered || !TryGet(__instance, out var state))
             return;
+        state.RoomsBefore = null;
         if (state.SavedRoomsAtMs < 0 || state.Traced)
             return;
         state.Traced = true;

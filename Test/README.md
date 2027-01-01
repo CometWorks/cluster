@@ -74,6 +74,13 @@ records them on 16 threads through `EntityEventRegistryPatch.Recording` while th
 and closes listeners of its own, replays them on the game thread, and prints PASS when nothing threw,
 no worker wrote the registry and every listener is registered. About a second, no game process.
 
+The oxygen of a copy made while a grid's rooms are rebuilt (SE-3460):
+`dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/OxygenRooms/OxygenRoomsChecks.csproj`
+runs the game's own room code on 3,000 random layouts of rooms, in space and in thin air, and adds or removes walls.
+It copies during the rebuild, loads the copy as the grid's new node does, and compares every cell with a copy made
+after the rebuild. It prints PASS when no oxygen is lost or doubled and no copy waited on a grid without oxygen
+aboard. The rooms from before, unchecked, are the known positive. A few seconds, no game process.
+
 The text of a definition id asked for by many threads at once (SE-3155):
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/DefinitionIdText/DefinitionIdTextChecks.csproj`
 applies `MyDefinitionIdPatch` and has 8 threads read 20,000 new ids. With `-- game` it runs on the game's own cache
@@ -311,6 +318,10 @@ pins the station to its node, each press is refused and the player is told that 
 generated asteroid go offline and are loaded on the other node, twice, then flip with their grids built again, then come
 back from a clean restart. After each start they are locked to the same body and have not moved, and a ship whose gear
 was unlocked is still unlocked.
+`python Test/room_copy_scenario.py` (P2-ROOM-COPY, SE-3460) needs no client. Blocks are added to a ship all the time
+while it goes to the other node and back, so that it is copied during the rebuilds of its rooms. A sealed room keeps
+its oxygen over each change, and a room whose last wall block was placed just before the first one is airtight and
+empty on the new node.
 `python Test/retiring_body_scenario.py --body aboard` (P2-RETIRING-BODY, SE-3095) logs a client off on the deck of its
 ship and recycles the ship's node. The node has to close once the ship and the body are gone from it, not after the
 drain's patience of 5 minutes. With `--removed --login 30` the body is removed while the player is away, and the login
