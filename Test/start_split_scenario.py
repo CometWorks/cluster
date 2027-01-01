@@ -10,8 +10,9 @@ with a script that burns BURN ms in every frame: the nodes run at full speed, on
   docked   three ships docked to a station by their connector
   players  client 1 sits in the cockpit of its ship, client 2 is on foot beside its own; both log off before the stop
 
-Then the cluster stops and starts twice, its nodes STAGGER s apart as on a host that starts many, first with unit.startSplit off, then on, and joins the players again. Each
-start is sampled every 2 s: who owns and who simulates each unit, and each node's sim speed and load. Prints for each
+Then the cluster stops and starts twice, its nodes STAGGER s apart as on a host that starts many, first with
+unit.startSplit off, then on, and joins the players again. In a third start the node of client 2's ship serves LATE s
+after it registered, and client 2 asks to join before that (not with --old or fewer clients). Each of the first two is sampled every 2 s: who owns and who simulates each unit, and each node's sim speed and load. Prints for each
 start the blocks per node, the seconds until every unit is loaded and until every node stays at 0.95 or more, and the
 moves after it. --old is for a Gateway without the switch: both starts are then the same.
 """

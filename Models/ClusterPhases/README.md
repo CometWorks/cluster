@@ -313,8 +313,8 @@ units, none near another, and the action that divides them.
 | `Divide`, `Missing`, `Divided(f)`, `Planned` | `GatewayRegistry.StartTargets`, `PlannedRegulars` and `StartSplit.Plan` with `unit.startSplit` (`Split`): nothing until all planned regular nodes of the region have registered or the deadline has passed, then all units in one sweep. The model only asks that no node stays empty while another gets two units; the weights, the contact groups and the way back to the old node are the self-test's |
 | `Join` | `ResolveCharacterRoute`: a body aboard a unit joins the unit's owner, and is held while the unit has none. The holds of a join that loads something (`CharacterLoadNode`, a dead row on a spare) are the self-test's |
 
-`Wait` FALSE is the code before SE-3008, `Split` FALSE the code before SE-3439. `StartsInRegion` says a unit starts on a regular node of its region
-unless the deadline has passed; `NotOnSpare` says the same of the player and a hot spare; `WithUnit`
+`Wait` FALSE is the code before SE-3008, `Split` FALSE the code before SE-3439. `StartsInRegion` says a unit starts on a
+regular node of its region unless the deadline has passed; `NotOnSpare` says the same of the player and a hot spare; `WithUnit`
 says a player joins where its unit is, which has one owner from its first assignment on; `Spread` says no planned node of
 the region stays empty while another has two units, unless the deadline has passed; `Starts` says every player joins in
 the end, whichever nodes come.

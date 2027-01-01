@@ -27,8 +27,9 @@ internal sealed partial class GatewayRegistry
     /// <summary>SE-2982: how long a join waits for the owner of the body's unit to build it.</summary>
     private static readonly TimeSpan CharacterBuildWait = TimeSpan.FromSeconds(900);
 
-    /// <summary>SE-2849: how long a join with no save of its body waits for that. Half of the Gateway's join hold
-    /// (CLUSTER_JOIN_HOLD), which refuses the player: the time until the unit has its next owner comes on top.</summary>
+    /// <summary>SE-2849: how long a join with no save of its body waits for that, and one whose body was beside a unit
+    /// for the unit's owner to serve (SE-3439). Half of the Gateway's join hold (CLUSTER_JOIN_HOLD), which refuses the
+    /// player: the time until the unit has its next owner comes on top.</summary>
     private static readonly TimeSpan CharacterJoinBuildWait = TimeSpan.FromSeconds(60);
 
     /// <summary>How long a living body's row holds against a dead report from another node.</summary>

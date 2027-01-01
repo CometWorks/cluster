@@ -3016,8 +3016,10 @@ each node an even share of the load and of the bytes of the saves. The load is w
 the bytes stand for the work of loading the units. Each unit's last measured load and place are stored with its save.
 Units within `unit.nearMeters` of each other start on one node, and so does any chain of them. Docked grids are one
 unit anyway. A group goes back to the node it was on while that node has room. A body alone is loaded on the node of
-the unit it stood beside (`CharacterSave.Near`); a body aboard a unit goes with the unit. Saves written before this
-change have no place and no load: on the first start after the update the units of each old node stay together and are
+the unit it stood beside (`CharacterSave.Near`); a body aboard a unit goes with the unit. The nodes begin to serve at
+different times, so the join of a body alone waits until the unit has its owner and that node serves, for
+`character.joinBuildSeconds` at most, then it is loaded on any node that serves. The saves of a dock or undock take the
+place and load over from the unit's last report. Saves written before this change have no place and no load: on the first start after the update the units of each old node stay together and are
 weighed by size. A restart of the Gateway alone divides nothing, because the region's nodes keep their units. The log
 says what each node got: `Unit start: 21 units loaded at the stop go to node-1 (8 units, ...`.
 
@@ -3106,7 +3108,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.startSplit` | true | a start divides the units that were loaded at the stop over the regular nodes of their region, by load and size, once those nodes have registered (SE-3439); false: the first one that registers gets all of them |
 | `unit.joinHoldSeconds` | 300 | placement holds a unit with the living body of a joining or reconnecting player aboard at most this long after the body's last report |
 | `character.buildWaitSeconds` | 900 | a join waits at most this long for the owner of the unit its body is aboard to build that unit, and the owner's reports of the player without a body are no death until then |
-| `character.joinBuildSeconds` | 60 | the same wait for a join whose body has no save of its own (SE-2849), counted from its first ask at the unit's owner; `0` = it doesn't wait and the player can get the respawn screen before the ship is there. The time until the unit has an owner comes on top, and `CLUSTER_JOIN_HOLD` (120 s) refuses the join after both |
+| `character.joinBuildSeconds` | 60 | the same wait for a join whose body has no save of its own (SE-2849), counted from its first ask at the unit's owner; `0` = it doesn't wait and the player can get the respawn screen before the ship is there. The time until the unit has an owner comes on top, and `CLUSTER_JOIN_HOLD` (120 s) refuses the join after both. A body alone waits as long for the node of the unit it stood beside to serve (SE-3439) |
 | `character.keepBody` | false | true: a body on foot that changes nodes stays on its player's client while it flies or is off a planet (SE-3032); false: the client loses it and gets it streamed again. Works without a restart; turn it on once every node runs a build with this key |
 | `character.keepPlaceOnGrid` | true | a body aboard a unit that changes nodes arrives at its place on the ship, which flew on meanwhile (SE-3032); false: at the place in the world it had at T. The node the body leaves reads it at each change |
 | `character.closedBodyBag` | true | a body that is removed because its player lives in another one leaves its items in a bag with the "body location" GPS (SE-2849); false: they are gone with it. Works without a restart |
