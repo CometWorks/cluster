@@ -74,6 +74,12 @@ records them on 16 threads through `EntityEventRegistryPatch.Recording` while th
 and closes listeners of its own, replays them on the game thread, and prints PASS when nothing threw,
 no worker wrote the registry and every listener is registered. About a second, no game process.
 
+A grid whose parallel update throws (SE-3467):
+`dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/GridParallelFault/GridParallelFaultChecks.csproj`
+runs the production wrappers on a grid's own update queues and checks that the grid's other callbacks run, that its
+next update works, and that an exception on the game thread still gets out. With `-- old` it leaves out
+`MyCubeGridDispatchPatch` and has to fail with the error that stopped the node. A few seconds, no game process.
+
 The text of a definition id asked for by many threads at once (SE-3155):
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/DefinitionIdText/DefinitionIdTextChecks.csproj`
 applies `MyDefinitionIdPatch` and has 8 threads read 20,000 new ids. With `-- game` it runs on the game's own cache

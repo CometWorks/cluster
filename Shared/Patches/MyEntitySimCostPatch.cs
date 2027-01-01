@@ -11,6 +11,7 @@ using Sandbox.Game.Entities;
 using Shared.Tools;
 using VRage.Game.Entity;
 using VRage.ModAPI;
+using VRage.Utils;
 
 namespace ClusterPlugin;
 
@@ -262,18 +263,22 @@ internal static class MyEntitySimCostPatch
         MyEntity named = entity as MyEntity;
         if (!s_faulted.TryAdd(named?.EntityId ?? 0, 0))
             return;
-        Console.WriteLine(
+        // SE-3467: to the game log too. On the console alone it was missing from the log that showed the node stop.
+        string line =
             "[ClusterPlugin] parallel_update_fault update="
-                + update
-                + " entity="
-                + (named?.EntityId ?? 0)
-                + " type="
-                + entity.GetType().Name
-                + " name="
-                + named?.DisplayName
-                + " (logged once per entity; it skips the rest of this update, the node keeps running): "
-                + exception
-        );
+            + update
+            + " entity="
+            + (named?.EntityId ?? 0)
+            + " type="
+            + entity.GetType().Name
+            + " name="
+            + named?.DisplayName
+            + " (logged once per entity; what threw is skipped for this frame, the node keeps running): "
+            + exception;
+        if (MyLog.Default != null)
+            MyLog.Default.WriteLineAndConsole(line);
+        else
+            Console.WriteLine(line);
     }
 
     // ---- the redirects -------------------------------------------------------------------
@@ -398,6 +403,58 @@ internal static class MyEntitySimCostPatch
         HarmonyPatch(nameof(MyParallelEntityUpdateOrchestrator.DispatchBeforeSimulation))
     ]
     private static void RefreshBefore() => RefreshEnabled();
+}
+
+/// <summary>
+/// SE-3467. A grid runs its parallel updates from queues of callbacks and marks the queue as in progress
+/// meanwhile. A callback that threw left <see cref="MyCubeGrid"/>.Dispatch before the mark was cleared, and the
+/// grid's next update stopped the node with "An update queue is already being dispatched for this entity", so the
+/// catch in <see cref="MyEntitySimCostPatch"/> did not help for grids. Here each parallel callback is caught on its
+/// own: the grid's other callbacks run, Dispatch removes the ones that run once and clears the mark. Callbacks on
+/// the game thread still throw, as in vanilla.
+/// </summary>
+[HarmonyPatch(typeof(MyCubeGrid), "Dispatch")]
+internal static class MyCubeGridDispatchPatch
+{
+    [HarmonyTranspiler]
+    private static IEnumerable<CodeInstruction> Transpiler(
+        IEnumerable<CodeInstruction> instructions
+    )
+    {
+        MethodInfo invoke =
+            AccessTools.DeclaredMethod(typeof(MyCubeGrid), "Invoke")
+            ?? throw new CodeInstructionNotFound("MyCubeGrid.Invoke not found");
+        List<CodeInstruction> il = instructions.ToList();
+        List<int> sites = il.FindAllIndex(ci => ci.Calls(invoke));
+        if (sites.Count != 1)
+            throw new CodeInstructionNotFound(
+                $"MyCubeGrid.Dispatch: expected 1 call to Invoke, found {sites.Count}"
+            );
+        il[sites[0]].opcode = OpCodes.Call;
+        il[sites[0]].operand = AccessTools.Method(typeof(MyCubeGridDispatchPatch), nameof(Invoke));
+        return il;
+    }
+
+    private static void Invoke(
+        MyCubeGrid grid,
+        in MyCubeGrid.Update update,
+        MyCubeGrid.UpdateQueue queue
+    )
+    {
+        if (!update.Parallel)
+        {
+            update.Callback();
+            return;
+        }
+        try
+        {
+            update.Callback();
+        }
+        catch (Exception exception)
+        {
+            MyEntitySimCostPatch.Fault(grid, queue.ToString(), exception);
+        }
+    }
 }
 
 /// <summary>

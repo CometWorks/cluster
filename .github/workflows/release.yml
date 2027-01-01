@@ -423,6 +423,7 @@ jobs:
           dotnet run --project Test/ClientDiagnostics/ClientDiagnostics.csproj -c Release
           dotnet run --project Test/VoxelRegions/VoxelRegions.csproj -c Release
           dotnet run --project Test/VoxelJournalCodec/VoxelJournalCodec.csproj -c Release -p:Dedicated64="$DEDICATED64"
+          dotnet run --project Test/GridParallelFault/GridParallelFaultChecks.csproj -c Release -p:Dedicated64="$DEDICATED64" -p:RunPostBuildEvent=Never
           dotnet run --project Test/VoxelBaseCache/Cache.csproj -c Release
           dotnet run --project Test/UnitIndexDownload/UnitIndexDownload.csproj -c Release
           dotnet run --project Test/WorldAuthorityData/WorldAuthorityDataChecks.csproj -c Release
