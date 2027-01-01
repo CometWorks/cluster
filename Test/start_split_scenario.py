@@ -57,13 +57,14 @@ class Start:
 
     def sample(self, pool) -> dict:
         at = round(time.monotonic() - self.began, 1)
-        rows = _try(self.bench.cluster.get, "/registry/units") or []
 
         def node(name: str, path: str):
             return _try(self.bench.cluster.node, name, path)
 
         reports = list(pool.map(lambda n: node(n, "/partitions") or {}, NODES))
         units = list(pool.map(lambda n: node(n, "/units") or [], NODES))
+        # After the nodes: a unit one of them has loaded got its owner before that.
+        rows = _try(self.bench.cluster.get, "/registry/units") or []
         return {
             "t": at,
             "owners": {
@@ -220,8 +221,13 @@ def early_join(bench, unit: int) -> dict:
     bench.check("early: the ship is on a node that serves late", late != first, late)
     bench.launch_client(client, remote_port=24159)
     bench.attach_api(client)
-    log, waited = cluster.config.root / "gateway.log", f"waiting for {late} to serve"
-    wait_until(lambda: waited in log.read_text(errors="replace"), LATE, waited)
+    log, held = cluster.config.root / "gateway.log", f"Holding join for client {client}"
+    wait_until(lambda: held in log.read_text(errors="replace"), LATE, held)
+    node_log = (cluster.config.root / f"{late}.log").read_text(errors="replace")
+    bench.check(
+        "early: the player asks to join before that node serves",
+        "node_state=Serving" not in node_log,
+    )
     bench.wait_spawned(client)
     body = row(bench, client)
     bench.check(
