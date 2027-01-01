@@ -200,9 +200,14 @@ class Run:
         before = state[ship]["relative"]["position"]
         path = f"/fast-test-velocity?entity={self.base}&vx=0&vy=-10&vz=0"
         self.node(N1, path, "POST")
-        time.sleep(3)
-        gap = math.dist(before, self.state(N1)[ship]["relative"]["position"])
-        self.check("undocked: the base leaves without it", gap > 5, gap)
+        gaps = []
+        for _ in range(
+            10
+        ):  # the magnets take some of its speed, more or less in each run
+            time.sleep(1)
+            now = self.state(N1)[ship]["relative"]["position"]
+            gaps.append(round(math.dist(before, now), 1))
+        self.check("undocked: the base leaves without it", gaps[-1] > 5, gaps)
 
     def two_units(self, label: str, grids: list[int]) -> None:
         def apart() -> bool:
