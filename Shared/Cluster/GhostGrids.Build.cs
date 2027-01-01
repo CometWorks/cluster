@@ -48,6 +48,7 @@ internal sealed class SlicedBuild
     private bool m_abandoned;
 
     public MyCubeGrid Grid { get; private set; }
+    public long GridId => m_builder.EntityId;
     public bool Done => Volatile.Read(ref m_done);
     public bool Started => m_thread != null;
     public int Slices { get; private set; }
@@ -260,6 +261,27 @@ internal static partial class GhostGrids
             $"made {made.Count} grids with {grids.Sum(grid => grid.CubeBlocks.Count)} blocks ahead: slices={made.Sum(one => one.Slices)} slicedMs={made.Sum(one => one.TotalMs):0} longestSliceMs={made.Max(one => one.LongestMs):0}"
         );
 
+    /// <summary>SE-3398: the grids of a shadow that took too long. Their builds get <c>unit.buildBudgetMs</c> a frame.</summary>
+    private static readonly HashSet<long> Hurried = new();
+
+    /// <summary>Game thread: this grid's build goes before those that nothing waits for, and gets more of each frame. False:
+    /// it has none.</summary>
+    private static bool Hurry(long grid)
+    {
+        int from = SlicedBuilds.FindIndex(one => one.Build.GridId == grid);
+        if (from < 0)
+            return false;
+        if (!Hurried.Add(grid) || SlicedBuilds[from].Build.Started)
+            return true;
+        var entry = SlicedBuilds[from];
+        SlicedBuilds.RemoveAt(from);
+        int to = SlicedBuilds.FindIndex(one =>
+            !one.Start && !one.Build.Started && !Hurried.Contains(one.Build.GridId)
+        );
+        SlicedBuilds.Insert(to < 0 ? SlicedBuilds.Count : to, entry);
+        return true;
+    }
+
     private static void TickSlicedBuilds()
     {
         if (SlicedBuilds.Count == 0)
@@ -268,7 +290,9 @@ internal static partial class GhostGrids
         ClusterRuntime.Wake(2);
         // Units that wait behind a large one get here what a frame gives them otherwise (SE-3335).
         int budget = ClusterConfig.GetInt(
-            Builds.Held && Builds.Count > 0 ? "unit.buildBudgetMs" : "ghost.buildMs"
+            Builds.Held && Builds.Count > 0 || Hurried.Count > 0
+                ? "unit.buildBudgetMs"
+                : "ghost.buildMs"
         );
         long until =
             budget <= 0
@@ -286,6 +310,7 @@ internal static partial class GhostGrids
                     return;
             }
             SlicedBuilds.RemoveAt(0);
+            Hurried.Remove(build.GridId);
             try
             {
                 if (!done())

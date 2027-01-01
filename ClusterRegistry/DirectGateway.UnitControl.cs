@@ -334,6 +334,7 @@ internal sealed partial class DirectGateway
         IReadOnlySet<string> retiring
     )
     {
+        ForgetBodiesToCome(retiring.SelectMany(node => BodiesAloneOn(registry, node)));
         if (retiring.Count == 0)
             return;
         var served = reports.Select(x => x.Node.Node).ToHashSet();
@@ -352,7 +353,10 @@ internal sealed partial class DirectGateway
                     && registry.LostBodySave(client, node, answered) == null
                 )
                     continue;
-                SendBodyAlone(client, node, receiver, $"its node {node} retires");
+                if (BodyWaitsForGrids(registry, client, receiver))
+                    continue;
+                if (SendBodyAlone(client, node, receiver, $"its node {node} retires"))
+                    _bodiesToCome.Remove(client);
             }
         }
     }
