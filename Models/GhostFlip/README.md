@@ -331,7 +331,8 @@ All found on 2026-12-18, before the code; the decisions are logged on
 are `Test/flip_scenario.py` (P2-UNIT-FLIP, [SE-2852](https://tasks.cometworks.se/tasks/SE-2852)): finding 1 is
 `cut-after-stop` (the probe's "not started" binds the target, the owner resumes) and `cut-before-started`; findings 2
 and 3 are `kill-target` and `kill-after-t` (resume from the newest copy); finding 4 is `late-ack` and `cut-before-t` (the
-grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Registry's answers delayed.
+grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Registry's answers delayed. `next-grant`
+checks the guard of `Query` (SE-3444).
 
 1. **Two owners after a recovery (S1), either reading of the plan.**
    - The Registry names the grant's target (`PlanGrantee`): the ack is late, so the source keeps the
