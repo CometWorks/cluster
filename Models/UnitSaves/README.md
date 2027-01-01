@@ -90,6 +90,7 @@ character row names, and as it was at the stop.
 | `closed` | `FinalPass`: `CloseNow(grids)` right after the capture |
 | `Receive` | `GatewayRegistry.SaveUnit` in `ClusterRegistry/UnitOwnership.cs` |
 | `waiting`, `Flush` with `Answer` | `CommitUnitSave` in `ClusterRegistry/UnitSaveDurability.cs`: the group commit, once per `CLUSTER_UNIT_SAVE_COMMIT_MS` |
+| the save in memory after `Flush` | The row's stamp, epoch and other facts; the body of an offline unit's save is read from its committed row (`ClusterRegistry/UnitSaveTexts.cs`, SE-3427), so memory never names a body the disk doesn't hold |
 | `RegistryCrash` | A Gateway restart on `registry.db` |
 | `TakeOver` (`NodeLoss`, `Expire`) | `ReconcileUnits` and `ReassignTarget`; the new owner's `Saved` is null at its epoch (`believed = 0`) |
 | `epoch`, `StaleReceive` with `Fenced` | `SaveUnit` refuses a node with `UnitNodeLost` (unregistered, another process epoch, Dead or Empty) and any node that is neither the row's `Owner` nor its `Previous`; self-test `unit-save-fenced` |

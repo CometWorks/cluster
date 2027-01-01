@@ -703,6 +703,10 @@ internal sealed partial class GatewayRegistry
             if (!_state.UnitSavesKept.TryGetValue(unit, out UnitSaveKept? kept))
                 throw new RegistryConflictException($"no save of an ended unit {unit} is kept");
             UnitSave save = kept.Save;
+            if (!save.Readable())
+                throw new RegistryConflictException(
+                    $"the kept save of unit {unit} can't be read from the registry store"
+                );
             UnitRow row = NewUnitRow(unit, OfflineOwner);
             row.Offline = true;
             row.Sphere = save.Sphere;
@@ -867,11 +871,41 @@ internal sealed partial class GatewayRegistry
         return true;
     }
 
-    /// <summary>SE-2851: the unit's newest auto-save, or null.</summary>
+    /// <summary>SE-2851: the unit's newest auto-save, or null. SE-3427: a stored body is read outside the lock. Throws
+    /// <see cref="InvalidDataException"/> when the store lost it.</summary>
     internal UnitSave? UnitSaveOf(long unit)
     {
+        UnitSave? save;
         lock (_lock)
-            return _state.UnitSaves.TryGetValue(unit, out UnitSave? save) ? save : null;
+            save = _state.UnitSaves.GetValueOrDefault(unit);
+        if (save?.TryLoaded() is { } loaded)
+            return loaded;
+        // It was replaced or its row moved meanwhile, or the row is lost. Nothing moves under the lock.
+        lock (_lock)
+            return _state.UnitSaves.GetValueOrDefault(unit)?.Loaded();
+    }
+
+    /// <summary>
+    /// SE-3427: the store committed a row. The texts of an ended unit's kept save and of an offline unit's save leave
+    /// memory; a node reads them when it loads the unit. A save that moved between the two tables is found in its new row
+    /// from here on. A loaded unit's save stays, its owner replaces it within minutes and every host copies it.
+    /// </summary>
+    private void LeaveStoredTexts(string table, object key)
+    {
+        if (table == nameof(RegistryState.UnitSavesKept))
+        {
+            if (_state.UnitSavesKept.TryGetValue((long)key, out UnitSaveKept? kept))
+                kept.Save.LeaveTexts(_store.Saves, table, (long)key);
+        }
+        else if (
+            table is nameof(RegistryState.UnitSaves) or nameof(RegistryState.Units)
+            && _state.UnitSaves.TryGetValue((long)key, out UnitSave? save)
+            && (
+                save.TextsStored()
+                || _state.Units.TryGetValue((long)key, out UnitRow? row) && row.Offline
+            )
+        )
+            save.LeaveTexts(_store.Saves, nameof(RegistryState.UnitSaves), (long)key);
     }
 
     internal UnitRow? UnitOwner(long unit)
@@ -1690,9 +1724,19 @@ internal sealed class UnitSaveKept
     public long EndedTicks { get; set; }
     public string Node { get; set; } = "";
     public long Epoch { get; set; }
+
+    /// <summary>With the save's texts in memory (<see cref="UnitSave.Loaded"/>).</summary>
+    internal UnitSaveKept Loaded() =>
+        new()
+        {
+            Save = Save.Loaded(),
+            EndedTicks = EndedTicks,
+            Node = Node,
+            Epoch = Epoch,
+        };
 }
 
-internal sealed class UnitSave
+internal sealed partial class UnitSave
 {
     public long Unit { get; set; }
     public string Node { get; set; } = "";
@@ -1705,12 +1749,23 @@ internal sealed class UnitSave
 
     /// <summary>Base64 of the body.</summary>
     [System.Text.Json.Serialization.JsonConverter(typeof(LongTextConverter))]
-    public string Body { get; set; } = "";
+    public string Body
+    {
+        get => _texts.Body ?? Loaded().Body;
+        init => _texts = _texts with { Body = value, BodyLength = value.Length };
+    }
     public string Sha256 { get; set; } = "";
 
     /// <summary>SE-2880: base64 of the offline profiles of a parked unit's final state; null on any other save.</summary>
     [System.Text.Json.Serialization.JsonConverter(typeof(LongTextConverter))]
-    public string? Profiles { get; set; }
+    public string? Profiles
+    {
+        get =>
+            _texts is { Stored: not null, ProfilesLength: not null }
+                ? Loaded().Profiles
+                : _texts.Profiles;
+        init => _texts = _texts with { Profiles = value, ProfilesLength = value?.Length };
+    }
 
     /// <summary>SE-2880: the unit's bounding sphere [x, y, z, r] when it was parked; null on any other save.</summary>
     public double[]? Sphere { get; set; }
