@@ -869,8 +869,7 @@ internal sealed partial class GatewayRegistry
             return StartWaitHolds() ? what + "its next owner" : null;
         return
             RoutableNode(0, unit.Owner.Node) == null
-            && StillAwaited(client, unit)
-            && nowMs - _characterAwaits[client].SinceMs
+            && nowMs - AwaitedSince(client, unit)
                 < HoldMs("character.joinBuildSeconds", CharacterJoinBuildWait)
             ? what + $"{unit.Owner.Node} to serve"
             : null;
@@ -905,23 +904,30 @@ internal sealed partial class GatewayRegistry
     /// copy of the unit, and the samples of the bodies once the unit is built.</summary>
     private bool StillAwaited(ulong client, UnitRow unit)
     {
-        (long, long) awaited = (unit.Unit, unit.Epoch);
-        if (!_characterAwaits.TryGetValue(client, out var wait) || wait.Unit != awaited)
-            _characterAwaits[client] = wait = (awaited, NowMs);
+        long since = AwaitedSince(client, unit);
         if (
             _unitSimSince.TryGetValue(unit.Unit, out (long Epoch, long SinceMs) built)
             && built.Epoch == unit.Epoch
         )
-            return NowMs - Math.Max(wait.SinceMs, built.SinceMs) < LostNodeHoldMs();
+            return NowMs - Math.Max(since, built.SinceMs) < LostNodeHoldMs();
         bool building =
             !EpochGone(unit.Owner.Node, unit.Owner.Epoch)
             && _unitNoCopy.GetValueOrDefault(unit.Unit, -1) != unit.Epoch;
-        return NowMs - wait.SinceMs
+        return NowMs - since
             < (
                 building
                     ? HoldMs("character.buildWaitSeconds", CharacterBuildWait)
                     : LostNodeHoldMs()
             );
+    }
+
+    /// <summary>Under _lock: when the client first waited for the unit at this epoch of its owner.</summary>
+    private long AwaitedSince(ulong client, UnitRow unit)
+    {
+        (long, long) awaited = (unit.Unit, unit.Epoch);
+        if (!_characterAwaits.TryGetValue(client, out var wait) || wait.Unit != awaited)
+            _characterAwaits[client] = wait = (awaited, NowMs);
+        return wait.SinceMs;
     }
 
     // The epoch at which each unit's owner said it has no copy of it (under _lock).

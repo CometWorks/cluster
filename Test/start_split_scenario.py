@@ -11,10 +11,11 @@ with a script that burns BURN ms in every frame: the nodes run at full speed, on
   players  client 1 sits in the cockpit of its ship, client 2 is on foot beside its own; both log off before the stop
 
 Then the cluster stops and starts twice, its nodes STAGGER s apart as on a host that starts many, first with
-unit.startSplit off, then on, and joins the players again. In a third start the node of client 2's ship serves LATE s
-after it registered, and client 2 asks to join before that (not with --old or fewer clients). Each of the first two is sampled every 2 s: who owns and who simulates each unit, and each node's sim speed and load. Prints for each
-start the blocks per node, the seconds until every unit is loaded and until every node stays at 0.95 or more, and the
-moves after it. --old is for a Gateway without the switch: both starts are then the same.
+unit.startSplit off, then on, and joins the players again. Each of these starts is sampled every 2 s: who owns and who
+simulates each unit, and each node's sim speed and load. Prints for each start the blocks per node, the seconds until
+every unit is loaded and until every node stays at 0.95 or more, and the moves after it. In a third start two nodes
+serve LATE s after they registered, and client 2, whose ship is on one of them, asks to join before (not with --old or
+fewer clients). --old is for a Gateway without the switch: both starts are then the same.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ BURN = 0.9  # ms in every frame
 APART = 40_000.0
 CLOSE = 3  # pairs of ships
 DOCKED = 3
-LATE = 90  # s the last node of the third start serves after it registered
+LATE = 50  # s after its registration a late node of the third start serves
 STEADY = 15  # s at full speed
 STAGGER = 8  # s
 
@@ -186,39 +187,49 @@ def start_nodes(bench, label: str) -> None:
 
 
 def early_join(bench, unit: int) -> dict:
-    """Once more, and the node that gets the ship of the player on foot serves last: the player asks to join before."""
+    """Once more, and the node that gets the ship of the player on foot serves late: the player asks to join before."""
     cluster, client = bench.cluster, CLIENTS[1]
 
-    def owner() -> str:
-        rows = cluster.get("/registry/units")
-        return next(r["Owner"]["Node"] for r in rows if r["Unit"] == unit)
+    def ship() -> dict:
+        return next(r for r in cluster.get("/registry/units") if r["Unit"] == unit)
 
-    home = owner()
+    def owner() -> str:
+        return ship()["Owner"]["Node"]
+
     time.sleep(40)  # the save of the body alone
     for other in list(bench.clients):
         bench.kill_client(other)
     time.sleep(15)
-    bench.check("early: the cluster stops cleanly", cluster.stop(grace=240))
-    cluster.config.node_env_by_id[home] = {
-        **cluster.config.node_env_by_id.get(home, {}),
-        "CLUSTER_TEST_SERVING_DELAY_MS": str(LATE * 1000),
-    }
-    start_nodes(bench, "early")
-    cluster.wait_ready(serving=True, nodes=[n for n in NODES if n != home])
-    log = cluster.config.root / "gateway.log"
+    # Without this the join waits 120 s for the body's old node first.
+    cluster.handover_config({"character.lostNodeSeconds": "5"})
+    # Only one node serves at once. The ship can go to any of them: start again until it gets a late one.
+    for attempt in range(1, 5):
+        first, epoch = next(n for n in NODES if n != owner()), ship()["Epoch"]
+        bench.check(f"early {attempt}: stops cleanly", cluster.stop(grace=240))
+        for node in NODES:
+            env = cluster.config.node_env_by_id.setdefault(node, {})
+            env["CLUSTER_TEST_SERVING_DELAY_MS"] = str(
+                0 if node == first else LATE * 1000
+            )
+        start_nodes(bench, f"early {attempt}")
+        cluster.wait_ready(serving=True, nodes=[first])
+        wait_until(lambda: ship()["Epoch"] > epoch, 60, "the start divides the units")
+        if (late := owner()) != first:
+            break
+        cluster.wait_ready(serving=True)
+    bench.check("early: the ship is on a node that serves late", late != first, late)
     bench.launch_client(client, remote_port=24159)
     bench.attach_api(client)
-    waited = f"waiting for {home} to serve"
+    log, waited = cluster.config.root / "gateway.log", f"waiting for {late} to serve"
     wait_until(lambda: waited in log.read_text(errors="replace"), LATE, waited)
-    cluster.wait_node_log(home, "node_state=Serving", timeout=LATE + 60)
     bench.wait_spawned(client)
     body = row(bench, client)
     bench.check(
         "early: the player on foot waits for the node of its ship and joins there",
-        owner() == home == body.get("Node"),
-        json.dumps([body, owner(), home]),
+        owner() == late == body.get("Node"),
+        json.dumps([body, owner(), late, first]),
     )
-    return {"node": body.get("Node")}
+    return {"ship": late, "served first": first, "starts": attempt}
 
 
 def scenario(

@@ -220,7 +220,7 @@ afterwards. Two pilots steer all the time, four groups have a docked ship. Needs
 a cluster of three nodes with many loaded grids stops and starts, with `unit.startSplit` off and then on. It compares
 the blocks per node and the time until every node runs at 0.95 or more, and checks that no unit is on two nodes, that
 close and docked ships start together, and that a seated player and one on foot join where their ships are. In a third
-start the node of the ship serves last, and the player on foot, who asks to join before, waits for it.
+start the node of the ship serves late, and the player on foot, who asks to join before, waits for it.
 `python Test/unit_sent_away_scenario.py` (P2-UNIT-SENT-AWAY, SE-3364): a station leaves an overloaded node, and its player
 comes nearer. The station stays away while the player is 300 m from it, comes when the player stands at it, where the
 player's grinder has to work, and comes after the quiet time otherwise.
