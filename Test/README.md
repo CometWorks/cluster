@@ -374,7 +374,7 @@ be seen, ground or shot, also when the station has gone on to a third node. One 
 for the player, who can then use it. When the node of a station in view is killed, the station must not vanish until
 another node has loaded it.
 
-`python Test/changes_scenario.py [--flips 54]` (P2-CHANGES, SE-3168) needs no client. Two ships whose blocks change all the
+`python Test/changes_scenario.py [--flips 72]` (P2-CHANGES, SE-3168) needs no client. Two ships whose blocks change all the
 time fly back and forth. At each start the target compares every block's bytes, and the ship it then simulates field by
 field, with the state the owner stopped with. Two differences are allowed. The game puts a rotor's top that is more than 1 cm
 off its rotor back into place when it attaches it, after a load as well as after a flip. So the top alone may be as far off
