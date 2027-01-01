@@ -193,7 +193,6 @@ internal static partial class GhostGrids
         void Started()
         {
             Resuming.Remove(unit);
-            Interlocked.Decrement(ref m_starting);
             if (!ToStart(unit, epoch))
             {
                 Log("unit " + unit + " is no longer to be started here");
@@ -211,7 +210,19 @@ internal static partial class GhostGrids
             start();
             ClusterRuntime.WakeHeartbeat();
         }
-        HoldAll(unit, anew, () => ToStart(unit, epoch), Started);
+        void Done()
+        {
+            try
+            {
+                Started();
+            }
+            finally
+            {
+                // Not before: the seats that still wait for their pilots are known only once the unit runs.
+                Interlocked.Decrement(ref m_starting);
+            }
+        }
+        HoldAll(unit, anew, () => ToStart(unit, epoch), Done);
         Resuming.Add(unit);
         Interlocked.Increment(ref m_starting);
         Shadows.Remove(unit);
@@ -232,7 +243,55 @@ internal static partial class GhostGrids
 
     /// <summary>A flip's unit is built here after its end marker. The Gateway takes it as started: a body that arrived now
     /// would stand in a ghost, and a client that came now would find no body in the seat.</summary>
-    internal static bool StartsUnderWay => Volatile.Read(ref m_starting) > 0;
+    internal static bool StartsUnderWay =>
+        Volatile.Read(ref m_starting) > 0 || Array.Exists(m_seats, AwaitsPilot);
+
+    /// <summary>Seats that a flip's start here gave a pilot to take, and when. Replaced, never changed.</summary>
+    private static volatile (MyCockpit Seat, long SinceMs)[] m_seats = [];
+
+    /// <summary>Longer than a slow frame, shorter than a body's arrival and its client's adoption wait.</summary>
+    private const long SeatWaitMs = 10_000;
+
+    /// <summary>SE-3416: a seat takes the pilot of the unit's state in its first update after the start. Until then the body
+    /// is in no seat, and a client adopted now would be bound to the body instead of the ship. A seat that isn't in the scene
+    /// gets no update.</summary>
+    private static bool AwaitsPilot((MyCockpit Seat, long SinceMs) one) =>
+        (one.Seat.m_savedPilot != null || Volatile.Read(ref UnitFaults.HoldSeats) != 0)
+        && one.Seat.InScene
+        && !one.Seat.MarkedForClose
+        && !IsGhost(one.Seat);
+
+    /// <summary>Game thread, the frame of the unit's start.</summary>
+    private static void AwaitPilots(MyObjectBuilder_CubeGrid[] builders)
+    {
+        long now = Environment.TickCount64;
+        m_seats = builders
+            .SelectMany(builder => builder.CubeBlocks)
+            .OfType<MyObjectBuilder_Cockpit>()
+            .Where(seat => seat.Pilot != null)
+            .Select(seat => MyEntities.GetEntityById(seat.EntityId))
+            .OfType<MyCockpit>()
+            .Select(seat => (seat, now))
+            .Concat(m_seats)
+            .Where(AwaitsPilot)
+            .ToArray();
+    }
+
+    /// <summary>Game thread, every frame. One seat that never takes its pilot must not keep all clients off this node.</summary>
+    internal static void TickSeats()
+    {
+        if (m_seats.Length == 0)
+            return;
+        long now = Environment.TickCount64;
+        int held = Volatile.Read(ref UnitFaults.HoldSeats);
+        long limitMs = held > 0 ? held : SeatWaitMs;
+        foreach ((MyCockpit seat, long since) in m_seats.Where(AwaitsPilot))
+            if (now - since >= limitMs)
+                Log(
+                    $"WARNING: seat {seat.EntityId} on grid {seat.CubeGrid.EntityId} has not taken its pilot in {now - since} ms: clients no longer wait for it"
+                );
+        m_seats = m_seats.Where(one => AwaitsPilot(one) && now - one.SinceMs < limitMs).ToArray();
+    }
 
     /// <summary>Listener thread: a body's arrival is served on another thread once the unit runs, 20 s later at most. The
     /// adoption of its client asks <see cref="StartsUnderWay"/> itself.</summary>
