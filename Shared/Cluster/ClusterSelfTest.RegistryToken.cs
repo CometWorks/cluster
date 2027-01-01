@@ -57,7 +57,7 @@ internal static partial class ClusterSelfTest
         )
         {
             Last = request;
-            return Task.FromResult(new HttpResponseMessage());
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NoContent));
         }
     }
 }
