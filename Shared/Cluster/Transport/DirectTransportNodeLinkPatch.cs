@@ -841,7 +841,7 @@ public static class DirectTransportNodeLinkPatch
             // here black-holes the client's requests while its session looks healthy
             // (KI-2, split-brain ghost world). Say so, and send Detach back so the gateway
             // re-attaches the client or drops it cleanly instead of relaying into the void.
-            if (NoteUnattachedRelay(packet.ClientId))
+            if (nodeLink.ReportStray(packet.ClientId, Environment.TickCount64))
             {
                 log(
                     "Dropped relayed packet for unattached client "
@@ -855,22 +855,6 @@ public static class DirectTransportNodeLinkPatch
                 );
             }
         }
-    }
-
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        ulong,
-        long
-    > UnattachedRelayNoted = new();
-
-    /// <summary>At most one notification per client per second, so a fast packet stream
-    /// cannot flood the log or the link while the gateway converges.</summary>
-    private static bool NoteUnattachedRelay(ulong clientId)
-    {
-        long now = Environment.TickCount64;
-        long last = UnattachedRelayNoted.GetOrAdd(clientId, long.MinValue);
-        if (now - last < 1000)
-            return false;
-        return UnattachedRelayNoted.TryUpdate(clientId, now, last);
     }
 
     private static byte LinkChannel(ulong clientId) => (byte)(clientId % Channels);

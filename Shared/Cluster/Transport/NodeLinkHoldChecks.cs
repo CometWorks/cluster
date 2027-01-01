@@ -109,5 +109,25 @@ internal static class NodeLinkHoldChecks
             !state.Detach(7, fresh) && state.Contains(7, again),
             "a detach through another link still leaves a live binding alone"
         );
+
+        // SE-3145: packets the Gateway relays for a client that isn't attached.
+        int Reports(ulong client, long from, long to)
+        {
+            int reports = 0;
+            for (long now = from; now < to; now += 100)
+                if (state.ReportStray(client, now))
+                    reports++;
+            return reports;
+        }
+        check(
+            Reports(8, 1_000, 5_900) == 0,
+            "packets under way at a detach are dropped without a report"
+        );
+        check(Reports(8, 5_900, 9_000) == 3, "packets that keep coming are reported once a second");
+        check(Reports(8, 20_000, 24_000) == 0, "packets after a pause start over");
+        state.Attach(8, fresh);
+        check(Reports(8, 24_000, 40_000) == 0, "a client attached through another link is fine");
+        state.Detach(8);
+        check(Reports(8, 40_000, 44_000) == 0, "the next detach starts over");
     }
 }
