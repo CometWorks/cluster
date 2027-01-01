@@ -32,8 +32,8 @@ node's load.
 | `RoomNow.cfg` | counting the whole swarm: a node has room until too many units are on it | `OneMove`: the swarm leaves the node it just filled |
 | `NoHold.cfg` | the hold against the other rules | `OneMove`: another rule takes a unit out and the contact rule fetches it back |
 
-Not modeled: the times, pairs that wait because a takeover would end too late (SE-3029), parked ships, pinned and summoned
-units, the move of a whole swarm off a node over its budget, and two stations on two nodes, between which a swarm still
+Not modeled: the times, pairs that wait because a takeover would end too late (SE-3029), parked ships, a player's
+ship that only passes slower units (SE-3055, self-test `contact-swarm-passing`), pinned and summoned units, the move of a whole swarm off a node over its budget, and two stations on two nodes, between which a swarm still
 changes nodes.
 
 Run `Models/check.sh ContactSwarm`, with `--all` for the manual runs: `StationMeets.cfg` checks `ComesTogether` with a

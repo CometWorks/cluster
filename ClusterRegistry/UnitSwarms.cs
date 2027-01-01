@@ -133,6 +133,9 @@ internal sealed partial class DirectGateway
     /// A swarm comes to the node of a unit that keeps its node and that one of its units is on a contact course with: a
     /// station, a unit that can't move, or a parked ship that is the pair's keeper and has as many players aboard as the
     /// swarm or more. Of several the ones that can't move come first, then the one with most players.
+    ///
+    /// SE-3055: a player's ship at <c>unit.passMps</c> or more that flies past slower units takes none of them along. While
+    /// one is in the swarm, only the slower units decide on the node, and a parked ship keeps its node. A ship that is held on its node is no such ship.
     /// </summary>
     private Dictionary<long, UnitSwarms.Swarm> FindSwarms(
         GatewayRegistry registry,
@@ -196,13 +199,38 @@ internal sealed partial class DirectGateway
         foreach (long[] group in groups)
         {
             HashSet<long> units = [.. group];
-            int players = group.Sum(unit => aboard.GetValueOrDefault(unit));
+            UnitSwarms.Member Member(long unit)
+            {
+                string at = registry.UnitOwner(unit)?.Grant?.Target.Node ?? byUnit[unit].Body.Node;
+                return new UnitSwarms.Member(
+                    unit,
+                    at,
+                    RegionOfNode(at),
+                    aboard.GetValueOrDefault(unit),
+                    registry.UnitPlaceOf(unit)?.LoadUs ?? 0
+                );
+            }
+            UnitSwarms.Member[] all = [.. group.Select(Member)];
+            double pass = UnitPassMps;
+            bool passing =
+                pass > 0
+                && group.Any(unit =>
+                    byUnit[unit] is { Manned: true, Held: false } ship && ship.Speed >= pass
+                );
+            UnitSwarms.Member[] slower =
+            [
+                .. all.Where(x => passing && byUnit[x.Unit].Speed < pass && usable(x.Node)),
+            ];
+            UnitSwarms.Member[] deciding = slower.Length > 0 ? slower : all;
+            UnitSwarms.Member[] others = [.. all.Except(deciding)];
+            int players = deciding.Sum(x => x.Players);
             bool Keeps(long unit, long member) =>
                 byUnit.TryGetValue(unit, out var craft)
                 && byUnit.TryGetValue(member, out var flyer)
                 && usable(craft.Body.Node)
                 && (
                     Stays(craft)
+                    || passing && craft.Speed < pass
                     || UnitContactCourse.Keeps(craft, flyer)
                         && aboard.GetValueOrDefault(unit) >= players
                 );
@@ -225,22 +253,11 @@ internal sealed partial class DirectGateway
                         .Aggregate((a, b) => UnitRestPlacement.Keeps(a, b) ? a : b)
                         .Node
                     : UnitSwarms.NodeOf(
-                        [
-                            .. group.Select(unit =>
-                            {
-                                string at =
-                                    registry.UnitOwner(unit)?.Grant?.Target.Node
-                                    ?? byUnit[unit].Body.Node;
-                                return new UnitSwarms.Member(
-                                    unit,
-                                    at,
-                                    RegionOfNode(at),
-                                    aboard.GetValueOrDefault(unit),
-                                    registry.UnitPlaceOf(unit)?.LoadUs ?? 0
-                                );
-                            }),
-                        ],
-                        x => _spreadLoad.GetValueOrDefault(x),
+                        deciding,
+                        // The others come along, so their load counts too.
+                        x =>
+                            _spreadLoad.GetValueOrDefault(x)
+                            + others.Where(other => other.Node != x).Sum(other => other.LoadUs),
                         budget,
                         usable
                     );
@@ -249,7 +266,7 @@ internal sealed partial class DirectGateway
             var swarm = new UnitSwarms.Swarm(group, node, keepers);
             foreach (long unit in group)
                 swarmOf[unit] = swarm;
-            double load = group.Sum(unit => registry.UnitPlaceOf(unit)?.LoadUs ?? 0);
+            double load = all.Sum(x => x.LoadUs);
             bool relief =
                 keepers.Count == 0
                 && node != null

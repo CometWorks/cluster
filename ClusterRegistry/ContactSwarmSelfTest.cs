@@ -291,6 +291,114 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>SE-3055: a player's ship at 80 m/s passes a base whose slower units are linked with it. The ship goes to
+    /// their node, and none of them goes along to the player's.</summary>
+    private static void TestContactSwarmPassing()
+    {
+        const long player = 9700,
+            working = 9800,
+            parked = 9850,
+            station = 9860;
+        static UnitPlace At(double x, double y, double speed, double half, bool rest = false) =>
+            new(x, y, 0, 1.5 * half, false, AtRest: rest, Speed: speed, LoadUs: 10000)
+            {
+                Box = [x - half, y - half, -half, x + half, y + half, half],
+                GridBoxes = rest
+                    ?
+                    [
+                        [x - half, y - half, -half, x + half, y + half, half],
+                    ]
+                    : null,
+            };
+        void Case(
+            string what,
+            string from,
+            int escorts = 0,
+            int drones = 0,
+            bool ship = false,
+            bool stands = false,
+            double baseLoad = 0,
+            int strays = 0
+        )
+        {
+            using var bed = new SwarmBed(new() { ["unit.passMps"] = "30" });
+            bed.BaseLoad["two"] = baseLoad;
+            for (int i = 0; i <= escorts; i++)
+                bed.Add(player + i, from, At(-2400, 0, 80, 1));
+            for (int i = 0; i < drones; i++)
+                bed.Add(working + i, i < strays ? from : "two", At(0, 150, 10, 4));
+            if (ship)
+                bed.Add(parked, "two", At(0, 150, 0, 4, rest: true));
+            if (stands)
+                bed.Add(station, "two", At(0, 250, 0, 30, rest: true) with { Static = true });
+            bed.Board(77, player);
+            for (int second = 0; second < 90; second++)
+            {
+                double x = -2400 + 80 * second;
+                bed.Others[player] = At(x, 0, 80, 10);
+                for (int i = 1; i <= escorts; i++)
+                    bed.Others[player + i] = At(x - 40 * i, 40, 80, 5);
+                for (int i = 0; i < drones; i++)
+                {
+                    (double sin, double cos) = Math.SinCos(2 * i + 0.2 * second);
+                    double at = i < strays ? -600 : 40 * i;
+                    bed.Others[working + i] = At(at + 50 * cos, 150 + 50 * sin, 10, 4);
+                }
+                bed.Run(1);
+            }
+            if (
+                bed.Moves.Any(x => x.Unit >= working && x.To != "two")
+                || bed.Moves.All(x => x.Unit != player)
+            )
+                throw new InvalidOperationException(
+                    $"contact-swarm-passing: {what}: "
+                        + string.Join(
+                            ", ",
+                            bed.Moves.Select(x => $"{x.Unit} to {x.To} at {x.Second} s")
+                        )
+                );
+        }
+        Case("drones at work, player of the other region", "one", drones: 6);
+        Case(
+            "first a drone on the player's node, then two on the other, with two escorts",
+            "one",
+            escorts: 2,
+            drones: 3,
+            strays: 1
+        );
+        Case("drones at work on a node near its budget", "three", drones: 6, baseLoad: 560000);
+        Case("a drone and two escorts", "three", escorts: 2, drones: 1);
+        Case("a small parked ship and two escorts", "three", escorts: 2, ship: true);
+        Case("the same from the other region", "one", escorts: 2, ship: true);
+        Case("all of it with a station", "one", escorts: 2, drones: 3, ship: true, stands: true);
+
+        // A player of each region fights in one swarm, and one of them is fast while the other is slow, in turn.
+        using var fight = new SwarmBed(new() { ["unit.passMps"] = "30" });
+        for (int i = 0; i < 12; i++)
+            fight.AddDrone(9900 + i, i % 2 == 0 ? "one" : "two");
+        double[] turned = [0, 3];
+        for (int i = 0; i < 2; i++)
+        {
+            fight.Add(player + i, i == 0 ? "one" : "two", At(0, 0, 0, 10));
+            fight.Board(77 + (ulong)i, player + i);
+        }
+        for (int second = 0; second < 300; second++)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                double speed = second / 20 % 2 == i ? 45 : 15;
+                turned[i] += speed / 150;
+                (double sin, double cos) = Math.SinCos(turned[i]);
+                fight.Others[player + i] = At(150 * cos, 150 * sin, speed, 10);
+            }
+            fight.Run(1);
+        }
+        if (fight.Moves.Any(x => x.Second > 60))
+            throw new InvalidOperationException(
+                "contact-swarm-passing: two players who speed up in turn: " + fight.Summary()
+            );
+    }
+
     private static void TestContactSwarm()
     {
         static void Check(bool value, string what)

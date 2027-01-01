@@ -2391,6 +2391,9 @@ between two regions.
 - A swarm that flies at a station or at another unit that can't move comes to that one's node. It also comes to
   a parked ship that would be the keeper, unless the swarm has more players aboard. Of several parked ships on different
   nodes, the one with most players aboard decides, then the biggest, and the others come to the swarm.
+- A player's ship at `unit.passMps` or more that flies past slower units takes none of them along (SE-3055). While it is
+  in their swarm, only the slower units decide on the node, without its players and escorts, and a parked ship keeps its
+  node. A ship that is held on its node (a pin, a summons) is no such ship.
 - The other rules leave a swarm alone that this rule moved. When its node is over the load budget and another node of the
   region has room for all of it, spread may move a unit, and the rest follows.
 - Two units alone go by the rule above, and so does a unit of a swarm on a course with one that keeps its node. A swarm
@@ -2398,7 +2401,7 @@ between two regions.
 - `unit.contactSwarm` = false turns this off. The grant's log line ends with `a swarm of 24 units comes together on
   node-2`.
 
-Self-test `contact-swarm`, model [ContactSwarm](../Models/ContactSwarm/README.md), rig
+Self-tests `contact-swarm` and `contact-swarm-passing`, model [ContactSwarm](../Models/ContactSwarm/README.md), rig
 `Test/unit_contact_scenario.py --cases swarm`.
 
 **Units at rest.** A ship that is parked next to a unit of another node needs no contact course to get into it.

@@ -1188,6 +1188,16 @@ internal sealed partial class DirectGateway
             // Those with a station first: a unit that others of its swarm come to could not go there in this pass.
             .. courses
                 .Where(pair => pair.Split && SwarmOf(pair) == null)
+                // The swarm decided which unit keeps its node, also against a bigger one of its units.
+                .Select(pair =>
+                    KeepsNode(pair) == pair.Mover.Unit
+                        ? pair with
+                        {
+                            Mover = pair.Keeper,
+                            Keeper = pair.Mover,
+                        }
+                        : pair
+                )
                 .Select(pair =>
                     KeeperComes(pair)
                         ? pair with
