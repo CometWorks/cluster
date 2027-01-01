@@ -7,6 +7,7 @@ using Sandbox.Definitions;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.GameSystems.Conveyors;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
@@ -57,6 +58,20 @@ internal static class FactoryRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(at, stock)));
             }
         );
+        // POST /conveyor-spawn?x=&y=&z= -> {grid, blocks, conveyors, gas} (SE-3435)
+        TestRoutes.Add(
+            "POST",
+            "/conveyor-spawn",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => SpawnConveyors(at)));
+            }
+        );
         // GET /factory-state?grid=: what it holds
         TestRoutes.Add(
             "GET",
@@ -67,6 +82,81 @@ internal static class FactoryRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(id)));
             }
         );
+    }
+
+    /// <summary>SE-3435: two blocks of conveyors with air vents and containers all through them. Sorters in the wall
+    /// between them let gas through one way only. Refineries and batteries give the absence something to credit.</summary>
+    private static object SpawnConveyors(Vector3D at)
+    {
+        const int wide = 31,
+            high = 8,
+            deep = 24;
+        long owner = MySession.Static.Players.GetAllIdentities().Min(one => one.IdentityId);
+        var base_ = new RichTestHarness.GridBuilder("conveyors", at, owner) { IsStatic = true };
+        base_.Builder.IsUnsupportedStation = true;
+        for (int x = 0; x < wide; x++)
+        for (int z = 0; z < deep + 12; z++)
+            base_.Armor(x, 0, z);
+        for (int x = 0; x < wide; x++)
+        for (int y = 1; y <= high; y++)
+        for (int z = 0; z < deep; z++)
+        {
+            int mix = (x + 2 * y + 3 * z) % 7;
+            if (x == wide / 2 && mix != 0)
+                base_.Armor(x, y, z);
+            else if (x == wide / 2)
+                base_.Add<MyObjectBuilder_ConveyorSorter>(
+                    "LargeBlockConveyorSorter",
+                    x,
+                    y,
+                    z,
+                    new SerializableBlockOrientation(
+                        Base6Directions.Direction.Left,
+                        Base6Directions.Direction.Up
+                    )
+                );
+            else if (mix == 0)
+                base_.Add<MyObjectBuilder_AirVent>("", x, y, z);
+            else if (mix == 3)
+                base_.Add<MyObjectBuilder_CargoContainer>("LargeBlockSmallContainer", x, y, z);
+            else
+                base_.Add<MyObjectBuilder_Conveyor>("LargeBlockConveyor", x, y, z);
+        }
+        // Seven refineries against them, with conveyors on the other sides.
+        for (int x = 0; x < wide; x++)
+        for (int y = 1; y <= 5; y++)
+        for (int z = deep; z < deep + 3; z++)
+        {
+            bool refinery = x != wide / 2 && (x < wide / 2 ? x : x - wide / 2 - 1) % 4 is 1 or 2;
+            if (x == wide / 2)
+                base_.Armor(x, y, z);
+            else if (!refinery || y == 5 || z == deep + 2)
+                base_.Add<MyObjectBuilder_Conveyor>("LargeBlockConveyor", x, y, z);
+            else if ((x < wide / 2 ? x : x - wide / 2 - 1) % 4 == 1 && y == 1 && z == deep)
+                base_.Add<MyObjectBuilder_Refinery>("LargeRefinery", x, y, z);
+        }
+        for (int i = 0; i < wide; i++)
+        {
+            base_.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", i, 1, deep + 8);
+            base_
+                .Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", i, 1, deep + 10)
+                .CurrentStoredPower = 1f;
+        }
+        foreach (var block in base_.Builder.CubeBlocks.OfType<MyObjectBuilder_FunctionalBlock>())
+            block.Enabled = true;
+        var grid = (MyCubeGrid)base_.Build();
+        foreach (MyRefinery refinery in grid.GetFatBlocks<MyRefinery>())
+            Add(refinery.InputInventory, new MyObjectBuilder_Ore(), "Cobalt", 20000);
+        foreach (MyReactor reactor in grid.GetFatBlocks<MyReactor>())
+            Add(reactor.GetInventory(), new MyObjectBuilder_Ingot(), "Uranium", 50);
+        var blocks = grid.GetFatBlocks();
+        return new
+        {
+            grid = grid.EntityId,
+            blocks = grid.BlocksCount,
+            conveyors = blocks.OfType<IMyConveyorEndpointBlock>().Count(),
+            gas = blocks.OfType<MyAirVent>().Count(),
+        };
     }
 
     private static object Spawn(Vector3D at, int stock)
