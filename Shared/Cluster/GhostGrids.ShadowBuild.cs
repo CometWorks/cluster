@@ -356,7 +356,8 @@ internal static partial class GhostGrids
         ShadowBuilds.Remove(grid);
         bool renews = HasFullGhost(grid);
         if (
-            Simulated(grid)
+            sliced?.Item1.Abandoned == true
+            || Simulated(grid)
             || renews
                 && (
                     !UnitService.MayShadow(unit, grant)

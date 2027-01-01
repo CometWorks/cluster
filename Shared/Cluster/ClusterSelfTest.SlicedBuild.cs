@@ -169,6 +169,25 @@ internal static partial class ClusterSelfTest
             return builder;
         }
 
+        // SE-3431: a ghost that nobody needs any more gets no more blocks, and nothing of it stays.
+        foreach (int steps in new[] { 0, 5 })
+        {
+            var unused = new SlicedBuild(Builder());
+            for (int i = 0; i < steps; i++)
+                Assert(!unused.Step(0), "the build is not done yet");
+            unused.Abandoned = true;
+            Assert(unused.Step(0), $"a build left after {steps} steps is done in the next one");
+            Assert(
+                unused.Slices == steps + 1 && (unused.Grid?.BlocksCount ?? 0) <= steps,
+                $"{unused.Grid?.BlocksCount} blocks in a build left after {steps} steps"
+            );
+            unused.Close();
+            Assert(
+                !MyEntityIdentifier.ExistsById(first) && !MyEntityIdentifier.ExistsById(second),
+                "a build that was left has an id in the world"
+            );
+        }
+
         var build = new SlicedBuild(Builder());
         while (!build.Step(0))
             Assert(

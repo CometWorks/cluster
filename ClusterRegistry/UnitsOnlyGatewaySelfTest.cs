@@ -41,7 +41,7 @@ internal static partial class SelfTest
         /// <summary>Runs before a node's answer to GET /cluster/partitions.</summary>
         public Action? Reporting;
 
-        public UnitsOnlyGatewayBed()
+        public UnitsOnlyGatewayBed(TimeSpan? lease = null)
         {
             Console.SetOut(TextWriter.Null);
             int control = FreeTcpPort();
@@ -57,7 +57,7 @@ internal static partial class SelfTest
                 null,
                 null,
                 Path.Combine(m_directory, "registry"),
-                TimeSpan.FromMinutes(10),
+                lease ?? TimeSpan.FromMinutes(10),
                 Admission,
                 null,
                 []
@@ -143,42 +143,52 @@ internal static partial class SelfTest
                 {
                     return;
                 }
-                string[] path = context.Request.Url!.AbsolutePath.Trim('/').Split('/');
-                if (path is [_, "cluster", "partitions"])
-                    Reporting?.Invoke();
-                string json =
-                    path is [var node, "cluster", "partitions"]
-                    && Reports.TryGetValue(node, out var report)
-                        ? JsonSerializer.Serialize(
-                            new
-                            {
-                                syncDistance = 3000.0,
-                                margin = 100.0,
-                                partitions = Array.Empty<object>(),
-                                evaluatedAt = 0.0,
-                                simulationRatio = report.Ratio,
-                                simLoadSupported = true,
-                                unitsLoadUs = report.UnitsLoadUs,
-                            }
-                        )
-                        : "{}";
-                context.Response.StatusCode = json == "{}" ? 404 : 200;
-                // A question that changes nothing, asked beside the calls the tests count.
-                if (path is [_, "cluster", "keep-view"])
+                try
                 {
-                    if (KeepView() is not { } keeps)
-                        continue;
-                    (context.Response.StatusCode, json) = keeps;
+                    Respond(context);
                 }
-                else if (
-                    path is [var asked, "cluster", var route]
-                    && Answer?.Invoke($"{asked}/{route}{context.Request.Url.Query}") is { } answer
-                )
-                    (context.Response.StatusCode, json) = answer;
-                byte[] body = Encoding.UTF8.GetBytes(json);
-                context.Response.OutputStream.Write(body);
-                context.Response.Close();
+                // The Gateway no longer waits for the answer, or the test is over.
+                catch (Exception e) when (e is HttpListenerException or ObjectDisposedException) { }
             }
+        }
+
+        private void Respond(HttpListenerContext context)
+        {
+            string[] path = context.Request.Url!.AbsolutePath.Trim('/').Split('/');
+            if (path is [_, "cluster", "partitions"])
+                Reporting?.Invoke();
+            string json =
+                path is [var node, "cluster", "partitions"]
+                && Reports.TryGetValue(node, out var report)
+                    ? JsonSerializer.Serialize(
+                        new
+                        {
+                            syncDistance = 3000.0,
+                            margin = 100.0,
+                            partitions = Array.Empty<object>(),
+                            evaluatedAt = 0.0,
+                            simulationRatio = report.Ratio,
+                            simLoadSupported = true,
+                            unitsLoadUs = report.UnitsLoadUs,
+                        }
+                    )
+                    : "{}";
+            context.Response.StatusCode = json == "{}" ? 404 : 200;
+            // A question that changes nothing, asked beside the calls the tests count.
+            if (path is [_, "cluster", "keep-view"])
+            {
+                if (KeepView() is not { } keeps)
+                    return;
+                (context.Response.StatusCode, json) = keeps;
+            }
+            else if (
+                path is [var asked, "cluster", var route]
+                && Answer?.Invoke($"{asked}/{route}{context.Request.Url.Query}") is { } answer
+            )
+                (context.Response.StatusCode, json) = answer;
+            byte[] body = Encoding.UTF8.GetBytes(json);
+            context.Response.OutputStream.Write(body);
+            context.Response.Close();
         }
 
         public void Dispose()
