@@ -61,6 +61,39 @@ internal static class ProjectorBaseRoutes
                 );
             }
         );
+        // POST /projector-base-paint?grid=: another color for a container, which no shadow can take in place.
+        TestRoutes.Add(
+            "POST",
+            "/projector-base-paint",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = MyEntities.GetEntityById(id) as MyCubeGrid;
+                        bool painted = grid?.Physics is { Enabled: true };
+                        if (painted)
+                        {
+                            MySlimBlock block = grid.GetFatBlocks<MyCargoContainer>()
+                                .First()
+                                .SlimBlock;
+                            float hue = block.ColorMaskHSV.X < 0.5f ? 0.7f : 0.2f;
+                            grid.SkinBlocks(
+                                block.Position,
+                                block.Position,
+                                new Vector3(hue, 0.5f, 0.2f),
+                                null,
+                                false
+                            );
+                        }
+                        return new { painted };
+                    })
+                );
+            }
+        );
         // POST /projector-base-damage?grid=&armor=: a scratch on a container, and with armor=true on the armor block that
         // has the most left.
         TestRoutes.Add(

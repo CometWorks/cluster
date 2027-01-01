@@ -98,8 +98,8 @@ internal static partial class GhostGrids
         /// <summary>SE-2848: the entity was simulated here before it became a ghost.</summary>
         public bool Ran;
 
-        /// <summary>SE-2848: the grant whose shadow it was built for. Once each: a block that changes all the time must not
-        /// hold the flip.</summary>
+        /// <summary>SE-2848: the grant whose shadow it was built for. A few times each (<see cref="BuildsPerGrant"/>): a
+        /// block that changes all the time must not hold the flip.</summary>
         public long BuiltFor;
 
         /// <summary>SE-3414: how often it was built for that grant.</summary>

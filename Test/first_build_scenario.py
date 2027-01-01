@@ -23,11 +23,10 @@ ToolCore welders and blocks of two owners has a ship of a sixth of its size dock
          and the base stands still only for the one that its start needs
   tool   a base without a piston: its tools are switched while the other node shows it, then it changes the node; there and
          back, twice
-  hit    a base that nothing but the damage would build again: the other node shows it and gets the damage too, then
-         the base changes the node as soon as that one has its first state. The ghost is built again before the base stops,
-         not after (SE-2848)
+  hit    a base that gets damage while the other node shows it, which gets the damage too. Then the base changes the node
+         as soon as that one has its first state. The ghost still knows what it shows and isn't built again (SE-3414)
   hurt   the base changes the node four times while its armor and a container are hit ten times a second, so that each
-         state and the ghost differ: no grid is built again, before or after the stop (SE-3414)
+         state and the ghost differ: the ghost is built once at most before the stop, and no grid after it (SE-3414)
 
 --expect old is for a build without the change: the base must be whole there too, but the tool case expects a rebuild.
 The last line starts with FIRST-BUILD and has the numbers as JSON.
@@ -687,10 +686,10 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str], moves:
         result["hit"] = base.flip("after the damage", None, at_once=True)
         # Whether the build after the stop takes long depends on the host. This line is there each time.
         late = [line[:300] for line in base.log(target, size) if "its builder is unknown" in line]
-        base.check("the damaged ghost was built again before its first state", not late, late)
+        base.check("the damaged ghost knows what it shows at its first state", not late, late)
         done(base)
     if "hurt" in cases:
-        base = Base(bench, "hurt", 10, blocks, piston=0)
+        base = Base(bench, "hurt", 11, blocks, piston=0)
         base.flip("so that a ghost stays behind", None, old)
         result["hurt"] = [base.hurt(f"hurt {i + 1}", old) for i in range(4)]
         done(base)
