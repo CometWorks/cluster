@@ -626,7 +626,10 @@ target decides for each grid, and one that can't be kept is built again alone:
   docks such a pair again at the distance it finds. `FarDocks` undocks connectors that are more than 50 m apart, here
   and whenever the game is about to connect a loaded pair, so that they become two units. The unit pass checks all locks
   too (`CheckLocks`): connectors that lost their link get it again, and a connector or gear whose other grid is out of
-  reach lets go.
+  reach lets go. Until then no new link is made for such a pair (`MyShipConnectorPatch`): a grid that is converted to a
+  station or otherwise gets a new body would weld the two at their distance. A lost link also stays on the list of its
+  grid and came back when that grid's body entered a physics world again. It was made for two grids that touch, so it
+  threw them at over 1,000 m/s in a test at 300 m.
 - **Pilots.** The bodies come from the unit's state and sit down in the seats that are there.
 - **Mods' logic.** The logic of a block or grid ends and starts anew from the unit's state, as a build does it, since its
   memory is that of a copy that did nothing. All of the unit's logic ends before any starts: a mod can keep a table of

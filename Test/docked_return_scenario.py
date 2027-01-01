@@ -1,6 +1,6 @@
 """SE-3458: what is docked stays docked when its unit comes back to a node that had it before.
 
-    python Test/docked_return_scenario.py   (Test/'s virtualenv, host.env done)
+    python Test/docked_return_scenario.py [--cases round,chain,undocked,stale]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2, no client. In space, a base with a ship docked to its connector, and a ship on a landing gear and
 one on a magnetic plate locked to it: one unit. Three times, each time with another grid as the unit's root: the base, the
@@ -12,18 +12,32 @@ docked ship and the ship on the gear. The root starts first, when the grid it ho
          the last round, the docked ship's are taken out and the ship moved 500 m: they let go and are units of their own
   far    a docked pair is built from a save in which the two are 5 km apart: they undock and become two units
 
+  chain  base, ship and a third ship docked on top of it: the unit goes to node-2 and back, twice. Once the node keeps all
+         grids, once it builds only the third ship again and once only the base
+  undocked  the ship undocks on node-2 right before the unit goes home: node-1, which kept both docked, leaves them undocked
+  stale  a lock whose grids are apart must not throw them: a pair is built docked from a save with the two 5, 67 and 450 km
+         apart and its base turns. Then a docked ship loses its link and is pushed, and 6 s later its base gets into a
+         physics world anew or is converted to a station
+
+P2-DOCKED-RETURN-REGION runs "chain" between two regions, so that the unit crosses the region border each time:
+
+    CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py --bed netns --delay on P2-DOCKED-RETURN-REGION
+
 Prints a line per check and PASS or FAIL.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
+import os
 import sys
 import time
 from datetime import datetime, timezone
 
 import bench as bench_module
+import remote as multiregion
 from cluster import wait_until
 
 N1, N2 = "node-1", "node-2"
@@ -36,16 +50,18 @@ CONFIG = {
 
 
 class Run:
-    def __init__(self, bench, first: str, at: tuple[float, float, float]):
+    def __init__(self, bench, first: str, at: tuple[float, float, float], tail=""):
         self.bench, self.first, self.node = bench, first, bench.cluster.node
         x, y, z = at
         self.grids = self.node(
             N1,
-            f"/dock-handover-test-spawn?x={x}&y={y}&z={z}&static=false&first={first}",
+            f"/dock-handover-test-spawn?x={x}&y={y}&z={z}&static=false&first={first}&tail={'true' if tail else 'false'}",
             "POST",
         )
         self.base = self.grids["base"]
-        self.ids = [self.base, *(self.grids[part] for part in PARTS)]
+        self.tail = tail
+        self.parts = (*PARTS, "tail") if tail else PARTS
+        self.ids = [self.base, *(self.grids[part] for part in self.parts)]
 
     def state(self, name: str) -> dict:
         ids = ",".join(map(str, self.ids))
@@ -59,14 +75,17 @@ class Run:
         }
 
     def unit(self) -> int:
-        """The one unit of all four grids on node-1, 0 until there is one."""
+        """The one unit of all the grids on node-1, 0 until there is one."""
         ids = ",".join(map(str, self.ids))
         seen = self.node(N1, f"/lifecycle-test-state?ids={ids}")
         units = {entry["unit"] for entry in seen["entities"]}
         return units.pop() if len(units) == 1 else 0
 
     def check(self, label: str, ok: bool, detail) -> None:
-        self.bench.check(f"{self.first} first: {label}", bool(ok), json.dumps(detail))
+        tail = f", tail {self.tail}" if self.tail else ""
+        self.bench.check(
+            f"{self.first} first{tail}: {label}", bool(ok), json.dumps(detail)
+        )
 
     def locked(self, name: str) -> tuple[bool, dict]:
         state = self.state(name)
@@ -75,8 +94,13 @@ class Run:
         for part in PARTS[1:]:
             gears = state[str(self.grids[part])]["gears"]
             found[part] = [(g["lockMode"], g["held"]) for g in gears]
-        good = {"docked": "Connected", "geared": "Locked", "plate": "Locked"}
-        return all(found[p] == [(good[p], True)] for p in PARTS), found
+        good = {part: [("Locked", True)] for part in PARTS[1:]}
+        good["docked"] = [("Connected", True)]
+        if self.tail:
+            tail = state[str(self.grids["tail"])]["connectors"]
+            found["tail"] = [(c["status"], c["held"]) for c in tail]
+            good["tail"], good["docked"] = good["docked"], good["docked"] * 2
+        return found == good, found
 
     def settle(self, label: str, name: str) -> None:
         last: dict = {}
@@ -94,20 +118,26 @@ class Run:
     def setup(self) -> None:
         time.sleep(2)
         holder = "base" if self.first == "base" else "docked"
-        grid = self.state(N1)[str(self.grids[holder])]
-        block = grid["connectors"][0]["block"]
+        state = self.state(N1)
+        blocks = [state[str(self.grids[holder])]["connectors"][0]["block"]]
+        if self.tail:
+            blocks += [
+                c["block"] for c in state[str(self.grids["docked"])]["connectors"]
+            ]
+            blocks = blocks[1:] if holder == "docked" else [blocks[0], blocks[2]]
 
-        def connect() -> bool:
+        def connect(block: int) -> bool:
             done = self.node(N1, f"/dock-connect-test?connector={block}", "POST")
             return done["connected"] and done["master"]
 
-        wait_until(connect, 20, "the ship docks")
+        for block in blocks:
+            wait_until(lambda b=block: connect(b), 20, "the ship docks")
         for part in PARTS[1:]:
             self.node(N1, f"/gear-test-lock?grid={self.grids[part]}", "POST")
         self.settle("all locked at the start", N1)
 
     def flips(self) -> None:
-        unit = wait_until(self.unit, 60, "the four grids are one unit")
+        unit = wait_until(self.unit, 60, "the grids are one unit")
         root = self.grids[self.first]
         self.check("it is the root of their unit", unit == root, [unit, root])
         wait_until(lambda: self.rows().get(unit) == N1, 60, "node-1 owns it")
@@ -115,6 +145,10 @@ class Run:
             path = f"/registry/units/grant?unit={unit}&target={target}"
             self.bench.cluster.post(path)
             time.sleep(3)  # the shadow and one delta
+            again = {"rebuilt": "tail", "base-rebuilt": "base"}.get(self.tail)
+            if again and i:  # the first start on node-2 builds all of them
+                grid = self.grids[again]
+                self.node(target, f"/dock-outdated-test?grid={grid}", "POST")
             self.node(source, f"/unit-flip?unit={unit}", "POST")
             wait_until(lambda t=target: self.rows().get(unit) == t, 30, f"flip {i + 1}")
             time.sleep(1)
@@ -125,7 +159,7 @@ class Run:
         time.sleep(5)
         after = self.state(N1)
         gaps = {}
-        for part in PARTS:
+        for part in self.parts:
             key = str(self.grids[part])
             was, now = before[key]["relative"], after[key]["relative"]
             gaps[part] = round(math.dist(was["position"], now["position"]), 2)
@@ -134,6 +168,41 @@ class Run:
         )
         self.check("the base moves", moved > 3, moved)
         self.check("all move with it", max(gaps.values()) < 0.5, gaps)
+
+    def undocked_there(self) -> None:
+        """The ship undocks on node-2 just before the flip home, so both are kept grids of one unit on node-1."""
+        unit = wait_until(self.unit, 60, "the grids are one unit")
+        wait_until(lambda: self.rows().get(unit) == N1, 60, "node-1 owns it")
+        ship = str(self.grids["docked"])
+        for source, target in ((N1, N2), (N2, N1)):
+            path = f"/registry/units/grant?unit={unit}&target={target}"
+            self.bench.cluster.post(path)
+            time.sleep(3)  # the shadow and one delta
+            if source == N2:
+                block = self.state(N2)[ship]["connectors"][0]["block"]
+                path = f"/dock-unlock-test?connector={block}"
+                done = self.node(N2, path, "POST")
+                self.check(
+                    "undocked: it undocks on node-2", not done["connected"], done
+                )
+            self.node(source, f"/unit-flip?unit={unit}", "POST")
+            wait_until(lambda t=target: self.rows().get(unit) == t, 30, "the flip")
+        time.sleep(3)
+        state = self.state(N1)
+        # Connectors in reach of each other hold by their magnets ("held") without being docked.
+        links = [
+            c["status"]
+            for grid in (ship, str(self.base))
+            for c in state[grid]["connectors"]
+        ]
+        free = "Connected" not in links
+        self.check("undocked: it stays undocked on node-1", free, links)
+        before = state[ship]["relative"]["position"]
+        path = f"/fast-test-velocity?entity={self.base}&vx=0&vy=-10&vz=0"
+        self.node(N1, path, "POST")
+        time.sleep(3)
+        gap = math.dist(before, self.state(N1)[ship]["relative"]["position"])
+        self.check("undocked: the base leaves without it", gap > 5, gap)
 
     def two_units(self, label: str, grids: list[int]) -> None:
         def apart() -> bool:
@@ -182,25 +251,113 @@ class Run:
 
         self.two_units("far: they are in two units", self.ids)
 
+    def speeds(self, grids: list[int], seconds: float = 10) -> dict:
+        """The top linear speed (m/s) and spin (rad/s) of each grid, and how far it went (m)."""
+        start = {g: self.node(N1, f"/fast-test-velocity?entity={g}") for g in grids}
+        top = {g: [0.0, 0.0, 0.0] for g in grids}
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            for grid in grids:
+                seen = self.node(N1, f"/fast-test-velocity?entity={grid}")
+                went = math.dist(seen["position"], start[grid]["position"])
+                now = (seen["speed"], seen["spin"], went)
+                top[grid] = [round(max(a, b), 3) for a, b in zip(top[grid], now)]
+            time.sleep(0.1)
+        return top
 
-def scenario(bench) -> None:
+    def stale_load(self, meters: int) -> None:
+        ship = self.grids["docked"]
+        path = f"/dock-far-test?ship={ship}&base={self.base}&meters={meters}"
+        built = self.node(N1, path, "POST")
+        time.sleep(1)
+        path = f"/fast-test-velocity?entity={built['base']}&vx=0&vy=0&vz=0&wy=0.05"
+        self.node(N1, path, "POST")
+        top = self.speeds([built["base"], built["ship"]])
+        label = f"stale: loaded {meters / 1000:g} km apart, the base turns"
+        turns, still = top[built["base"]], top[built["ship"]]
+        self.check(label, turns[1] > 0.02 and turns[0] < 2 and still[0] < 2, top)
+
+    def stale_link(self, change: str) -> None:
+        """The lost link is still on the base's list, made for two grids that touch."""
+        ship = self.grids["docked"]
+        self.node(N1, f"/dock-break-test?grid={ship}&meters=0", "POST")
+        self.node(N1, f"/fast-test-velocity?entity={ship}&vx=0&vy=50&vz=0", "POST")
+        time.sleep(6)
+        self.node(N1, f"/dock-{change}-test?grid={self.base}", "POST")
+        top = self.speeds([ship, self.base])
+        label = (
+            f"stale: {change} of the base 300 m from its docked ship, nothing is thrown"
+        )
+        self.check(label, max(t[0] for t in top.values()) < 55, top)
+
+
+CASES = ("round", "chain", "undocked", "stale")
+
+
+def scenario(bench, cases=CASES) -> None:
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
-    for i, first in enumerate(("base", "docked", "geared")):
+    for i, first in enumerate(("base", "docked", "geared") if "round" in cases else ()):
         run = Run(bench, first, (100000.0, 5000.0 * i, 30000.0))
         run.setup()
         run.flips()
         run.lost()
         if first != "geared":
             run.far()
+    chains = (
+        ("base", "kept"),
+        ("docked", "kept"),
+        ("docked", "rebuilt"),
+        ("docked", "base-rebuilt"),
+    )
+    for i, (first, tail) in enumerate(chains if "chain" in cases else ()):
+        run = Run(bench, first, (150000.0, 5000.0 * i, 30000.0), tail)
+        run.setup()
+        run.flips()
+    if "undocked" in cases:
+        for i, first in enumerate(("base", "docked")):
+            run = Run(bench, first, (-150000.0, 5000.0 * i, -90000.0))
+            run.setup()
+            run.undocked_there()
+    if "stale" not in cases:
+        return
+    for i, meters in enumerate((5000, 67000, 450000)):
+        run = Run(bench, "base", (-200000.0, 60000.0 * i, 30000.0))
+        run.setup()
+        run.stale_load(meters)
+    for i, change in enumerate(("reenter", "convert")):
+        run = Run(bench, "base", (-200000.0, -60000.0 * (i + 1), 30000.0))
+        run.setup()
+        run.stale_link(change)
+
+
+def p2_docked_return_region(bench) -> None:
+    ready = multiregion.regions() and os.environ.get("CLUSTER_MR_DELAYED") == "1"
+    bench.check("runs on the two-region rig with the delay on", bool(ready), str(ready))
+    if ready:
+        scenario(bench, ("chain",))
+
+
+p2_docked_return_region.regular_nodes = 2
+
+SCENARIOS_DOCKED_RETURN = {
+    "P2-DOCKED-RETURN-REGION": (
+        p2_docked_return_region,
+        "SE-3458: what is docked stays docked when its unit crosses a region border and back",
+        "2",
+    ),
+}
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--cases", default=",".join(CASES))
+    cases = parser.parse_args().cases.split(",")
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-docked-return")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
     outcome = bench_module.run_scenario(
-        scenario,
+        lambda bench: scenario(bench, cases),
         "P2-DOCKED-RETURN",
         "SE-3458: what is docked stays docked when its unit comes back",
         "2",

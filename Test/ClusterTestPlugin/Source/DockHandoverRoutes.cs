@@ -25,12 +25,14 @@ internal static class DockHandoverRoutes
 {
     public static void Register()
     {
-        // POST /dock-handover-test-spawn?x=&y=&z=[&static=false][&first=docked|geared] - (x,y,z) is the site's spawn point, 4 m above the pit
+        // POST /dock-handover-test-spawn?x=&y=&z=[&static=false][&first=docked|geared]
+        // [&tail=true] - (x,y,z) is the site's spawn point, 4 m above the pit
         // floor. A 7x7 base slab on the floor, static like a station pad unless static=false, carries a connector with
         // a ship above it (docked), a landing gear grid (geared), a magnetic plate grid (plate) and two loose armor
         // ships (resting, resting2); two landing gear grids stand on the rock beside it (voxelGear, voxelGear2).
         // Nothing is linked yet: the scenario connects and locks once all rest. first= is the grid that is built
-        // first: it has the lowest entity id and becomes the root of their unit (SE-3458).
+        // first: it has the lowest entity id and becomes the root of their unit (SE-3458). tail= puts a third ship on a
+        // connector on top of the docked one.
         TestRoutes.Add(
             "POST",
             "/dock-handover-test-spawn",
@@ -43,10 +45,11 @@ internal static class DockHandoverRoutes
                 );
                 bool isStatic = TestRoutes.Query(context, "static", "true") != "false";
                 string first = TestRoutes.Query(context, "first", "base");
+                bool tail = TestRoutes.Query(context, "tail", "") == "true";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(spawn, isStatic, first))
+                    TestRoutes.OnGameThread(() => Spawn(spawn, isStatic, first, tail))
                 );
             }
         );
@@ -134,7 +137,8 @@ internal static class DockHandoverRoutes
             }
         );
         // POST /dock-break-test?grid=&meters= - SE-3458: the links of the grid's docked connectors and locked gears leave
-        // the Havok world, as the fault left them, and the grid moves that far along X.
+        // the Havok world, as the fault left them, and the grid moves that far along X. Its grid's body still lists a lost
+        // link and adds it when it comes into a Havok world again.
         TestRoutes.Add(
             "POST",
             "/dock-break-test",
@@ -143,6 +147,88 @@ internal static class DockHandoverRoutes
                 long id = TestRoutes.Long(context, "grid");
                 double meters = TestRoutes.Double(context, "meters");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Break(id, meters)));
+            }
+        );
+        // POST /dock-unlock-test?connector= - SE-3458: undocks it, as a player's unlock does.
+        TestRoutes.Add(
+            "POST",
+            "/dock-unlock-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "connector");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var block = (MyShipConnector)MyEntities.GetEntityById(id);
+                        block.TryDisconnect();
+                        return new { connected = block.Connected };
+                    })
+                );
+            }
+        );
+        // POST /dock-reenter-test?grid= - SE-3458: the grid's body leaves its Havok world and comes back, as when the game
+        // moves it to another one in flight.
+        TestRoutes.Add(
+            "POST",
+            "/dock-reenter-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyPhysicsBody body = ((MyCubeGrid)MyEntities.GetEntityById(id)).Physics;
+                        (Havok.HkWorld world, ulong cluster) = (
+                            body.HavokWorld,
+                            body.ClusterObjectID
+                        );
+                        body.Deactivate(world);
+                        body.Activate(world, cluster);
+                        return new { entered = body.IsInWorld };
+                    })
+                );
+            }
+        );
+        // POST /dock-outdated-test?grid= - SE-3458: the kept ghost of the grid counts as outdated, so the start of its unit
+        // builds it again between the others.
+        TestRoutes.Add(
+            "POST",
+            "/dock-outdated-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        ClusterPlugin.GhostGrids.Ghosts[id].Stale = "test";
+                        return new { outdated = id };
+                    })
+                );
+            }
+        );
+        // POST /dock-convert-test?grid= - SE-3458: "Convert to station", which makes the grid's physics anew.
+        TestRoutes.Add(
+            "POST",
+            "/dock-convert-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        grid.ConvertToStatic();
+                        return new { isStatic = grid.IsStatic };
+                    })
+                );
             }
         );
         // GET /dock-handover-test-state?grids=a,b,..&base= - each grid's pose, motion, connectors and gears, and its
@@ -163,7 +249,7 @@ internal static class DockHandoverRoutes
         );
     }
 
-    private static object Spawn(Vector3D spawn, bool isStatic, string first)
+    private static object Spawn(Vector3D spawn, bool isStatic, string first, bool tail)
     {
         Vector3D floor = spawn - new Vector3D(0, 4, 0);
         Vector3D origin = floor + new Vector3D(0, 1.45, 0);
@@ -203,6 +289,31 @@ internal static class DockHandoverRoutes
         // A seat for the client: the live report was a player in his docked miner.
         docked.Armor(1, 1, 0);
         docked.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", 1, 2, 0);
+        RichTestHarness.GridBuilder third = null;
+        if (tail)
+        {
+            docked.Add<MyObjectBuilder_ShipConnector>(
+                "Connector",
+                0,
+                3,
+                0,
+                Facing(Base6Directions.Direction.Up)
+            );
+            third = new RichTestHarness.GridBuilder(
+                "se3458-tail",
+                origin + new Vector3D(0, 15.6, 0),
+                0
+            );
+            third.Add<MyObjectBuilder_ShipConnector>(
+                "Connector",
+                0,
+                0,
+                0,
+                Facing(Base6Directions.Direction.Down)
+            );
+            third.Armor(0, 1, 0);
+            third.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 0, 2, 0);
+        }
 
         // The gear (1x2x3) hangs under a row of armor; its lock face is its bottom.
         var geared = new RichTestHarness.GridBuilder(
@@ -274,10 +385,14 @@ internal static class DockHandoverRoutes
         var uranium = RichTestHarness.NewItem<MyObjectBuilder_Ingot>("Uranium");
         RichTestHarness.Fill<MyReactor>(baseGrid, (uranium, 10));
         RichTestHarness.Fill<MyReactor>(dockedGrid, (uranium, 10));
+        MyEntity tailGrid = third?.Build();
+        if (tailGrid != null)
+            RichTestHarness.Fill<MyReactor>(tailGrid, (uranium, 10));
         return new
         {
             @base = baseGrid.EntityId,
             docked = dockedGrid.EntityId,
+            tail = tailGrid?.EntityId ?? 0,
             geared = gearedGrid.EntityId,
             plate = plate.Build().EntityId,
             resting = resting.Build().EntityId,
