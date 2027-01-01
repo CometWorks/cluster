@@ -24,7 +24,8 @@ namespace ClusterRegistry;
 ///   down;
 /// - SE-3026: two units of different nodes on a contact course come onto one node before they touch
 ///   (<see cref="ContactPairs"/>), and no rule above grants one of them away until
-///   <c>unit.contactQuietSeconds</c> after that course ended.
+///   <c>unit.contactQuietSeconds</c> after that course ended;
+/// - SE-3476: three or more flying units linked by contact courses come onto one node (<see cref="UnitSwarms"/>).
 ///
 /// SE-2940: the players are the online characters the nodes report (<see cref="GatewayRegistry.CharacterPlaces"/>).
 ///
@@ -384,6 +385,7 @@ internal sealed partial class DirectGateway
         HashSet<long> contactHeld =
         [
             .. _unitContacts.Keys.SelectMany(key => new[] { key.Item1, key.Item2 }),
+            .. _swarmHeld,
         ];
         double join = HandoverSetting("unit.restJoinMeters", 1);
         int pullMax = (int)HandoverSetting("unit.restPullMax", 10);
@@ -740,7 +742,8 @@ internal sealed partial class DirectGateway
                 served,
                 now,
                 unit => PinOf(unit, now, served, retiring),
-                spread != null
+                spread != null,
+                node => served.Contains(node) && !retiring.Contains(node) && !held.Contains(node)
             ),
         ];
         foreach (
@@ -886,7 +889,10 @@ internal sealed partial class DirectGateway
     /// pass that sees a pair sees it up to 2 s inside the horizon and needs up to 4.5 s to contact, which is why the
     /// horizon is 7 s.
     ///
-    /// No unit goes back and forth. A unit this rule moved stays with that partner while their course lasts, so a
+    /// Three or more flying units linked by such courses come onto one node, whichever pairs they are in
+    /// (<see cref="UnitSwarms"/>; <c>unit.contactSwarm</c>, false turns that off).
+    ///
+    /// No pair goes back and forth. A unit this rule moved stays with that partner while their course lasts, so a
     /// ship between two stations of two nodes moves once. The other rules grant neither unit of such a pair away until
     /// <c>unit.contactQuietSeconds</c> (40 s) after the course ended (<see cref="_unitContacts"/>); a new contact
     /// course still moves it at once.
@@ -909,7 +915,8 @@ internal sealed partial class DirectGateway
         HashSet<string> served,
         DateTime now,
         Func<long, string?> pinOf,
-        bool loadCounts
+        bool loadCounts,
+        Func<string, bool> usable
     )
     {
         bool pinned(long unit) => pinOf(unit) != null;
@@ -918,6 +925,9 @@ internal sealed partial class DirectGateway
         {
             _unitHeadings.Clear();
             _unitContacts.Clear();
+            _swarmLinks.Clear();
+            _unitFlew.Clear();
+            _swarmHeld = [];
             _unitLate = [];
             return [];
         }
@@ -1096,9 +1106,18 @@ internal sealed partial class DirectGateway
                 )
                     _unitContacts[key] = (mover, now);
         TimeSpan quiet = TimeSpan.FromSeconds(HandoverSetting("unit.contactQuietSeconds", 40));
+        Dictionary<long, UnitSwarms.Swarm> swarmOf = FindSwarms(
+            registry,
+            crafts,
+            courses,
+            pinned,
+            usable,
+            loadCounts,
+            now
+        );
         foreach (
             (long, long) over in _unitContacts
-                .Where(x => now - x.Value.OnCourse > quiet)
+                .Where(x => now - x.Value.OnCourse > quiet && !_swarmHeld.Contains(x.Value.Mover))
                 .Select(x => x.Key)
                 .ToArray()
         )
@@ -1107,10 +1126,49 @@ internal sealed partial class DirectGateway
         foreach (((long a, long b), (long mover, DateTime onCourse)) in _unitContacts)
             if (onCourse == now)
                 staysWith[mover] = mover == a ? b : a;
-        return
+        // SE-3476: a pair of two units of one swarm, or of one and a parked ship that comes to it, goes by the swarm. A
+        // pair with a unit that keeps its node against the swarm goes by the rule above.
+        UnitSwarms.Swarm? SwarmOf(UnitRestPlacement.Pair pair)
+        {
+            UnitSwarms.Swarm? a = swarmOf.GetValueOrDefault(pair.Mover.Unit),
+                b = swarmOf.GetValueOrDefault(pair.Keeper.Unit);
+            return pair.Course is not { AtRest: false } || a != null && b != null && a != b ? null
+                : a == b ? a
+                : _unitPins.ContainsKey(pair.Mover.Unit)
+                || _unitPins.ContainsKey(pair.Keeper.Unit)
+                || KeepsNode(pair) != null
+                    ? null
+                : a ?? b;
+        }
+        long? KeepsNode(UnitRestPlacement.Pair pair) =>
+            swarmOf.GetValueOrDefault(pair.Mover.Unit)?.Keepers.Contains(pair.Keeper.Unit) == true
+                ? pair.Keeper.Unit
+            : swarmOf.GetValueOrDefault(pair.Keeper.Unit)?.Keepers.Contains(pair.Mover.Unit) == true
+                ? pair.Mover.Unit
+            : null;
+        HashSet<long> docks =
         [
             .. courses
-                .Where(pair => pair.Split)
+                .Where(pair => pair.Course is { AtRest: false } && KeepsNode(pair) != null)
+                .Select(pair =>
+                    KeepsNode(pair) == pair.Keeper.Unit ? pair.Mover.Unit : pair.Keeper.Unit
+                ),
+        ];
+        HashSet<long> lateUnits = [.. late.Select(x => x.Unit)];
+        Dictionary<UnitSwarms.Swarm, UnitRestPlacement.Body> settled = crafts
+            .Select(x => x.Body)
+            .Where(body =>
+                swarmOf.TryGetValue(body.Unit, out UnitSwarms.Swarm? swarm)
+                && swarm.Node == body.Node
+                && registry.UnitOwner(body.Unit) is { Grant: null, Unload: 0, Probing: false }
+            )
+            .GroupBy(body => swarmOf[body.Unit])
+            .ToDictionary(x => x.Key, x => x.First());
+        return
+        [
+            // Those with a station first: a unit that others of its swarm come to could not go there in this pass.
+            .. courses
+                .Where(pair => pair.Split && SwarmOf(pair) == null)
                 .Select(pair =>
                     KeeperComes(pair)
                         ? pair with
@@ -1126,6 +1184,25 @@ internal sealed partial class DirectGateway
                     && !(
                         staysWith.TryGetValue(pair.Mover.Unit, out long partner)
                         && partner != pair.Keeper.Unit
+                        // A unit that came to its swarm still comes to a station it flies to.
+                        && !(
+                            swarmOf.ContainsKey(pair.Mover.Unit)
+                            && swarmOf.ContainsKey(partner)
+                            && KeepsNode(pair) == pair.Keeper.Unit
+                        )
+                    )
+                ),
+            .. courses
+                .Where(pair => pair.Split)
+                .Select(pair => (Pair: pair, Swarm: SwarmOf(pair)))
+                .Where(x => x.Swarm != null)
+                .SelectMany(x =>
+                    SwarmMoves(
+                        x.Pair,
+                        x.Swarm!,
+                        settled.TryGetValue(x.Swarm!, out var onNode) ? onNode : null,
+                        docks,
+                        lateUnits
                     )
                 ),
         ];

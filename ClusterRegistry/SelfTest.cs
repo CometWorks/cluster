@@ -120,6 +120,7 @@ internal static partial class SelfTest
         ("contact-course-regions", TestContactCourseRegions), // SE-3026
         ("contact-course-at-rest", TestContactCourseAtRest), // SE-3026
         ("contact-course-held", TestContactCourseHeld), // SE-3026
+        ("contact-swarm", TestContactSwarm), // SE-3476
         ("rider-in-transit", TestRiderInTransit), // SE-3026
         ("region-on-foot", TestRegionOnFoot), // SE-3026
         ("start-wait", TestStartWait), // SE-3008
