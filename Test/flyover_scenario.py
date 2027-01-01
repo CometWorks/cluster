@@ -33,6 +33,8 @@ CONFIG = {
     # The base stays loaded while nobody is near.
     "unit.idleSeconds": "3600",
     "unit.summonSeconds": "10",
+    # The sweep would remove the base's ships after five minutes, because nobody owns them.
+    "npc.sweepSeconds": "0",
 }
 SPEED = 80.0
 AHEAD, ASIDE = 5000.0, 700.0
