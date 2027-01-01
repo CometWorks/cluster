@@ -321,6 +321,9 @@ a death in the seat and a gun fired at the pilot. `--off` runs it with the key o
 answers whether a release can be rolled back without a backup: the old build makes a world, the build under test plays on
 in it, and the old build starts on what that saved. It compares every grid field by field, and the accounts, contracts,
 texts and both players' bodies. `OLD` is an unpacked package with its test plugin in `test-plugin/`.
+`python Test/stored_saves_scenario.py [--rounds 8]` (P2-STORED-SAVES, SE-3427) covers saves whose bodies only
+`registry.db` has: a ship loaded from its offline save, one restored from the save kept at its end, an online backup and
+a start from it, and a Gateway killed again and again while saves are written. Every ship is compared field by field.
 `python Test/ghost_character_blasts_scenario.py [--kinds dose,near]`
 (P2-GHOST-CHARACTER-BLASTS, SE-3032) uses the same world and clients and sets off explosions at that character from
 node-2 and, as the control, from node-1: a blast of a set size, a rocket 3 m beside it, a rocket at it and a warhead
