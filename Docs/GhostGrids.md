@@ -669,6 +669,11 @@ final state and never ran, so nothing on it starts anew.
   it runs. A save in between has the state it started from.
 - When a unit comes back to the node it left, someone may still sit in its old ghost. That ghost stays until the frame of
   the start, and the body then sits down in the new seat (`SeatAgain`).
+- A grid that is built anew has the entity ids of the copy before it, so that copy closes in the frame in which the new
+  one enters the world. Most of that frame was the close: each block took its handlers out of the grid's events and
+  itself out of the grid's list of children, and each time the game copied or searched the whole list. The same goes for
+  the match of power consumers with sources when a grid enters a power grid. `GridCloseHandlersPatch` and
+  `LargeGridListPatches` do that without the lists, for every grid that closes or enters the world on a node (SE-3440).
 - An empty node ticks 4 times a second, which would stretch a large build over minutes. A build keeps the node awake.
 - A connector docks in the first update after the start, and with each the game works out the power of the whole base. It
   is worked out once per power grid instead, at the end of the second frame (`PowerOnce`).

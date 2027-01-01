@@ -2856,6 +2856,19 @@ internal static partial class ClusterSelfTest
                 && parent.Hierarchy.Children[1] == children[2].Hierarchy,
             "a deleted child leaves its parent's list, the others stay in order"
         );
+
+        Sandbox.Game.EntityComponents.MyResourceSinkComponent sink =
+            new Sandbox.Game.EntityComponents.MyResourceSinkComponent();
+        children[0].Components.Add(sink);
+        children[2].Components.Add(new Sandbox.Game.EntityComponents.MyResourceSinkComponent());
+        Assert(
+            Shared.Patches.SinkSourcePairPatch.SinkOf(children[0].Components, sink) == sink,
+            "a battery's source finds the consumer in the same block"
+        );
+        Assert(
+            Shared.Patches.SinkSourcePairPatch.SinkOf(children[2].Components, sink) == null,
+            "a source in another block has another consumer"
+        );
     }
 
     private static void SaveContainer()
