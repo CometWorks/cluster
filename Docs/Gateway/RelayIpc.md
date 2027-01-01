@@ -127,12 +127,13 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
   shared node channel reset that link for all its players. The client whose send hit the limit
   might have contributed only one packet. The relay reports capacity resets as `QueueOverflow`
   and logs the channel backlog, attempted frame size and whether the frame carries global state.
-  A reliable packet that stays unacknowledged for 10 seconds reports `ReliableStall`, and 30 seconds
-  of silence report `Timeout`.
-- Node links allow 65,536 datagrams per channel and count the 10 seconds from a packet's first
-  transmission. A channel carries 64 packets per round trip whatever their size, about 420 messages
-  a second at 140 ms, and a large grid means one small reliable message per replicated block and its
-  confirmation from the client. The queue for such a grid can take most of a minute while it moves.
+  A reliable packet that stays unacknowledged for 10 seconds after its first transmission reports
+  `ReliableStall`, and 30 seconds of silence report `Timeout`. Time in the queue doesn't count, so a
+  player on a slow line stays connected while the queue moves.
+- Node links allow 65,536 datagrams per channel. A channel carries 64 packets per round trip whatever
+  their size, about 420 messages a second at 140 ms, and a large grid means one small reliable message
+  per replicated block and its confirmation from the client. The queue for such a grid can take most
+  of a minute while it moves.
 - Standing conditions (`backlogOverflow`, `backlogExpired`, `ackBacklog`) are re-reported at most once
   a second while they hold, because C# may legitimately ignore one: a join still waiting for its
   ticket verdict is exempt from the age bound (`Credential == null`).
