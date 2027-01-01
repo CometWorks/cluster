@@ -661,10 +661,10 @@ final state and never ran, so nothing on it starts anew.
   until it runs and its seats have their pilots, which they take in their first update after the start
   (`StartsUnderWay`, SE-3416). After 10 s they no longer wait for a seat, and a log line names it. A standing player's
   body waits for 20 s at most, and the Gateway for 30 s for the answer (`ArrivalTimeout`, SE-3431), where its other calls
-  to a node end after 10 s. From then on it waits only while the node is active and heard from within the lease. A ghost of one of the unit's grids that is still being built when the start begins is not
-  built to its end (`AbandonGhosts`): the start used to wait for it, which takes seconds for a large base. The log line `stood
-  still for` has the time, and the lines `is built again from its shadow` have the causes. The start counts these grids
-  as built again.
+  to a node end after 10 s. From then on it waits only while the node is active and heard from within the lease. A ghost
+  of one of the unit's grids that is still being built when the start begins is not built to its end (`AbandonGhosts`):
+  the start used to wait for it, which takes seconds for a large base. The log line `stood still for` has the time, and
+  the lines `is built again from its shadow` have the causes. The start counts these grids as built again.
 - A client that watches a ghost keeps its copy when the ghost is built anew. A tank's level and an assembler's queue
   reach it only as changes, so it is told both when such a grid starts (`KeptView.TellUnsynced`).
 - A grid that can't be held is built in the frame of the start. If the unit is taken from the node meanwhile, its held
@@ -2059,8 +2059,8 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   that stays is left alone. Seen twice on a two-region test cluster: a ship was ordered to unload in the second its
   pilot was world-ready on a retiring node, and the node closed with the session before the park ended; and an
   unload ordered just before the pilot rejoined ran to its end 2.5 minutes after the join.
-  Self-test `unload-session-aboard`, rig `Test/rotation_aboard_scenario.py --player rejoin-loading` and
-  `--player rejoin-early`.
+  Self-test `unload-session-aboard`, rig `Test/rotation_aboard_scenario.py --player rejoin-loading`,
+  `--player rejoin-early` and `--player rejoin-granted` (SE-3436).
 - A unit with a player seated in it is granted like any other, and the player goes with it. One with only a
   logged-off player's body aboard unloads, the body with it.
 - A unit a player comes back to is held (SE-2943, `unit.joinHoldSeconds`): its row names the player's living body
