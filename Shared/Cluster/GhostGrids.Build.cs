@@ -163,12 +163,8 @@ internal static partial class GhostGrids
     private static void AbandonGhosts(MyObjectBuilder_CubeGrid[] grids)
     {
         foreach (var (build, _, start) in SlicedBuilds)
-        {
-            if (start || !Array.Exists(grids, grid => grid.EntityId == build.Of))
-                continue;
-            build.Abandoned = true;
-            Log($"the ghost of grid {build.Of} is not built to its end, its unit starts here");
-        }
+            if (!start && Array.Exists(grids, grid => grid.EntityId == build.Of))
+                build.Abandoned = true;
     }
 
     /// <summary>Game thread: builds the grid over the next frames, then <paramref name="install"/> puts it into the world.
@@ -294,6 +290,10 @@ internal static partial class GhostGrids
             {
                 if (!done())
                     build.Close();
+                if (build.Abandoned)
+                    Log(
+                        $"the ghost of grid {build.Of} was not built to its end, as its unit starts here: slices={build.Slices} slicedMs={build.TotalMs:0}"
+                    );
             }
             catch (Exception exception)
             {

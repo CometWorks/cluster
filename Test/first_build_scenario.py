@@ -442,21 +442,21 @@ class Base:
         )
         self.at = target
         lines = self.log(target, size)
-        ended = [x for x in lines if f"ghost of grid {self.grid} is not built to its end" in x]
-        self.check(f"{label}: the build under way ended", len(ended) == 1, ended)
-        text = "\n".join(lines)
-        still = re.search(rf"unit {self.grid} stood still for (\d+) ms", text)
-        own = re.search(r"made \d+ grids with \d+ blocks ahead: slices=(\d+)", text)
-        self.check(f"{label}: it was built again after the stop", still and own)
-        if still and own:
-            still, slices = int(still[1]), int(own[1])
-            print(f"  {label}: stood still for {still} ms, {slices} slices", flush=True)
-            # A slice a frame, and the frames of a slow start.
-            self.check(
-                f"{label}: it waited only for its own build",
-                still < 1.3 * slices * 1000 / 60 + 500,
-                [still, slices],
-            )
+
+        def at(text: str) -> datetime | None:
+            line = next((x for x in lines if text in x), None)
+            return line and datetime.fromisoformat(line[:23])
+
+        begun = at(f"unit {self.grid} shadow -> sim")
+        ended = at(f"ghost of grid {self.grid} was not built to its end")
+        still = re.search(rf"unit {self.grid} stood still for (\d+) ms", "\n".join(lines))
+        self.check(f"{label}: it was built again after the stop", still)
+        print(f"  {label}: stood still for {still and still[1]} ms", flush=True)
+        late = ended and begun and (ended - begun).total_seconds()
+        # The rest of that build takes seconds.
+        self.check(
+            f"{label}: the build under way ended at once", late is not None and late < 1.5, late
+        )
         self.bench.cluster.handover_config({"ghost.buildMs": None, "flip.readyWaitSeconds": None})
         time.sleep(5)
         self.whole(label, before)
