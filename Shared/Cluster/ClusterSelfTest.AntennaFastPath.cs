@@ -127,5 +127,31 @@ internal static partial class ClusterSelfTest
             "an ambiguous Position took the fast path"
         );
         SameAsFreshParse(ambiguous, posed, "ambiguous");
+
+        // SE-3262: the mark of an offline unit goes after the grid's name and changes nothing else.
+        MyObjectBuilder_ProxyAntenna named = Builder(1.5);
+        named.InfoName = "Dröne <1> & co";
+        string plain = AntennaGraphCodec.WriteBuilder(named);
+        AntennaGraphEntry marked = new AntennaGraphEntry(
+            "unit:1",
+            Antenna,
+            AntennaGraphCodec.MarkName(plain, OfflineUnitService.PausedMark)
+        );
+        MyObjectBuilder_ProxyAntenna read = AntennaGraphCodec.ReadBuilder(marked);
+        Check(read.InfoName == "Dröne <1> & co (paused)", "the marked name is " + read.InfoName);
+        read.InfoName = named.InfoName;
+        MyObjectBuilder_ProxyAntenna unmarked = AntennaGraphCodec.ReadBuilder(
+            new AntennaGraphEntry("unit:1", Antenna, plain)
+        );
+        Check(
+            AntennaGraphCodec.WriteBuilder(read) == AntennaGraphCodec.WriteBuilder(unmarked),
+            "the mark changed more than the name"
+        );
+        named.InfoName = null;
+        plain = AntennaGraphCodec.WriteBuilder(named);
+        Check(
+            AntennaGraphCodec.MarkName(plain, OfflineUnitService.PausedMark) == plain,
+            "an antenna without a name was marked"
+        );
     }
 }

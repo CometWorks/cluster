@@ -16,7 +16,8 @@ namespace ClusterPlugin;
 /// bed with 220 ms between the hosts, P1-HND-04 failed 2 of 5: a 19-unit transfer showed on one side only.
 ///
 /// The client view stays suspended from the capture's Prune to its Resume (the handover rolled back: sending goes on
-/// from the same ids) or Finish (the source released the client).
+/// from the same ids). After Finish (the source released the client) it still gets nothing here: it stays connected until
+/// the gateway has switched, and the empty packets of that time took the target's ids as well (SE-3226).
 /// </summary>
 [HarmonyPatch(typeof(MyReplicationServer), "FilterStateSync")]
 public static class SuspendedClientStateSyncPatch

@@ -267,7 +267,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         _snapshotPath = Path.Combine(directory, "registry.json");
         _walPath = Path.Combine(directory, "registry.wal");
         CheckProvenance(directory, admission);
-        _store = new RegistryStore(directory, typeof(RegistryState));
+        _store = new RegistryStore(directory, typeof(RegistryState)) { Written = LeaveStoredTexts };
         bool migrate = false;
         try
         {
@@ -3633,9 +3633,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         lock (_lock)
         {
             created = false;
-            AdminOperationRecord? existing = _state.AdminOperations.Values.FirstOrDefault(x =>
-                x.IdempotencyKey == idempotencyKey
-            );
+            AdminOperationRecord? existing = AdminOperationByKey(idempotencyKey);
             if (existing != null)
             {
                 if (existing.Kind != kind || existing.Fingerprint != fingerprint)
@@ -3677,6 +3675,14 @@ internal sealed partial class GatewayRegistry : IDisposable
             Persist();
             return record;
         }
+    }
+
+    internal AdminOperationRecord? AdminOperationByKey(string idempotencyKey)
+    {
+        lock (_lock)
+            return _state.AdminOperations.Values.FirstOrDefault(x =>
+                x.IdempotencyKey == idempotencyKey
+            );
     }
 
     public AdminOperationRecord CompleteAdminOperation(
@@ -5072,11 +5078,17 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// (UnitOfflineGrids.cs).</summary>
         public TrackedDictionary<long, UnitGridRows> UnitGridRows { get; set; } = [];
 
+        /// <summary>SE-2130: the grids the offline NPC cleanup keeps, by who asked for them (OfflineNpcCleanup.cs).</summary>
+        public Dictionary<string, long[]> NpcKeptGrids { get; set; } = [];
+
+        /// <summary>SE-3262: the word of each player who set one, by identity (UnitKept.cs).</summary>
+        public TrackedDictionary<long, string> UnitKeepWords { get; set; } = [];
+
         /// <summary>SE-2939: what each regroup did to each unit, for an import of host copies (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, UnitLineage> UnitLineage { get; set; } = [];
 
-        /// <summary>SE-2939: the positions of each unit's far riders, bags saved with it beyond its
-        /// sphere plus unit.looseMeters (UnitOwnership.cs).</summary>
+        /// <summary>SE-2939: the positions of each unit's far riders, bags saved with it outside its
+        /// sphere (SE-3227, UnitOwnership.cs).</summary>
         public TrackedDictionary<long, double[][]> UnitRiders { get; set; } = [];
         public Dictionary<ulong, HandoverBlockRecord> HandoverBlocks { get; set; } = [];
         public TrackedList<LineageRecord> Lineage { get; set; } = [];

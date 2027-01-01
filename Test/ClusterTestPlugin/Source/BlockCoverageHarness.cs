@@ -11,6 +11,7 @@ using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.EntityComponents;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.Screens.Helpers;
 using Sandbox.Game.World;
@@ -23,6 +24,7 @@ using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Game.ObjectBuilders.Components;
+using VRage.Network;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
 using VRageMath;
@@ -148,6 +150,8 @@ internal static class BlockCoverageHarness
         //   GET  /block-test-safezone-state?block=     - the live settings, the faction match, the kept settings entry
         //   POST /block-test-safezone-recreate?block=  - vanilla's remove and create, beside a zone it collides with
         //   POST /block-test-safezone-tamper?block=    - a settings change no client asked for
+        //   POST /block-test-safezone-switch?block=    - SE-3319: a client without a character switches the zone on
+        //   POST /block-test-safezone-power-off?block= - SE-3319: every power source of the grid off; power-on: on again
         //   POST /block-test-safezone-overlap?block=   - SE-2947: on beside a zone it overlaps, as if neither node saw the other
         //   POST /block-test-safezone-players?block=   - SE-2947: 600 players in the list, about 20 kB of settings
         //   POST /faction-test-replace                 - what a World Authority faction snapshot does to this node
@@ -159,6 +163,9 @@ internal static class BlockCoverageHarness
                 ("POST", "/block-test-safezone-recreate", SafeZoneRecreate),
                 ("POST", "/block-test-safezone-off", SafeZoneOff),
                 ("POST", "/block-test-safezone-enable", SafeZoneEnable),
+                ("POST", "/block-test-safezone-switch", SafeZoneSwitch),
+                ("POST", "/block-test-safezone-power-off", block => SafeZonePower(block, false)),
+                ("POST", "/block-test-safezone-power-on", block => SafeZonePower(block, true)),
                 ("POST", "/block-test-safezone-tamper", SafeZoneTamper),
                 ("POST", "/block-test-safezone-overlap", SafeZoneOverlap),
                 ("POST", "/block-test-safezone-players", SafeZonePlayers),
@@ -700,6 +707,9 @@ internal static class BlockCoverageHarness
     private static MyObjectBuilder_CubeGrid ProjectionBlueprint(MyCubeSize size)
     {
         var blueprint = NewGrid("blk-projection", Vector3D.Zero, size, false);
+        // A player's blueprint has the id of the grid it was copied from. The comparison can't pair a grid with id 0 with
+        // the one the projector remapped (SE-3390).
+        blueprint.EntityId = MyEntityIdentifier.AllocateId();
         for (int x = 0; x < 3; x++)
         {
             var armor = (MyObjectBuilder_CubeBlock)
@@ -1243,6 +1253,27 @@ internal static class BlockCoverageHarness
         zone.InitInternal(settings);
         component.SaveSafeZoneSettings();
         return SafeZoneState(blockId);
+    }
+
+    private static object SafeZoneSwitch(long blockId)
+    {
+        var (_, component, _) = SafeZoneOf(blockId);
+        using (MyEventContext.Set(new EndpointId(1234567890UL), null, false))
+            component.OnSafezoneCreateRemove(true);
+        return new { zone = component.SafeZoneEntityId };
+    }
+
+    private static object SafeZonePower(long blockId, bool on)
+    {
+        var (block, _, _) = SafeZoneOf(blockId);
+        var sources = block
+            .CubeGrid.GetFatBlocks()
+            .OfType<MyFunctionalBlock>()
+            .Where(source => source.Components.Has<MyResourceSourceComponent>())
+            .ToList();
+        foreach (MyFunctionalBlock source in sources)
+            source.Enabled = on;
+        return new { sources = sources.Count };
     }
 
     private static object SafeZoneOff(long blockId)

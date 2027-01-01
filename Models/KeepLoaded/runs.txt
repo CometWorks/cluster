@@ -1,0 +1,7 @@
+Fixed.cfg KeepLoaded.tla pass ci
+Before.cfg KeepLoaded.tla violates:QueueEnds ci
+KeepsOnly.cfg KeepLoaded.tla violates:QueueEnds ci
+StaysApart.cfg KeepLoaded.tla violates:QueueEnds ci
+NoLapse.cfg KeepLoaded.tla violates:EndsOffline ci
+NoBackstop.cfg KeepLoaded.tla violates:EndsOffline ci
+NoDrop.cfg KeepLoaded.tla violates:EndsOffline ci

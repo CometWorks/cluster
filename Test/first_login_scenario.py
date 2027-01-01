@@ -390,6 +390,7 @@ def first_login(bench) -> None:
         login.check_belongings(step, wanted)
         if step == "restart":
             login.api.add_gps(FOURTH, 4000.0, 0, 0)
+            wanted["markers"].append(FOURTH)
             _poll(lambda: login.authority()[FOURTH], 30)
             bench.check(
                 "restart: a new marker leaves the old ones on the World Authority",

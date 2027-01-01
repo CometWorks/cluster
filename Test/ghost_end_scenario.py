@@ -32,6 +32,16 @@ WA + node-1 + node-2, no client, with flip_scenario.py's timeouts and a 60 s Reg
                    unloaded: node-1 drops its ghost, and a load on node-1 builds the grid once. One is unloaded and
                    loaded on node-1 at once: the Registry's answer to node-1's question must not take the new grid. The
                    third stays loaded, and so does its ghost, until it flips back
+  moved-on         a unit goes from node-1 to node-2 and on to node-3, with no player near (SE-3336). node-1's ghost
+                   follows it to node-3 and becomes a shell from there; before, it asked node-2 every second for good
+  moved-on-many    SE-3359, the live case: the same with a unit of 80 grids that moves twice within 40 s
+  moved-on-near    the same, but node-1's 80 ghosts are shells and a viewer comes to node-1 as the unit reaches node-3:
+                   it wants the full grids at once, and node-2 has none. The refusals end within 20 s
+  moved-on-unloaded  the same 80 grids, unloaded on node-3 before node-1 asks for their shells: nobody has them for the
+                   minute node-1 keeps the ghosts. It asks each time after a longer pause
+  moved-on-client  the same with a stock client whose body stays on node-1 beside the unit, and with placement on, as
+                   only that tells node-1 which grids are near its players. Runs only when named, as does the next one
+  moved-on-arrival the player is 15 km away while the unit moves, node-1's ghosts are shells, and then comes to it
 
 Prints a line per check and PASS or FAIL.
 """
@@ -51,7 +61,7 @@ from pathlib import Path
 
 import bench as bench_module
 import mixed_bench
-from cluster import wait_until
+from cluster import ClusterError, wait_until
 from flip_scenario import (
     CONFIG,
     N1,
@@ -67,6 +77,9 @@ from flip_scenario import (
     station,
     units,
 )
+from ghost_seat_request_scenario import HOP_OFF
+from scenarios_core import _character_rows, _move_unit
+from scenarios_planet import CLIENT_ID
 
 CASES = [
     "refused-delete",
@@ -84,13 +97,21 @@ CASES = [
     "gateway-swap",
     "unloaded",
     "moved-unloaded",
+    "moved-on",
+    "moved-on-many",
+    "moved-on-near",
+    "moved-on-unloaded",
 ]
+CLIENT_CASES = ["moved-on-client", "moved-on-arrival"]
+N3 = "node-3"
 LEASE_SECONDS = "60"
 # The Registry names an ended unit's grids for 15 s; a silent ghost is asked about after ghost.leaseSeconds (10 s).
 GONE_SECONDS = 25
 # A unit offline for a moment keeps its ghosts; the Registry names its grids after 60 s (OfflineGhostsFor).
 OFFLINE_KEPT_SECONDS, OFFLINE_GONE_SECONDS = 50, 90
 HUNG_SECONDS = 30
+SHELL_AFTER_SECONDS = 20
+ROTORS = 79
 CROWD = 20
 
 
@@ -597,6 +618,250 @@ def case_moved_unloaded(bench, index: int) -> None:
     cases[2].owner_is(N1)
 
 
+def ghost_row(bench, name: str, grid: int) -> dict:
+    ghosts = node(bench, name, "/ghosts")["ghosts"]
+    return next((row for row in ghosts if row["grid"] == grid), {})
+
+
+def refusals(bench, name: str, grid: int) -> int:
+    """How often the node could not build its ghost of the grid again, by its log."""
+    return sum(
+        path.read_text(errors="replace").count(f"rebuild of ghost {grid} failed")
+        for path in bench.run_root.glob(f"{name}.log*")
+    )
+
+
+def case_moved_on(bench, index: int) -> None:
+    label = "moved-on"
+    case = Case(bench, label, index)
+    case.grant(N2)
+    case.flip(N1)
+    case.owner_is(N2)
+    wait_until(
+        lambda: ghost_row(bench, N1, case.grid).get("source") == N2,
+        30,
+        f"{label}: node-1 shows node-2's unit",
+    )
+    case.grant(N3)
+    case.flip(N2)
+    case.owner_is(N3)
+    time.sleep(SHELL_AFTER_SECONDS + 20)
+    row = ghost_row(bench, N1, case.grid)
+    refused = refusals(bench, N1, case.grid)
+    bench.check(
+        f"{label}: node-1's ghost follows the unit to node-3",
+        row.get("source") == N3,
+        json.dumps(row),
+    )
+    bench.check(
+        f"{label}: it gets node-3's poses",
+        0 <= row.get("poseAgeMs", -1) < 5000,
+        f"{row.get('poseAgeMs')} ms",
+    )
+    bench.check(
+        f"{label}: node-1 asked no wrong node for a snapshot",
+        refused == 0,
+        f"{refused} refused",
+    )
+
+
+def refused(bench, name: str, asker: bool, since: datetime) -> dict:
+    """The refused ghost snapshots in the node's log since then, as the node that asked or the one that was asked: how
+    many, for how many grids, the most in a second, the first and the last (seconds after ``since``) and the log lines
+    they took."""
+    entry = re.compile(
+        r"(?:rebuild of ghost|nearby grid) (\d+) .*refused the snapshot"
+        if asker
+        else r"control request failed path=/cluster/ghost-snapshot .*?rid (\d+) "
+    )
+    grids, times, lines, inside = set(), [], 0, False
+    for path in bench.run_root.glob(f"{name}.log*"):
+        for line in path.read_text(errors="replace").splitlines():
+            stamp = re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}", line)
+            if stamp:
+                at = datetime.strptime(stamp[0], "%Y-%m-%d %H:%M:%S.%f").astimezone()
+                found = entry.search(line) if at >= since else None
+                inside = bool(found)
+                if found:
+                    grids.add(found[1])
+                    times.append((at - since).total_seconds())
+            lines += inside
+    seconds = [int(at) for at in times]
+    return {
+        "refused": len(times),
+        "grids": len(grids),
+        "mostInASecond": max((seconds.count(s) for s in set(seconds)), default=0),
+        "first": min(times, default=None),
+        "last": max(times, default=None),
+        "logLines": lines,
+    }
+
+
+def flip_to(bench, case, source: str, target: str) -> None:
+    """Up to three times: a busy node-2 builds the 80 grids for longer than flip.attempts lasts, and the grant goes back."""
+    for last in (False, False, True):
+        case.grant(target)
+        case.flip(source)
+        try:
+            case.owner_is(target, timeout=20)
+            return
+        except ClusterError:
+            if last:
+                raise
+
+
+def pin_to(bench, case, _source: str, target: str) -> None:
+    """The move of a cluster with placement on."""
+    _move_unit(bench, case.grid, target)
+
+
+def shells(bench, case) -> None:
+    for grid in case.grids:
+        query = f"source={N2}&grid={grid}&keepIds=true"
+        node(bench, N1, f"/ghost-watch?{query}", "POST")
+
+
+def move_twice(bench, label: str, index: int, between=None, move=flip_to):
+    """A unit of 80 grids goes from node-1 to node-2 and on to node-3. Returns it and when node-3 had it."""
+    # node-1 keeps a unit of its own: a node with nothing to simulate looks at its ghosts every 15 s only.
+    Case(bench, label, index, offset=8000.0)
+    case = Case(bench, label, index, rotors=ROTORS)
+    move(bench, case, N1, N2)
+    started = time.monotonic()
+    wait_until(
+        lambda: set(sources(bench, case)) == {N2},
+        30,
+        f"{label}: node-1 shows node-2's unit",
+    )
+    if between:
+        between(bench, case)
+    move(bench, case, N2, N3)
+    at = datetime.now(timezone.utc)
+    seconds = round(time.monotonic() - started, 1)
+    bench.check(f"{label}: both moves within 40 s", seconds < 40, f"{seconds} s apart")
+    return case, at
+
+
+def sources(bench, case, key: str = "source") -> list:
+    """What node-1's ghosts of the unit's grids follow, None for a grid without one."""
+    rows = {row["grid"]: row for row in node(bench, N1, "/ghosts")["ghosts"]}
+    return [rows.get(grid, {}).get(key) for grid in case.grids]
+
+
+def report(bench, label: str, since: datetime) -> dict:
+    counts = {
+        "node-1 asked": refused(bench, N1, True, since),
+        "node-2 refused": refused(bench, N2, False, since),
+        "node-3 refused": refused(bench, N3, False, since),
+    }
+    bench.record(label, counts)
+    print("COUNT", label, json.dumps(counts), flush=True)
+    return counts["node-1 asked"]
+
+
+def check_followed(bench, label: str, case) -> None:
+    followed = sources(bench, case)
+    bench.check(
+        f"{label}: node-1's {len(case.grids)} ghosts follow the unit to node-3",
+        set(followed) == {N3},
+        json.dumps({str(name): followed.count(name) for name in set(followed)}),
+    )
+
+
+def case_moved_on_many(bench, index: int) -> None:
+    label = "moved-on-many"
+    case, at = move_twice(bench, label, index)
+    time.sleep(SHELL_AFTER_SECONDS + 40)
+    check_followed(bench, label, case)
+    counts = report(bench, label, at)
+    bench.check(
+        f"{label}: node-1 asked no wrong node for a snapshot",
+        counts["refused"] == 0,
+        json.dumps(counts),
+    )
+
+
+def case_moved_on_near(bench, index: int) -> None:
+    label = "moved-on-near"
+    case, at = move_twice(bench, label, index, shells)
+    bench.cluster.handover_config({"ghost.testViewerAt": f"{case.x},0,0"})
+    time.sleep(60)
+    check_followed(bench, label, case)
+    details = sources(bench, case, "detail")
+    bench.check(
+        f"{label}: they are full grids for the viewer",
+        set(details) == {"full"},
+        json.dumps({str(name): details.count(name) for name in set(details)}),
+    )
+    check_brief(bench, label, case, at)
+    bench.cluster.handover_config({"ghost.testViewerAt": None})
+
+
+def case_moved_on_unloaded(bench, index: int) -> None:
+    label = "moved-on-unloaded"
+    case, at = move_twice(bench, label, index)
+    unload_all(bench, [case.grid])
+    check_gone(bench, label, N1, case.grids, OFFLINE_GONE_SECONDS)
+    counts = report(bench, label, at)
+    bench.check(
+        f"{label}: node-1 asked for each grid 6 times at most",
+        counts["refused"] <= 6 * len(case.grids),
+        json.dumps(counts),
+    )
+
+
+def check_brief(bench, label: str, case, at: datetime) -> None:
+    counts = report(bench, label, at)
+    bench.check(
+        f"{label}: the refusals end within 20 s, one in 3 s for each grid at most",
+        counts["refused"] <= 7 * len(case.grids) and (counts["last"] or 0) <= 20,
+        json.dumps(counts),
+    )
+
+
+def teleport(bench, x: float, y: float) -> None:
+    query = f"client={CLIENT_ID}&x={x}&y={y}&z=0"
+    node(bench, N1, f"/teleport?{query}", "POST")
+
+
+def with_client(bench, label: str, index: int, arrives: bool) -> None:
+    config = {**HOP_OFF, "unit.placement": "true", "unit.idleSeconds": "3600"}
+    bench.cluster.handover_config(config)
+
+    def client_node():
+        return (_character_rows(bench).get(CLIENT_ID) or {}).get("Node")
+
+    if CLIENT_ID not in bench.apis:
+        bench.start_client(CLIENT_ID)
+        bench.wait_spawned(CLIENT_ID)
+    here = wait_until(client_node, 60, "the client's character row")
+    if here != N1:
+        raise RuntimeError(f"the client is on {here}, not on {N1}")
+    x = index * 20000.0
+    teleport(bench, x, 15000 if arrives else 300)
+    case, at = move_twice(bench, label, index, shells if arrives else None, pin_to)
+    if arrives:
+        teleport(bench, x, 300)
+    time.sleep(SHELL_AFTER_SECONDS + 40)
+    check_followed(bench, label, case)
+    details = sources(bench, case, "detail")
+    bench.check(
+        f"{label}: they are full grids for the player on node-1",
+        set(details) == {"full"} and client_node() == N1,
+        json.dumps({str(name): details.count(name) for name in set(details)}),
+    )
+    check_brief(bench, label, case, at)
+    bench.cluster.handover_config({"unit.placement": "false"})
+
+
+def case_moved_on_client(bench, index: int) -> None:
+    with_client(bench, "moved-on-client", index, arrives=False)
+
+
+def case_moved_on_arrival(bench, index: int) -> None:
+    with_client(bench, "moved-on-arrival", index, arrives=True)
+
+
 def run(bench, selected: list[str]) -> None:
     spawn = bench.cluster._spawn
 
@@ -618,6 +883,7 @@ def run(bench, selected: list[str]) -> None:
                 "flip.overlapWaitSeconds": "1",
                 # The node's delete route waits this long after a unit's load otherwise.
                 "gridDelete.linkSettleSeconds": "0",
+                "ghost.shellAfterSeconds": str(SHELL_AFTER_SECONDS),
             }
         ),
     )
@@ -641,7 +907,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cases", default=",".join(CASES))
     selected = [name for name in parser.parse_args().cases.split(",") if name]
-    unknown = [name for name in selected if name not in CASES]
+    unknown = [name for name in selected if name not in CASES + CLIENT_CASES]
     if unknown:
         parser.error(f"unknown cases {unknown}")
     os.environ.setdefault("CLUSTER_LEASE_TTL_SECONDS", LEASE_SECONDS)
@@ -652,7 +918,9 @@ def main() -> int:
     def scenario(bench):
         run(bench, selected)
 
-    scenario.regular_nodes = 2
+    scenario.regular_nodes = (
+        3 if any(name.startswith("moved-on") for name in selected) else 2
+    )
     outcome = bench_module.run_scenario(
         scenario,
         "P2-GHOST-END",

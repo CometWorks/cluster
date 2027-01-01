@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using VRage;
@@ -79,13 +80,56 @@ internal static partial class ClusterSelfTest
             GhostGrids.StorageChange(Stored(null, null), Stored(ModKey, "2")) == ModKey,
             "and so is its first one"
         );
+        // SE-3358: the log names all that keeps a grid from staying, not only the first of it.
+        const string OtherKey = "11111111-2222-3333-4444-555555555555";
+        MyObjectBuilder_CubeGrid two = Stored(ModKey, "1");
+        two.ComponentContainer = Stored(OtherKey, "1").CubeBlocks[0].ComponentContainer;
+        Assert(
+            GhostGrids.StorageChange(Stored(null, null), two) is { } both
+                && both.Contains(ModKey)
+                && both.Contains(OtherKey),
+            "the stored values of two mods are both named"
+        );
+        // Two of a type, as a block with two maintenance panels has: the paths don't say which one differs.
+        static MyObjectBuilder_CubeGrid Zones(string text, double upkeep)
+        {
+            MyObjectBuilder_CubeGrid grid = Stored(ModKey, text);
+            foreach (string name in new[] { "One", "Two" })
+                grid.CubeBlocks[0]
+                    .ComponentContainer.Components.Add(
+                        new()
+                        {
+                            TypeId = "MySafeZoneComponent",
+                            Component =
+                                new VRage.Game.ObjectBuilders.Components.Beacon.MyObjectBuilder_SafeZoneComponent
+                                {
+                                    SubtypeName = name,
+                                    UpkeepTime = upkeep,
+                                },
+                        }
+                    );
+            return grid;
+        }
+        Assert(
+            !DeltaAppliers.WithoutApplier(Zones("1", 5), Zones("2", 5)).Any(),
+            "a component that is as it was needs no applier when another one of its block changes"
+        );
+        Assert(
+            DeltaAppliers.WithoutApplier(Zones("1", 5), Zones("1", 600_000)).Single()
+                == "MyObjectBuilder_SafeZoneComponent",
+            "one that differs and has no applier is named"
+        );
         const string CustomData = "74de02b3-27f9-4960-b1c4-27351f2b06d1";
         Assert(
             GhostGrids.StorageChange(Stored(CustomData, "1"), Stored(CustomData, "2")) == null,
             "custom data follows in place"
         );
+        LiveStorageRules();
+        ToolRules();
         HandlerRules();
         GhostGrids.OutdatedShadowSelfTest();
+        GhostGrids.ShadowTurnsSelfTest();
+        GhostGrids.BlueprintSelfTest();
         GhostGrids.SumSelfTest();
         Assert(GhostGrids.Lead(500, 220) == 500, "a target that answers in time changes no T");
         Assert(GhostGrids.Lead(500, 800) == 1200, "T is later for one that answers slowly");
@@ -125,6 +169,25 @@ internal static partial class ClusterSelfTest
             return builder;
         }
 
+        // SE-3431: a ghost that nobody needs any more gets no more blocks, and nothing of it stays.
+        foreach (int steps in new[] { 0, 5 })
+        {
+            var unused = new SlicedBuild(Builder());
+            for (int i = 0; i < steps; i++)
+                Assert(!unused.Step(0), "the build is not done yet");
+            unused.Abandoned = true;
+            Assert(unused.Step(0), $"a build left after {steps} steps is done in the next one");
+            Assert(
+                unused.Slices == steps + 1 && (unused.Grid?.BlocksCount ?? 0) <= steps,
+                $"{unused.Grid?.BlocksCount} blocks in a build left after {steps} steps"
+            );
+            unused.Close();
+            Assert(
+                !MyEntityIdentifier.ExistsById(first) && !MyEntityIdentifier.ExistsById(second),
+                "a build that was left has an id in the world"
+            );
+        }
+
         var build = new SlicedBuild(Builder());
         while (!build.Step(0))
             Assert(
@@ -145,9 +208,115 @@ internal static partial class ClusterSelfTest
             );
             var again = new SlicedBuild(Builder());
             while (!again.Step(long.MaxValue)) { }
+            MyObjectBuilder_CubeGrid stamped = Builder();
+            BlockBuilderEntry.Write(stamped, BotShipCleaner.Key, "1762700000");
+            GhostGrids.SetStorage(grid, stamped);
+            Assert(
+                grid.Storage?.ContainsKey(BotShipCleaner.Key) != true,
+                "a bot ship's stamp stays out of the grid's own storage, as at a build"
+            );
+            BotShipCleaner.SetLastUse(first, 1);
+            GhostGrids.SetStorage(grid, Builder());
+            Assert(
+                BotShipCleaner.LastUse(first) == null,
+                "the unit's state replaces the stamp this node remembers"
+            );
             Assert(again.Slices == 1, "a build with time left stopped");
             Assert(again.Register() == null, "a second grid got ids that are taken");
             Assert(MyEntities.GetEntityById(first) == grid, "the first grid lost its id");
+        }
+        finally
+        {
+            grid.Close();
+        }
+        AntennaLookupsSection();
+    }
+
+    /// <summary>On the game thread: the controller's block makes a Havok shape, which kills the node on this one.</summary>
+    private static void AntennaLookupsSection()
+    {
+        Exception failure = null;
+        using var done = new System.Threading.ManualResetEventSlim();
+        Sandbox.MySandboxGame.Static.Invoke(
+            () =>
+            {
+                try
+                {
+                    AntennaLookups();
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+                finally
+                {
+                    done.Set();
+                }
+            },
+            "self-test antenna-lookups"
+        );
+        Assert(
+            done.Wait(TimeSpan.FromSeconds(30)),
+            "the game thread did not run the section within 30 s"
+        );
+        if (failure != null)
+            throw failure;
+    }
+
+    /// <summary>SE-3398: a controller looks for the antennas once per build, and knows those behind it in the list.</summary>
+    private static void AntennaLookups()
+    {
+        const int Armor = 40;
+        var builder = new MyObjectBuilder_CubeGrid
+        {
+            EntityId = MyEntityIdentifier.AllocateId(),
+            GridSizeEnum = MyCubeSize.Large,
+            IsStatic = true,
+            PersistentFlags = MyPersistentEntityFlags2.InScene,
+            PositionAndOrientation = new MyPositionAndOrientation(
+                new Vector3D(0, 5000, -1e7),
+                Vector3.Forward,
+                Vector3.Up
+            ),
+        };
+        builder.CubeBlocks.Add(
+            new MyObjectBuilder_BroadcastController
+            {
+                SubtypeName = "LargeBlockBroadcastController",
+                Min = new Vector3I(0, 1, 0),
+            }
+        );
+        for (int i = 0; i < Armor; i++)
+            builder.CubeBlocks.Add(
+                new MyObjectBuilder_CubeBlock
+                {
+                    SubtypeName = "LargeBlockArmorBlock",
+                    Min = new Vector3I(i, 0, 0),
+                }
+            );
+        for (int i = 1; i <= 3; i++)
+            builder.CubeBlocks.Add(
+                new MyObjectBuilder_Beacon
+                {
+                    SubtypeName = "LargeBlockBeacon",
+                    Min = new Vector3I(i * 5, 1, 0),
+                }
+            );
+        int before = BroadcastAntennas.Lookups;
+        var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilder(builder, false);
+        try
+        {
+            int lookups = BroadcastAntennas.Lookups - before;
+            Assert(lookups is 1 or 2, $"{lookups} lookups for {grid.BlocksCount} blocks");
+            var controller = grid.GetFatBlocks()
+                .Select(block =>
+                    block.Components.Get<SpaceEngineers.Game.EntityComponents.Blocks.MyChatBroadcastEntityComponent>()
+                )
+                .Single(component => component != null);
+            Assert(
+                controller.m_antennas.Count == 3,
+                $"the controller knows {controller.m_antennas.Count} of 3 antennas"
+            );
         }
         finally
         {
@@ -181,6 +350,122 @@ internal static partial class ClusterSelfTest
         var grid = new MyObjectBuilder_CubeGrid();
         grid.CubeBlocks.Add(block);
         return grid;
+    }
+
+    /// <summary>SE-3074: a value that its plugin reads from the entity each time makes no shadow outdated.</summary>
+    private static void LiveStorageRules()
+    {
+        string live = ClusterConfig.DefaultOf("flip.liveStorageKeys").Split(',')[0];
+        foreach (
+            (MyObjectBuilder_CubeGrid old, MyObjectBuilder_CubeGrid next, string what) in new[]
+            {
+                (Stored(live, "1"), Stored(live, "2"), "another value"),
+                (Stored(null, null), Stored(live, "2"), "a first value"),
+                (Stored(live, "1"), Stored(null, null), "a value that went"),
+            }
+        )
+        {
+            Assert(GhostGrids.FollowLiveStorage(old, next), what + " of a live key is noticed");
+            Assert(GhostGrids.StorageChange(old, next) == null, what + " is no other mod's change");
+            Assert(
+                ImportRoundTrip.DiffPaths(old, next).Count == 0,
+                what + " of a live key leaves nothing to build again"
+            );
+        }
+        Assert(
+            ClusterConfig.Normalize("flip.liveStorageKeys", $" {live.ToUpper()} , ,") == live,
+            "the keys are trimmed and blanks dropped"
+        );
+        // SE-3358: this plugin keeps a bot ship's last use by grid.
+        string stamp = BotShipCleaner.Key.ToString();
+        MyObjectBuilder_CubeGrid used = Stored(stamp, "1");
+        Assert(
+            GhostGrids.FollowLiveStorage(used, Stored(stamp, "2"))
+                && GhostGrids.StorageChange(used, Stored(stamp, "2")) == null,
+            "a bot ship that was used again is not built again"
+        );
+        MyObjectBuilder_CubeGrid was = Stored(ModKey, "1");
+        Assert(
+            !GhostGrids.FollowLiveStorage(was, Stored(ModKey, "2"))
+                && GhostGrids.StorageChange(was, Stored(ModKey, "2")) == ModKey,
+            "another mod's value still is one"
+        );
+        MyObjectBuilder_CubeGrid both = Stored(ModKey, "2");
+        (
+            (VRage.Game.ObjectBuilders.ComponentSystem.MyObjectBuilder_ModStorageComponent)
+                both.CubeBlocks[0].ComponentContainer.Components[0].Component
+        ).Storage[new Guid(live)] = "1";
+        Assert(
+            GhostGrids.FollowLiveStorage(was, both)
+                && GhostGrids.StorageChange(was, both) == ModKey,
+            "and so it is when a live one changes with it"
+        );
+        const string Block =
+            "MyObjectBuilder_Sector/SectorObjects/MyObjectBuilder_EntityBase#7/CubeBlocks/MyObjectBuilder_CubeBlock#8";
+        Assert(
+            DeltaClassifier.Classify(Block + "/Capacity: 1 != 2") == DeltaClassifier.Tier.Scalar,
+            "the fuel an engine burned is applied in place"
+        );
+    }
+
+    /// <summary>What ToolCore's ToolComp does with its stored state.</summary>
+    private sealed class Tool
+    {
+        internal bool FullInit = true;
+        internal bool Powered;
+        public bool Active;
+        public bool Stored = true;
+        public int Reads;
+
+        private void StorageInit()
+        {
+            Reads++;
+            Active = Stored && Powered;
+        }
+    }
+
+    /// <summary>SE-3335: a tool that was switched makes no shadow outdated, and reads its state again at the start.</summary>
+    private static void ToolRules()
+    {
+        const string Key = ImportRoundTrip.ToolCoreCompDataKey;
+        // On and off, as live had them (SE-1601).
+        MyObjectBuilder_CubeGrid on = Stored(Key, "CAEQABgQ"),
+            off = Stored(Key, "CAAQABgQ");
+        Assert(GhostGrids.FollowLiveStorage(on, off), "a switched tool is noticed");
+        Assert(
+            GhostGrids.StorageChange(on, off) == null
+                && ImportRoundTrip.DiffPaths(on, off).Count == 0,
+            "a switched tool builds its grid again"
+        );
+        Assert(
+            GhostGrids.FollowLiveStorage(Stored(null, null), off),
+            "a tool's first value is followed"
+        );
+        MyObjectBuilder_CubeGrid had = Stored(Key, "CAEQABgQ");
+        Assert(
+            !GhostGrids.FollowLiveStorage(had, Stored(null, null))
+                && GhostGrids.StorageChange(had, Stored(null, null)) == Key,
+            "a tool's value that went is no change in place"
+        );
+        var tool = new Tool();
+        GhostGrids.RereadTool(tool);
+        Assert(tool.Active && tool.Reads == 1, "an active tool stays active over the start");
+        tool.Stored = false;
+        GhostGrids.RereadTool(tool);
+        Assert(!tool.Active, "a tool that was switched off meanwhile stays on");
+        tool = new Tool { FullInit = false };
+        GhostGrids.RereadTool(tool);
+        Assert(tool.Reads == 0, "a tool that hasn't started yet reads by itself");
+        bool refused = false;
+        try
+        {
+            GhostGrids.RereadTool(new Mod());
+        }
+        catch (MissingMemberException)
+        {
+            refused = true;
+        }
+        Assert(refused, "a changed ToolCore goes unnoticed");
     }
 
     private sealed class Mod

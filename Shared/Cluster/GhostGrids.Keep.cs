@@ -15,6 +15,7 @@ using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
 using SpaceEngineers.Game.Entities.Blocks;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage;
 using VRage.Game;
 using VRage.Game.Components;
@@ -67,6 +68,7 @@ internal static partial class GhostGrids
             upgrades = Interlocked.Read(ref m_keptUpgrades),
             starts = Interlocked.Read(ref m_keptStarts),
             rebuiltStarts = causes,
+            held = m_held.Count,
         };
         if (reset)
         {
@@ -170,6 +172,9 @@ internal static partial class GhostGrids
                 if (entity is MyProgrammableBlock pb)
                     StopScript(pb);
             }
+            // SE-3261: closing the grid would do it too, but it puts who sits in it out of the seat.
+            foreach (MySafeZoneBlock block in tree.OfType<MySafeZoneBlock>())
+                BlockSafeZones.Leaves(block);
             grid.Save = false;
             grid.DestructibleBlocks = false;
             grid.Editable = false;
@@ -184,6 +189,7 @@ internal static partial class GhostGrids
                 KeepIds = true,
                 Left = unit,
                 LeftMs = Environment.TickCount64,
+                Ran = true,
                 Disabled = disabled,
                 Blocks = grid.BlocksCount,
                 MaxSpeed = grid.IsStatic
@@ -224,6 +230,37 @@ internal static partial class GhostGrids
         });
     }
 
+    /// <summary>SE-3256: the grid leaves this node, and its ghost becomes a shadow that gets
+    /// <paramref name="change"/> from the other node, as <see cref="ApplyShadow"/> does it.</summary>
+    internal static void LeftGridSelfTest(MyCubeGrid grid, Action<MyObjectBuilder_CubeGrid> change)
+    {
+        MyObjectBuilder_CubeGrid Builder() => (MyObjectBuilder_CubeGrid)grid.GetObjectBuilder();
+        MyObjectBuilder_CubeGrid changed = Builder();
+        change(changed);
+        GridState old = Encode(Builder()),
+            next = Encode(changed);
+        ToGhosts(grid.EntityId, "self-test", [grid], []);
+        Ghosts[grid.EntityId].Unit = grid.EntityId;
+        var (header, blocks, removed) = Difference(old, next);
+        if (
+            PatchCause(grid.EntityId, () => Compare(old, next, header, blocks, removed), out _) is
+            { } cause
+        )
+            throw new Exception("the shadow didn't take the change: " + cause);
+    }
+
+    /// <summary>SE-3261: the grid leaves this node, as at the stop of its unit.</summary>
+    internal static void LeaveSelfTest(MyCubeGrid grid) =>
+        Leave(grid.EntityId, "self-test", [grid], []);
+
+    internal static void EndSelfTest(MyCubeGrid grid)
+    {
+        if (grid == null)
+            return;
+        Ghosts.Remove(grid.EntityId);
+        Drop(grid);
+    }
+
     /// <summary>Game thread: the ghosts the stop made follow <paramref name="owner"/>'s feed. False when one of them is
     /// gone, and the unit is ghosted from a new snapshot.</summary>
     private static bool AdoptGhosts(string owner, MyObjectBuilder_CubeGrid[] builders)
@@ -241,15 +278,21 @@ internal static partial class GhostGrids
         }
         foreach (Ghost ghost in ghosts)
         {
-            ghost.Source = owner;
             ghost.Auto = true;
-            Watched[ghost.SourceGrid] = owner;
-            // SE-3116: what the owner's grid lost before this node subscribes.
-            ghost.CompareMs = Environment.TickCount64 + 5000;
-            BuiltAnew[ghost.SourceGrid] = 0;
+            Follow(ghost, owner);
         }
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
         return true;
+    }
+
+    private static void Follow(Ghost ghost, string owner)
+    {
+        ghost.Source = owner;
+        Watched[ghost.SourceGrid] = owner;
+        ghost.Refusals = 0;
+        // SE-3116: what the owner's grid lost before this node subscribes.
+        ghost.CompareMs = Environment.TickCount64 + 5000;
+        BuiltAnew[ghost.SourceGrid] = 0;
     }
 
     /// <summary>Game thread, the end marker: the shadow's entities become the simulated grids. False, with nothing
@@ -332,6 +375,7 @@ internal static partial class GhostGrids
             MyObjectBuilder_CubeGrid builder = builders[i];
             MoveTo(grid, builder);
             grid.DestructibleBlocks = builder.DestructibleBlocks;
+            LateIntegrity.Started(grid);
             grid.Editable = builder.Editable;
             grid.Save = true;
             EnableBodies(grid, ghosts[i].Disabled ?? new List<MyEntity>());
@@ -354,15 +398,22 @@ internal static partial class GhostGrids
                 )
                     DeltaAppliers.ResumeTimer(timer, saved);
             }
+            if (!ghosts[i].Ran)
+                FirstStart(grid);
+            if (ghosts[i].BuiltFor != 0)
+                KeptView.TellUnsynced(grid);
         }
         if (parts is { } mixed)
         {
             AddBuilt(mixed.Created);
             AttachTops(all, whole);
+            DockAgain(ghosts.Select(ghost => ghost.Entity), builders);
             for (int i = 0; i < ghosts.Count; i++)
                 Seat(ghosts[i].Entity, builders[i]);
-            RelockGears(unit, mixed.Created);
+            RelockGears(unit, all);
         }
+        if (StartsOverFrames && whole.Length > 1)
+            PowerOnce.Begin();
         KeepAsleep(unit, whole, all, neighbors, steady);
         UnitService.SetUnitGrids(unit, whole.Select(builder => builder.EntityId));
         ContractOffers.AdoptStarted();
@@ -453,6 +504,9 @@ internal static partial class GhostGrids
             foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
                 switch (block)
                 {
+                    // Its zone closed at the stop.
+                    case MyObjectBuilder_SafeZoneBlock:
+                        return "safe zone block";
                     case MyObjectBuilder_LandingGear { IsLocked: true }:
                         return "landing gear locked";
                     case MyObjectBuilder_ShipConnector { Connected: true }:

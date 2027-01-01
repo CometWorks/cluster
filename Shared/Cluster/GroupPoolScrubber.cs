@@ -115,31 +115,21 @@ internal static class GroupPoolScrubber
         MyCubeGridGroups groups = MyCubeGridGroups.Static;
         if (groups != null)
         {
-            foreach (
-                object instance in new object[]
-                {
-                    groups.Logical,
-                    groups.Physical,
-                    groups.NoContactDamage,
-                    groups.Mechanical,
-                    groups.Electrical,
-                    groups.PhysicalDynamic,
-                    groups.SmallToLargeBlockConnections,
-                }
-            )
-            {
-                dropped += DropPool(instance);
-                (int closedNodes, int released, int failed) = ReleaseClosedNodes(instance);
-                closedGroupNodes += closedNodes;
-                groupNodesReleased += released;
-                groupNodesFailed += failed;
-            }
+            Clean(groups.Logical);
+            Clean(groups.Physical);
+            Clean(groups.NoContactDamage);
+            Clean(groups.Mechanical);
+            Clean(groups.Electrical);
+            Clean(groups.PhysicalDynamic);
+            dropped += DropPool(groups.SmallToLargeBlockConnections);
         }
-        dropped += DropPool(MyGridPhysicalHierarchy.Static);
+        Clean(MyGridPhysicalHierarchy.Static);
+
+        void Clean<TData>(MyGroups<MyCubeGrid, TData> instance)
+            where TData : IGroupData<MyCubeGrid>, new()
         {
-            (int closedNodes, int released, int failed) = ReleaseClosedNodes(
-                MyGridPhysicalHierarchy.Static
-            );
+            dropped += DropPool(instance);
+            (int closedNodes, int released, int failed) = ReleaseClosedNodes(instance);
             closedGroupNodes += closedNodes;
             groupNodesReleased += released;
             groupNodesFailed += failed;
@@ -150,14 +140,7 @@ internal static class GroupPoolScrubber
         if (FixedGridsStatic?.GetValue(null) is MyFixedGrids fixedGrids)
         {
             dropped += DropPool(fixedGrids);
-            List<MyCubeGrid> closed = ClosedGrids(fixedGrids);
-            fixedClosed = closed.Count;
-            foreach (MyCubeGrid grid in closed)
-            {
-                fixedGrids.BreakAllLinks(grid);
-                if (fixedGrids.GetNode(grid) == null)
-                    fixedReleased++;
-            }
+            (fixedClosed, fixedReleased, _) = ReleaseClosedNodes(fixedGrids);
         }
 
         int projectorsForgotten = 0,
@@ -193,6 +176,7 @@ internal static class GroupPoolScrubber
         (int untracked, int trackedEntities) = ScrubProceduralTracking();
         (int hazardReceivers, int hazardReceiversLeft) = ScrubHazardReceivers();
         (int identityHandlers, int identities) = ScrubIdentityHandlers();
+        int neighbors = ClosedGridLinks.ScrubNeighbors();
         m_trackedEntities = trackedEntities;
         m_hazardReceivers = hazardReceiversLeft;
         m_identities = identities;
@@ -203,6 +187,7 @@ internal static class GroupPoolScrubber
             || untracked > 0
             || hazardReceivers > 0
             || identityHandlers > 0
+            || neighbors > 0
         )
             Console.WriteLine(
                 "[ClusterPlugin] group_pool_scrub closedAnimationControllers="
@@ -217,6 +202,8 @@ internal static class GroupPoolScrubber
                     + hazardReceivers
                     + " staleIdentityHandlers="
                     + identityHandlers
+                    + " closedNeighbors="
+                    + neighbors
             );
         if (liveTerminalBlocks > 0)
             Console.WriteLine(
@@ -735,28 +722,21 @@ internal static class GroupPoolScrubber
     ///    neighbours' group data) are the ones a normally closing grid fires too; a grid that throws
     ///    inside them is counted in groupNodesFailed and left for the next scrub.
     /// </summary>
-    private static (int Closed, int Released, int Failed) ReleaseClosedNodes(object instance)
+    private static (int Closed, int Released, int Failed) ReleaseClosedNodes<TData>(
+        MyGroups<MyCubeGrid, TData> instance
+    )
+        where TData : IGroupData<MyCubeGrid>, new()
     {
         if (instance == null)
             return (0, 0, 0);
         List<MyCubeGrid> closed = ClosedGrids(instance);
-        if (closed.Count == 0)
-            return (0, 0, 0);
-        Type type = instance.GetType();
-        bool orphans = type.GetProperty("SupportsOphrans")?.GetValue(instance) is true;
-        MethodInfo breakAll = type.GetMethod("BreakAllLinks", new[] { typeof(MyCubeGrid) });
-        MethodInfo getNode = type.GetMethod("GetNode", new[] { typeof(MyCubeGrid) });
         int released = 0,
             failed = 0;
         foreach (MyCubeGrid grid in closed)
         {
             try
             {
-                if (orphans && instance is MyGroupsBase<MyCubeGrid> groups)
-                    groups.RemoveNode(grid);
-                else
-                    breakAll?.Invoke(instance, new object[] { grid });
-                if (getNode?.Invoke(instance, new object[] { grid }) == null)
+                if (GroupLinks.Release(instance, grid))
                     released++;
             }
             catch (Exception ex)
@@ -767,11 +747,11 @@ internal static class GroupPoolScrubber
                         "[ClusterPlugin] group_pool_scrub release of closed grid "
                             + grid.EntityId
                             + " from "
-                            + type.Name
+                            + instance.GetType().Name
                             + " failed: "
-                            + (ex.InnerException ?? ex).GetType().Name
+                            + ex.GetType().Name
                             + ": "
-                            + (ex.InnerException ?? ex).Message
+                            + ex.Message
                     );
             }
         }

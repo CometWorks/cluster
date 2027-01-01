@@ -378,12 +378,25 @@ internal static partial class GhostGrids
         };
     }
 
-    private static bool StreamAcked(long unit, long grant)
+    /// <summary>The target holds a state of the unit's current <paramref name="grant"/>. A stream outlives a grant that
+    /// was given back until the Registry has heard of it (SE-3379).</summary>
+    private static bool MayFlip(ShadowStream stream, long grant)
+    {
+        lock (stream)
+            return stream.Grant == grant && stream.Acked != null;
+    }
+
+    /// <summary>SE-3377: the target has all it was sent and it is recent, so T can be announced: until then no further state
+    /// goes out.</summary>
+    private static bool StreamSettled(long unit, long grant)
     {
         if (!Streams.TryGetValue(unit, out ShadowStream stream))
             return false;
         lock (stream)
-            return stream.Grant == grant && stream.Acked != null;
+            return stream.Grant == grant
+                && stream.Acked != null
+                && stream.Fresh
+                && Volatile.Read(ref stream.Sending) == 0;
     }
 
     /// <summary>A player in a seat of the unit (placement's report). The flip no longer waits for it (SE-2861).</summary>
@@ -400,24 +413,32 @@ internal static partial class GhostGrids
     /// <summary>Game thread, every frame from <see cref="TickShadows"/>.</summary>
     private static void TickFlips(long nowMs)
     {
-        TickWall();
-        TickParked();
-        TickPreparing(nowMs);
-        TickPlaces(nowMs);
-        TickLifecycle(nowMs);
+        Step("soft wall", TickWall);
+        Step("parked units", TickParked);
+        Step("offline profiles", () => TickPreparing(nowMs));
+        Step("unit places", () => TickPlaces(nowMs));
+        Step("unit pass", () => TickLifecycle(nowMs));
         // A unit this node owns but holds no grids of resumes once the node serves: the startup clean-up drops
         // anything materialized before that.
         if (nowMs >= m_nextResumeCheckMs && UnitService.HasUnits && ClusterRuntime.IsServing)
         {
             m_nextResumeCheckMs = nowMs + 1000;
-            foreach ((long unit, long epoch) in UnitService.Owned())
-                if (Live(unit))
-                    Held[unit] = epoch;
-                else if (
-                    !Resuming.Contains(unit)
-                    && !(Held.TryGetValue(unit, out long held) && held == epoch)
-                )
-                    Resume(unit, epoch);
+            EachUnit(
+                "resume",
+                UnitService.Owned(),
+                owned => owned.Unit,
+                owned =>
+                {
+                    (long unit, long epoch) = owned;
+                    if (Live(unit))
+                        Held[unit] = epoch;
+                    else if (
+                        !Resuming.Contains(unit)
+                        && !(Held.TryGetValue(unit, out long held) && held == epoch)
+                    )
+                        Resume(unit, epoch);
+                }
+            );
         }
         if (Flips.Count == 0 && !AnyStopped && Shadows.Count == 0 && !AutoFlip)
             return;
@@ -426,173 +447,207 @@ internal static partial class GhostGrids
         int queryMs = Math.Max(100, ClusterConfig.GetInt("flip.queryMs"));
         int interval = Math.Max(50, ClusterConfig.GetInt("shadow.intervalMs"));
         if (AutoFlip)
-            foreach (ShadowStream stream in Streams.Values)
-                if (!Flips.ContainsKey(stream.Unit) && StreamAcked(stream.Unit, stream.Grant))
-                    RequestFlip(stream.Unit);
+            EachUnit(
+                "flip request",
+                Streams.Values,
+                stream => stream.Unit,
+                stream =>
+                {
+                    if (
+                        !Flips.ContainsKey(stream.Unit)
+                        && MayFlip(stream, UnitService.FlipOf(stream.Unit).Grant)
+                    )
+                        RequestFlip(stream.Unit);
+                }
+            );
         long wallMs = WallMs;
-        foreach (FlipState flip in Flips.Values.ToArray())
+        EachUnit(
+            "flip",
+            Flips.Values.ToArray(),
+            flip => flip.Unit,
+            flip => TickFlip(flip, nowMs, wallMs, lead, attempts)
+        );
+        EachUnit(
+            "stopped unit",
+            StoppedUnits.Values,
+            stopped => stopped.Unit,
+            stopped => TickStopped(stopped, nowMs, queryMs, interval)
+        );
+        EachUnit(
+            "shadow",
+            Shadows.Values,
+            shadow => shadow.Unit,
+            shadow => AskIfSilent(shadow, nowMs, queryMs)
+        );
+    }
+
+    private static void TickFlip(FlipState flip, long nowMs, long wallMs, int lead, int attempts)
+    {
+        (long grant, _) = UnitService.FlipOf(flip.Unit);
+        if (grant != flip.Grant || UnitService.StateOf(flip.Unit).Role != UnitNodeState.Sim)
         {
-            (long grant, _) = UnitService.FlipOf(flip.Unit);
-            if (grant != flip.Grant || UnitService.StateOf(flip.Unit).Role != UnitNodeState.Sim)
+            Flips.Remove(flip.Unit);
+            return;
+        }
+        if (!flip.Announced)
+        {
+            if (nowMs < flip.NotBeforeMs || !StreamSettled(flip.Unit, flip.Grant))
+                return;
+            // SE-3168: a target that has not answered the last one is asked again when it has.
+            if (AwaitsAnswer(flip, nowMs))
+                return;
+            if (flip.Attempt - flip.Holds - flip.Silent >= attempts)
+            {
+                // Abandon: the owner keeps the unit and gives the grant back.
+                Flips.Remove(flip.Unit);
+                UnitService.Abandon(flip.Unit);
+                Interlocked.Increment(ref m_flipAbandons);
+                Log(
+                    "flip of unit "
+                        + flip.Unit
+                        + " to "
+                        + flip.Target
+                        + " abandoned after "
+                        + flip.Attempt
+                        + " announcements"
+                        + (flip.Holds > 0 ? " (" + flip.Holds + " held for an overlap)" : "")
+                        + (flip.Silent > 0 ? " (" + flip.Silent + " not answered in time)" : "")
+                        + ": grant "
+                        + flip.Grant
+                        + " given back"
+                );
+                return;
+            }
+            // SE-2939: a unit with a new grid in it, or docked to another unit's grids, waits for the unit pass,
+            // which gives the grant back and merges them. A pilot aboard no longer holds the flip (SE-2940).
+            if (NeedsRegroup(flip.Unit))
+                return;
+            // The rock cut near the unit goes first: it is announced once the World Authority has these cuts, and
+            // acked once the target has them (HeldAnnouncement).
+            flip.Cuts ??= CutsNear(flip.Unit, BoxesOf(flip.Unit));
+            string position = flip.Cuts?.Position();
+            if (flip.Cuts != null && position == null)
+            {
+                flip.Attempt++;
+                Raise(ref flip.HeldForCuts, flip.Attempt);
+                HeldAnnouncement(flip, nowMs);
+                return;
+            }
+            flip.Attempt++;
+            flip.Announced = true;
+            flip.TWallMs = wallMs + LeadFor(flip, lead);
+            Interlocked.Increment(ref m_flipAttempts);
+            SendAnnounce(flip, flip.Attempt, flip.TWallMs, position);
+        }
+        else if (Volatile.Read(ref flip.Held) == flip.Attempt)
+            HeldAnnouncement(flip, nowMs);
+        else if (wallMs >= flip.TWallMs)
+        {
+            bool acked = Volatile.Read(ref flip.Acked) == flip.Attempt;
+            VoxelCuts.Near cuts = acked ? CutsNear(flip.Unit, BoxesOf(flip.Unit)) : null;
+            // The World Authority is slow or silent: the unit would stand still, only to come back. It isn't stopped,
+            // and is announced again once these cuts are answered.
+            if (
+                cuts == VoxelCuts.Near.Unknown
+                || cuts?.UnansweredSince is { } since && nowMs - since > SlowAuthorityMs
+            )
+            {
+                Raise(ref flip.HeldForCuts, flip.Attempt);
+                flip.Cuts = cuts;
+                HeldAnnouncement(flip, nowMs);
+                return;
+            }
+            // An older target acks without a look at the cuts, and would start in uncut rock.
+            bool blind = cuts != null && Volatile.Read(ref flip.Looked) != flip.Attempt;
+            if (acked && !blind)
             {
                 Flips.Remove(flip.Unit);
-                continue;
+                StopUnit(flip, nowMs, cuts);
             }
-            if (!flip.Announced)
+            else
             {
-                if (nowMs < flip.NotBeforeMs || !StreamAcked(flip.Unit, flip.Grant))
-                    continue;
-                // SE-3168: a target that has not answered the last one is asked again when it has.
-                if (AwaitsAnswer(flip, nowMs))
-                    continue;
-                if (flip.Attempt - flip.Holds - flip.Silent >= attempts)
-                {
-                    // Abandon: the owner keeps the unit and gives the grant back.
-                    Flips.Remove(flip.Unit);
-                    UnitService.Abandon(flip.Unit);
-                    Interlocked.Increment(ref m_flipAbandons);
-                    Log(
-                        "flip of unit "
-                            + flip.Unit
-                            + " to "
-                            + flip.Target
-                            + " abandoned after "
-                            + flip.Attempt
-                            + " announcements"
-                            + (flip.Holds > 0 ? " (" + flip.Holds + " held for an overlap)" : "")
-                            + (flip.Silent > 0 ? " (" + flip.Silent + " not answered in time)" : "")
-                            + ": grant "
-                            + flip.Grant
-                            + " given back"
-                    );
-                    continue;
-                }
-                // SE-2939: a unit with a new grid in it, or docked to another unit's grids, waits for the unit pass,
-                // which gives the grant back and merges them. A pilot aboard no longer holds the flip (SE-2940).
-                if (NeedsRegroup(flip.Unit))
-                    continue;
-                // The rock cut near the unit goes first: it is announced once the World Authority has these cuts, and
-                // acked once the target has them (HeldAnnouncement).
-                flip.Cuts ??= CutsNear(flip.Unit, BoxesOf(flip.Unit));
-                string position = flip.Cuts?.Position();
-                if (flip.Cuts != null && position == null)
-                {
-                    flip.Attempt++;
-                    Raise(ref flip.HeldForCuts, flip.Attempt);
-                    HeldAnnouncement(flip, nowMs);
-                    continue;
-                }
-                flip.Attempt++;
-                flip.Announced = true;
-                flip.TWallMs = wallMs + LeadFor(flip, lead);
-                Interlocked.Increment(ref m_flipAttempts);
-                SendAnnounce(flip, flip.Attempt, flip.TWallMs, position);
-            }
-            else if (Volatile.Read(ref flip.Held) == flip.Attempt)
-                HeldAnnouncement(flip, nowMs);
-            else if (wallMs >= flip.TWallMs)
-            {
-                bool acked = Volatile.Read(ref flip.Acked) == flip.Attempt;
-                VoxelCuts.Near cuts = acked ? CutsNear(flip.Unit, BoxesOf(flip.Unit)) : null;
-                // The World Authority is slow or silent: the unit would stand still, only to come back. It isn't stopped,
-                // and is announced again once these cuts are answered.
-                if (
-                    cuts == VoxelCuts.Near.Unknown
-                    || cuts?.UnansweredSince is { } since && nowMs - since > SlowAuthorityMs
-                )
-                {
-                    Raise(ref flip.HeldForCuts, flip.Attempt);
-                    flip.Cuts = cuts;
-                    HeldAnnouncement(flip, nowMs);
-                    continue;
-                }
-                // An older target acks without a look at the cuts, and would start in uncut rock.
-                bool blind = cuts != null && Volatile.Read(ref flip.Looked) != flip.Attempt;
-                if (acked && !blind)
-                {
-                    Flips.Remove(flip.Unit);
-                    StopUnit(flip, nowMs, cuts);
-                }
-                else
-                {
-                    flip.Announced = false;
-                    flip.NotBeforeMs = nowMs + lead;
-                    flip.Cuts = null;
-                    bool free = !blind && NotAnswered(flip, nowMs);
-                    Log(
-                        "flip of unit "
-                            + flip.Unit
-                            + ": "
-                            + (
-                                blind
-                                    ? flip.Target
-                                        + " can't tell whether it has the rock cut near it, attempt "
-                                    : "no ack for T of attempt "
-                            )
-                            + flip.Attempt
-                            + ", it simulates on"
-                            + (free ? " and waits for the target" : "")
-                    );
-                }
-            }
-        }
-        foreach (StoppedUnit stopped in StoppedUnits.Values)
-        {
-            if (Volatile.Read(ref stopped.Started) == 1 && !stopped.Released)
-            {
-                stopped.Released = true;
-                IgcDeliveryService.UnitReleased(stopped.Unit, stopped.Target);
-            }
-            if (Volatile.Read(ref stopped.Saved) == 0 && !Saving.ContainsKey(stopped.Unit))
-            {
-                Saving.TryAdd(stopped.Unit, true);
-                WriteUnitSave(
-                    stopped.Unit,
-                    stopped.Builders,
-                    stopped.Stamp,
-                    stopped.WallTicks,
-                    kept => OnStopSaved(stopped, kept),
-                    loose: BuildersOf(stopped.Loose),
-                    pluginStates: stopped.PluginStates
+                flip.Announced = false;
+                flip.NotBeforeMs = nowMs + lead;
+                flip.Cuts = null;
+                bool free = !blind && NotAnswered(flip, nowMs);
+                Log(
+                    "flip of unit "
+                        + flip.Unit
+                        + ": "
+                        + (
+                            blind
+                                ? flip.Target
+                                    + " can't tell whether it has the rock cut near it, attempt "
+                                : "no ack for T of attempt "
+                        )
+                        + flip.Attempt
+                        + ", it simulates on"
+                        + (free ? " and waits for the target" : "")
                 );
             }
-            if (
-                Volatile.Read(ref stopped.Started) == 1
-                && Volatile.Read(ref stopped.Saved) == 1
-                && UnitService.OnStarted(stopped.Unit, stopped.Grant, saved: true)
-            )
-            {
-                DropStopped(stopped.Unit, "the target started and the final state is saved");
-                continue;
-            }
-            if (
-                Volatile.Read(ref stopped.EndAnswered) == 0
-                && Volatile.Read(ref stopped.Sending) == 0
-                && nowMs >= stopped.NextEndMs
-                && !AwaitsCuts(stopped, nowMs)
-            )
-            {
-                stopped.NextEndMs = nowMs + interval;
-                SendEnd(stopped);
-            }
-            if (
-                Volatile.Read(ref stopped.Started) == 0
-                && (Volatile.Read(ref stopped.Refused) == 1 || nowMs - stopped.StoppedMs > queryMs)
-                && UnitService.SetQuery(stopped.Unit)
-                && stopped.Refused == 1
-            )
-                ClusterRuntime.HastenHeartbeats();
         }
-        foreach (ShadowUnit shadow in Shadows.Values)
+    }
+
+    /// <summary>A unit this node stopped for a target that has not taken over for good yet.</summary>
+    private static void TickStopped(StoppedUnit stopped, long nowMs, int queryMs, int interval)
+    {
+        if (Volatile.Read(ref stopped.Started) == 1 && !stopped.Released)
         {
-            long since = Math.Max(shadow.LastStateMs, shadow.AckedTMs);
-            if (
-                since > 0
-                && nowMs - since > queryMs
-                && UnitService.StateOf(shadow.Unit).Role == UnitNodeState.Shadow
-            )
-                UnitService.SetQuery(shadow.Unit);
+            stopped.Released = true;
+            IgcDeliveryService.UnitReleased(stopped.Unit, stopped.Target);
         }
+        if (Volatile.Read(ref stopped.Saved) == 0 && !Saving.ContainsKey(stopped.Unit))
+        {
+            Saving.TryAdd(stopped.Unit, true);
+            WriteUnitSave(
+                stopped.Unit,
+                stopped.Builders,
+                stopped.Stamp,
+                stopped.WallTicks,
+                kept => OnStopSaved(stopped, kept),
+                loose: BuildersOf(stopped.Loose),
+                pluginStates: stopped.PluginStates
+            );
+        }
+        if (
+            Volatile.Read(ref stopped.Started) == 1
+            && Volatile.Read(ref stopped.Saved) == 1
+            && UnitService.OnStarted(stopped.Unit, stopped.Grant, saved: true)
+        )
+        {
+            DropStopped(stopped.Unit, "the target started and the final state is saved");
+            return;
+        }
+        if (
+            Volatile.Read(ref stopped.EndAnswered) == 0
+            && Volatile.Read(ref stopped.Sending) == 0
+            && nowMs >= stopped.NextEndMs
+            && !AwaitsCuts(stopped, nowMs)
+        )
+        {
+            stopped.NextEndMs = nowMs + interval;
+            SendEnd(stopped);
+        }
+        if (
+            Volatile.Read(ref stopped.Started) == 0
+            && (Volatile.Read(ref stopped.Refused) == 1 || nowMs - stopped.StoppedMs > queryMs)
+            && UnitService.SetQuery(stopped.Unit)
+            && stopped.Refused == 1
+        )
+            ClusterRuntime.HastenHeartbeats();
+    }
+
+    /// <summary>A shadow whose owner fell silent asks the Registry who owns the unit.</summary>
+    private static void AskIfSilent(ShadowUnit shadow, long nowMs, int queryMs)
+    {
+        long since = Math.Max(shadow.LastStateMs, shadow.AckedTMs);
+        if (
+            since > 0
+            && nowMs - since > queryMs
+            && UnitService.StateOf(shadow.Unit).Role == UnitNodeState.Shadow
+            && !WorksOn(shadow.Unit)
+        )
+            UnitService.SetQuery(shadow.Unit);
     }
 
     /// <summary>A drill's cut lands some frames after the frame that drilled: the cuts are looked for once more this
@@ -947,6 +1002,20 @@ internal static partial class GhostGrids
     private static void StopUnitNow(FlipState flip, long nowMs, VoxelCuts.Near cuts)
     {
         long started = Stopwatch.GetTimestamp();
+        List<CharacterUnits.Rider> pilots;
+        try
+        {
+            pilots = CharacterUnits.Pilots(UnitGrids(flip.Unit));
+        }
+        catch (Exception exception)
+        {
+            UnitService.Abandon(flip.Unit);
+            Interlocked.Increment(ref m_flipAbandons);
+            Log(
+                $"flip of unit {flip.Unit} to {flip.Target} abandoned, its pilots can't be read: grant {flip.Grant} given back: {exception}"
+            );
+            return;
+        }
         MyObjectBuilder_CubeGrid[] builders = CaptureUnit(flip.Unit, save: true);
         if (builders.Length == 0 || !UnitService.Stop(flip.Unit, flip.Grant))
             return;
@@ -973,31 +1042,13 @@ internal static partial class GhostGrids
             PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)) ?? "{}"
         );
         // SE-2861: the bodies aboard go with the final state, and their clients follow once the target started.
-        CharacterUnits.AtStop(flip.Unit, flip.Target, flip.Grant, grids);
+        CharacterUnits.AtStop(flip.Unit, flip.Target, flip.Grant, grids, pilots);
         IgcDeliveryService.UnitStopped(flip.Unit, grids);
         LooseState[] loose =
             CarriesLoose && Volatile.Read(ref flip.TakesLoose) == flip.Attempt
                 ? TakeLoose(flip.Unit, grids)
                 : [];
-        // A block's safe zone is a separate entity. Closing the block removes it at the source.
-        List<(MyCubeGrid, int)> kept = null;
-        if (
-            KeepEntity
-            && !builders.Any(grid =>
-                grid.CubeBlocks.Any(block =>
-                    block is ObjectBuilders.SafeZone.MyObjectBuilder_SafeZoneBlock
-                )
-            )
-        )
-        {
-            ToGhosts(flip.Unit, flip.Target, grids, builders);
-            kept = grids
-                .Where(grid => Ghosts.ContainsKey(grid.EntityId))
-                .Select(grid => (grid, Ghosts[grid.EntityId].Revision))
-                .ToList();
-        }
-        else
-            CloseNow(grids, returns: true);
+        List<(MyCubeGrid, int)> kept = Leave(flip.Unit, flip.Target, grids, builders);
         StoppedUnit stopped = new StoppedUnit
         {
             Unit = flip.Unit,
@@ -1050,6 +1101,27 @@ internal static partial class GhostGrids
         stopped.NextEndMs = nowMs;
     }
 
+    /// <summary>Game thread, the stop at T: the unit's grids become ghosts, or close with ghost.keepEntity off. The
+    /// ghosts with their revisions, null when the grids closed.</summary>
+    private static List<(MyCubeGrid, int)> Leave(
+        long unit,
+        string target,
+        List<MyCubeGrid> grids,
+        MyObjectBuilder_CubeGrid[] builders
+    )
+    {
+        if (!KeepEntity)
+        {
+            CloseNow(grids, returns: true);
+            return null;
+        }
+        ToGhosts(unit, target, grids, builders);
+        return grids
+            .Where(grid => Ghosts.ContainsKey(grid.EntityId))
+            .Select(grid => (grid, Ghosts[grid.EntityId].Revision))
+            .ToList();
+    }
+
     /// <summary>The final state with the end marker, repeated until the target answers.</summary>
     private static void SendEnd(StoppedUnit stopped)
     {
@@ -1089,6 +1161,8 @@ internal static partial class GhostGrids
                         control.TrimEnd('/')
                             + "/cluster/ghost-shadow?source="
                             + Uri.EscapeDataString(NodeId)
+                            + "&unit="
+                            + stopped.Unit.ToString(CultureInfo.InvariantCulture)
                             + PositionQuery(stopped.Position)
                             + "&sum="
                             + Sum(grids),
@@ -1120,10 +1194,9 @@ internal static partial class GhostGrids
                     else
                     {
                         // Refused: the target promised the Registry not to start, or the unit would start inside a
-                        // grid the target simulates (SE-3029) or in rock it lacks the cuts of, which is no reason to
-                        // wait. The query decides.
-                        if (Unready(answer))
-                            Volatile.Write(ref stopped.Refused, 1);
+                        // grid the target simulates (SE-3029) or in rock it lacks the cuts of. Either way it did not
+                        // start, which is no reason to wait. The query decides.
+                        Volatile.Write(ref stopped.Refused, 1);
                         Volatile.Write(ref stopped.EndAnswered, 1);
                     }
                 }
@@ -1554,6 +1627,25 @@ internal static partial class GhostGrids
             .ToArray();
         shadow.DecodeMs = Us(Stopwatch.GetTimestamp() - started) / 1000;
         ScriptMemory.Arrived(shadow.PluginStates, builders);
+        if (!StartOverFrames(shadow, builders, () => StartUnit(shadow, builders, steady)))
+            StartUnit(shadow, builders, steady);
+        IgcDeliveryService.UnitArriving(
+            shadow.Unit,
+            builders
+                .SelectMany(grid => grid.CubeBlocks)
+                .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_MyProgrammableBlock>()
+                .Select(block => block.EntityId)
+        );
+        Interlocked.Increment(ref m_flipStarts);
+    }
+
+    /// <summary>Game thread, the frame in which the unit of a flip starts here.</summary>
+    private static void StartUnit(
+        ShadowUnit shadow,
+        MyObjectBuilder_CubeGrid[] builders,
+        HashSet<long> steady
+    )
+    {
         // SE-2916: the shadow's entities become the simulated grids where they can.
         if (!StartInPlace(shadow, builders, steady))
             Materialize(
@@ -1563,16 +1655,9 @@ internal static partial class GhostGrids
                 "its shadow at the end marker",
                 steady
             );
+        AwaitPilots(builders);
         BuildLoose(shadow.Unit, shadow.Loose, shadow.WallTicks);
         PluginHandoverService.Arrived(builders.Select(grid => grid.EntityId), shadow.PluginStates);
-        IgcDeliveryService.UnitArriving(
-            shadow.Unit,
-            builders
-                .SelectMany(grid => grid.CubeBlocks)
-                .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_MyProgrammableBlock>()
-                .Select(block => block.EntityId)
-        );
-        Interlocked.Increment(ref m_flipStarts);
     }
 
     // ------------------------------------------------------------------ both: the grids follow the role
@@ -1653,6 +1738,10 @@ internal static partial class GhostGrids
                 long WallTicks
             ) saved = (null, 0, null, null, null, 0);
             object wake = null;
+            // SE-3335: the grids of a large unit that were made over the frames before the one that adds them.
+            Dictionary<long, SlicedBuild> ahead = new();
+            bool sliced = false;
+            string credited = "";
             try
             {
                 // A unit whose flip came back has its final state here and needs no second try.
@@ -1737,19 +1826,30 @@ internal static partial class GhostGrids
                     unit,
                     known.Sum(grid => grid.CubeBlocks.Count),
                     known.Any(grid => grid.IsStatic),
-                    () =>
-                    {
-                        try
-                        {
-                            BuildResumed();
-                        }
-                        catch (Exception exception)
-                        {
-                            Log("build of unit " + unit + " failed: " + exception);
-                        }
-                    }
+                    Build
                 );
             });
+            void Build()
+            {
+                try
+                {
+                    BuildResumed();
+                }
+                catch (Exception exception)
+                {
+                    Log("build of unit " + unit + " failed: " + exception);
+                }
+                finally
+                {
+                    // What the unit didn't take.
+                    foreach (SlicedBuild unused in ahead.Values)
+                        unused.Close();
+                    ahead.Clear();
+                    // Nor held grids, unless their builds have only been started.
+                    if (!Resuming.Contains(unit))
+                        DropHeld(saved.Builders ?? []);
+                }
+            }
             // Game thread: the copy the unit will be built from, as its final state.
             FinalSave Newest()
             {
@@ -1841,13 +1941,40 @@ internal static partial class GhostGrids
                             builders = builders
                                 .Select(grid => (MyObjectBuilder_CubeGrid)entities[grid.EntityId])
                                 .ToArray();
-                            from += " (offline interval credited)";
+                            credited = " (offline interval credited)";
                             Interlocked.Increment(ref m_unitCredits);
                         }
                         catch (Exception exception)
                         {
                             Log("offline credit of unit " + unit + " failed: " + exception.Message);
                         }
+                    wake = null;
+                    from += credited;
+                    if (!sliced)
+                    {
+                        sliced = true;
+                        // Held grids have empty seats, and who still sits here is looked up at the start.
+                        if (LifecycleOn)
+                            builders = CleanResume(unit, builders, pilots: !StartsOverFrames);
+                        saved.Builders = builders;
+                        // The unit still counts as resuming until its grids are in the world.
+                        if (
+                            BuildAhead(
+                                unit,
+                                epoch,
+                                builders,
+                                made =>
+                                {
+                                    ahead = made;
+                                    Build();
+                                }
+                            )
+                        )
+                        {
+                            Resuming.Add(unit);
+                            return;
+                        }
+                    }
                 }
                 else if (
                     parkedStamp >= Math.Max(ownStamp, shadowStamp)
@@ -1907,7 +2034,7 @@ internal static partial class GhostGrids
                     var seated = SeatedIn(builders);
                     if (copy && LifecycleOn)
                         builders = CleanResume(unit, builders);
-                    Materialize(unit, builders, stamp, from);
+                    Materialize(unit, builders, stamp, from, ahead: ahead);
                     SeatAgain(unit, seated);
                 }
                 foreach (var pilot in Pilots(builders))
@@ -1954,7 +2081,7 @@ internal static partial class GhostGrids
     /// <c>unit.buildBudgetMs</c>, at least one, and leaves the rest to the next frames.</summary>
     private static void TickBuilds(long nowMs)
     {
-        if (Builds.Count == 0)
+        if (Builds.Count == 0 || Builds.Held)
             return;
         int budget = ClusterConfig.GetInt("unit.buildBudgetMs");
         int built = Builds.RunFrame(budget).Count;
@@ -2142,7 +2269,8 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid[] builders,
         long stamp,
         string from,
-        HashSet<long> steady = null
+        HashSet<long> steady = null,
+        Dictionary<long, SlicedBuild> ahead = null
     )
     {
         long started = Stopwatch.GetTimestamp();
@@ -2150,7 +2278,7 @@ internal static partial class GhostGrids
         CharacterRegistryService.NoteHandedOver(Pilots(builders));
         try
         {
-            MaterializeNow(unit, builders, stamp, from, steady);
+            MaterializeNow(unit, builders, stamp, from, steady, ahead);
         }
         finally
         {
@@ -2190,12 +2318,15 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid[] builders,
         long stamp,
         string from,
-        HashSet<long> steady
+        HashSet<long> steady,
+        Dictionary<long, SlicedBuild> ahead
     )
     {
+        if (StartHeld(unit, builders, stamp, from, steady))
+            return;
         CloseShadows(unit, builders);
         Shadows.Remove(unit);
-        List<MyEntity> created = Create(unit, builders);
+        List<MyEntity> created = Create(unit, builders, ahead);
         List<MyCubeGrid> neighbors = SleepingNeighbors(created);
         ProtectStart(builders);
         AddBuilt(created);
@@ -2249,6 +2380,7 @@ internal static partial class GhostGrids
         foreach (MyObjectBuilder_CubeGrid builder in builders)
         {
             Watched.TryRemove(builder.EntityId, out _);
+            SetHeld(builder.EntityId, false);
             if (Ghosts.Remove(builder.EntityId, out Ghost ghost) && ghost.Entity != null)
             {
                 if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
@@ -2293,15 +2425,28 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: the unit's grids from their builders, not in the world yet.</summary>
-    private static List<MyEntity> Create(long unit, IEnumerable<MyObjectBuilder_CubeGrid> builders)
+    private static List<MyEntity> Create(
+        long unit,
+        IEnumerable<MyObjectBuilder_CubeGrid> builders,
+        Dictionary<long, SlicedBuild> ahead = null
+    )
     {
         List<MyEntity> created = new List<MyEntity>();
         foreach (MyObjectBuilder_CubeGrid builder in builders)
-            if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
+        {
+            MyEntity made =
+                ahead != null && ahead.Remove(builder.EntityId, out SlicedBuild build)
+                    ? build.Register()
+                    : null;
+            if (
+                (made ?? MyEntities.CreateFromObjectBuilder(builder, fadeIn: false))
+                is MyEntity entity
+            )
             {
                 created.Add(entity);
                 LogMissing(unit, builder, entity);
             }
+        }
         return created;
     }
 
@@ -2644,7 +2789,7 @@ internal static partial class GhostGrids
             resumesInPlace = Interlocked.Read(ref m_keptResumes),
             scripts = ScriptMemory.Status(),
             refusedResumesRebuilt = Interlocked.Read(ref m_rebuiltResumes),
-            buildsWaiting = Builds.Count,
+            buildsWaiting = Builds.Count + (Builds.Held ? 1 : 0),
             overlapHolds = Interlocked.Read(ref m_overlapHolds),
             overlapShapeTests = Interlocked.Read(ref m_overlapShapeTests),
             heldAnnouncements = Interlocked.Read(ref m_flipHolds),
@@ -2736,6 +2881,18 @@ internal static class UnitFaults
 
     /// <summary>SE-3168: end markers whose state loses a block at the target before it is compared.</summary>
     internal static int LoseBlock;
+
+    /// <summary>SE-3407: connectors that throw halfway through letting go before their grid is built again.</summary>
+    internal static int FailUndock;
+
+    /// <summary>SE-2848: starts over frames that throw once the unit runs.</summary>
+    internal static int FailStarted;
+
+    /// <summary>SE-2848: held grids whose mod logic throws at the start, so they are built again.</summary>
+    internal static int FailLogic;
+
+    /// <summary>SE-3416: the seats of a unit that starts count as without their pilots until this limit in ms.</summary>
+    internal static int HoldSeats;
 
     internal static void LinkDelay()
     {

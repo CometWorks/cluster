@@ -299,32 +299,39 @@ Safety configurations use node symmetry; the liveness ones do not.
 
 ### The start wait
 
-`StartWait.tla` ([SE-3008](https://tasks.cometworks.se/tasks/SE-3008)) is a module of its own: one unit that was
-loaded at the stop, the player who was aboard, the regular node slots of two regions, one of them a hot spare,
+`StartWait.tla` ([SE-3008](https://tasks.cometworks.se/tasks/SE-3008)) is a module of its own: the units that were
+loaded at the stop, the player who was aboard each, the regular node slots of two regions, one of them a hot spare,
 and a start in which the nodes register in any order. The main model has no spare and lets `Reassign` pick any
-Active node, so it can't show where the unit starts.
+Active node, so it can't show where a unit starts. [SE-3439](https://tasks.cometworks.se/tasks/SE-3439) gave it three
+units, none near another, and the action that divides them.
 
 | Model | Code |
 | --- | --- |
 | `Register(n)`, `Starters` | `GatewayRegistry.Register` (`NoteRegisteredHere`); a slot outside `Starters` stays down for the whole start |
 | `Expire`, `expired` | `UnitOwnership.StartWaitHolds`: `unit.startWaitSeconds` after the first registration with this Registry process |
 | `Reassign(n)`, `Ordered`, `Preferred` | `UnitOwnership.ReconcileUnits`, `ReassignTarget`: the unit's region first, there a regular node before a spare, then the other regions; with `Wait` only a regular node of the unit's region until the deadline. Whether the node serves already (SE-3066), save copies, host and unit count only choose among equals and are left out |
+| `Divide`, `Missing`, `Divided(f)`, `Planned` | `GatewayRegistry.StartTargets`, `PlannedRegulars` and `StartSplit.Plan` with `unit.startSplit` (`Split`): nothing until all planned regular nodes of the region have registered or the deadline has passed, then all units in one sweep. The model only asks that no node stays empty while another gets two units; the weights, the contact groups and the way back to the old node are the self-test's |
 | `Join` | `ResolveCharacterRoute`: a body aboard a unit joins the unit's owner, and is held while the unit has none. The holds of a join that loads something (`CharacterLoadNode`, a dead row on a spare) are the self-test's |
 
-`Wait` FALSE is the code before the fix. `StartsInRegion` says the unit starts on a regular node of its region
-unless the deadline has passed; `NotOnSpare` says the same of the player and a hot spare; `Starts` says the
-player joins in the end, whichever nodes come.
+`Wait` FALSE is the code before SE-3008, `Split` FALSE the code before SE-3439. `StartsInRegion` says a unit starts on a
+regular node of its region unless the deadline has passed; `NotOnSpare` says the same of the player and a hot spare; `WithUnit`
+says a player joins where its unit is, which has one owner from its first assignment on; `Spread` says no planned node of
+the region stays empty while another has two units, unless the deadline has passed; `Starts` says every player joins in
+the end, whichever nodes come.
 
 | Configuration | Nodes that start | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `StartFirstRegistered.cfg` (CI) | all, `Wait` off | `StartsInRegion` violated | 27, 22 | 1 s |
-| `StartWaits.cfg` (CI) | all | pass | 399, 159 | 1 s |
-| `StartRegionDown.cfg` (CI) | the region's spare and the other region's node | pass | 21, 15 | 1 s |
-| `StartOtherRegionOnly.cfg` (CI) | the other region's node | pass | 5, 5 | 1 s |
+| `StartFirstRegistered.cfg` (CI) | all, `Wait` and `Split` off | `StartsInRegion` violated | 40, 34 | 1 s |
+| `StartAllOnOne.cfg` (CI) | all, `Split` off | `Spread` violated | 12, 12 | 1 s |
+| `StartWaits.cfg` (CI) | all | pass | 2559, 863 | 1 s |
+| `StartNodeMissing.cfg` (CI) | all but one regular node of the region | pass | 276, 111 | 1 s |
+| `StartRegionDown.cfg` (CI) | the region's spare and the other region's node | pass | 77, 39 | 1 s |
+| `StartOtherRegionOnly.cfg` (CI) | the other region's node | pass | 16, 11 | 1 s |
 
-2026-12-22, TLC 2.19, 4 workers. The counts of the run that ends at the violation vary.
+2027-01-01, TLC 2.19, 4 workers. The counts of the runs that end at a violation vary.
 
-The Registry's self-test `start-wait` runs the same orders against the code, with the joins the model leaves out.
+The Registry's self-tests `start-wait` and `start-split` run the same orders against the code, with the joins and the
+division the model leaves out.
 
 ## Findings
 

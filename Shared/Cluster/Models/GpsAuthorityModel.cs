@@ -115,7 +115,7 @@ public static class GpsAuthorityCodec
         return request;
     }
 
-    private static bool Valid(GpsAuthorityEntry entry) =>
+    internal static bool Valid(GpsAuthorityEntry entry) =>
         entry.IdentityId >= 0
         && double.IsFinite(entry.X)
         && double.IsFinite(entry.Y)

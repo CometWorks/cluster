@@ -61,6 +61,7 @@ from pathlib import Path
 
 import bench as bench_module
 from cluster import wait_until
+from given_objects import check_given, check_never_loaded
 from scenarios_ai import _post_json
 from scenarios_core import CLIENT_ID, _character, _enter_nearest_cockpit, _lines
 from scenarios_wa import _session as _session_of
@@ -3014,7 +3015,12 @@ def run(bench, keep: str, legs: list[str]) -> None:
                 False,
                 f"{type(error).__name__}: {error}"[:400],
             )
+        try:
+            check_given(rig, name)
+        except Exception as error:  # noqa: BLE001 - the other legs still tell something
+            bench.check(f"{name}: what its clients lack", False, repr(error)[:300])
     rig.sound_works()
+    check_never_loaded(rig, (N1, N2))
     rig.verdict()
 
 

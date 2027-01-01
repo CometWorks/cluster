@@ -3,17 +3,18 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use relay::backlog::{CLIENT_PACKETS, RELIABLE_AGE, SERVER_PACKETS, STATE_AGE};
+use relay::backlog::{HELD_CLIENT_PACKETS, RELIABLE_AGE, SERVER_PACKETS, STATE_AGE};
 use relay::{Event, LinkId, Packet, Which};
 
 use crate::node::NodeCmd;
 use crate::shared::Shared;
 use crate::worker::report;
 
-/// The most packets and bytes. A node that lets a client go sends all that waits there at once.
+/// The most packets and bytes. A node that lets a client go sends all that waits there at once,
+/// and a session what its client sent during a change of node.
 fn limits(side: Which) -> (usize, usize) {
     match side {
-        Which::Client => (CLIENT_PACKETS, 16 * 1024 * 1024),
+        Which::Client => (HELD_CLIENT_PACKETS, 16 * 1024 * 1024),
         Which::Server => (SERVER_PACKETS, 48 * 1024 * 1024),
     }
 }

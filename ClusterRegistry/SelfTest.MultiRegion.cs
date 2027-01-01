@@ -704,8 +704,11 @@ internal static partial class SelfTest
         private readonly object _sendLock = new();
         private readonly Timer _heartbeats;
 
+        public int Port { get; }
+
         public ScriptedTcpRelay(int port, string id, string region, string token)
         {
+            Port = port;
             for (int attempt = 0; ; attempt++)
             {
                 try

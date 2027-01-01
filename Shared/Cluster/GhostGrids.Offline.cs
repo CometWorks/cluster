@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using Sandbox.Game.Entities;
 using VRage.Game;
+using VRage.ObjectBuilders;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -122,6 +123,11 @@ internal static partial class GhostGrids
 
         /// <summary>SE-2945: its grids' rows for the offline grid lists, reported once the save is kept.</summary>
         public object[] GridRows;
+        public UnitKeep Keep;
+        public MesUnits.Facts Npc;
+
+        /// <summary>SE-3263: sends its ledger with the parked positions, before the unit is offered.</summary>
+        public Action SendLedger;
         public long Stamp;
         public long WallTicks;
         public int Saved;
@@ -187,14 +193,29 @@ internal static partial class GhostGrids
             Log("offline profiles of unit " + unit + " not captured: " + exception.Message);
         }
         object[] rows = null;
+        UnitKeep keep = null;
+        MesUnits.Facts npc = null;
+        MyObjectBuilder_EntityBase[] loose = CaptureLoose(unit, controlled: false);
         try
         {
             rows = OfflineGridRows.Rows(grids);
+            keep = KeepOf(grids);
+            npc = MesUnits.Of(builders, loose);
         }
         catch (Exception exception)
         {
             // A node reads them from the save instead (OfflineUnitGrids' backfill).
             Log("offline grid rows of unit " + unit + " not captured: " + exception.Message);
+        }
+        Action sendLedger = null;
+        try
+        {
+            sendLedger = OfflineUnitService.Final(unit, grids);
+        }
+        catch (Exception exception)
+        {
+            // The last regular report stays, up to a minute old.
+            Log("ledger of unit " + unit + " not captured: " + exception.Message);
         }
         BoundingSphereD sphere =
             grids.Count == 0
@@ -207,7 +228,7 @@ internal static partial class GhostGrids
             Unit = unit,
             Unload = number,
             Builders = builders,
-            Loose = CaptureLoose(unit, controlled: false),
+            Loose = loose,
             Profiles = profiles,
             PluginStates = ScriptMemory.Leaving(
                 grids,
@@ -216,6 +237,9 @@ internal static partial class GhostGrids
             Sphere = sphere,
             Rest = RestOf(grids),
             GridRows = rows,
+            Keep = keep,
+            Npc = npc,
+            SendLedger = sendLedger,
             Stamp = NextStamp(),
             WallTicks = DateTime.UtcNow.Ticks,
         };
@@ -258,8 +282,11 @@ internal static partial class GhostGrids
                     parked.Unit,
                     parked.Stamp,
                     parked.GridRows,
-                    OfflineGridRows.Bags(parked.Loose)
+                    OfflineGridRows.Bags(parked.Loose),
+                    parked.Keep,
+                    parked.Npc
                 );
+                parked.SendLedger?.Invoke();
                 UnitService.OnParkSaved(parked.Unit, parked.Unload, parked.Stamp);
                 Log("parked state of unit " + parked.Unit + " saved: offered to the Registry");
             },
@@ -274,9 +301,16 @@ internal static partial class GhostGrids
     /// <summary>Game thread, from <see cref="TickFlips"/>: a parked state whose save failed is written again.</summary>
     private static void TickParked()
     {
-        foreach (ParkedUnit parked in ParkedUnits.Values)
-            if (Volatile.Read(ref parked.Saved) == 0 && !Saving.ContainsKey(parked.Unit))
-                SaveParked(parked);
+        EachUnit(
+            "parked unit",
+            ParkedUnits.Values,
+            parked => parked.Unit,
+            parked =>
+            {
+                if (Volatile.Read(ref parked.Saved) == 0 && !Saving.ContainsKey(parked.Unit))
+                    SaveParked(parked);
+            }
+        );
     }
 
     /// <summary>Game thread: OnRefuse: the Registry refused the offer, the parked state is simulated again.</summary>

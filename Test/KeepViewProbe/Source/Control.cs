@@ -7,6 +7,7 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
+using VRage.Game;
 using VRage.Game.Entity;
 
 namespace KeepViewProbe;
@@ -24,7 +25,7 @@ internal static class Control
             return;
         MyCharacter body = me.Character;
         string now =
-            $",\"holds\":\"{Name(me.Controller?.ControlledEntity?.Entity as MyEntity)}\",\"body\":\"{Name(body)}\",\"bodyBy\":\"{body?.ControllerInfo?.Controller?.Player?.Id}\",\"uses\":\"{Name(body?.UsingEntity)}\",\"session\":\"{Name(MySession.Static.ControlledEntity as MyEntity)}\",\"camera\":\"{MySession.Static.CameraController?.GetType().Name}\",\"map\":\"{string.Join(' ', Sync.Players.ControlledEntities.Where(x => x.Value == me.Id).Select(x => x.Key))}\",\"cache\":\"{Cache(me)}\"";
+            $",\"holds\":\"{Name(me.Controller?.ControlledEntity?.Entity as MyEntity)}\",\"body\":\"{Name(body)}\",\"bodyBy\":\"{body?.ControllerInfo?.Controller?.Player?.Id}\",\"uses\":\"{Name(body?.UsingEntity)}\",\"session\":\"{Name(MySession.Static.ControlledEntity as MyEntity)}\",\"camera\":\"{MySession.Static.CameraController?.GetType().Name}\",\"mode\":\"{MySession.Static.GetCameraControllerEnum()}\",\"map\":\"{string.Join(' ', Sync.Players.ControlledEntities.Where(x => x.Value == me.Id).Select(x => x.Key))}\",\"cache\":\"{Cache(me)}\"";
         if (now != last)
             Plugin.Write("control", last = now);
     }
@@ -65,5 +66,20 @@ internal static class TakePatch
         Plugin.Write(
             "take",
             $",\"player\":\"{__instance.Player?.Id}\",\"entity\":\"{Control.Name(entity as MyEntity)}\",\"by\":\"{entity?.ControllerInfo?.Controller?.Player?.Id}\",\"stack\":\"{string.Join(" < ", new System.Diagnostics.StackTrace(2, false).GetFrames().Take(7).Select(x => x.GetMethod()?.Name))}\""
+        );
+}
+
+/// <summary>SE-3261: every change of the camera, with who asked for it.</summary>
+[HarmonyPatch(typeof(MySession), nameof(MySession.SetCameraController))]
+internal static class CameraPatch
+{
+    [HarmonyPostfix]
+    private static void Postfix(
+        MyCameraControllerEnum cameraControllerEnum,
+        VRage.ModAPI.IMyEntity cameraEntity
+    ) =>
+        Plugin.Write(
+            "camera",
+            $",\"asked\":\"{cameraControllerEnum}\",\"entity\":\"{Control.Name(cameraEntity)}\",\"now\":\"{MySession.Static?.CameraController?.GetType().Name}\",\"stack\":\"{string.Join(" < ", new System.Diagnostics.StackTrace(2, false).GetFrames().Take(7).Select(x => x.GetMethod()?.Name))}\""
         );
 }

@@ -136,6 +136,9 @@ internal static class BlockZoneReplicas
             if (state.Role != UnitNodeState.Sim)
                 continue;
             BoundingSphereD sphere = zone.PositionComp.WorldVolume;
+            // The other nodes can't enforce such a zone, and the report has no form for its numbers
+            if (!sphere.Center.IsValid() || !double.IsFinite(sphere.Radius))
+                continue;
             try
             {
                 var builder = (MyObjectBuilder_SafeZone)zone.GetObjectBuilder();

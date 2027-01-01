@@ -29,7 +29,7 @@ internal sealed class NodeLoad
 
     private const double SimLoadMinSampleSeconds = 0.5;
     private const double SimLoadEmaTauSeconds = 10.0;
-    private Dictionary<long, long> m_lastSimTicks = new Dictionary<long, long>();
+    private Dictionary<long, (long Ticks, double Since)> m_lastSimTicks = new();
     private long m_lastSampleStamp;
     private long m_lastPhysTicks;
 
@@ -68,11 +68,14 @@ internal sealed class NodeLoad
         // wire: Registries before SE-2946 read "partitions" as an array and iterate it.
         return string.Format(
             CultureInfo.InvariantCulture,
-            "{{\"syncDistance\":{0:R},\"margin\":{1:R},\"simulationRatio\":{2:R},\"threadLoad\":{3:R},\"simLoadSupported\":true,\"unitsLoadUs\":{4:R},\"encounters\":{{{5}}},\"partitions\":[],\"evaluatedAt\":{6:R}}}",
+            "{{\"syncDistance\":{0:R},\"margin\":{1:R},\"simulationRatio\":{2:R},\"threadLoad\":{3:R},\"simLoadSupported\":true,\"unitsLoadUs\":{4:R},\"freeMemoryMb\":{7},\"encounters\":{{{5}}},\"partitions\":[],\"evaluatedAt\":{6:R}}}",
             VRage.Network.MyLayers.GetSyncDistance(),
             // The Registry's co-location envelope around the units is the sync distance plus this.
             (double)ClusterConfig.GetInt("partition.margin"),
-            Sandbox.Game.Multiplayer.Sync.ServerSimulationRatio,
+            // A dormant node ticks at dormant.hz by design, which isn't slow (as in DiagSnapshot).
+            ClusterRuntime.IsDormant
+                ? 1f
+                : Sandbox.Game.Multiplayer.Sync.ServerSimulationRatio,
             Sandbox.Game.Multiplayer.Sync.ServerThreadLoadSmooth,
             UnitsLoadUs,
             string.Join(
@@ -88,8 +91,16 @@ internal sealed class NodeLoad
                         )
                     )
             ),
-            ClusterRuntime.ClusterMilliseconds()
+            ClusterRuntime.ClusterMilliseconds(),
+            FreeMemoryMb()
         );
+    }
+
+    // SE-3262: of the host, as of the last garbage collection, which a node does several times a minute.
+    private static long FreeMemoryMb()
+    {
+        GCMemoryInfo memory = GC.GetGCMemoryInfo();
+        return Math.Max(1, (memory.TotalAvailableMemoryBytes - memory.MemoryLoadBytes) >> 20);
     }
 
     /// <summary>
@@ -146,7 +157,8 @@ internal sealed class NodeLoad
             return;
         long physTicks = MyPhysicsSeams.StepWallTicks;
         double physDeltaTicks = physTicks - m_lastPhysTicks;
-        Dictionary<long, long> seenTicks = new Dictionary<long, long>(m_lastSimTicks.Count);
+        Dictionary<long, (long Ticks, double Since)> seenTicks = new(m_lastSimTicks.Count);
+        double nowSeconds = stamp / (double)Stopwatch.Frequency;
         // SE-2483: the same per grid, for the per-grid cost.
         List<(long Id, double Ticks, bool Active)> memberRows = new List<(long, double, bool)>(
             m_lastSimTicks.Count
@@ -163,14 +175,21 @@ internal sealed class NodeLoad
             int grids = 0;
             foreach (MyCubeGrid grid in GhostGrids.UnitGrids(unit))
             {
-                long ticks = grid.SimCostTicks;
-                seenTicks[grid.EntityId] = ticks;
-                // No previous sample (fresh spawn or a just-built copy): its counter IS the delta - the entity
-                // accumulated everything since it appeared here.
-                long delta =
-                    ticks - (m_lastSimTicks.TryGetValue(grid.EntityId, out long last) ? last : 0);
-                updateTicks += delta;
                 bool active = grid.Physics != null && grid.Physics.IsActive;
+                if (active)
+                    totalActiveBodies++;
+                if (
+                    MemberCosts.Delta(
+                        m_lastSimTicks,
+                        seenTicks,
+                        grid.EntityId,
+                        grid.SimCostTicks,
+                        nowSeconds
+                    )
+                    is not { } delta
+                )
+                    continue;
+                updateTicks += delta;
                 if (active)
                     activeBodies++;
                 grids++;
@@ -179,7 +198,6 @@ internal sealed class NodeLoad
             if (grids == 0)
                 continue;
             rawUnits[unit] = (updateTicks, activeBodies, grids);
-            totalActiveBodies += activeBodies;
         }
         m_lastSimTicks = seenTicks; // swap = prune of departed entities
         double ticksToUsPerSecond = 1_000_000.0 / Stopwatch.Frequency / elapsedSeconds;

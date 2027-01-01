@@ -23,6 +23,12 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    simulates on
   late-ack-lead    every ack takes 1.5 s: the owner announces T further ahead, and the unit flips
   late-ack-silent  every ack takes 2.5 s: the owner simulates on and gives the grant back after flip.readyWaitSeconds
+  given-back       SE-3379: flip.auto on, every ack late: the owner gives the grant back while its shadow stream still
+                   lives, and the tick of the ghost grids goes on without an exception
+  tick-fault       SE-3379: flip.auto on, two stations granted to node-2. One fails in every tick of node-1: the other
+                   flips all the same, and the first one once its fault is gone
+  save-fault       SE-3379: taking the station's state for its save fails on node-1: another station is saved all the
+                   same, and this one again once the fault is gone
   cut-before-t     the link between the nodes is cut before the announcement: the silent shadow asks, the probe ends
                    the grant, the owner keeps the unit at a new epoch
   plugin-move      plugin state arrives once despite a lost started reply
@@ -30,6 +36,9 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   plugin-park      the station's combat cooldown and plugin state survive parking and loading on another node
   plugin-stay      a stopped source that resumes gets Stayed, not Left
   cut-after-stop   the end marker never arrives: the Registry probes the target, the owner resumes at a new epoch
+  next-grant       SE-3444: the same, and node-1's game thread drops the stopped copy 2 s after the heartbeat thread has
+                   made node-1 the owner again. It asks the Registry nothing in between, and the next grant flips the
+                   unit at the first try
   cut-before-started  the target started but its answer is lost: the owner learns it from the Registry
   kill-presync     the owner is killed while its shadow is current: the unit resumes on whichever node the Registry
                    names (the shadow's query can beat the lease), from a state no older than before the kill
@@ -102,6 +111,15 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    or its body has no rigid body: node-1 lives on
   touching-taken   SE-3029: the second station is one block and 3 cm beside the unit's (landing gear distance): the
                    flip goes through with no hold, and neither station loses a block
+  overlap-placed   SE-3230: placement is on and the unit rests inside a static station of node-2. node-2 refuses it, and
+                   placement orders that takeover once in two minutes; the idle unit still unloads, and node-1, removed
+                   from the cluster, closes without waiting for it. --red (unit.refusedSeconds 0): ordered again and
+                   again, no unload, and node-1 waits out its five minutes. Runs by itself, only when named:
+                   the removal needs node control, which the other cases can't have
+  drain-idle       SE-3231: node-1 is removed while it simulates idle ships with a refinery and an assembler
+                   (--idle-ships, 12). They go to node-2, at most unit.maxPendingMoves at a time, node-1 closes within
+                   a minute, and they unload on node-2. Before the fix each was profiled for up to four minutes on
+                   node-1 first. Runs by itself, only when named, like overlap-placed
   inside-rest      SE-3029, compiled only, not run: the second station's armor row lies 1.5 m deep in the unit's
                    upper row (battery, containers, cockpit), both at rest: no full cube is inside a full cube, and the
                    blocks' shapes decide. node-2 holds the acks, node-1 keeps the unit. Red arm: --red
@@ -145,7 +163,7 @@ import uuid
 from datetime import datetime, timezone
 
 import bench as bench_module
-from cluster import wait_until
+from cluster import ClusterError, wait_until
 from ownership import sim_overlap
 
 N1, N2 = "node-1", "node-2"
@@ -156,12 +174,16 @@ CASES = [
     "late-ack",
     "late-ack-lead",
     "late-ack-silent",
+    "given-back",
+    "tick-fault",
+    "save-fault",
     "cut-before-t",
     "plugin-move",
     "plugin-stay",
     "plugin-park",
     "plugin-save",
     "cut-after-stop",
+    "next-grant",
     "cut-before-started",
     "two-flips",
     "kill-presync",
@@ -200,6 +222,10 @@ CASES = [
     "wall-eject",
     "placement-idle",
 ]
+# These need node control, under which the other cases can't restart their nodes: one per run.
+NODE_CONTROL_CASES = ("overlap-placed", "drain-idle")
+# drain-idle: ships with production blocks on the node that retires (--idle-ships).
+IDLE_SHIPS = 12
 CONFIG = {
     "offline.enabled": "false",
     "shadow.intervalMs": "500",
@@ -270,6 +296,8 @@ def fault(bench, name: str, **values) -> None:
 
 def clear_faults(bench) -> None:
     for name in (N1, N2):
+        if node_closed(bench, name):  # by a case that removes it
+            continue
         fault(
             bench,
             name,
@@ -282,6 +310,7 @@ def clear_faults(bench) -> None:
             messageDelayMs=0,
             holdOffer=0,
             resumeHoldMs=0,
+            reconcileDelayMs=0,
             parkDelayMs=0,
             blindAnnounce=0,
         )
@@ -301,6 +330,7 @@ class Case:
         medbay: bool = False,
         job: bool = False,
         bodies: str = "0",
+        rotors: int = 0,
     ):
         self.bench = bench
         self.name = name
@@ -312,16 +342,17 @@ class Case:
             N1,
             f"/shadow-test-spawn?x={self.x}&y=0&z=0&owner=0&rotor={int(rotor)}"
             f"&static={int(static)}&medbay={int(medbay)}&job={int(job)}"
-            f"&bodies={bodies}",
+            f"&bodies={bodies}&rotors={rotors}",
             "POST",
         )
         self.grid = spawned["grid"]
         self.medbay = spawned.get("medbay", 0)
-        if rotor:
+        grids = 1 + int(rotor) + rotors
+        if grids > 1:
             wait_until(
-                lambda: station(bench, N1, self.grid).get("groupGrids") == 2,
+                lambda: station(bench, N1, self.grid).get("groupGrids") == grids,
                 30,
-                f"{name}: the rotor top is attached",
+                f"{name}: the rotor tops are attached",
             )
         first = station(bench, N1, self.grid)
         wait_until(
@@ -342,17 +373,19 @@ class Case:
             30,
             f"{name}: node-1 owns the unit",
         )
-        if rotor:
-            # A later unit pass that adds the top gives a grant back.
-            wait_until(
+        self.grids = [self.grid]
+        if grids > 1:
+            # A later unit pass that adds the tops gives a grant back.
+            self.grids = wait_until(
                 lambda: len(
-                    node(bench, N1, f"/lifecycle-test-state?ids={self.grid}")[
+                    held := node(bench, N1, f"/lifecycle-test-state?ids={self.grid}")[
                         "entities"
                     ][0]["unitGrids"]
                 )
-                == 2,
+                == grids
+                and held,
                 30,
-                f"{name}: the unit holds the rotor top",
+                f"{name}: the unit holds the rotor tops",
             )
 
     def check(self, label: str, ok: bool, detail: str = "") -> bool:
@@ -919,6 +952,105 @@ def gives_back(bench, case: Case, ack_ms: int, after_s: int) -> None:
     case.finish(N1, 0, "nothing (node-1 never stopped)")
 
 
+def failed_ticks(bench, name: str) -> list[str]:
+    """The exceptions out of the node's ghost grid tick; both forms are written once a minute at most."""
+    return [
+        line[:300]
+        for path in sorted(bench.run_root.glob(f"{name}.log*"))
+        for line in path.read_text(errors="replace").splitlines()
+        if "tick failed at" in line
+    ]
+
+
+def case_given_back(bench, case: Case) -> None:
+    before = failed_ticks(bench, N1)
+    bench.cluster.handover_config({"flip.auto": "true", "flip.readyWaitSeconds": "0"})
+    try:
+        # Longer than the longest lead (2 s), shorter than flip.queryMs: a target that asks the Registry first ends the
+        # grant another way.
+        fault(bench, N2, ackDelayMs=2500)
+        abandons = flips(bench, N1)["abandons"]
+        bench.cluster.post(f"/registry/units/grant?unit={case.grid}&target={N2}")
+        wait_until(
+            lambda: flips(bench, N1)["abandons"] > abandons,
+            30,
+            "given-back: the owner gives the grant back",
+        )
+        wait_until(
+            lambda: row(bench, case.grid)["Grant"] is None,
+            30,
+            "given-back: the Registry clears the grant",
+        )
+        # The stream ends with the Registry's next answer.
+        time.sleep(2)
+    finally:
+        bench.cluster.handover_config(
+            {"flip.auto": None, "flip.readyWaitSeconds": None}
+        )
+    found = failed_ticks(bench, N1)[len(before) :]
+    case.check("no tick of node-1 failed", not found, "; ".join(found))
+    r = row(bench, case.grid)
+    case.check("node-1 keeps the unit", r["Owner"]["Node"] == N1, json.dumps(r))
+    case.finish(N1, 0, "nothing (node-1 never stopped)")
+    for name in (N1, N2):
+        result = node(bench, name, "/self-test?section=stale-grant")
+        case.check(f"self-test stale-grant on {name}", result.get("ok") is True)
+
+
+def case_tick_fault(bench, case: Case) -> None:
+    other = Case(bench, "tick-fault-other", case.index, offset=5000)
+    bench.cluster.handover_config({"flip.auto": "true"})
+    try:
+        node(bench, N1, f"/tick-fault?unit={case.grid}", "POST")
+        for each in (case, other):
+            bench.cluster.post(f"/registry/units/grant?unit={each.grid}&target={N2}")
+        try:
+            other.owner_is(N2, timeout=30)
+            moved = True
+        except Exception:  # noqa: BLE001 - the check below says it
+            moved = False
+        role = units(bench, N1, case.grid)["role"]
+        thrown = node(bench, N1, "/tick-fault?unit=1", "POST")["thrown"]
+        case.check(
+            "the other station flips while this one fails in every tick",
+            moved and role == "sim" and thrown > 10,
+            f"moved {moved}, this one {role}, {thrown} faults",
+        )
+        case.owner_is(N2)
+        case.check("without the fault it flips, too", True)
+        other.owner_is(N2)
+    finally:
+        node(bench, N1, "/tick-fault?unit=1", "POST")
+        bench.cluster.handover_config({"flip.auto": None})
+    for each in (case, other):
+        each.finish(N2, 0, "nothing")
+
+
+def case_save_fault(bench, case: Case) -> None:
+    other = Case(bench, "save-fault-other", case.index, offset=5000)
+
+    def saved(each: Case, wall: float) -> bool:
+        return saved_after(admin_unit(bench, each.grid).get("save"), wall)
+
+    def within(each: Case, wall: float, seconds: float) -> bool:
+        return until(lambda: saved(each, wall), seconds)
+
+    start = time.time()
+    case.check("saved before the fault", within(case, start, 30))
+    node(bench, N1, f"/tick-fault?unit={case.grid}&save=1", "POST")
+    # A save may be on its way already.
+    time.sleep(3)
+    wall = time.time()
+    try:
+        case.check("the other station is saved", within(other, wall, 15))
+        case.check("this one is not", not saved(case, wall))
+    finally:
+        thrown = node(bench, N1, "/tick-fault?unit=1", "POST")["thrown"]
+    case.check("its save failed", thrown > 0, f"{thrown} faults")
+    # The next try comes 10 s after the failed one.
+    case.check("saved again without the fault", within(case, time.time(), 20))
+
+
 def case_cut_before_t(bench, case: Case) -> None:
     grant = case.grant()
     fault(bench, N1, cut=1)
@@ -971,6 +1103,42 @@ def case_cut_after_stop(bench, case: Case) -> None:
         "node-2 promised not to start", units(bench, N2, case.grid)["refused"] >= grant
     )
     case.finish(N1, before, "the state before the announcement")
+
+
+def case_next_grant(bench, case: Case) -> None:
+    grant = case.grant()
+    fault(bench, N1, end=1000, reconcileDelayMs=2000)
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    wait_until(
+        lambda: units(bench, N1, case.grid)["role"] == "stopped",
+        30,
+        "next-grant: node-1 stops at T",
+    )
+    wait_until(
+        lambda: units(bench, N1, case.grid)["role"] == "sim",
+        60,
+        "next-grant: node-1 owns the unit again",
+    )
+    time.sleep(3)  # the stopped copy is dropped by now
+    fault(bench, N1, end=0, reconcileDelayMs=0)
+    case.owner_is(N1, epoch_above=grant)
+    unit = units(bench, N1, case.grid)
+    case.check("the owner asks nothing", not unit["query"], json.dumps(unit))
+    second = None
+    try:
+        second = case.grant()
+        case.flip()
+        case.owner_is(N2, timeout=30, epoch_above=second - 1)
+    except ClusterError as error:
+        case.check("the next grant flips the unit", False, str(error))
+    r = row(bench, case.grid)
+    case.check(
+        "at the first try",
+        second is not None and r["Owner"]["Node"] == N2 and r["Epoch"] == second,
+        json.dumps(r),
+    )
+    case.finish(r["Owner"]["Node"], before, "the state before the announcement")
 
 
 def case_cut_before_started(bench, case: Case) -> None:
@@ -1532,6 +1700,17 @@ def check_arrival(case: Case, rows: list, start: str) -> None:
     case.bench.record(f"{case.name}-{start}", rows)
 
 
+def after_grace(bench, name: str) -> list:
+    """The trash's view of the grids once their grace is over, or 15 s later if it never ends. The grace starts at the
+    arrival on ``name``, some time after the flip or the load was asked for."""
+    deadline = time.monotonic() + ARRIVAL_GRACE + 15
+    while True:
+        rows = node(bench, name, "/trash-test-arrival-watch")
+        if not any(r["graceNow"] for r in rows) or time.monotonic() > deadline:
+            return rows
+        time.sleep(0.25)
+
+
 def case_trash_arrival(bench, case: Case) -> None:
     arrival_grace(bench)
     watch_arrival(bench, N2, case.grid)
@@ -1546,12 +1725,10 @@ def case_trash_arrival(bench, case: Case) -> None:
         60,
         "trash-arrival: the Registry takes the unit offline",
     )
-    loaded = time.monotonic()
     bench.cluster.post(f"/registry/units/load?unit={case.grid}&node={N1}")
     case.owner_is(N1, timeout=60)
     check_arrival(case, arrival(bench, case, N1, 2), "load on node-1")
-    time.sleep(max(0.0, loaded + ARRIVAL_GRACE + 2 - time.monotonic()))
-    rows = node(bench, N1, "/trash-test-arrival-watch")
+    rows = after_grace(bench, N1)
     case.check(
         "after the grace the rotor link keeps both grids",
         len(rows) == 2 and not any(r["graceNow"] or r["eligibleNow"] for r in rows),
@@ -1563,12 +1740,10 @@ def case_trash_debris(bench, case: Case) -> None:
     arrival_grace(bench)
     watch_arrival(bench, N2, case.grid)
     case.grant()
-    started = time.monotonic()
     case.flip()
     case.owner_is(N2)
     check_arrival(case, arrival(bench, case, N2, 1), "flip to node-2")
-    time.sleep(max(0.0, started + ARRIVAL_GRACE + 2 - time.monotonic()))
-    rows = node(bench, N2, "/trash-test-arrival-watch")
+    rows = after_grace(bench, N2)
     case.check(
         "abandoned debris is the trash's again once the grace ends",
         len(rows) == 1 and rows[0]["eligibleNow"] and not rows[0]["graceNow"],
@@ -1584,6 +1759,7 @@ RED = False
 RED_CONFIG = {
     "overlap-refused": {"flip.resumeInPlace": "false"},
     "overlap-refused-bodies": {"flip.resumeInPlace": "false"},
+    "overlap-placed": {"unit.refusedSeconds": "0"},
     "inside-rest": {"flip.overlapShapes": "false"},
     "inside-fly-out": {"flip.overlapGuard": "false"},
     "wall-stop": {"ghost.softWallMps": "0"},
@@ -1594,13 +1770,15 @@ RED_CONFIG = {
 AHEAD = 40.0 + 12.0
 
 
-def obstacle(bench, case: Case, dx: float, dy: float, dz: float) -> int:
+def obstacle(
+    bench, case: Case, dx: float, dy: float, dz: float, static: bool = False
+) -> int:
     """A second station, simulated on node-2 and moved by (dx, dy, dz) from the unit's: what the unit arrives at."""
     grid = node(
         bench,
         N2,
-        f"/shadow-test-spawn?x={case.x + dx}&y={dy}&z={dz}&owner=0&pb=0&static=0"
-        "&name=overlap-obstacle",
+        f"/shadow-test-spawn?x={case.x + dx}&y={dy}&z={dz}&owner=0&pb=0"
+        f"&static={int(static)}&name=overlap-obstacle",
         "POST",
     )["grid"]
     wait_until(
@@ -1769,6 +1947,238 @@ def overlap_held(bench, case: Case) -> None:
     check_seat(bench, case, N2, pilot, "after the flip")
     check_whole(bench, case, full, N2, other)
     case.finish(N2, before, "the state before the announcement")
+
+
+PLACED_WATCH_SECONDS = 120
+
+
+def case_overlap_placed(bench, case: Case) -> None:
+    config = {
+        "unit.placement": "true",
+        "unit.idleSeconds": "3600",
+        # Above the 20 s from which the Registry takes a grant given back for a refused one.
+        "flip.overlapWaitSeconds": "22",
+        **(RED_CONFIG[case.name] if RED else {}),
+    }
+    bench.cluster.handover_config(config)
+    try:
+        overlap_placed(bench, case)
+    finally:
+        bench.cluster.handover_config({key: CONFIG.get(key) for key in config})
+
+
+def trash_removal_off(bench, label: str) -> None:
+    trash = node(bench, N1, "/admin-sync-trash")
+    node(
+        bench,
+        N1,
+        f"/admin-sync-trash-upload?enable=false&blockCount={trash['BlockCountThreshold']}"
+        f"&voxelAge={trash['VoxelAgeThreshold']}",
+        "POST",
+    )
+    wait_until(
+        lambda: not any(
+            node(bench, name, "/admin-sync-trash")["TrashRemovalEnabled"]
+            for name in (N1, N2)
+        ),
+        30,
+        f"{label}: the trash removal is off",
+    )
+
+
+def node_closed(bench, name: str) -> bool:
+    return not any(
+        r["Node"] == name and r["State"] in (0, "Active")
+        for r in bench.cluster.get("/registry/nodes")
+    )
+
+
+def seconds_until(ready, timeout: float) -> float | None:
+    started = time.time()
+    while time.time() - started < timeout:
+        if ready():
+            return round(time.time() - started, 1)
+        time.sleep(0.5)
+    return None
+
+
+def overlap_placed(bench, case: Case) -> None:
+    def grants() -> list[str]:
+        """The Gateway's lines about grants of the unit to node-2."""
+        log = (bench.run_root / "gateway.log").read_text(errors="replace")
+        return re.findall(rf"Unit placement: unit {case.grid} granted to {N2} .*", log)
+
+    def refused_once(count: int, what: str) -> None:
+        wait_until(
+            lambda: len(grants()) > count, 60, f"overlap-placed: {what}: a grant"
+        )
+        # Before the fix the next grant comes within a second of the give-back.
+        wait_until(
+            lambda: row(bench, case.grid)["Grant"] is None or len(grants()) > count + 1,
+            60,
+            f"overlap-placed: {what}: the grant goes back",
+        )
+
+    # The game's trash removal took the idle unit after six minutes, and node-1 closed early on the red arm.
+    trash_removal_off(bench, case.name)
+    # Static, so the unit is the one placement moves.
+    other = obstacle(bench, case, 1.0, 0.6, 0.4, static=True)
+    refused_once(0, "at rest inside the station")
+    time.sleep(PLACED_WATCH_SECONDS)
+    ordered = grants()
+    bench.record("overlap-placed-grants", ordered)
+    case.check(
+        f"the refused takeover is not ordered again within {PLACED_WATCH_SECONDS} s",
+        len(ordered) == 1,
+        f"{len(ordered)} grants",
+    )
+    case.check(
+        "node-1 simulates the unit",
+        units(bench, N1, case.grid)["role"] == "sim",
+    )
+    bench.cluster.handover_config({"unit.idleSeconds": "5"})
+    unloaded = seconds_until(lambda: row(bench, case.grid)["Offline"], 90)
+    bench.record("overlap-placed-unload-seconds", unloaded)
+    case.check("the idle unit unloads", unloaded is not None, f"{unloaded} s")
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
+    # Both back where they were, for the drain.
+    for grid, name in ((other, N2), (case.grid, N1)):
+        wait_until(
+            lambda: not row(bench, grid)["Unload"] or row(bench, grid)["Offline"],
+            60,
+            "overlap-placed: no unload is under way",
+        )
+        if row(bench, grid)["Offline"]:
+            before = len(grants())
+            bench.cluster.post(f"/registry/units/load?unit={grid}&node={name}")
+            simulated_on(bench, case.name, name, grid)
+            if grid == case.grid:
+                refused_once(before, "loaded again")
+    bench.cluster.nodes_stop("remove", N1, reason="SE-3230")
+
+    drained = seconds_until(lambda: node_closed(bench, N1), 330)
+    bench.record("overlap-placed-drain-seconds", drained)
+    bench.record("overlap-placed-grants-all", grants())
+    case.check(
+        "node-1 closes without waiting for its patience",
+        drained is not None and drained < 60,
+        f"{drained} s",
+    )
+
+
+def case_drain_idle(bench, case: Case) -> None:
+    config = {
+        "unit.placement": "true",
+        "unit.idleSeconds": "3600",
+        "offline.observeSeconds": "180",  # as deployed
+    }
+    trash_removal_off(bench, case.name)
+
+    def spawn(name: str, y: int) -> list[int]:
+        return [
+            node(
+                bench,
+                name,
+                f"/changes-ship?x={case.x + 500 * i}&y={y}&z=0&armor=100",
+                "POST",
+            )["grid"]
+            for i in range(IDLE_SHIPS)
+        ]
+
+    ships = spawn(N1, 20000)
+    # node-2 has as many of its own: an empty node sleeps, and its load says nothing.
+    spawn(N2, -20000)
+    for grid in ships:
+        wait_until(
+            lambda: units(bench, N1, grid)["role"] == "sim",
+            60,
+            f"drain-idle: node-1 owns ship {grid}",
+        )
+    bench.cluster.handover_config(config)
+
+    def rows() -> list[dict]:
+        return [r for r in bench.cluster.get("/registry/units") if r["Unit"] in ships]
+
+    def reset(name: str) -> None:
+        node(bench, name, "/ghost-bench-sample?grids=&reset=true")
+
+    def load(name: str) -> dict:
+        sample = node(bench, name, "/ghost-bench-sample?grids=")
+        return {
+            "simSpeed": round(sample["frames"] / sample["seconds"] / 60, 3),
+            "busyUsPerFrame": round(sample["busyUs"] / max(1, sample["frames"])),
+        }
+
+    def window(name: str) -> dict:
+        reset(name)
+        time.sleep(20)
+        return load(name)
+
+    def placed(what: str) -> set[int]:
+        """The ships the Gateway's placement did this to."""
+        log = (bench.run_root / "gateway.log").read_text(errors="replace")
+        return {
+            int(grid)
+            for grid in re.findall(rf"Unit placement: unit (\d+) {what}", log)
+            if int(grid) in ships
+        }
+
+    loads = {"node-1 with the ships": window(N1), "node-2 before": window(N2)}
+    in_flight = 0
+    left = None
+    reset(N2)
+    started = time.time()
+    bench.cluster.nodes_stop("remove", N1, reason="SE-3231")
+
+    def drained() -> bool:
+        nonlocal in_flight, left
+        now = rows()
+        in_flight = max(in_flight, sum(r["Grant"] is not None for r in now))
+        if left is None and all(r["Offline"] or r["Owner"]["Node"] == N2 for r in now):
+            left = round(time.time() - started, 1)
+        return node_closed(bench, N1)
+
+    closed = seconds_until(drained, 330)
+    loads["node-2 during the drain"] = load(N2)
+    unloaded = placed("unloaded")
+    loads["node-2 with the ships"] = window(N2)
+    case.check(
+        "node-1 closes within a minute",
+        closed is not None and closed < 60,
+        f"{closed} s, the last ship left it after {left} s",
+    )
+    case.check(
+        "every ship went to node-2, none was asked to unload on node-1",
+        placed(f"granted to {N2}") == set(ships) and not unloaded,
+        f"{len(placed(f'granted to {N2}'))} granted, {len(unloaded)} unloaded",
+    )
+    case.check(
+        "at most 8 ships were on their way at once (unit.maxPendingMoves)",
+        in_flight <= 8,
+        f"{in_flight}",
+    )
+    bench.cluster.handover_config({"unit.idleSeconds": "5"})
+    offline = seconds_until(lambda: all(r["Offline"] for r in rows()), 330)
+    case.check(
+        "every ship unloads on node-2",
+        offline is not None and len(rows()) == len(ships),
+        f"{offline} s",
+    )
+    bench.record(
+        "drain-idle",
+        {
+            "ships": len(ships),
+            "closedSeconds": closed,
+            "leftSeconds": left,
+            "maxInFlight": in_flight,
+            "offlineSeconds": offline,
+            "loads": loads,
+        },
+    )
+    print(
+        f"  closed {closed} s, left {left} s, in flight {in_flight}, offline {offline} s"
+    )
+    print(f"  {json.dumps(loads)}", flush=True)
 
 
 def case_overlap_refused(bench, case: Case) -> None:
@@ -2886,6 +3296,9 @@ def case_shadow_storm(bench, case: Case) -> None:
 def run(bench, selected: list[str], credentials: bool = False) -> None:
     if credentials:
         credentialed(bench)
+    if "drain-idle" in selected:
+        # The offline profile of a creative world's unit is complete at once.
+        bench.cluster.config.world_template = bench_module.survival_template(bench)
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
     for index, name in enumerate(selected, start=1):
@@ -2975,19 +3388,24 @@ SCENARIOS_TAKE_BACK = {
 
 
 def main() -> int:
+    global RED, IDLE_SHIPS
     parser = argparse.ArgumentParser()
     parser.add_argument("--cases", default=",".join(CASES))
     parser.add_argument("--credentials", action="store_true")
+    parser.add_argument(
+        "--idle-ships", type=int, default=IDLE_SHIPS, help="ships of drain-idle"
+    )
     parser.add_argument(
         "--red",
         action="store_true",
         help="SE-3029 red arms: run the overlap, wall and seat cases with their fix switched off",
     )
     args = parser.parse_args()
-    global RED
     RED = args.red
+    IDLE_SHIPS = args.idle_ships
     selected = [name for name in args.cases.split(",") if name]
-    unknown = [name for name in selected if name not in CASES]
+    node_control = len(selected) == 1 and selected[0] in NODE_CONTROL_CASES
+    unknown = [name for name in selected if name not in CASES and not node_control]
     if unknown:
         parser.error(f"unknown cases {unknown}")
     os.environ.setdefault("CLUSTER_LEASE_TTL_SECONDS", LEASE_SECONDS)
@@ -2999,6 +3417,7 @@ def main() -> int:
         run(bench, selected, args.credentials)
 
     scenario.regular_nodes = 2
+    scenario.node_control = node_control
     outcome = bench_module.run_scenario(
         scenario,
         "P2-UNIT-FLIP",

@@ -16,17 +16,25 @@ node-1 cuts a 64 m pit at the surface, then:
   none is fetched.
 
 ``voxelRegions.range`` is 200 m, so the retire leg needs no long flight.
+
+SE-3339: a dead player has no position (it reads 0,0,0), so the mod took every region for out of range and put the
+generated terrain back, while the node still counted the regions as announced: after a respawn nearby the player saw
+none of the holes until the next login. P2-VOX-RESPAWN digs, kills the player and respawns it near the hole and 5 km
+away, with a handover, at an asteroid and without the mod, and compares the hole's voxels on both nodes and on the
+client (VoxelViewProbe).
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
 import time
 from pathlib import Path
 
+from character_units_scenario import make_unit
 from cluster import wait_until
 from hostenv import HOST
 from scenarios_core import _lines
@@ -36,11 +44,13 @@ from scenarios_planet import (
     _earthlike,
     _hash,
     _node,
+    _poll,
     _query,
     _require,
     _try,
     planet_template,
 )
+from scenarios_wa_ops import _points
 
 CLIENT_ID = 1234567895
 MOD_ID = 902534
@@ -141,14 +151,16 @@ def _wait_summary(bench, label: str, predicate, timeout: float = 90) -> dict:
     return summary
 
 
-def _join(bench, mods: tuple[int, ...]) -> dict:
+def _join(bench, mods: tuple[int, ...], dev_plugins: tuple[Path, ...] = ()) -> dict:
     if CLIENT_ID in bench.clients:
         bench.kill_client(CLIENT_ID)
         # End the old session now so the new join skips the 120 s transport timeout.
         bench.cluster.post(
             f"/admission/kick?user={CLIENT_ID}&reason=reconnect&cause=test-voxel-rejoin"
         )
-    bench.start_client(CLIENT_ID, 24158, render=False, mods=mods)
+    bench.start_client(
+        CLIENT_ID, 24158, render=False, mods=mods, dev_plugins=dev_plugins
+    )
     return bench.wait_spawned(CLIENT_ID)
 
 
@@ -347,7 +359,260 @@ def _run(bench) -> None:
     )
 
 
+HOLE = 16
+PROBE = Path(__file__).parent / "VoxelViewProbe/VoxelViewProbe.xml"
+
+
+def _client_hash(bench, storage: str, cube: list[int], size: int) -> str | None:
+    """The hash of the client's own voxels, comparable with a node's /voxel-range-hash."""
+    ask = bench.clients[CLIENT_ID].data / "tmp/voxel-read"
+    out = ask.with_name("voxel-read.out")
+    out.unlink(missing_ok=True)
+    ask.with_name("voxel-read.part").write_text(
+        " ".join(map(str, cube)) + f" {size} {storage}"
+    )
+    ask.with_name("voxel-read.part").rename(ask)
+    return _poll(lambda: out.exists() and out.read_text(), 20, 0.2)
+
+
+def _views(bench, storage: str, cube: list[int]) -> dict:
+    query = _query(storage, *cube, HOLE)
+    return {
+        "node-1": _hash(bench, "node-1", query),
+        "node-2": _hash(bench, "node-2", query),
+        "client": _client_hash(bench, storage, cube, HOLE),
+    }
+
+
+def _die_and_respawn(bench, room: str, place: tuple[float, float, float]) -> dict:
+    """The player dies and takes ``room``, which is at ``place``, on the respawn screen, as a player does it."""
+    api = bench.apis[CLIENT_ID]
+    died_on = _client_node(bench, CLIENT_ID)
+
+    def lost() -> int:
+        return bench.clients[CLIENT_ID].log.read_bytes().count(b"position lost")
+
+    lost_before = lost()
+    kill = _node(bench, died_on, f"/respawn-test-kill?userId={CLIENT_ID}", "POST")
+    _require(
+        bench,
+        f"{room}: the player was killed",
+        kill.get("killed") is True,
+        json.dumps(kill),
+    )
+    died = time.monotonic()
+    # Past the death countdown, and the respawn times seen on the live servers are 5 to 43 s
+    time.sleep(12)
+    selected = 0
+
+    def respawned() -> bool:
+        nonlocal selected
+        screens = _try(api.list_screens) or []
+        screen = next(
+            (s["index"] for s in screens if s.get("type") == "MyGuiScreenMedicals"),
+            None,
+        )
+        if screen is None:
+            return bool(bench.living_character(CLIENT_ID))
+        state = _try(api.get_respawn_state) or {}
+        if not state.get("rowsCount"):
+            click = "Join"  # the faction page comes first
+        elif selected < 2 or state.get("respawnButtonEnabled") is not True:
+            click = room  # another row is selected when the page opens
+            selected += 1
+        else:
+            click = "Respawn"
+        _try(lambda: api.control_click(text=click, screen=screen))
+        return False
+
+    _require(
+        bench,
+        f"{room}: the player is alive",
+        _poll(respawned, 120, 2),
+    )
+    # What the lane is about (VoxelViewProbe logs it): without it a pass would prove nothing
+    _require(
+        bench,
+        f"{room}: the dead player's position read 0,0,0 on the client",
+        lost() > lost_before,
+    )
+    at = api.get_character()["position"]
+    away = math.dist(at, place)
+    _require(bench, f"{room}: the player is at the room", away < 100, f"{away:.0f} m")
+    return {
+        "from": died_on,
+        "to": _client_node(bench, CLIENT_ID),
+        "seconds": round(time.monotonic() - died, 1),
+    }
+
+
+def p2_vox_respawn(bench) -> None:
+    mod_dir = _stage_mod()
+    try:
+        _run_respawn(bench)
+    finally:
+        shutil.rmtree(mod_dir, ignore_errors=True)
+
+
+def _run_respawn(bench) -> None:
+    planet_template(bench)
+    bench.start_cluster(nodes=["wa-1", "node-1", "node-2"])
+    bench.cluster.post("/automatic/pause")
+    for node in ("node-1", "node-2"):
+        _put_config(
+            bench, node, {"offline.enabled": "false", "voxelRegions.range": str(RANGE)}
+        )
+    storage, _, _ = _earthlike(bench)
+    site = _node(
+        bench,
+        "node-1",
+        f"/voxel-fence-test-site?storage={storage}&depth=0&size={HOLE}&dx=0&dy=1&dz=0",
+    )
+    x, y, z = site["surface"]
+    rooms = {}
+    # Up is +Y at the site. The far room is out of the regions' range. It starts on node-2, but
+    # the respawn brings it to the player's node: only the handover leg changes the player's node.
+    for name, node, place in (
+        ("near", "node-1", (x + 80, y + 40, z)),
+        ("far", "node-2", (x + 80, y + 5000, z)),
+    ):
+        spawned = _node(
+            bench,
+            node,
+            f"/shadow-test-spawn?x={place[0]}&y={place[1]}&z={place[2]}&owner=0&medbay=1&name={name}",
+            "POST",
+        )
+        make_unit(bench, spawned["grid"], node)
+        point = _poll(
+            lambda: next(
+                (
+                    p
+                    for p in _points(bench, "wa-1").get("points") or []
+                    if p.get("RespawnEntityId") == spawned["medbay"]
+                    and p.get("Working")
+                ),
+                None,
+            ),
+            60,
+        )
+        _require(bench, f"the {name} medical room is listed", point)
+        rooms[name] = (point["Name"], place)
+    # An asteroid next to the far room: the regions don't cover asteroids
+    rock = (x + 380, y + 5000, z)
+    asteroid = _node(
+        bench,
+        "wa-1",
+        f"/voxel-test-spawn-asteroid?x={rock[0]}&y={rock[1]}&z={rock[2]}&radius=60",
+        "POST",
+    )["name"]
+
+    stand = [x, y + 3, z]
+    holes = 0
+    legs = {}
+
+    def leg(name, room, back=None, handover=False, at=None, mods=None) -> None:
+        """A new hole, a death next to it, a respawn in ``room``: do the nodes and the client still have the hole?"""
+        nonlocal holes
+        if at is None:
+            where = storage
+            if mods is None:
+                _teleport(bench, stand)
+            cube = [site["min"][0] - HOLE * holes, *site["min"][1:]]
+            holes += 1
+            pristine = _hash(bench, "node-1", _query(where, *cube, HOLE))
+            _node(
+                bench,
+                "node-1",
+                f"/voxel-test-write?{_query(where, *cube, HOLE)}&content=0&material=0",
+                "POST",
+            )
+            if mods is not None:
+                # Without the mod a client learns of the test's write only with the planet it joins to
+                _join(bench, mods, (PROBE,))
+                _teleport(bench, stand)
+        else:
+            where = asteroid
+            _teleport(bench, at)
+            time.sleep(10)  # until the client has the asteroid
+            node = _client_node(bench, CLIENT_ID)
+            row, *_ = _poll(
+                lambda: _node(
+                    bench,
+                    node,
+                    f"/voxel-test-asteroids?x={rock[0]}&y={rock[1]}&z={rock[2]}&radius=300",
+                )["asteroids"],
+                60,
+            )
+            cut = f"/voxel-test-cutout-live?entity={row['entityId']}&x={at[0]}&y={at[1]}&z={at[2]}&radius=6"
+            hit = _node(bench, node, cut + "&dry=1", "POST")
+            cube = [v - HOLE // 2 for v in hit["voxel"]]
+            pristine = _hash(bench, node, _query(where, *cube, HOLE))
+            _node(bench, node, cut, "POST")
+
+        def same() -> dict | None:
+            views = _views(bench, where, cube)
+            return views if len(set(views.values())) == 1 else None
+
+        dug = _poll(same, 40, 2)
+        _require(
+            bench,
+            f"{name}: both nodes and the client have the hole",
+            dug and dug["node-1"] != pristine,
+            json.dumps(_views(bench, where, cube)),
+        )
+        way = _die_and_respawn(bench, *rooms[room])
+        # Long enough for the client and the node to see the player there
+        time.sleep(5)
+        if handover:
+            source = _client_node(bench, CLIENT_ID)
+            target = "node-2" if source == "node-1" else "node-1"
+            bench.cluster.post(
+                f"/registry/character-units/follow?client={CLIENT_ID}&source={source}&target={target}&unit=0&grant=-1"
+            )
+            _require(
+                bench,
+                f"{name}: the player moved to {target}",
+                _poll(lambda: _client_node(bench, CLIENT_ID) == target, 60),
+            )
+            way["handover"] = target
+        if back:
+            _teleport(bench, back)
+        views = _poll(same, 40, 2) or _views(bench, where, cube)
+        legs[name] = {
+            "way": way,
+            "pristine": pristine,
+            "dug": dug,
+            "after": views,
+            "summary": _summary(bench),
+        }
+        bench.record(f"leg-{len(legs)}", legs[name])
+        bench.check(
+            f"{name}: both nodes kept the hole",
+            views["node-1"] == views["node-2"] == dug["node-1"],
+            json.dumps(legs[name]),
+        )
+        bench.check(
+            f"{name}: the client shows the hole after the respawn",
+            views["client"] == dug["client"],
+            json.dumps(legs[name]),
+        )
+
+    _join(bench, (MOD_ID,), (PROBE,))
+    leg("near", "near")
+    leg("near, back at the hole", "near", back=stand)
+    leg("far, back at the hole", "far", back=stand)
+    leg("near, then a handover", "near", handover=True)
+    leg("asteroid", "far", at=[rock[0] - 90, rock[1], rock[2]])
+    leg("client without the mod", "near", mods=())
+    bench.exercised(legs=legs)
+
+
 SCENARIOS_VOXEL_REGIONS = {
+    "P2-VOX-RESPAWN": (
+        p2_vox_respawn,
+        "SE-3339: a client with OctahedronMod keeps showing the holes near it after its player died and respawned",
+        "2",
+    ),
     "P2-VOX-REGIONS": (
         p2_vox_regions,
         "SE-2534: a client with OctahedronMod keeps its generated planet and fetches only the edited regions near it",

@@ -16,7 +16,11 @@ import sys
 import time
 from datetime import datetime, timezone
 
-import bench as bench_module
+# Each half gets this: the import of bench sets the paths of CLUSTER_PACKAGE's binaries, and a child would keep them.
+ENV = dict(os.environ)
+
+import bench as bench_module  # noqa: E402
+from back_scenario import at_rest, other_package, same_offline, same_state
 from scenarios_blocks import _identity
 from unit_lifecycle_scenario import N1, near
 from unit_services_scenario import (
@@ -107,8 +111,11 @@ def second(bench) -> None:
     bench.keep_root = True
     note = json.loads((bench.run_root / NOTE).read_text())
     grid, block, bags = note["grid"], note["block"], note["bags"]
+    before = at_rest(bench)
     bench.cluster.prepare = lambda wipe=False: None
     bench.start_cluster()
+    other_package(bench)
+    same_offline(bench, before)
     bench.check(
         "the older package still has the unit, offline",
         bool(row(bench, grid)["Offline"]),
@@ -148,6 +155,7 @@ def second(bench) -> None:
     )
     time.sleep(5)
     bench.check("the older package stopped cleanly", bench.cluster.stop(grace=180))
+    same_state(bench, before, at_rest(bench))
 
 
 def half(name: str) -> bool:
@@ -174,10 +182,14 @@ def half(name: str) -> bool:
 def main() -> int:
     if len(sys.argv) > 1:
         return 0 if half(sys.argv[1]) else 1
-    old = {**os.environ, "CLUSTER_PACKAGE": os.environ["OLD_PACKAGE"]}
+    old = {
+        **ENV,
+        "CLUSTER_PACKAGE": ENV["OLD_PACKAGE"],
+        "STATE_PACKAGE": str(bench_module.HOST.package),
+    }
     passed = all(
         subprocess.run([sys.executable, "-u", __file__, name], env=env).returncode == 0
-        for name, env in (("first", dict(os.environ)), ("second", old))
+        for name, env in (("first", ENV), ("second", old))
     )
     print("PASS" if passed else "FAIL")
     return 0 if passed else 1

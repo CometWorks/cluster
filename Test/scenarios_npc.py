@@ -38,8 +38,8 @@ One regular node + WA, no client. Probes far out, each alone in its partition (t
   120 s by the installation rule, while INST_NEAR (a human 100 m from it) and INST_LINKED (250 m from INST_NEAR, 350 m
   from the human: unvisited on its own, but one installation with INST_NEAR) stay, and so does DYN_FAR (dynamic, a
   human 1500 m away: no installation). The census carries the installation count ("c") of the static NPC grids only.
-  Before SE-2487 the human within the sync distance kept INST_A and INST_A2. After 15 s: DEBRIS (ownerless, built by the player identity, inside the gap band). Never
-  removed by the sweep (SE-2152): GE_STATION (SPRT's founder) and GE_MODULE (ownerless, dynamic), the two grids of one
+  Before SE-2487 the human within the sync distance kept INST_A and INST_A2. After 15 s: DEBRIS (ownerless, built by the player identity, inside the gap band). SE-1711:
+  IN_USE (ownerless, dynamic) stays as long as a plugin says it is in use, and goes with the next sweep after that. Never removed by the sweep (SE-2152): GE_STATION (SPRT's founder) and GE_MODULE (ownerless, dynamic), the two grids of one
   registered vanilla global encounter in the gap band, as a Factorum station and its Prototech Module; once the kept
   grids are overdue, the encounter's vanilla removal timer is set to 1 min and vanilla removes both. Each
   removal's logged unvisited seconds lie in [limit, limit + 20 s); the census carries each grid with its kind. The red
@@ -53,7 +53,8 @@ One regular node + WA, no client. Probes far out, each alone in its partition (t
   grid with a charged one go after 30 s with nobody within the sync distance; wreckage 1500 m from a viewed camera (a
   player position) stays. Aggressive (sim ratio 0.5): that wreckage goes too, "near a player"; never removed in either:
   a player grid with a charged battery (functional and powered, far and near), 60 blocks, 3 batteries (not cheap), a
-  static grid, a kept faction's grid, armor 20 m from the camera (cleanup.wreckTouchMeters). The unit save and a graceful restart must preserve
+  static grid, a kept faction's grid, armor 20 m from the camera (cleanup.wreckTouchMeters), armor a plugin says is in
+  use (SE-1711). The unit save and a graceful restart must preserve
   protected grids and never bring back wrecks removed by the timed sweep.
 
 #1381, a meteor's vanilla lifetime (~111 s at rest) across loads (MeteorLifetime). Handovers are the path that
@@ -311,6 +312,12 @@ CLEANUP_PROBES = {
     "NOKEY": ("MES faction, no key (split-off piece)", 120, "npc=true&owner={SPRT}"),
     "FOREIGN": ("non-default NPC faction", None, "npc=true&owner={GCMU}"),
     "DROP": ("ownerless, dynamic (container drop)", 60, "builtBy=0"),
+    # SE-1711: a plugin says it is in use (/grid-test-in-use), as Octahedron does for a finished ship in a shipyard.
+    "IN_USE": (
+        "ownerless, dynamic, built by the player, in use",
+        None,
+        "builtBy={player}",
+    ),
     # SE-2481: someone stands beside these (CLEANUP_PEOPLE); only a human is a visit.
     "BOT_NPC": (
         "MES faction, a bot 100 m from it",
@@ -412,6 +419,7 @@ def p2_grid_cleanup(bench) -> None:
             fill["encounter"] = probes[name]["encounter"]
     bench.record("probes", probes)
     grids = {name: int(probe["grid"]) for name, probe in probes.items()}
+    bench.cluster.node(NODE, f"/grid-test-in-use?grids={grids['IN_USE']}", "POST")
     expected_owner = {**{n: owners["SPRT"] for n in ("INST_A", "INST_A2", "INST_NEAR", "INST_LINKED", "DYN_FAR")}, "KEEP": owners["FCTM"], "PLAYER": owners["player"], "MES": owners["SPRT"], "NOKEY": owners["SPRT"], "FOREIGN": owners["GCMU"],
                       "BOT_NPC": owners["SPRT"], "HUMAN_NPC": owners["SPRT"],
                       "GE_STATION": owners["SPRT"]}
@@ -499,6 +507,15 @@ def p2_grid_cleanup(bench) -> None:
     bench.check(f"the kept grids are overdue for every rule (unvisited >= {overdue} s) and still in the census",
                 min(kept.values()) >= overdue, json.dumps(kept))
 
+    # SE-1711: vanilla's trash removal, called for it as at the end of its countdown, leaves it alone and drops the mark.
+    trash = bench.cluster.node(NODE, f"/trash-test-removal?entityId={grids['IN_USE']}&phase=remove", "POST")
+    bench.check("vanilla's trash removal leaves IN_USE alone, though it would take it otherwise",
+                trash == {"eligible": True, "marked": False, "closed": False}, json.dumps(trash))
+    # Overdue, it goes with the next sweep once nothing says it is in use.
+    bench.cluster.node(NODE, "/grid-test-in-use", "POST")
+    bench.check("IN_USE is removed by the next sweep once it is no longer in use", _poll(lambda: "IN_USE" not in present(), 30)
+                and _lines(bench, NODE, rf"npc sweep removed grid {grids['IN_USE']} "))
+
     # SE-2152: vanilla's removal timer still ends the encounter the sweep keeps. Its minute tick takes it at the next tick.
     timer = bench.cluster.node(NODE, f"/encounter-test-timer?encounter={encounter}&minutes=1", "POST")
     bench.record("encounter-timer", timer)
@@ -530,6 +547,7 @@ WRECK_FAR = {
     "K_BIG": ("ownerless armor, 60 blocks", None, "builtBy=0&blocks=60"),
     "K_COSTLY": ("ownerless armor + 3 uncharged batteries (3 blocks not cheap)", None, "builtBy=0&batteries=3&charge=0"),
     "K_STATIC": ("ownerless armor, static", None, "builtBy=0&static=true"),
+    "K_IN_USE": ("ownerless armor, in use by a plugin's say (SE-1711)", None, "builtBy=0"),
     "K_KEEP": ("kept faction (OCT stand-in), dynamic", None, "npc=true&owner={FCTM}&charge=0"),
 }
 # Around a viewed camera (a player position with ClientId 0): (what, phase, query, metres from the camera along x, y).
@@ -602,6 +620,7 @@ def p2_wreck_cleanup(bench) -> None:
     spawned_at = time.time()
     bench.record("probes", probes)
     grids = {name: int(probe["grid"]) for name, probe in probes.items()}
+    bench.cluster.node(NODE, f"/grid-test-in-use?grids={grids['K_IN_USE']}", "POST")
     working = {name: probe.get("working") for name, probe in probes.items()}
     expect_working = {"K_POWERED": True, "K_NEAR_POWERED": True, "W_NPC_POWERED": True, "W_UNPOWERED": False, "W_NEAR_UNPOWERED": False,
                       "K_COSTLY": False, "W_FREE": False}
@@ -736,7 +755,8 @@ def p2_wreck_cleanup(bench) -> None:
     )
     bench.cluster.start(STARTED)
     bench.cluster.wait_ready(nodes=STARTED, serving=True)
-    protected = {grids[n] for n in never | {"D_POWERED", "F_POWERED"}}
+    # What was in use is wreckage again: nothing says so after the restart
+    protected = {grids[n] for n in never - {"K_IN_USE"} | {"D_POWERED", "F_POWERED"}}
 
     def restored():
         # Serving precedes the game thread resuming the units from their saves.

@@ -269,6 +269,9 @@ internal sealed partial class ClusterControlServer
                 // SE-2192 test knob: a request from beyond the simulated region link is served a round trip later.
                 if (TestLinkDelay.DeferRequest(context, () => Serve(context, started)))
                     continue;
+                // SE-2848: the body's unit is still being built here.
+                if (GhostGrids.DeferUntilStarted(context, () => Serve(context, started)))
+                    continue;
                 if (Serve(context, started))
                     m_lastHandled = Stopwatch.GetTimestamp();
             }
@@ -292,6 +295,8 @@ internal sealed partial class ClusterControlServer
             CountServed(context, started);
         }
 
+        if (GhostGrids.DispatchShadow(context, Respond))
+            return false;
         if (
             ClusterProtocol.ControlBody.DispatchAdoption(
                 context,
@@ -975,6 +980,27 @@ internal sealed partial class ClusterControlServer
                 return;
             }
 
+            // SE-3074: the source of a change in this region gives this node the view before the Gateway asks for the adoption.
+            if (
+                context.Request.HttpMethod == "POST"
+                && path.EndsWith("/view-hold", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                ulong client = ulong.Parse(
+                    context.Request.QueryString["client"]
+                        ?? throw new ArgumentException("Missing client query parameter")
+                );
+                string change =
+                    context.Request.QueryString["change"]
+                    ?? throw new ArgumentException("Missing change query parameter");
+                ClientHandoverState view = ReadView(context);
+                string fails = ClusterSeams.FailViewHold;
+                if (fails == null)
+                    ViewTransfers.Hold(client, change, view);
+                WriteText(context, fails == "refuse" ? 503 : 200, "\n");
+                return;
+            }
+
             if (
                 context.Request.HttpMethod == "POST"
                 && path.EndsWith("/adopt-ready", StringComparison.OrdinalIgnoreCase)
@@ -984,7 +1010,25 @@ internal sealed partial class ClusterControlServer
                     context.Request.QueryString["client"]
                         ?? throw new ArgumentException("Missing client query parameter")
                 );
-                string state = ClusterProtocol.ControlBody.Read(context, "state") ?? string.Empty;
+                string change = context.Request.QueryString["change"];
+                if (ViewTransfers.IsAdopted(client, change))
+                {
+                    WriteText(context, 200, "adopted before\n");
+                    return;
+                }
+                ClientHandoverState view;
+                if (context.Request.QueryString["held"] == "true")
+                    view = ViewTransfers.Take(client, change);
+                else
+                {
+                    view = ReadView(context);
+                    ViewTransfers.Drop(client);
+                }
+                if (view == null)
+                {
+                    WriteText(context, 410, "the view is no longer held\n");
+                    return;
+                }
                 bool adopt =
                     bool.TryParse(context.Request.QueryString["adopt"], out bool adoptParsed)
                     && adoptParsed;
@@ -993,7 +1037,7 @@ internal sealed partial class ClusterControlServer
                 {
                     Invoke(() =>
                     {
-                        PrepareClientAdoption(client, state);
+                        ReplicationServerPatch.PrepareAdoption(client, view);
                         return 0;
                     });
                     WriteText(context, 200, "ready\n");
@@ -1009,7 +1053,8 @@ internal sealed partial class ClusterControlServer
                     AdoptWhenReady(
                         context,
                         client,
-                        state,
+                        change,
+                        view,
                         bind,
                         adopt,
                         Math.Clamp(waitMs, 0, 20000),
@@ -3385,7 +3430,8 @@ internal sealed partial class ClusterControlServer
     private static void AdoptWhenReady(
         HttpListenerContext context,
         ulong client,
-        string state,
+        string change,
+        ClientHandoverState snapshot,
         bool bind,
         bool adopt,
         int waitMs,
@@ -3396,14 +3442,6 @@ internal sealed partial class ClusterControlServer
         try
         {
             Stopwatch waited = Stopwatch.StartNew();
-            // A state with the blocks of a large base takes a while to read: not on the game thread.
-            ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
-            if (bind)
-                Invoke(() =>
-                {
-                    CharacterUnits.Bind(snapshot);
-                    return 0;
-                });
             while (true)
             {
                 try
@@ -3412,6 +3450,11 @@ internal sealed partial class ClusterControlServer
                         throw new InvalidOperationException("held by the test seam hold-adopt");
                     Invoke(() =>
                     {
+                        if (GhostGrids.StartsUnderWay)
+                            throw new InvalidOperationException("a unit is still being built");
+                        if (bind)
+                            CharacterUnits.Bind(snapshot);
+                        bind = false;
                         ReplicationServerPatch.PrepareAdoption(client, snapshot);
                         return 0;
                     });
@@ -3431,6 +3474,8 @@ internal sealed partial class ClusterControlServer
                                 + " reason="
                                 + notReady.Message
                         );
+                        if (change != null)
+                            ViewTransfers.Hold(client, change, snapshot);
                         WriteText(context, 503, "not ready: " + notReady.Message + "\n");
                         return;
                     }
@@ -3443,9 +3488,19 @@ internal sealed partial class ClusterControlServer
                 return;
             }
             long readyMs = waited.ElapsedMilliseconds;
-            int count = Invoke(() => AdoptClient(client, snapshot));
+            // The adoption takes the list apart.
+            string ids = ClientHandoverCodec.IdsOf(snapshot);
+            int count = 0;
+            bool first = Invoke(() =>
+                ViewTransfers.Once(client, change, () => count = AdoptClient(client, snapshot))
+            );
+            if (!first)
+            {
+                WriteText(context, 200, "adopted before\n");
+                return;
+            }
             Log(
-                $"adopt-ready client={client} readyMs={readyMs} adoptedMs={waited.ElapsedMilliseconds}"
+                $"adopt-ready client={client} readyMs={readyMs} adoptedMs={waited.ElapsedMilliseconds} {ids}"
             );
             if (respawn != null)
                 RespawnRegistryService.AddPending(respawn);
@@ -3466,10 +3521,12 @@ internal sealed partial class ClusterControlServer
         }
     }
 
-    private static void PrepareClientAdoption(ulong client, string state)
-    {
-        ReplicationServerPatch.PrepareAdoption(client, ClientHandoverCodec.Read(state));
-    }
+    private static ClientHandoverState ReadView(HttpListenerContext context) =>
+        context.Request.ContentType == "application/octet-stream"
+            ? ClientHandoverCodec.Read(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+            : ClientHandoverCodec.Read(
+                ClusterProtocol.ControlBody.Read(context, "state") ?? string.Empty
+            );
 
     /// <summary>Finish the death countdown before moving the session away from the dead body.</summary>
     internal static bool FinishPendingDeath(ulong client)

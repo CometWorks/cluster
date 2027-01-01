@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -319,6 +320,47 @@ public static class ClusterRuntime
     [DllImport("libc", EntryPoint = "gettid")]
     private static extern int LibcGetTid();
 
+    /// <summary>SE-3353: the other plugins' stop, begun when the Registry closes this node.</summary>
+    internal static readonly PluginStop PluginStop = new PluginStop(line =>
+        LogNodeLine("[ClusterPlugin] " + line)
+    );
+
+    /// <summary>
+    /// SE-3353: tells the plugins that this node stops, as Magnetar does on a server of its own: the subscribers of
+    /// ServerControl.Terminating, before the final saves. Their Dispose is not called, as they still run until the
+    /// process exits. A fenced node and a local stop (T-0347) skip this: the first may write nothing any more, the
+    /// second has no Gateway to send anything to.
+    /// </summary>
+    internal static void StopPlugins()
+    {
+        long limitMs = ClusterConfig.GetInt("drain.pluginStopSeconds") * 1000L;
+        if (limitMs <= 0)
+            return;
+        // The SDK raises the event for its host alone, one handler after the other, so read its handlers instead.
+        FieldInfo terminating = typeof(PluginSdk.ServerControl).GetField(
+            nameof(PluginSdk.ServerControl.Terminating),
+            BindingFlags.Static | BindingFlags.NonPublic
+        );
+        if (terminating == null)
+            LogNodeLine(
+                "[ClusterPlugin] ERROR: plugin stop: this Plugin SDK has no Terminating handlers to read"
+            );
+        PluginStop.Begin(
+            (terminating?.GetValue(null) as Action<PluginSdk.ServerTerminationKind>)
+                ?.GetInvocationList()
+                .Cast<Action<PluginSdk.ServerTerminationKind>>()
+                .Select(handler =>
+                    (
+                        handler.Method.DeclaringType?.Assembly.GetName().Name ?? "?",
+                        (Action)(() => handler(PluginSdk.ServerTerminationKind.Shutdown))
+                    )
+                )
+                .ToArray()
+                ?? [],
+            limitMs
+        );
+    }
+
     /// <summary>
     /// Ends the process with <paramref name="code"/> once the plugin has decided to leave (drain
     /// complete, World Authority empty or fenced). T-0162: on Linux the LinuxCompat hub plugin
@@ -597,8 +639,12 @@ public static class ClusterRuntime
         GridAddTrace.Install();
         AntennaGraphService.Install();
         OfflineUnitService.Install(); // SE-2941
-        if (IsClustered)
-            NpcCensusService.Install(); // #1354: the census slots for mod-mes; unset on a plain server
+        NpcCensusService.Install(); // #1354: the census slots for mod-mes; unset without a registry
+        if (IsClustered && IsWorldAuthority)
+        {
+            ContractTargets.Install(); // SE-2130
+            KeepLoaded.Install(); // SE-3366
+        }
         RemotePullService.Install();
         OfflineRateCache.Install();
         AccountingClock.Install();
@@ -1088,8 +1134,12 @@ public static class ClusterRuntime
     internal static void HastenHeartbeats()
     {
         Volatile.Write(ref m_hastenUntilMs, Environment.TickCount64 + 3000);
-        HeartbeatWake.Set();
+        WakeHeartbeat();
     }
+
+    /// <summary>Any thread: this node has something to report that a player waits for. One heartbeat goes out now, or right
+    /// after the one under way.</summary>
+    internal static void WakeHeartbeat() => HeartbeatWake.Set();
 
     private static void RegistrationHeartbeat(string gateway, string node, long epoch)
     {
@@ -1148,6 +1198,7 @@ public static class ClusterRuntime
                                 ? (long?)null
                                 : CharacterUnits.PostedAsOf,
                             SilentGrids = GhostGrids.TakeSilent(),
+                            Lacked = GhostGrids.Lacked,
                         }
                     ),
                     System.Text.Encoding.UTF8,
@@ -1177,7 +1228,12 @@ public static class ClusterRuntime
                     !IsWorldAuthority
                     && heartbeat.RootElement.TryGetProperty("NearbyGrids", out JsonElement nearby)
                 )
-                    GhostGrids.Discover(nearby);
+                    GhostGrids.Discover(
+                        nearby,
+                        heartbeat.RootElement.TryGetProperty("NearbyAsOf", out JsonElement asOf)
+                            ? asOf.GetInt64()
+                            : 0
+                    );
                 if (!IsWorldAuthority)
                     GhostCharacters.Discover(
                         heartbeat.RootElement.TryGetProperty(
@@ -1192,6 +1248,11 @@ public static class ClusterRuntime
                     && heartbeat.RootElement.TryGetProperty("GridsGone", out JsonElement gone)
                 )
                     GhostGrids.DropGone(gone);
+                if (
+                    !IsWorldAuthority
+                    && heartbeat.RootElement.TryGetProperty("GridSources", out JsonElement sources)
+                )
+                    GhostGrids.TakeSources(sources);
                 long worldGeneration = heartbeat
                     .RootElement.GetProperty("WorldAuthorityGeneration")
                     .GetInt64();
@@ -1897,16 +1958,46 @@ public static class ClusterRuntime
         }
     }
 
+    private static readonly Dictionary<string, long> NextUpdateError = new();
+
+    /// <summary>
+    /// One service of <see cref="Update"/> that reports to the World Authority or applies its answers. An exception out
+    /// of Update stops the server, so a failure here costs this call only: the service runs again on its next turn, and
+    /// nothing after it relies on it. The ledgers (money, contracts, factions, identities, storage), the unit saves and
+    /// <see cref="CharacterUnits"/> stay unguarded: going on after one of those stopped halfway could lose or
+    /// duplicate what they keep.
+    /// </summary>
+    internal static void Guarded(string name, Action update)
+    {
+        try
+        {
+            update();
+        }
+        catch (Exception exception)
+        {
+            long now = Environment.TickCount64;
+            if (NextUpdateError.TryGetValue(name, out long next) && now < next)
+                return;
+            NextUpdateError[name] = now + 60_000;
+            MyLog.Default?.WriteLineAndConsole(
+                "[ClusterPlugin] update failed at "
+                    + name
+                    + " (logged once a minute): "
+                    + SecretRedactor.Redact(exception.ToString())
+            );
+        }
+    }
+
     public static void Update()
     {
         Interlocked.Exchange(ref m_lastGameThreadUpdate, Environment.TickCount64);
         AccountingClock.Update();
         if (IsClustered)
-            ClientDiagnostics.Update();
-        GridListCommand.Update();
-        LobbyCommand.Update();
-        AdminMenuService.Update();
-        JumpObstacleService.Update();
+            Guarded("ClientDiagnostics", ClientDiagnostics.Update);
+        Guarded("GridListCommand", GridListCommand.Update);
+        Guarded("LobbyCommand", LobbyCommand.Update);
+        Guarded("AdminMenuService", AdminMenuService.Update);
+        Guarded("JumpObstacleService", JumpObstacleService.Update);
         WatchGameThreadExit();
         UpdateDormancy();
         ApplyPendingAuthorityGeneration();
@@ -1943,7 +2034,7 @@ public static class ClusterRuntime
                 m_persistence?.Update();
             return;
         }
-        GpsAuthorityPatch.Update();
+        Guarded("GpsAuthorityPatch", GpsAuthorityPatch.Update);
         MyPlayerCollectionPatch.Update();
         MyBankingSystemPatch.Update();
         StorePaymentHolds.Update(); // SE-1525
@@ -1953,9 +2044,14 @@ public static class ClusterRuntime
         MyFactionCollectionPatch.Update();
         EconomyStations.Update();
         ResearchAuthority.Update();
-        PositionRegistryService.Update();
+        Guarded("PositionRegistryService", PositionRegistryService.Update);
         OfflineUnitService.Update(); // SE-2941: offline units' ledgers, reported by their owners, read by the World Authority
         OfflineUnitGrids.Update(); // SE-2945: the offline units' grid rows a park didn't report, read from their saves
+        if (IsWorldAuthority)
+        {
+            ContractTargets.Update(); // SE-2130: the grids contracts point at, for the offline NPC cleanup
+            KeepLoaded.Update(); // SE-3366: the grids a plugin keeps loaded
+        }
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s
         OfflineUnitNpc.Update(); // SE-2941: census rows of offline units nobody reported, read from their saves
         UnknownOwnerGuard.Update(); // #1365: grids owned by an identity this node does not know, one walk a minute
@@ -1977,33 +2073,33 @@ public static class ClusterRuntime
         ClientChildRepair.Update(); // T-0225, re-sends block child replicables a client lacks; CLUSTER_CHILD_REPAIR_SECONDS (default 5)
         VoxelRegionService.Update(); // SE-2534, edited planet regions for clients with OctahedronMod
         ClientLayerRefresh.Update(); // T-0300, early update-layer refresh on motion (CLUSTER_LAYER_REFRESH_METERS, default 500)
-        AntennaGraphService.Update();
+        Guarded("AntennaGraphService", AntennaGraphService.Update);
         RemoteTakes.Update(); // SE-3034
         LaserCallUpService.Update();
         OfflineRateCache.Update();
         OfflineCompensation.UpdateObservations();
         ShipAntennaService.Update(); // T-0186, no-op unless CLUSTER_SHIP_ANTENNA_RULE is set (default off)
         RespawnRegistryService.Update();
-        IgcEndpointRegistryService.Update();
-        IgcDeliveryService.Update();
-        PcuLedgerService.Update();
-        SafeZoneLedgerService.Update();
-        RespawnCooldownService.Update();
+        Guarded("IgcEndpointRegistryService", IgcEndpointRegistryService.Update);
+        Guarded("IgcDeliveryService", IgcDeliveryService.Update);
+        Guarded("PcuLedgerService", PcuLedgerService.Update);
+        Guarded("SafeZoneLedgerService", SafeZoneLedgerService.Update);
+        Guarded("RespawnCooldownService", RespawnCooldownService.Update);
         ShipStorageService.Update();
-        AdminSafeZones.Update();
-        PromotionService.Update();
-        OnlinePlayersService.Update();
-        RemotePlayerMirrorService.Update();
-        AdminPlayerMarkers.Update(); // SE-1596: Alt-F10 Show players for players on other nodes; CLUSTER_ADMIN_SHOW_PLAYERS=0 turns it off
-        PlayerStateService.Update();
-        CharacterRegistryService.Update();
-        PlayerProfileService.Update();
+        Guarded("AdminSafeZones", AdminSafeZones.Update);
+        Guarded("PromotionService", PromotionService.Update);
+        Guarded("OnlinePlayersService", OnlinePlayersService.Update);
+        Guarded("RemotePlayerMirrorService", RemotePlayerMirrorService.Update);
+        Guarded("AdminPlayerMarkers", AdminPlayerMarkers.Update); // SE-1596: Alt-F10 Show players for players on other nodes; CLUSTER_ADMIN_SHOW_PLAYERS=0 turns it off
+        Guarded("PlayerStateService", PlayerStateService.Update);
+        Guarded("CharacterRegistryService", CharacterRegistryService.Update);
+        Guarded("PlayerProfileService", PlayerProfileService.Update);
         BroadcasterLatchProbe.Update();
         ControlReassertService.Update();
         JetpackResyncService.Update();
-        TimeOfDayService.Update();
-        TrashSettingsService.Update();
-        WeatherAuthorityService.Update();
+        Guarded("TimeOfDayService", TimeOfDayService.Update);
+        Guarded("TrashSettingsService", TrashSettingsService.Update);
+        Guarded("WeatherAuthorityService", WeatherAuthorityService.Update);
         AsteroidSpawnService.Update();
         AsteroidStorageWarmup.Update(); // once per node process: procedural asteroid storages cached off the game thread
         SpawnDirectorService.Update();

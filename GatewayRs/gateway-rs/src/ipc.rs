@@ -18,7 +18,7 @@ use crossbeam_channel::Sender;
 use serde::{Deserialize, Deserializer, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
 
-/// 4: the relay writes a `ReadyLog` to the nodes (SE-3200); the IPC is that of 3.
+/// 4: the relay writes a `ReadyLog` to the nodes (SE-3200); the IPC adds `login` and `waitedMs` to `JoinRequest` (SE-3197).
 /// 3: Hello names the relay (gateway id, region, token), `SessionsSnapshot`, and TCP framing for
 /// a region relay (SE-2194). 2: `Fragment` (T-0229, 2026-09-24). Version 1 dropped every frame above 256 KiB.
 pub const VERSION: u32 = 4;
@@ -940,7 +940,17 @@ fn session(conn: &Conn, dead_after: Duration, sender: &IpcSender, inbound: &Send
                         Err(error) => return format!("bad Hello: {error}"),
                     }
                 }
-                types::HEARTBEAT => continue,
+                types::HEARTBEAT => {
+                    // SE-2273: the Registry times this answer. It takes the same way as every control message.
+                    #[derive(Deserialize)]
+                    struct Heartbeat {
+                        seq: i64,
+                    }
+                    if let Ok(beat) = serde_json::from_slice::<Heartbeat>(body) {
+                        sender.send_json(types::HEARTBEAT, 0, &serde_json::json!({ "echo": beat.seq }));
+                    }
+                    continue;
+                }
                 _ if !ready => return format!("message type {ty} before Hello"),
                 _ => match parse(ty, correlation, body) {
                     Ok(message) => message,
@@ -1168,6 +1178,16 @@ mod tests {
         peer.write_all(&both).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Inbound::Ready { build: "b".into() });
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Inbound::Paused(true));
+        // SE-2273: a heartbeat is echoed, between this side's own.
+        peer.write_all(&prefixed(encode(types::HEARTBEAT, 0, br#"{"seq":41}"#))).unwrap();
+        loop {
+            let frame = read_frame(&mut peer);
+            let (ty, _, body) = decode(&frame).unwrap();
+            assert_eq!(ty, types::HEARTBEAT);
+            if serde_json::from_slice::<serde_json::Value>(body).unwrap()["echo"] == 41 {
+                break;
+            }
+        }
         // A frame far above FRAGMENT_ABOVE goes out whole on TCP.
         let big = vec![7u8; 3 * MAXIMUM_MESSAGE];
         assert!(sender.send_raw(types::CLIENT_SEND, 0, &big));

@@ -72,7 +72,9 @@ from scenarios_planet import _graceful_shutdown, _sector_objects, _wait_exited, 
 from scenarios_restart import SERVER_TIMEOUT
 from scenarios_wa_ops import _poll, _require
 
-ORIGIN = (900000, 0, 0)
+#: The fixtures reach 150 km from here. All of them stay inside Octahedron's world edge (500 km from the world's
+#: center, braking from 450 km), which moves grids that are farther out (SE-3392).
+ORIGIN = (200000, 0, 0)
 #: Fixtures this far apart (well over the membership distance and the offline quiet radius) each get a
 #: partition of their own and go offline alone, so a block that breaks a leg fails only its own key.
 SPACING = 30000
@@ -1099,6 +1101,13 @@ def p3_blk_11(bench) -> None:
 
 
 DRIFT_LINE = r"safe zone settings drift"
+ZONE_REPORT_LINE = r"safe zone (?:went off|stays off|is still off|was not switched|is not starting)"
+
+
+def _zone_reports(bench, block: int) -> list[str]:
+    """SE-3319: what the nodes logged about the block's zone going, staying or not switched on, one entry per distinct message."""
+    return sorted({re.search(ZONE_REPORT_LINE + ".*", line).group(0).rstrip()
+                   for name in _regular_nodes(bench) for line in _lines(bench, name, ZONE_REPORT_LINE) if f"block={block} " in line})
 
 
 def _zone_settings(bench, node: str, block: int) -> dict:
@@ -1227,6 +1236,8 @@ def p3_blk_05(bench) -> None:
     bench.check("SE-2006: a faction snapshot keeps the node's faction objects", replaced.get("sameObjects") is True,
                 json.dumps(replaced))
     _zone_settings_checks(bench, "faction snapshot", holder, block, reference, unknown)
+    went_off = _zone_reports(bench, block)
+    bench.check("no node reported the zone off while the block only changed nodes", not went_off, "; ".join(went_off)[:600])
     # Vanilla's remove and create (power back, repaired, switched on) while another zone is in the way.
     bench.record("zone-recreated", bench.cluster.node(holder, f"/block-test-safezone-recreate?block={block}", "POST"))
     _zone_settings_checks(bench, "created again", holder, block, reference, unknown)
@@ -1283,6 +1294,26 @@ def p3_blk_05(bench) -> None:
             "switching the block off removes both zones",
             bool(_poll(lambda: not copies(holder) and not copies(other), 15, 0.25)),
         )
+        # SE-3319: the game says nothing when it takes a zone away or leaves it off.
+        def logged_once(what: str, reason: str) -> None:
+            lines = _poll(lambda: [line for line in _zone_reports(bench, block) if what in line and reason in line] or None, 20, 1) or []
+            bench.record(f"zone-report-{what}", lines)
+            bench.check(f"the node logged once: {what}, {reason}", len(lines) == 1, "; ".join(_zone_reports(bench, block))[:900])
+
+        logged_once("went off", "the block is switched off")
+        refused = bench.cluster.node(holder, f"/block-test-safezone-switch?block={block}", "POST")
+        bench.check("a client without a character can't switch the zone on", refused["zone"] == 0, json.dumps(refused))
+        logged_once("was not switched on", "the server has no character of yours yet")
+        again = bench.cluster.node(holder, f"/block-test-safezone-on?block={block}", "POST")
+        _require(bench, "the zone is on again", again["zone"], json.dumps(again))
+        power = bench.cluster.node(holder, f"/block-test-safezone-power-off?block={block}", "POST")
+        _require(bench, "the grid has a power source", power["sources"], json.dumps(power))
+        bench.check("the zone goes with the power",
+                    bool(_poll(lambda: _zone_settings(bench, holder, block)["zone"] == 0, 20, 0.5)))
+        logged_once("went off", "not enough power")
+        bench.cluster.node(holder, f"/block-test-safezone-power-on?block={block}", "POST")
+        bench.check("the zone comes back with the power",
+                    bool(_poll(lambda: _zone_settings(bench, holder, block)["zone"], 20, 0.5)))
     finally:
         bench.cluster.handover_config({"ghost.testViewerAt": None})
     bench.exercised(results=fixtures.results)

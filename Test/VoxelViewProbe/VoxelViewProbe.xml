@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<PluginData xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="GitHubPlugin">
+    <Id>VoxelViewProbe</Id>
+    <RepoId>CometWorks/cluster-voxel-view-probe</RepoId>
+    <FriendlyName>Voxel view probe</FriendlyName>
+    <Author>CometWorks</Author>
+    <Tooltip>Reads the client's own voxels (scenarios_voxel_regions.py)</Tooltip>
+    <SourceDirectories>
+        <Directory>Source</Directory>
+    </SourceDirectories>
+    <Commit>dev</Commit>
+</PluginData>

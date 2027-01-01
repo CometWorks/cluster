@@ -302,7 +302,16 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>What each node last answered to "do you take over what a client keeps", and in which epoch.</summary>
-    private readonly ConcurrentDictionary<string, (long Epoch, bool Keeps)> _keepsViews = new();
+    private readonly ConcurrentDictionary<
+        string,
+        (long Epoch, bool Keeps, bool Small)
+    > _keepsViews = new();
+
+    /// <summary>SE-3241: the node reads a view that isn't Base64. It said so with the answer whether it keeps views.</summary>
+    private bool TakesSmallViews(NodeRegistration node) =>
+        _keepsViews.TryGetValue(node.Node, out var known)
+        && known.Epoch == node.Epoch
+        && known.Small;
 
     /// <summary>How long a target that has never answered is asked: the player is still served by the old node, or waits
     /// for the same target anyway.</summary>
@@ -359,13 +368,20 @@ internal sealed partial class DirectGateway
         using HttpResponseMessage answer = await _http.GetAsync(
             node.ControlEndpoint!.TrimEnd('/') + "/cluster/keep-view"
         );
-        bool keeps =
-            answer.StatusCode != HttpStatusCode.NotFound
-            && JsonDocument
-                .Parse(await answer.EnsureSuccessStatusCode().Content.ReadAsStringAsync())
-                .RootElement.GetProperty("keeps")
-                .GetBoolean();
-        _keepsViews[node.Node] = (node.Epoch, keeps);
+        if (answer.StatusCode == HttpStatusCode.NotFound)
+        {
+            _keepsViews[node.Node] = (node.Epoch, false, false);
+            return false;
+        }
+        using JsonDocument said = JsonDocument.Parse(
+            await answer.EnsureSuccessStatusCode().Content.ReadAsStringAsync()
+        );
+        bool keeps = said.RootElement.GetProperty("keeps").GetBoolean();
+        // wire: older nodes send no smallViews.
+        bool small =
+            said.RootElement.TryGetProperty("smallViews", out JsonElement reads)
+            && reads.GetBoolean();
+        _keepsViews[node.Node] = (node.Epoch, keeps, small);
         return keeps;
     }
 
@@ -637,31 +653,46 @@ internal sealed partial class DirectGateway
         if (session != null)
             steps?.Append(keep ? " view=kept" : $" view=cleared why=\"{cleared}\"");
         // SE-3007: the client never arrived at the source: its view is still the one from the node before.
-        string? unadopted =
+        PlayerView? unadopted =
             session == null ? null : Interlocked.Exchange(ref session.UnadoptedView, null);
-        if (unadopted != null && !keep)
+        bool small = keep && TakesSmallViews(target);
+        if (unadopted != null && (!keep || unadopted.Bytes != null && !small))
             throw new InvalidOperationException(
                 $"{target.Node} doesn't take over the view the client has"
             );
         JsonElement released;
+        byte[]? view;
+        string? direct =
+            small && unadopted == null && KeepsViewInRegion(source.Node, target.Node)
+                ? Guid.NewGuid().ToString("N")
+                : null;
         try
         {
-            released = await PostNode(
+            (released, view) = await FetchView(
                 source,
-                $"character-release?client={follow.Client}&online={(session != null && unadopted == null ? "true" : "false")}{(alone ? "&alone=true" : "")}{(keep ? "&keep=true" : "")}",
-                null
+                $"character-release?client={follow.Client}&online={(session != null && unadopted == null ? "true" : "false")}{(alone ? "&alone=true" : "")}{(keep ? "&keep=true" : "")}{(small ? "&small=true" : "")}{(direct == null ? "" : $"&to={Uri.EscapeDataString(target.Node)}&change={direct}")}"
             );
         }
         catch when (alone)
         {
             return ("kept", -1);
         }
-        string? state =
-            released.TryGetProperty("state", out JsonElement s)
+        // wire: older nodes send no sent, and give the view.
+        int sent = released.TryGetProperty("sent", out JsonElement bytes) ? bytes.GetInt32() : 0;
+        PlayerView? state =
+            view != null ? new PlayerView(null, view)
+            : released.TryGetProperty("state", out JsonElement s)
             && s.ValueKind == JsonValueKind.String
-                ? s.GetString()
-                : unadopted;
+                ? new PlayerView(s.GetString())
+            : sent > 0 ? new PlayerView(null, Source: source, Change: direct)
+            : unadopted;
         Done("released");
+        if (state != null)
+            steps?.Append(
+                state.Source != null
+                    ? $" viewBytes={sent} viewDirect=true"
+                    : $" viewBytes={state.Bytes?.Length ?? state.Text!.Length}"
+            );
         await CarryDeath(follow.Client, released, target);
         if (
             released.TryGetProperty("body", out JsonElement body)
@@ -689,7 +720,9 @@ internal sealed partial class DirectGateway
                             TaskContinuationOptions.OnlyOnFaulted
                         );
                 else
-                    state = (await PostNode(target, bind, state)).GetProperty("state").GetString()!;
+                    state = new PlayerView(
+                        (await PostNode(target, bind, state.Text)).GetProperty("state").GetString()
+                    );
                 Done("bound");
                 await MoveSessionToBody(session, target, state, bind: keep, done: Done);
                 switchedMs = watch.ElapsedMilliseconds;
@@ -726,7 +759,7 @@ internal sealed partial class DirectGateway
     private async Task MoveSessionToBody(
         ClientSession session,
         NodeRegistration target,
-        string? state,
+        PlayerView? state,
         NodeRegistration? deadSource = null,
         bool bind = false,
         Action<string>? done = null
@@ -754,7 +787,7 @@ internal sealed partial class DirectGateway
                     $"character-bodyless?client={session.ClientId}",
                     null
                 );
-                state = left.GetProperty("state").GetString();
+                state = new PlayerView(left.GetProperty("state").GetString());
                 // The respawn the player already chose goes on at the target. wire: older nodes send none.
                 if (left.TryGetProperty("respawn", out JsonElement chosen))
                     respawn = chosen.GetString();
@@ -805,7 +838,16 @@ internal sealed partial class DirectGateway
                     preview = passed ?? preview;
                 }
             AttachBackend(session);
-            for (var asking = Stopwatch.StartNew(); ; )
+            // SE-3241: the target holds a view that is sent as bytes, under this name, and adopts the client once for it.
+            string? change =
+                state.Change ?? (state.Bytes == null ? null : Guid.NewGuid().ToString("N"));
+            bool held = state.Source != null,
+                lost = false;
+            // From its first answer on: sending the view has a limit of its own.
+            Stopwatch? asking = null;
+            bool AsksOn() =>
+                (asking ??= Stopwatch.StartNew()).Elapsed < AdoptReadyLimit - 1.5 * AdoptReadyWait;
+            while (true)
                 try
                 {
                     await AskAdoption(
@@ -814,8 +856,10 @@ internal sealed partial class DirectGateway
                         $"adopt-ready?client={session.ClientId}&adopt=true&waitMs={(long)AdoptReadyWait.TotalMilliseconds}"
                             + (bind ? "&bind=true" : "")
                             + (respawn == null ? "" : "&respawn=" + Uri.EscapeDataString(respawn))
-                            + (preview == null ? "" : "&preview=" + Uri.EscapeDataString(preview)),
-                        state
+                            + (preview == null ? "" : "&preview=" + Uri.EscapeDataString(preview))
+                            + (change == null ? "" : "&change=" + change)
+                            + (held ? "&held=true" : ""),
+                        held ? null : state
                     );
                     break;
                 }
@@ -823,8 +867,22 @@ internal sealed partial class DirectGateway
                 catch (InvalidOperationException notReady)
                     when (notReady.Message.Contains("answered 503", StringComparison.Ordinal)
                         && (deadSource != null || !_nextFollows.ContainsKey(session.ClientId))
-                        && asking.Elapsed < AdoptReadyLimit - AdoptReadyWait / 2
-                    ) { }
+                        && AsksOn()
+                    )
+                {
+                    held = change != null;
+                }
+                // The answer was lost, once: the target knows whether it has adopted the client.
+                catch (HttpRequestException) when (change != null && !lost)
+                {
+                    held = lost = true;
+                }
+                catch (InvalidOperationException gone)
+                    when (held && gone.Message.Contains("answered 410", StringComparison.Ordinal))
+                {
+                    held = false;
+                    state = await InHand(state, session.ClientId);
+                }
                 catch (InvalidOperationException notReady)
                     when (notReady.Message.Contains("answered 503", StringComparison.Ordinal)
                         && deadSource == null
@@ -832,7 +890,7 @@ internal sealed partial class DirectGateway
                     )
                 {
                     // The body left the target again. The next follow takes the view along.
-                    session.UnadoptedView = state;
+                    session.UnadoptedView = await InHand(state, session.ClientId);
                     throw;
                 }
         }
@@ -874,14 +932,18 @@ internal sealed partial class DirectGateway
         ClientSession session,
         NodeRegistration target,
         string request,
-        string state
+        PlayerView? state
     )
     {
         _adoptionAsks[session.ClientId] = session;
         try
         {
             EnsureCurrentClientSession(session);
-            await PostNode(target, request, state);
+            if (state?.Bytes is { } view)
+                // Again and again, for the target takes the client's join for a move only for a while after it.
+                await SendView(target, request, view, $"character-bind?client={session.ClientId}");
+            else
+                await PostNode(target, request, state?.Text);
         }
         finally
         {
@@ -1104,11 +1166,70 @@ internal sealed partial class DirectGateway
 
     private async Task<JsonElement> PostNode(NodeRegistration node, string route, string? body)
     {
-        using HttpResponseMessage response = await _http.PostAsync(
-            node.ControlEndpoint!.TrimEnd('/') + "/cluster/" + route,
-            new StringContent(body ?? string.Empty)
-        );
-        string payload = await response.Content.ReadAsStringAsync();
+        // The node holds a bind only when it has a state.
+        bool arrival =
+            route.StartsWith("character-arrive?", StringComparison.Ordinal)
+            || route.StartsWith("character-bind?", StringComparison.Ordinal)
+                && !string.IsNullOrEmpty(body);
+        using var ended = new CancellationTokenSource();
+        async Task<JsonElement> Post()
+        {
+            using HttpResponseMessage response = await (arrival ? _viewHttp : _http).PostAsync(
+                NodeUrl(node, route),
+                new StringContent(body ?? string.Empty),
+                ended.Token
+            );
+            return await AnswerOf(node, route, response, ended.Token);
+        }
+        Task<JsonElement> call = Post();
+        if (!arrival)
+            return await call;
+        var watch = Stopwatch.StartNew();
+        await Task.WhenAny(call, Task.Delay(_http.Timeout));
+        // A node that is gone or silent gets no longer than for any other call: the move counts among MaxBodySends, and a
+        // maintenance pause waits for it.
+        while (!call.IsCompleted && watch.Elapsed < ArrivalTimeout && Heard())
+            await Task.WhenAny(call, Task.Delay(250));
+        if (!call.IsCompleted)
+            ended.Cancel();
+        try
+        {
+            return await call;
+        }
+        catch (OperationCanceledException late) when (ended.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"{node.Node} /cluster/{route.Split('?')[0]} didn't answer in {watch.ElapsedMilliseconds} ms",
+                late
+            );
+        }
+        bool Heard() =>
+            _registry!
+                .Nodes()
+                .Any(x =>
+                    x.Node == node.Node
+                    && x.Epoch == node.Epoch
+                    && x.State == NodeState.Active
+                    && DateTimeOffset.UtcNow - x.Heard < _registry.LeaseTtl
+                );
+    }
+
+    /// <summary>SE-3431: a node that still builds the ship a body stands on answers once the ship runs, after 20 s at most
+    /// (GhostGrids.DeferUntilStarted), and then has the time of any other call. Given up before that, the player was forced
+    /// to reconnect although all went well.</summary>
+    internal static TimeSpan ArrivalTimeout => TimeSpan.FromSeconds(20) + NodeCallTimeout;
+
+    private static string NodeUrl(NodeRegistration node, string route) =>
+        node.ControlEndpoint!.TrimEnd('/') + "/cluster/" + route;
+
+    private static async Task<JsonElement> AnswerOf(
+        NodeRegistration node,
+        string route,
+        HttpResponseMessage response,
+        CancellationToken ended
+    )
+    {
+        string payload = await response.Content.ReadAsStringAsync(ended);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException(
                 $"{node.Node} /cluster/{route.Split('?')[0]} answered {(int)response.StatusCode}: {payload.Trim()}"

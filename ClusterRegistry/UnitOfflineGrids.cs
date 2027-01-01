@@ -22,6 +22,12 @@ internal sealed class UnitGridRows
     /// build wrote the rows: the reset then keeps <c>unit.looseMeters</c> more distance until a node reads them from the
     /// save.</summary>
     public double[][]? Bags { get; set; }
+
+    /// <summary>SE-3262: null when an older build wrote the rows.</summary>
+    public UnitKeep? Keep { get; set; }
+
+    /// <summary>SE-2130: null when an older build wrote the rows.</summary>
+    public UnitNpcFacts? Npc { get; set; }
 }
 
 /// <summary>A grid with the offline unit it is in, as GET /registry/units/offline/grids answers.</summary>
@@ -42,7 +48,9 @@ internal sealed record UnitGridsRequest(
     long Unit,
     long Stamp,
     OfflineGrid[] Grids,
-    double[][]? Bags = null
+    double[][]? Bags = null,
+    UnitKeep? Keep = null,
+    UnitNpcFacts? Npc = null
 );
 
 internal sealed record UnitGridsMissing(
@@ -94,26 +102,40 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
-            UnitGridsMissing[] missing =
+            UnitGridsMissing Missing(UnitRow row) =>
+                new(row.Unit, _state.UnitSaves[row.Unit].Stamp);
+            UnitRow[] missing =
             [
                 .. _state
                     .Units.Values.Where(row =>
                         row.Offline
                         && _state.UnitSaves.ContainsKey(row.Unit)
-                        && CurrentGridRows(row.Unit) is not { Bags: not null }
+                        && (
+                            CurrentGridRows(row.Unit) is not { Bags: not null, Keep: not null } rows
+                            // Only an NPC's unit has anything to tell.
+                            || rows.Npc == null
+                                && _state
+                                    .UnitLedgers.GetValueOrDefault(row.Unit)
+                                    ?.Npc?.Any(grid => grid.IsNpc) == true
+                        )
                     )
-                    .OrderBy(row => row.Unit)
-                    .Select(row => new UnitGridsMissing(
-                        row.Unit,
-                        _state.UnitSaves[row.Unit].Stamp
-                    )),
+                    .OrderBy(row => row.Unit),
             ];
+            // SE-3262: the ships of the players on the server first, they may have to load.
+            var here = _state.CharacterUnits.Values.Select(x => x.Identity).ToHashSet();
+            bool First(UnitRow row) =>
+                CurrentGridRows(row.Unit)
+                    ?.Grids.Any(grid => grid.Powered != false && grid.Owners.Any(here.Contains))
+                == true;
             return
             [
                 .. missing
-                    .Where(x => x.Unit > after)
+                    .Where(x => x.Unit > after && First(x))
+                    .Concat(missing.Where(x => x.Unit > after))
                     .Concat(missing.Where(x => x.Unit <= after))
-                    .Take(limit),
+                    .DistinctBy(x => x.Unit)
+                    .Take(limit)
+                    .Select(Missing),
             ];
         }
     }
@@ -133,14 +155,21 @@ internal sealed partial class GatewayRegistry
             if (request.Bags?.Any(bag => bag is not { Length: 3 } || bag.Any(double.IsNaN)) == true)
                 throw new ArgumentException("a bag is [x, y, z]");
             UnitGridRows? known = CurrentGridRows(request.Unit);
-            if (known != null && (known.Bags != null || request.Bags == null))
+            if (
+                known != null
+                && (known.Bags != null || request.Bags == null)
+                && (known.Keep != null || request.Keep == null)
+                && (known.Npc != null || request.Npc == null)
+            )
                 return false;
             _state.UnitGridRows[request.Unit] = new UnitGridRows
             {
                 Unit = request.Unit,
                 Stamp = request.Stamp,
                 Grids = known?.Grids ?? request.Grids ?? [],
-                Bags = request.Bags,
+                Bags = known?.Bags ?? request.Bags,
+                Keep = known?.Keep ?? request.Keep,
+                Npc = known?.Npc ?? request.Npc,
             };
             // The rows of ended units go with the next write.
             foreach (

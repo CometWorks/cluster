@@ -546,6 +546,7 @@ internal sealed partial class PartitionPersistence
                         // SE-2236: past the force-drain deadline the WA outbox journals what it cannot send.
                         WaOutbox.StopBy(deadline.GetDateTimeOffset().UtcDateTime);
                     m_closed = true;
+                    ClusterRuntime.StopPlugins();
                 }
                 bool accepted;
                 try
@@ -555,7 +556,10 @@ internal sealed partial class PartitionPersistence
                     accepted = m_emptyReport.Accepted(
                         closed,
                         empty,
-                        () => GhostGrids.FinalSavesWritten() && CharacterUnits.FinalReported(),
+                        () =>
+                            GhostGrids.FinalSavesWritten()
+                            && CharacterUnits.FinalReported()
+                            && ClusterRuntime.PluginStop.Over(waitMs: 250),
                         () =>
                             Post(
                                     client,

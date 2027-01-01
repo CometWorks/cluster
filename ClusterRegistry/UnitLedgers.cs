@@ -63,15 +63,17 @@ internal sealed partial class GatewayRegistry
                 || row.Owner.Node != node
             )
                 return false;
+            _state.UnitLedgers.TryGetValue(report.Unit, out UnitLedger? stored);
+            NpcGrid[] npc = KeepSpawns(report.Unit, stored?.Npc, report.Npc ?? []);
             if (
-                _state.UnitLedgers.TryGetValue(report.Unit, out UnitLedger? stored)
+                stored != null
                 && stored.Node == node
                 && stored.Usage == report.Usage
                 && stored.SafeZones == report.SafeZones
                 && stored.Antennas == report.Antennas
                 && stored.Spheres.Length == spheres.Length
                 && stored.Spheres.Zip(spheres).All(x => x.First.SequenceEqual(x.Second))
-                && (stored.Npc ?? []).SequenceEqual(report.Npc ?? [])
+                && (stored.Npc ?? []).SequenceEqual(npc)
                 && SameEncounters(stored.Encounters, report.Encounters)
             )
                 return false;
@@ -84,12 +86,39 @@ internal sealed partial class GatewayRegistry
                 Antennas = report.Antennas,
                 Spheres = spheres,
                 // Known, if empty: null is a unit nobody has looked at yet, which the census backfill reads.
-                Npc = report.Npc ?? [],
+                Npc = npc,
                 Encounters = report.Encounters ?? [],
             };
             Persist();
             return true;
         }
+    }
+
+    /// <summary>
+    /// SE-2130: a grid keeps the MES spawn it was first reported with. MES trusts its record on the node that spawned the
+    /// grid and for grids that are there when the world loads. On any other node, or after the unit was offline over a
+    /// restart, it writes an empty record over it. Under the lock.
+    /// </summary>
+    private NpcGrid[] KeepSpawns(long unit, NpcGrid[]? before, NpcGrid[] now)
+    {
+        if (before is not { Length: > 0 } || now.All(grid => NpcEncounters.IsSpawn(grid.Spawn)))
+            return now;
+        Dictionary<long, string?> known = before.ToDictionary(
+            grid => grid.Id,
+            grid => SpawnOf(unit, grid)
+        );
+        return
+        [
+            .. now.Select(grid =>
+                !NpcEncounters.IsSpawn(grid.Spawn)
+                && known.GetValueOrDefault(grid.Id) is { Length: > 0 } spawn
+                    ? grid with
+                    {
+                        Spawn = spawn,
+                    }
+                    : grid
+            ),
+        ];
     }
 
     private static bool SameEncounters(Dictionary<long, long>? a, Dictionary<long, long>? b) =>

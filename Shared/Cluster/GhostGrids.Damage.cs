@@ -121,21 +121,28 @@ internal static partial class GhostGrids
         SendRecentAgain();
         foreach ((long id, ConcurrentDictionary<Vector3I, Touch> cells) in Touched)
         {
-            if (cells.IsEmpty)
-                continue;
-            if (
-                !Fed.ContainsKey(id)
-                || MyEntities.GetEntityById(id) is not MyCubeGrid { MarkedForClose: false } grid
-            )
+            try
             {
-                Touched.TryRemove(id, out _);
-                continue;
+                if (cells.IsEmpty)
+                    continue;
+                if (
+                    !Fed.ContainsKey(id)
+                    || MyEntities.GetEntityById(id) is not MyCubeGrid { MarkedForClose: false } grid
+                )
+                {
+                    Touched.TryRemove(id, out _);
+                    continue;
+                }
+                if (Capture(grid, cells) is not { } message)
+                    continue;
+                foreach (Subscriber subscriber in Subscribers.Values)
+                    if (Array.IndexOf(subscriber.Grids, id) >= 0)
+                        To(subscriber.Node).Damage.Add(message);
             }
-            if (Capture(grid, cells) is not { } message)
-                continue;
-            foreach (Subscriber subscriber in Subscribers.Values)
-                if (Array.IndexOf(subscriber.Grids, id) >= 0)
-                    To(subscriber.Node).Damage.Add(message);
+            catch (Exception exception)
+            {
+                Failed("damage of grid", id, exception);
+            }
         }
     }
 
@@ -169,9 +176,28 @@ internal static partial class GhostGrids
                             : Touch.None
                 );
         };
-        grid.OnBlockAdded += block => Note(id, block.Position, Touch.Added | Touch.Look);
+        grid.OnBlockAdded += block =>
+        {
+            Note(id, block.Position, Touch.Added | Touch.Look);
+            WatchOwner(block.FatBlock);
+        };
+        foreach (MyCubeBlock block in grid.GetFatBlocks())
+            WatchOwner(block);
         grid.OnBlockIntegrityChanged += block => Note(id, block.Position, Touch.Look);
     }
+
+    /// <summary>Game thread, SE-3437: the turrets of another node tell friend from enemy by the owners its ghost shows.
+    /// Once per block, also when it comes from another grid that was watched.</summary>
+    private static void WatchOwner(MyCubeBlock block)
+    {
+        if (block is not Sandbox.ModAPI.IMyTerminalBlock terminal)
+            return;
+        terminal.OwnershipChanged -= NoteOwner;
+        terminal.OwnershipChanged += NoteOwner;
+    }
+
+    private static void NoteOwner(Sandbox.ModAPI.IMyTerminalBlock block) =>
+        Note(block.CubeGrid.EntityId, block.Position, Touch.Look);
 
     private static void Note(long grid, Vector3I cell, Touch what)
     {
@@ -443,7 +469,8 @@ internal static partial class GhostGrids
         /// <summary>Build integrity and integrity of each changed cell.</summary>
         public float[] Integrity { get; set; }
 
-        /// <summary>SE-3185: paint and owner of the changed cells that were built, welded or painted.</summary>
+        /// <summary>SE-3185: paint and owner of the changed cells that were built, welded, painted or given to
+        /// another owner.</summary>
         public BlockLook[] Looks { get; set; }
 
         /// <summary>SE-3185: the builders of the changed cells that are new.</summary>

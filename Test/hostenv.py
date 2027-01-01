@@ -135,7 +135,7 @@ def resolve(package: Path | str | None = None) -> Host:
     steam = HOME / ".steam/steam/steamapps/common"
     # T-0157 requirement 1 (2026-09-19): nodes and clients take Direct Transport from the hub pin,
     # which caught up on 2026-09-18 at 144a6e3 in BOTH hubs (CometWorks/magnetar-hub serves the
-    # ServerPlugin half, StarCpt/PluginHub the ClientPlugin half). DIRECT_TRANSPORT_SOURCE=<checkout>
+    # ServerPlugin half, CometWorks/se1-pulsar-hub the ClientPlugin half). DIRECT_TRANSPORT_SOURCE=<checkout>
     # is the dev override for testing a transport change before it is published; 'hub' spells the
     # default. The 2026-09-17 arrangement that defaulted to ~/ws/se/se1/direct-transport whenever the folder
     # merely existed is gone: it made the transport build depend on what happened to be on disk.

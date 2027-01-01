@@ -27,6 +27,9 @@ the player profile codec on a live-sized record: one-player deltas, the camera c
 that a reader from before the delta format rejects a delta. In a real cluster, `P3-PLR-03` measures
 the `player-profiles` broadcasts on the WA under a live-sized record and checks camera expiry.
 
+`dotnet run --project Test/ReportNumbers/ReportNumbers.csproj` loads the built node plugin (Release) and checks that a
+node's report leaves out a record it can't write and keeps the others.
+
 The character registry's election (one body per identity; a corpse is never a duplicate, SE-2341) can be
 checked without game processes: `dotnet run --project Test/CharacterElection/CharacterElection.csproj`.
 In a real cluster, `P2-CHR-CORPSE-KEPT` checks that a corpse
@@ -50,6 +53,13 @@ A node's copy of the unit index (SE-3073): `dotnet run -c Release --project Test
 copies a 32 MB index from a local HTTP server into a file five times and checks the file, how much the copies
 allocated and how much stays on the heap, then a cut-off and a stalled body. With `-- old` it copies the way
 nodes did before, through a string and a JSON document, and the two memory checks fail. A few seconds, no game files.
+
+The antenna graph of a large world (SE-3306): `dotnet run -c Release --project Test/AntennaGraphWire` checks that
+snapshots and deltas past 4096 antennas are accepted, and that the World Authority leaves out what its receivers
+would refuse, antennas of offline units first. A few seconds, no game files.
+
+The directory of programmable blocks (SE-3307): `dotnet run -c Release --project Test/IgcEndpoints` checks that a bad
+endpoint in a node's report is dropped alone, with the name of the failed check. A few seconds, no game files.
 
 The projector remap of a staged handover import (SE-1231) is checked the same way:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ProjectorRemap/ProjectorRemapChecks.csproj`
@@ -97,6 +107,9 @@ short runs refused, key and request layout. In a real cluster, `P2-VOX-REGIONS` 
 as a client mod. Set `SE2534_MOD_DIR` to the `octahedron/octahedron-mod` folder in the worlds checkout.
 The client must receive every edited 16 m region of a 64 m pit, including the empty interior
 that the octree stores in parent nodes.
+`P2-VOX-RESPAWN` (SE-3339) needs the same setting. It digs a hole, kills the player and compares the hole's voxels on
+both nodes and on the client after the respawn: nearby, 5 km away, with a handover, at an asteroid, and for a client
+without the mod. VoxelViewProbe, a client plugin, reads the client's voxels.
 
 Ghost grids (SE-2849, `Docs/GhostGrids.md`): `dotnet run -c Release --project Test/GhostGrids/GhostGridsChecks.csproj`
 checks the movement record's codec and prediction (thrust, the speed cap, braking, rotation about the centre of mass)
@@ -111,14 +124,20 @@ minute of patches, that the unit's auto-save reaches the Registry, and that a wi
 a ghost; it prints the stream's bytes per second and both sides' game-thread cost. `python Test/flip_scenario.py [--cases ...]` (P2-UNIT-FLIP,
 SE-2852) flips such a station from node-1 to node-2 once per GhostFlip scenario: lost announcement and ack, an ack after
 T, the link cut before T, after the stop and before "started", each node killed, and two flips with the Registry's
-answers delayed. Its SE-2880 cases unload the station (offline, nobody simulates it, then loaded on node-2 with the
+answers delayed. `next-grant` (SE-3444) flips the unit again after a takeover that failed once the owner had stopped.
+Its SE-2880 cases unload the station (offline, nobody simulates it, then loaded on node-2 with the
 offline interval credited), have the offer refused by a grant, and kill node-1 while it is parked. Its SE-2881 case
 turns placement on with no player connected and checks that the Gateway unloads the idle station. Its SE-3029 cases
 (`overlap-held`, `overlap-refused`, `touching-taken`) put a second station on node-2 inside the first one's blocks,
 or 3 cm beside it, and check that the takeover is held or refused in the first place and goes through in the second,
 with no block lost; the first two now also seat a body in the unit and check that it stays seated, and that held
-announcements are not counted. `inside-rest` puts the second station's armor into the unit's functional blocks (the
-shapes decide at rest), `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
+announcements are not counted. `overlap-placed` (SE-3230) rests the unit inside a static station of node-2 with
+placement on: the refused takeover is ordered once in two minutes, the idle unit unloads, and node-1 closes in seconds
+when it is removed. It runs only by itself (`--cases overlap-placed`); `--red` shows the behavior before the fix.
+`drain-idle` (SE-3231) runs by itself too: node-1 is removed while it simulates 12 idle ships with a refinery and an
+assembler (`--idle-ships`). They go to node-2, node-1 closes within a minute, and they unload on node-2.
+`inside-rest` puts the second station's armor into the unit's functional blocks (the
+shapes decide at rest), `given-back` and `tick-fault` (SE-3379) turn `flip.auto` on and check that a grant given back, or one unit that fails in every tick, holds up no other unit, `save-fault` the same for a unit whose save fails, `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
 `inside-fly-out` flies the unit with its pilot into the ghost and stops it there with the soft wall off, as by default
 (held, refused, then flown out and taken over), and with `ghost.softWallMps` at 15 `wall-stop` lets the unit drift at a
 ghost at 3 m/s, and `wall-eject` flies it in at 16 m/s and stops it inside. The
@@ -130,6 +149,12 @@ and an admin token, and the rig also checks that no node refused a ghost call fo
 `python Test/unit_spare_loading_scenario.py` (SE-3066) kills a node with eight units while the hot spare's replacement is
 still loading its world, and measures how long each unit is away. Red until SE-3066 is fixed: half of the units are
 given to the loading node and wait for its world. No client; about 3 minutes.
+`python Test/keep_running_scenario.py [--case fleet|retire] [--drones 112]` (P2-KEEP-RUNNING, SE-3262) has one client who
+owns that many drones 300 km away. `fleet` checks that all stay loaded and their scripts run on, the two limits, that two slow
+nodes give them up step by step, those with "online" in the name last, and none comes back before the nodes are
+fast again, the owner's log-off and login, and a clean stop and start. It prints each node's sim speed, unit load and memory with
+and without them. `retire` recycles a node with drones: each reaches another node by a grant.
+
 `python Test/unit_keep_scenario.py [--cases preparing,parked]` (P2-UNIT-KEEP, SE-2969) has a client leave a station
 until placement asks for its unload, and come back: while the owner still prepares the park (the unload is withdrawn,
 the station is never parked and the client sees it in every sample) and once the owner has parked it (the offer is
@@ -158,14 +183,15 @@ In `broken_crew` another player sits in a seat that stays with the ship and
 flies it on. In `remote` the ship stays whole, and its pilot flies another grid by remote control meanwhile. Run at most
 two of them in one run.
 In the `P2-STAYHOME-BASE*` rows (SE-3098) it selects a station and then a base in its own region with others there: the
-base stays, unless its node retires.
+base stays, unless its node retires. In `P2-STAYHOME-VISIT` (SE-3377) it selects a base of the other region where a
+friend stands: the base stays with the friend, and the player comes to it.
 `python Test/unit_respawn_scenario.py [--cases ...]` (P2-UNIT-RESPAWN, SE-2911) has a player with no client respawn at
 the medical room of a unit: offline, simulated on the other node, switched off, and pinned to the other node. The
 first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
 and shows the respawn screen again. Its `idle` case (SE-2970) requests the respawn while the unit's idle unload is
 pending: the summons withdraws the unload, the owner never parks the unit and the player is alive within 35 s.
-`--cases retiring` (SE-2981) runs alone, with node control and a hot spare: it recycles the owner node first, so
-the pending unload is a retiring node's. The summons gets the unit by a grant and the player is alive within 20 s.
+`--cases retiring` (SE-2981) runs alone, with node control and a hot spare: it recycles the owner node first, and
+placement grants the station to the hot spare. The summons gets it by a grant and the player is alive within 20 s.
 `python Test/flight_handover_scenario.py [--flights ...] [--by flip|rotation|contact] [--proxies] [--off]` (P2-FLIGHT-HANDOVER,
 SE-3050) has ships fly themselves, by a script or by AI blocks, and change nodes in mid-flight. Each flies against equal
 ships that change no node, and has to keep their points, times and path. The `restart` flight has a script whose memory
@@ -174,12 +200,35 @@ have to go on. With `--off` (`flip.scriptMemory`, `flip.autopilotState` and `fli
 script-flown ships fly off with their overrides on, as on every build before it. No client. Five flights run at a time,
 about 3 minutes each time. The script memory codec has a check without a game (a second):
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ScriptMemory`.
+`python Test/script_memory_scenario.py [--cases far,offline,handover,stop]` (P2-SCRIPT-MEMORY, SE-3232) has one client own
+a parked ship with a script, a ship flown by a script and one on an AI patrol. The owner goes 6 km away, logs off, comes
+back, the ships change nodes, and the cluster stops cleanly and starts again. Each time the script's fields, its
+`Storage` and the flight have to go on where they were.
 `python Test/flight_failures_scenario.py --case refused|rebuilt|crash|player|pilot [--off] [--set KEY=VALUE]` (SE-3050,
 SE-3064) has the same ships meet a failure in flight. `refused`: the target node finds an overlap and doesn't start the
 ship, so its node takes it back, goes on with the script's memory and docks the ship at a station; the node has to
 survive that. `rebuilt` is the same without the ship that is taken back in place, `pilot` with a client flying the ship.
 `crash`: the ship's node is killed, and the ship has to brake where the other node loads it. `player`: the node is
 recycled with a player beside the ships. One case per run, 2 to 7 minutes each.
+`python Test/group_move_scenario.py [--on-foot] [--drones 6]` (P2-GROUP-MOVE, SE-3293): two clients on one node, 20 km apart, each
+with stations around it, and a load budget below the node's measured load. With `unit.groupMoves` false both stay;
+with it on, one player and every unit near it end up on the other node, no client is reconnected and nothing comes
+back.
+With `--drones` the first player also has drones far away that keep running: every unit moves once at most, both nodes
+end up within the budget and all drones stay loaded.
+`python Test/group_crowd_scenario.py [--minutes 16]` (P2-GROUP-CROWD, SE-3293): seven clients in seven places, six of
+them on one of four nodes, with scripts that burn more game time than a frame has. It shows with the production timings
+that the groups leave the slow node one by one, that the switch works on a running cluster, and that nothing moves
+afterwards. Two pilots steer all the time, four groups have a docked ship. Needs about 40 GB of memory and half an hour.
+`python Test/start_split_scenario.py [--ships 30] [--blocks 3000] [--watch 240] [--clients 2]` (P2-START-SPLIT, SE-3439):
+a cluster of three nodes with many loaded grids stops and starts, with `unit.startSplit` off and then on. It compares
+the blocks per node and the time until every node runs at 0.95 or more, and checks that no unit is on two nodes, that
+close and docked ships start together, and that a seated player and one on foot join where their ships are. In a third
+start the node of the ship serves late, and the player on foot, who asks to join before, waits for it.
+`python Test/unit_sent_away_scenario.py` (P2-UNIT-SENT-AWAY, SE-3364): a station leaves an overloaded node, and its player
+comes nearer. The station stays away while the player is 300 m from it, comes when the player stands at it, where the
+player's grinder has to work, and comes after the quiet time otherwise.
+
 `python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
 the test station spawned as a dynamic grid and pushed at a set velocity. The first three cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a
@@ -190,6 +239,10 @@ clients: one seated in its ship, the other on foot beside a station of the other
 anything moves, and the ship pushed at the station at 3 m/s is stopped by it. `--cases rider` runs alone: the ship is
 moved between the two nodes with its pilot aboard while client 2 is 400 m from it. With `unit.keepMoved=false`
 placement gives it back to client 2's node in at least one of up to 10 rounds, with the default in none of 10.
+`python Test/large_move_scenario.py` (P2-LARGE-MOVE, SE-3377): a base of 12,000 blocks with 12 projectors, each holding a
+large blueprint, moves to the other node and back over a link with 105 ms round trip. No attempt may fail, the base stands
+still for at most 5 s, and it arrives whole. `P2-LARGE-MOVE-REGION` does the same between two regions on the multi-region
+rig, where `CLUSTER_MR_RATE_MBIT` limits the bandwidth.
 `P2-UNIT-CONTACT-REGION` (`unit_contact_region_scenario.py`, SE-3026) runs the same flights between two regions on the
 multi-region rig: `CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py --bed netns --delay on
 P2-UNIT-CONTACT-REGION`. With `unit.contactRegionSeconds=0` the ship of the far node keeps its node; with the default
@@ -230,7 +283,8 @@ seeds in unit format 2, has a client paste a grid and checks that it becomes a u
 starts it again: the start is Warm and the grid is back on one node, in its unit. `python Test/ghost_hits_scenario.py`
 (P2-GHOST-HITS, SE-2853) shoots at a ghost: node-2 shows node-1's armor wall as a ghost and fires a fixed gatling gun and
 a gatling turret at it, then fires again after node-1 moved the wall out of the line while node-2's pose feed was held
-back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, and that the shots beyond
+back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, that the turret, with Target
+Neutrals off, holds its fire while the wall belongs to its own owner (SE-3437), and that the shots beyond
 `ghost.hitToleranceCm` are rejected. `python Test/ghost_missiles_scenario.py [--kinds rocket,railgun,warhead]`
 (P2-GHOST-MISSILES, SE-2860) fires a rocket launcher, artillery, an assault cannon, a railgun and a torpedo launcher
 once each at a ghost wall and once at the same wall with the gun on the wall's node, and checks that the missile
@@ -261,6 +315,10 @@ was unlocked is still unlocked.
 ship and recycles the ship's node. The node has to close once the ship and the body are gone from it, not after the
 drain's patience of 5 minutes. With `--removed --login 30` the body is removed while the player is away, and the login
 has to end on the respawn screen without a forced reconnect.
+`python Test/body_alone_scenario.py` (P2-BODY-ALONE, SE-3398) floats a client between stations and a ship of 10,000 blocks
+with broadcast controllers and antennas, and recycles their node, so that the body goes alone to a hot spare that has none
+of them. No grid may stand still for over 3 s on the client's screen, and none is built in one frame. With `--late` the
+spare builds slowly and waits only 2 s for a shadow: the builds under way have to be hurried, not started again.
 `python Test/ghost_characters_scenario.py` (P2-GHOST-CHARACTERS, SE-3032) runs on the
 Earth fixture with two rendering clients: node-2 shows the second client a ghost of the first client's character,
 which node-1 simulates. It checks that the stock client lists the ghost where the character is and follows it while it
@@ -272,12 +330,23 @@ attempt to take the occupied seat, leaving it, a rebuild of the ghost, `ghostCha
 ship over with its pilot and giving it back, the pilot moving to node-2 and back, a logout in the seat, an NPC pilot,
 a death in the seat and a gun fired at the pilot. `--off` runs it with the key off from the start,
 `--crowd` measures 30 seated NPCs on the viewer.
+`CONVERT_SOURCE_BUILD=OLD python Test/old_build_return_scenario.py [--stop clean|kill]` (P2-OLD-BUILD-RETURN, SE-3067)
+answers whether a release can be rolled back without a backup: the old build makes a world, the build under test plays on
+in it, and the old build starts on what that saved. It compares every grid field by field, and the accounts, contracts,
+texts and both players' bodies. `OLD` is an unpacked package with its test plugin in `test-plugin/`.
+`python Test/stored_saves_scenario.py [--rounds 8]` (P2-STORED-SAVES, SE-3427) covers saves whose bodies only
+`registry.db` has: a ship loaded from its offline save, one restored from the save kept at its end, an online backup and
+a start from it, and a Gateway killed again and again while saves are written. Every ship is compared field by field.
 `python Test/ghost_character_blasts_scenario.py [--kinds dose,near]`
 (P2-GHOST-CHARACTER-BLASTS, SE-3032) uses the same world and clients and sets off explosions at that character from
 node-2 and, as the control, from node-1: a blast of a set size, a rocket 3 m beside it, a rocket at it and a warhead
 at 10 m. It checks that node-1 has one explosion each time and that the health lost is what the game takes for it. It
 also checks the friendly fire rules, that `explosion.relay` off costs no health, who gets a kill, and that a shell
 flies on through a ghost.
+
+The same drain with players: `rotation_aboard_scenario.py --idle-ships 12` recycles the node under a player standing on
+a ship, and `SE2943_IDLE_SHIPS=12` adds idle ships to the `rotate` case of `P2-UNITS-ONLY-REGION` on the two-region rig.
+With `--player seated` (SE-3416) the player sits in a base of 3,000 blocks that the next node has to build again.
 
 The SE-3064 cases of `flip_scenario.py` (suite row `P2-TAKE-BACK-BODIES`) check the blocks that have physics bodies of their own, such as
 connectors and doors: a large and a small ship refused with `overlap` and taken back three times, one with a ship
@@ -292,7 +361,12 @@ and a collector and a merge block that were switched off stay off.
 merged after node-2 refused it or gave its grant back, one grid of a living unit is deleted (after a flip, and as a
 docked ship), or a unit is unloaded, also on a node it left before (SE-3169): the ghost on the other node goes within
 25 s, that of an unloaded unit after a minute and within 90 s. All 20 ghosts stay while node-1 or the Gateway hangs for
-30 s and through a Gateway kill and a planned Gateway swap.
+30 s and through a Gateway kill and a planned Gateway swap. The case `moved-on` (SE-3336) starts a third node: a unit goes
+from node-1 to node-2 and on to node-3, and node-1's ghost must follow it there without a refused snapshot.
+`moved-on-many`, `moved-on-near` and `moved-on-unloaded` (SE-3359) do it with a unit of 80 grids: with no player near, with
+a viewer who comes to node-1's shells as the unit moves on, and with the unit unloaded right after. They count the refused
+snapshots and their log lines on each node. `moved-on-client` and `moved-on-arrival` do the same with a stock client and
+placement on; they run only when named.
 
 `python Test/ghost_leftover_scenario.py` (P2-GHOST-LEFTOVER, SE-3169) has one client and three nodes. A station leaves the
 player's node and goes offline. When the player later comes to its old place, the copy it left behind must be gone: it can't
@@ -316,6 +390,11 @@ landing gear that holds a plate, a station with pistons and a bare piston, ten t
 without the Bugfixes plugin, whose guard in the game's piston code hides a start that attaches a top too early. `--legs
 pistons_plate` seats the player in the plate, which stays while the ship is built again.
 
+`CLUSTER_TEST_KEEP_LEGS=built_late CLUSTER_TEST_KEEP_SHIP_EXTRA=3000` with P2-KEEP-VIEW (SE-3416) moves a seated player's
+ship that the target builds again after each stop, and checks that the player's session follows it. The second player
+stands on the ship, then sits on its subgrid, and at last a seat never takes its pilot. `CLUSTER_TEST_KEEP_LATE` picks some
+of these: alone, standing, long, subgrid, held. With `long` the ship counts as started only after 12 s (SE-3431).
+
 `python Test/keep_view_scenario.py --legs fresh` (SE-3200) builds a grid of 6,000 blocks and changes the player's node while
 the client's confirmation of it is still missing: the probe in the client holds it back. The grid has to stay on the
 screen and be right on the new node. Other rounds go back at once, change with the player in the new grid's seat, have the
@@ -330,12 +409,15 @@ after one change of each kind, each client's copies are compared with the nodes'
 differently before any flip are left out, and the run prints them. An inventory's items reach a client as the difference to
 what the node takes for the client's items, so those two are compared. `--late` moves the docked floor 3 s after its
 passenger at the first change. `--stacks N` only changes the stacks of a container that the player closed, N rounds long.
-`--ghosts N` changes the items of containers while the next node has an older ghost of them. The player then sees items
-that aren't there (SE-3245), which counts as known. The node's items, a container without changes, taking every stack and
-a new login have to be right. `--moves N` adds items to a container while a player and then its ship change the node: the
-player may miss some of them (SE-3245, known). `--logins N` adds them while the player logs in, which has to be right.
-What is wrong with a client's items before any flip stays known while the gap is the same. Each full run also makes an
-amount and a number of stacks wrong on purpose, and the comparison has to report both.
+`--ghosts N` changes the items of containers while the next node has an older ghost of them (SE-3245). Two players go to that
+node, and both have to show the items as they are, before that and once the containers follow. In between they show the
+ghost's items, which are as old as the ghost: that counts as known (SE-3248), and any other list is red. `--moves N` adds items to a
+container while two players and then its ship change the node. `--logins N` adds them while the player logs in. Each full run
+also makes an amount and a number of stacks wrong on purpose, and the comparison has to report both.
+
+`CLUSTER_TEST_KEEP_LEGS=frames CLUSTER_TEST_KEEP_EXTRA=10000 CLUSTER_TEST_KEEP_STACKS=1` with P2-KEEP-VIEW measures what a
+change of the node costs beside a station with 1,000 full containers: the size of the client's state, how long the capture and
+the adoption take, and the longest frames of both nodes.
 
 `python Test/keep_view_scenario.py --legs loading,leftovers` lets a large station fall apart while a client is still being sent it, and
 then writes a new text to all its panels. A panel whose component lost its block doesn't show the text (SE-3244): that is
@@ -359,6 +441,46 @@ copy would take such a default for a change. HARMLESS in the file says why the o
 `python Test/ghost_money_scenario.py` (P2-GHOST-MONEY, SE-2849) runs the requests that move money or items (contracts,
 store, cash, safe zone, building, hand tools) once at a station of the player's node, where each must work, and once at
 the ghost of another node's station, where nothing may change. `--expect-old` prints what an older build loses.
+
+`OLD_PACKAGE=folder python Test/unit_back_scenario.py` stops the new package cleanly and starts an older one on its state:
+an offline station with a safe zone and two bags must load with all of them. `back_scenario.py` does the same with a client
+in a ship. `OLD_PACKAGE=folder python Test/mix_refused_scenario.py` checks that a node of another release is refused, both
+ways round.
+
+`python Test/antenna_cap_scenario.py` (SE-3306) has one client at the end. With 5000 antennas on offline
+stations no node may refuse the antenna graph, both have all of it, and chat lines arrive within 2 s. It also restarts a
+node with that graph; until the node has it, chat may take 5 s.
+
+`python Test/start_stall_scenario.py` (P2-START-STALL, SE-3181) needs no client. A step of 80 s in a node's start is no
+stall; once the node has started, the Registry closes it for a step of 70 s.
+
+`python Test/offline_encounters_scenario.py` (P2-OFFLINE-ENCOUNTERS, SE-2130) needs no client and no MES: the test plugin
+spawns NPC grids with the record MES writes. Two nodes ask for places in the same cube of space at once, and the cleanup
+of offline encounters goes down to its limit while a unit is called up and the Gateway is killed. A few minutes. Run it
+with `--control-address` and a LAN address of the machine as well: on loopback the Gateway asks for no token (SE-3344).
+`python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
+antennas must keep its frames under `--limit` ms.
+
+`python Test/docked_names_scenario.py` (P2-DOCKED-NAMES, SE-3292) has one client. Three drones are docked to a platform
+on each node when the player logs in. Once undocked, each has to have a row of its own in the remote access list.
+
+`python Test/plugin_stop_scenario.py [--rounds N]` (P2-PLUGIN-STOP, SE-3353) needs no client. The test plugin listens to
+`ServerControl.Terminating` with a handler that is quick, needs 3 s or hangs. A recycled node and every process of a
+stopping cluster call it before the final save, wait for it, and leave a hanging one behind at the limit. Its record
+`times` compares the stop times of two builds.
+
+`python Test/self_test_scenario.py` runs every section of the plugin's self-test on node-1 and the World Authority of a
+running cluster, and the Gateway's. `python Test/package_self_tests.py` runs the self-tests of the package's own programs.
+
+Before a release is deployed, `python Test/live_plugins_scenario.py DEPENDENCIES` starts the package with the Magnetar and
+the server plugins that Quasar puts beside it on that deployment. It fails when that Magnetar isn't the version which
+runs there now, and when a plugin refuses to load on a regular node or on the World Authority.
+`Test/live_dependencies.sh SSH_TARGET QUASAR_DIR DEPENDENCIES` fetches those files first and only reads on the
+deployment. The package itself holds neither Magnetar nor the plugins, so comparing packages can't show such a change.
+
+Helpers of the client rows: `keep_view_hops_scenario.py` runs the legs `hops` and `hops_split` of P2-KEEP-VIEW and the
+softer hit of the leg `wall`, and `lost_grids.py` lists the grids a client stopped showing, and for how long. In the test plugin,
+`ReplicationTraceRoutes.cs` (`/replication-trace`) records what a node sends a client for a block and its grids.
 
 `python Test/ghost_character_peers_scenario.py` (P2-GHOST-CHARACTER-PEERS, SE-3032) needs no client and a third node.
 It checks that a plugin's `LocateEntity` answers Local for a body and Unowned for its ghost, that node-1's control

@@ -26,7 +26,8 @@ namespace ClusterPlugin;
 /// terminal block while it has power (stored energy on a battery, or any other functional power producer); a group
 /// with a grid of a kept owner (<c>npc.sweepKeepFactions</c>, trade stations, #1379); a seated pilot or a player
 /// controlling it; a grid of a live global encounter (SE-2152, vanilla's removal timer ends it); a grid mid-handover,
-/// inside its import grace or in a unit this node does not simulate wholly.
+/// inside its import grace or in a unit this node does not simulate wholly; a grid a server plugin says is in use
+/// (<see cref="CleanupGroup.InUseSlot"/>, SE-1711).
 ///
 /// THE REGIME, per node, from the node's own simulation ratio (sampled every second; the save-test seam overrides it,
 /// <see cref="SimulationRatioOverride"/>) averaged over the last <see cref="WindowSamples"/> seconds: below
@@ -368,6 +369,8 @@ internal static class WreckageCleaner
                 return "import grace";
             if (EncounterDirectorService.IsEncounter(grid))
                 return "global encounter";
+            if (CleanupGroup.InUse(grid))
+                return "in use";
             foreach (MyCockpit cockpit in grid.GetFatBlocks<MyCockpit>())
                 if (cockpit.Pilot != null)
                     return "seated";

@@ -34,22 +34,26 @@ internal static partial class SelfTest
         LateRemovalCase(binary, dead: true, silent: NodeLinkMessage.Attach);
         LateRemovalCase(binary, dead: true, clientLeaves: true);
         LateRemovalCase(binary, dead: false, leavesInAdoption: true);
+        LateRemovalCase(binary, dead: false, notReady: true);
     }
 
     /// <param name="silent">What isn't acknowledged: the source's detach or the target's attach. The switch fails.</param>
     /// <param name="clientLeaves">The client goes between the detach and the target's answer to the attach.</param>
     /// <param name="leavesInAdoption">SE-3167: the client goes while the target is asked to adopt it. The target would
     /// adopt the client's next session with the old one's view, so that one waits, and the target isn't asked again.</param>
+    /// <param name="notReady">SE-3241: the target isn't ready for the client, and holds the view. It is sent again only to a
+    /// target that lost it. Then its answer is lost.</param>
     private static void LateRemovalCase(
         string? binary,
         bool dead,
         NodeLinkMessage? silent = null,
         bool clientLeaves = false,
-        bool leavesInAdoption = false
+        bool leavesInAdoption = false,
+        bool notReady = false
     )
     {
         string label =
-            $"dead={dead} silent={silent?.ToString() ?? "none"} clientLeaves={clientLeaves} leavesInAdoption={leavesInAdoption}";
+            $"dead={dead} silent={silent?.ToString() ?? "none"} clientLeaves={clientLeaves} leavesInAdoption={leavesInAdoption} notReady={notReady}";
         void Check(bool value, string what)
         {
             if (!value)
@@ -111,6 +115,8 @@ internal static partial class SelfTest
         using var adopt = new ManualResetEventSlim();
         bool adoptAsked = false;
         int adoptAsks = 0;
+        var asks = new List<string>();
+        var changes = new HashSet<string>();
         int control = FreeTcpPort();
         using var http = new HttpListener();
         http.Prefixes.Add($"http://127.0.0.1:{control}/");
@@ -135,6 +141,22 @@ internal static partial class SelfTest
                         route == "character-bodyless"
                             ? "{\"state\":\"view\"}"
                             : "{\"preview\":null}";
+                    if (route == "adopt-ready" && notReady)
+                    {
+                        using var body = new StreamReader(context.Request.InputStream);
+                        asks.Add(context.Request.QueryString["held"] + "/" + body.ReadToEnd());
+                        changes.Add(context.Request.QueryString["change"]!);
+                        if (asks.Count < 3)
+                            (context.Response.StatusCode, answer) =
+                                asks.Count == 1 ? (503, "not ready: why\n") : (410, "");
+                        if (asks.Count == 3)
+                        {
+                            context.Response.ContentLength64 = 50;
+                            context.Response.OutputStream.Write("adopted"u8);
+                            context.Response.Abort();
+                            continue;
+                        }
+                    }
                     context.Response.OutputStream.Write(Encoding.UTF8.GetBytes(answer));
                     context.Response.Close();
                 }
@@ -231,7 +253,9 @@ internal static partial class SelfTest
                             [
                                 session,
                                 Row("two", 1),
-                                dead ? null : "view",
+                                dead ? null
+                                : notReady ? new DirectGateway.PlayerView(null, "view"u8.ToArray())
+                                : new DirectGateway.PlayerView("view"),
                                 dead ? Row("one", 0) : null,
                                 false,
                                 null,
@@ -289,6 +313,13 @@ internal static partial class SelfTest
                 PumpUntil(() => move.IsCompleted && client.Received.Count == 2, managers);
                 move.GetAwaiter().GetResult();
                 Check(client.Received.SequenceEqual([Removal, New]), "both arrive, in order");
+                if (notReady)
+                    Check(
+                        asks.SequenceEqual(["/view", "true/", "/view", "true/"])
+                            && changes.Count == 1,
+                        "the view goes to the target once, and again when it lost it, but not for a lost answer: "
+                            + string.Join(" ", asks)
+                    );
             }
             Check(
                 !Get<bool>(session, "BufferServerPackets")

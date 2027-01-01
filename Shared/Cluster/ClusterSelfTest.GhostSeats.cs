@@ -49,6 +49,22 @@ internal static partial class GhostGrids
                 },
             },
         };
+        // SE-2848: a held grid is made from a copy, and the unit's start still seats the pilot from the original.
+        MyObjectBuilder_Cockpit original = builder
+            .CubeBlocks.OfType<MyObjectBuilder_Cockpit>()
+            .Single();
+        AsHeld(builder);
+        if (
+            original.Pilot == null
+            || original
+                .ComponentContainer.Components.Select(data => data.Component)
+                .OfType<MyObjectBuilder_HierarchyComponentBase>()
+                .Single()
+                .Children.Count != 1
+        )
+            throw new InvalidOperationException(
+                "ghost-seats: making a held grid took the pilot from the unit's state"
+            );
         Prepare(builder, keepIds: true);
         MyObjectBuilder_Cockpit seat = builder
             .CubeBlocks.OfType<MyObjectBuilder_Cockpit>()

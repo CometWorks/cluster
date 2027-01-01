@@ -25,14 +25,8 @@ public static class PatchHelpers
         }
 #endif
 
-        // T-0122: report-only hash dump, off unless CLUSTER_PATCH_HASHES=1. The hash EnsureCode
-        // checks is a RUNTIME quantity (PatchProcessor.GetCurrentInstructions reads the method as
-        // currently loaded), so it cannot be precomputed offline and trusted. Declaring a guessed
-        // or stale hash makes the plugin REFUSE TO LOAD, i.e. stops the node - so the safe order is
-        // to run a node with this on, take the real hashes from its log, and only then declare
-        // them. Emitted BEFORE any patch is applied, so the hashes are of the code as the game
-        // ships it (plus any other plugin's patches, which is the point - EnsureCode detects those
-        // too, not only game updates).
+        // The report and EnsureCode both include preloader edits and exclude Harmony
+        // transpilers. Compare the report with the offline tool before updating hashes.
         if (Environment.GetEnvironmentVariable("CLUSTER_PATCH_HASHES") == "1")
         {
             log.Info("CLUSTER_PATCH_HASHES=1: reporting current body hashes of all patch targets");

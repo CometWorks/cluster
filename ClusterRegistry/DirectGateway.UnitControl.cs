@@ -83,6 +83,18 @@ internal sealed partial class DirectGateway
         ReconnectSessionsAwayFromCharacter(served);
         if (registry.MaintenanceId != null)
             return;
+        // A spare that began to serve meanwhile is in no report yet: its retiring node's units would go elsewhere.
+        if (
+            !ServedNodes()
+                .Select(x => (x.Node, x.Epoch))
+                .SequenceEqual(served.Select(x => (x.Node, x.Epoch)))
+        )
+        {
+            Console.WriteLine(
+                "Unit control: the serving nodes changed while they reported, the next pass decides"
+            );
+            return;
+        }
         // Not on a partial pass: SettleRetiring reads a node without a report as owning nothing and closes it.
         HashSet<string> retiring =
             missing == null && !_automaticSuspended
@@ -90,6 +102,9 @@ internal sealed partial class DirectGateway
                 : [.. registry.RetiringNodes()];
         _unheardNodes = [.. silent.Select(x => x.Node)];
         PlaceUnits(reports);
+        // After placement, which has loaded what players came near to.
+        if (missing == null && !_automaticSuspended)
+            OfflineNpcPass(now);
         CostModel model = _costModel;
         string? rotation = RotationCause();
         string? pause =
@@ -319,6 +334,7 @@ internal sealed partial class DirectGateway
         IReadOnlySet<string> retiring
     )
     {
+        ForgetBodiesToCome(retiring.SelectMany(node => BodiesAloneOn(registry, node)));
         if (retiring.Count == 0)
             return;
         var served = reports.Select(x => x.Node.Node).ToHashSet();
@@ -337,7 +353,10 @@ internal sealed partial class DirectGateway
                     && registry.LostBodySave(client, node, answered) == null
                 )
                     continue;
-                SendBodyAlone(client, node, receiver, $"its node {node} retires");
+                if (BodyWaitsForGrids(registry, client, receiver))
+                    continue;
+                if (SendBodyAlone(client, node, receiver, $"its node {node} retires"))
+                    _bodiesToCome.Remove(client);
             }
         }
     }

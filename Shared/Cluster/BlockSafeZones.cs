@@ -48,6 +48,13 @@ internal static partial class BlockSafeZones
 
         /// <summary>The differing live settings already logged on this node, so one drift is one log line.</summary>
         public string LoggedDrift;
+
+        /// <summary>SE-3319: the last <see cref="Report"/>, and when.</summary>
+        public string Reported;
+        public double ReportedAt;
+
+        /// <summary>When the restored zone began to wait for power.</summary>
+        public double PendingSince;
     }
 
     private static readonly ConditionalWeakTable<MySafeZoneBlock, State> States =
@@ -97,7 +104,7 @@ internal static partial class BlockSafeZones
             if (
                 state.PendingPower && (zoneId == 0 || !block.Enabled || Zone(block, zoneId) == null)
             )
-                StaysOff(state, Zone(block, zoneId));
+                StaysOff(block, state, Zone(block, zoneId));
             if (zoneId == 0)
                 state.Value = null;
             else if (state.PendingPower)
@@ -149,6 +156,19 @@ internal static partial class BlockSafeZones
         MySandboxGame.Static?.Invoke(() => Restore(block), "SE1-0231 safe zone");
     }
 
+    /// <summary>Game thread: the block's grid is simulated elsewhere from now on and stays here as a ghost. Its zone goes,
+    /// and the clients keep theirs until the other node's is there. The block still names the zone, as a ghost built from
+    /// its state does.</summary>
+    internal static void Leaves(MySafeZoneBlock block)
+    {
+        // Else the ghost's block makes a new zone when it gets power.
+        block.m_readyToRecieveEvents = false;
+        if (Zone(block, block.m_safeZoneManager?.SafeZoneEntityId ?? 0) is not { } zone)
+            return;
+        KeptView.HoldWhole(zone);
+        ClusterCloseScope.Run(zone.Close);
+    }
+
     private static void Restore(MySafeZoneBlock block)
     {
         if (block.MarkedForClose || block.Closed || GhostGrids.IsGhost(block.CubeGrid))
@@ -172,7 +192,7 @@ internal static partial class BlockSafeZones
                 || !block.CubeGrid.IsStatic
             )
             {
-                StaysOff(state, pending);
+                StaysOff(block, state, pending);
                 return;
             }
             block.m_safeZoneManager.m_upkeepTime = TimeSpan.FromMilliseconds(
@@ -183,6 +203,17 @@ internal static partial class BlockSafeZones
             );
             if (!block.m_readyToRecieveEvents || !CanSupplyRestoredZone(block))
             {
+                if (ClusterRuntime.LocalMilliseconds - state.PendingSince > RepeatMs)
+                {
+                    state.PendingSince = double.MaxValue;
+                    Report(
+                        block,
+                        block.m_safeZoneManager,
+                        "is still off",
+                        "waiting for enough power",
+                        block.OwnerId
+                    );
+                }
                 MySandboxGame.Static.Invoke(
                     () => Restore(block),
                     "safe zone awaiting native power"
@@ -242,6 +273,7 @@ internal static partial class BlockSafeZones
             if (zone.Enabled)
             {
                 state.PendingPower = true;
+                state.PendingSince = ClusterRuntime.LocalMilliseconds;
                 state.PendingCreditMilliseconds = Math.Max(
                     0,
                     block.m_safeZoneManager.m_upkeepTime.TotalMilliseconds
@@ -290,9 +322,18 @@ internal static partial class BlockSafeZones
 
     /// <summary>The restored zone is not switched on again. A client that kept it over the change (SE-3072) still shows
     /// it on.</summary>
-    private static void StaysOff(State state, MySafeZone zone)
+    private static void StaysOff(MySafeZoneBlock block, State state, MySafeZone zone)
     {
         state.PendingPower = false;
+        // Without a zone id the block took the zone away itself, and Removing has said so.
+        if (block.m_safeZoneManager is { SafeZoneEntityId: not 0 } manager && Reports(block))
+            Report(
+                block,
+                manager,
+                "stays off",
+                zone == null ? "the zone is gone" : OffReason(block, manager),
+                block.OwnerId
+            );
         if (zone != null)
             BlockZoneReplicas.Announce(zone, (MyObjectBuilder_SafeZone)zone.GetObjectBuilder());
     }

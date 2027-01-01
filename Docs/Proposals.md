@@ -71,12 +71,12 @@ private static bool Prepare() => !Sandbox.Engine.Platform.Game.IsDedicated;
 The cluster plugins no longer depend on it: `ClusterRuntime.ExitProcess` leaves through libc
 `_exit` with the decision's exit code (T-0162).
 
-## 6. magnetar-hub: bump `direct-transport` to f7d0292 (T-0157) — DONE 2026-09-18
+## 6. Magnetar Hub: bump `direct-transport` to f7d0292 (T-0157) — DONE 2026-09-18
 
 **Resolved.** Both hubs now pin `144a6e3c4217e239f4bbcd8a7fa675a4de81e17a` (tag 1.0.1,
 2026-09-18 02:59), which contains c49afeb and f7d0292: `CometWorks/magnetar-hub`
 `Plugins/DirectTransport.xml` (the `ServerPlugin` half, for nodes and the WA) and
-`StarCpt/PluginHub` `Plugins/DirectTransport.xml` (the `ClientPlugin` half, for the game clients).
+`CometWorks/se1-pulsar-hub` `Plugins/DirectTransport.xml` (the `ClientPlugin` half, for the game clients).
 Verified 2026-09-19 10:3x. The cluster's defaults were switched back to the hub pin on the same day;
 the original request is kept below for the record.
 

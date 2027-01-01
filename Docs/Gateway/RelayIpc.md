@@ -106,8 +106,8 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
   message 9). Replaying old steering after a switch would move the ship long after the pilot let go.
   The relay drains the remaining packets in order before new packets go to the node when the
   route reopens. `flushClient` is therefore implied.
-- The client backlog holds up to 4,096 packets, the server backlog 65,536, each within its configured byte limit.
-  Between workers a session may have 4,096 game packets or 16 MiB on their way to the node, and 65,536 or 48 MiB on
+- The client backlog holds up to 32,768 packets, the server backlog 65,536, each within its configured byte limit.
+  Between workers a session may have 32,768 game packets or 16 MiB on their way to the node, and 65,536 or 48 MiB on
   their way to the client. Only the newest unsent
   unreliable input for each link and receiver waits in that mailbox. A previous session's traffic
   cannot drain into its replacement.
@@ -175,7 +175,7 @@ correlation.
 | Type | Name | Body |
 |---|---|---|
 | 1 | `Hello` (both, first message) | `{version:4, role:"relay"/"registry", pid, build}`; a region relay adds `gatewayId, region, token` |
-| 2 | `Heartbeat` (both, every 1 s) | `{seq, sessions?, load?}`. Three missed means the peer is down |
+| 2 | `Heartbeat` (both, every 1 s) | `{seq, sessions?, load?}`. Three missed means the peer is down. gateway-rs answers each of ClusterRegistry's at once with a `Heartbeat` `{echo: seq}` ([SE-2273](https://tasks.cometworks.se/tasks/SE-2273)), from which ClusterRegistry takes the link's round trip. Either side may lack the echo, so it did not change the version |
 | 3 | `Config` | `{direct:{enabled,bind,port,dualStack}, steam:{enabled,bind,port,version}, backlog:{clientBytes,clientAgeMs,serverBytes}, credit:{joinWindow,withholdAbove,releaseBelow}, timeouts:{clientDisconnectMs,nodeDisconnectMs}, joinHoldSeconds, joinToken, acceptAll, nodeLinkChannels, holdSeconds, nodeLinkMtu, networkStabilizer}`. `holdSeconds` (region relays only, else 0) is how long gateway-rs keeps forwarding after losing ClusterRegistry. `nodeLinkMtu` caps the relay's node-link datagrams at that many bytes, 0 for no cap: a region relay gets `linkMtu - 48` from its relays-file entry when its `linkMtu` is below 1072, the main relay the smallest such cap over the region relays. `networkStabilizer` (SE-2677) has gateway-rs answer the Network Stabilizer Hellos of new client links ([NetworkStabilizer.md](NetworkStabilizer.md)); an older ClusterRegistry leaves it out, which is off. The browser-row settings come in `SteamPublish` |
 | 5 | `Paused` | `{paused}`. Global relay pause: `/pause`, and `PersistenceFailed` |
 | 6 | `LinkLossWindow` | `{continueSeconds, holdLeftSeconds}`, region relays only, on connect and every second of the 30 s quiet after the Registry's link-loss window for the relay's host came back. A loss of ClusterRegistry within `continueSeconds` continues that window, so the hold ends at most `holdLeftSeconds` after this message (0: at once), however long `holdSeconds` is ([SE-2417](https://tasks.cometworks.se/tasks/SE-2417)). A relay that does not know the type logs it and holds as before |
@@ -184,7 +184,7 @@ correlation.
 
 | Type | Name | Body |
 |---|---|---|
-| 10 | `JoinRequest` (Rust→C#, corr) | `{clientId, session, service:"DirectTransport"/"Steam", name, remote}`. A Direct ConnectRequest, or a Steam P2P session: its session request, or the first packet from a user with no session (a rejoin inside the 30 s grace). See **Steam** |
+| 10 | `JoinRequest` (Rust→C#, corr) | `{clientId, session, service:"DirectTransport"/"Steam", name, remote, login?, waitedMs?}`. `login` and `waitedMs` come from Steam only: whether the login is among the packets that wait for the answer, and how long the join has waited. A login ends the player's session on another relay ([SE-3197](https://tasks.cometworks.se/tasks/SE-3197)). A Direct ConnectRequest, or a Steam P2P session: its session request, or the first packet from a user with no session (a rejoin inside the 30 s grace). See **Steam** |
 | 11 | `JoinAnswer` (answer to 10) | `{decision:"accept"/"hold"/"reject", reason?}`. On accept, C# then sets `link` with a `SessionUpdate`. On hold, gateway-rs re-asks every second while the request is held |
 | 12 | `ClientMessage` (Rust→C#) | `{clientId, session, messageId, packet:base64}` for the messages C# acts on: 14 CLIENT_CONNECTED and 8 CLIENT_READY. The packet is still relayed per the rules |
 | 15 | `ClientEvent` (Rust→C#) | `{clientId, session, event, detail?}`. Events: `disconnected{reason}`, `backlogOverflow{which}`, `backlogExpired`, `targetReady{endpoint}`, `silent`, `ackBacklog`, `duplicateServerData`, `switchPackets{counts}`, `waited{counts}` |

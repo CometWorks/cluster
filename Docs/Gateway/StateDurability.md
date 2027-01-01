@@ -262,12 +262,19 @@ write, against 6 of 52 for the same stalls shifted by 30 s.
 
 The registry now persists to `registry.db`, a SQLite database in WAL mode with `synchronous=FULL`:
 
-- **In memory nothing changed.** `RegistryState` keeps its dictionaries and lists, tuned for lookup
+- **In memory little changed.** `RegistryState` keeps its dictionaries and lists, tuned for lookup
   and change. The big collections (GlobalSaves, Units, UnitSaves, UnitLedgers, CharacterSaves,
   NodeHistory, and the old partition tables the unit converter reads) are `Tracked*` subclasses.
   They record every key added, replaced or removed. A row changed in place (for example a unit
   row's owner, or `save.Locations.Add` on a global save) is reported by the registry calling
   `Touch`.
+- **The long texts of saves nobody simulates stay on disk** (SE-3427, `UnitSaveTexts.cs`). Once the body and
+  the profiles of an offline unit's save, or of an ended unit's kept save, are committed, they leave memory.
+  The rest of the row stays. They are read back from the same row, on a read-only connection and outside
+  the registry lock, when a node loads the unit, a host copies the save or a world export runs. An export reads all
+  of them from one snapshot. A start leaves every save's texts on disk. A loaded unit's save is in
+  memory again from its next save on. The stored rows are the same as before, so an older build opens
+  the same database.
 - **On disk, a flush is one transaction of the rows that changed.** That is typically a few hundred
   rows. Each small property of the state (everything else) is one row in the `state` table,
   written only when its serialised bytes differ from the last write. Measured on a copy of the
@@ -297,8 +304,18 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
     property by property, with the live state. It was shown to fail by removing one `Touch`.
   - In production, every write also audits a rotating slice of every table: stored bytes against
     the live serialisation (`CLUSTER_STORE_AUDIT_BUDGET`, default 50 rows per table).
+    A table's slice ends early after 512 KB (SE-3423): 50 unit saves are several MB, and reading and
+    serializing them after every commit filled the heap with garbage.
   - A row changed without being recorded is logged (`WARNING: registry store audit: ...`) and
     repaired by the next write.
+  - Texts that are only on disk (SE-3427) can't be compared or repaired: the audit covers the rest of
+    their row. A row it can't read back is logged and the registry goes on. The same holds for a write: such a row keeps
+    what the store has, and every other row is committed. A load of that unit and a restore of it are refused.
+  - A row with broken JSON stops the next start: `registry.db: row UnitSaves[<unit>] is damaged`. With the cluster
+    stopped, copy the registry directory aside, then `sqlite3 registry.db "DELETE FROM UnitSaves WHERE k = '<unit>'"` (or
+    `UnitSavesKept`, whose unit has ended and is then gone for good). Before the start, `--import-unit-copies` with the
+    hosts' copy folders (below) gives the unit its newest copied save. Without that the Registry starts too, and the unit
+    is offline with no save to load.
   - `/registry/status` reports `storeAudited` and `storeAuditRepairs`.
 - **Migration** happens once, at the first start of this build over a legacy registry: the old
   snapshot and WAL are replayed as before, written to `registry.db` in one transaction, and the file

@@ -150,14 +150,22 @@ internal static class TestRoutes
         AdminSyncRoutes.Register(); // SE-1596 Alt-F10 trash settings and admin weather changes made on a node
         HelmetTestRoutes.Register(); // SE-1976 the server's copy of a client's helmet
         VoxelFenceRoutes.Register(); // SE-2263 a grid in a fresh pit under a planet surface across a handover
+        DroneHubRoutes.Register(); // SE-3363 a base with docked drones, projectors and welders
         VoxelFlipWatch.Register(); // SE-2849 the rock under a mining ship at a flip
         ModsRoutes.Register(); // SE-3168 what the mods of the live world keep of a ship
+        DockWatchRoutes.Register(); // SE-3407 a docked ship in the first frames after a start
+        FirstBuildRoutes.Register(); // SE-3335 a large base that loads and changes nodes
+        AntennaShipRoutes.Register(); // SE-3398 a large ship that took seconds to build
+        BuildPhaseRoutes.Register(); // SE-2848
+        ProjectorBaseRoutes.Register(); // SE-3377 a base with large blueprints that changes nodes
         PrunedRemovals.Register(); // SE-3200 what a client that leaves is told to remove
         KeepViewRoutes.Register(); // SE-3007 grids a client keeps over a change of its node
         ChangesRoutes.Register();
         ReplicationTraceRoutes.Register();
         DockHandoverRoutes.Register(); // SE-2432 docked, gear-locked and resting grids in a planet pit across a handover
         AntennaStationRoutes.Register(); // SE-2849 stations with powered antennas, many on one node
+        AntennaLinkRoutes.Register(); // SE-3259 which grids a grid reaches over its antennas
+        ScrubTimingRoutes.Register(); // SE-3259 what the scrub of closed objects costs
         PlacementHullRoutes.Register(); // SE-2906 / SE-3027 an empty armor hull in a block placement check
         AddAsyncResultRoute(); // SE-2096 the outcome of a route started with async=1
     }

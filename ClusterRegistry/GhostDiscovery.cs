@@ -6,7 +6,10 @@ internal sealed partial class DirectGateway
     /// they are.</param>
     internal sealed record GridView(string Source, long[] Grids, double Gap, bool Silent = false);
 
-    private volatile Dictionary<string, GridView[]> _nearbyGrids = [];
+    /// <param name="AsOf">The Registry's time (ms) when they were made.</param>
+    private sealed record NearbyLists(long AsOf, Dictionary<string, GridView[]> Lists);
+
+    private volatile NearbyLists _nearbyGrids = new(0, []);
 
     /// <summary>
     /// SE-3007: when each node reported last. A node that stands still for a while (a long frame, a garbage collection)
@@ -74,14 +77,14 @@ internal sealed partial class DirectGateway
                 .Select(x => x.Node),
         ];
         DateTime AsOf(string node) => _nodeSilences.AsOf(node, silent.Contains(node), now);
-        _nearbyGrids = NearbyGrids(
-            rows,
-            row => registry.UnitPlaceOf(row.Unit, AsOf(row.Owner.Node)),
-            PlayersOf(registry.CharacterPlaces(AsOf), served.Union(silent).ToHashSet(), fastMps),
-            served,
-            silent,
-            wake
+        UnitPlace? PlaceOf(UnitRow row) => registry.UnitPlaceOf(row.Unit, AsOf(row.Owner.Node));
+        CharacterPlace[] places = registry.CharacterPlaces(AsOf);
+        List<PlayerPlace> players = PlayersOf(places, served.Union(silent).ToHashSet(), fastMps);
+        long asOf = registry.NowMs;
+        players.AddRange(
+            BodiesToCome(places, body => NearbyGrids(rows, PlaceOf, [body], served, silent, wake))
         );
+        _nearbyGrids = new(asOf, NearbyGrids(rows, PlaceOf, players, served, silent, wake));
     }
 
     internal static Dictionary<string, GridView[]> NearbyGrids(
@@ -159,6 +162,20 @@ internal static partial class SelfTest
                 == 0
         );
         Assert(DirectGateway.NearbyGrids([row], _ => place, [], served, none, 3000).Count == 0);
+
+        // SE-3398: a body to come waits for what is around it, as far as the receiver says that it lacks it.
+        HashSet<long> around = [11, 12];
+        bool Waits(IReadOnlySet<long>? near, long asOf, long[] lacks, long now = 2000) =>
+            DirectGateway.LacksAround(near, new(asOf, lacks), 1000, now, 30_000);
+        // No list was made for the body yet, or the receiver speaks of an older one.
+        Assert(Waits(null, 1500, []));
+        Assert(Waits(around, 1000, []));
+        // What else the receiver lacks holds up no body, and nothing does for good.
+        Assert(Waits(around, 1001, [7, 12]));
+        Assert(!Waits(around, 1001, [7]));
+        Assert(!Waits(around, 1001, [12], 31_000));
+        // A node of an older build says nothing.
+        Assert(!DirectGateway.LacksAround(null, null, 1000, 1000, 30_000));
 
         // SE-3007: "eu" stands still. Its grids are listed and marked, and its players keep their own list.
         row.Offline = false;

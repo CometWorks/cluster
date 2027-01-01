@@ -118,6 +118,8 @@ internal static partial class SelfTest
                 ("/cluster/ghost-announce", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/ghost-hit", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/ghost-weapons", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
+                ("/cluster/view-hold", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
+                ("/cluster/character-view", "POST", ClusterNet.ControlAccess.Admin),
                 ("/cluster/ghost-missiles", "GET", ClusterNet.ControlAccess.Admin),
                 ("/cluster/ghost-watch", "POST", ClusterNet.ControlAccess.Admin),
                 ("/cluster/unit-flip", "POST", ClusterNet.ControlAccess.Admin),

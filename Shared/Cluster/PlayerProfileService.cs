@@ -701,14 +701,30 @@ public static class PlayerProfileService
 
     // -- serialization -----------------------------------------------------
 
+    /// <summary>Null when it can't be written or is too large; the record then keeps the toolbar it has.</summary>
     private static string WriteToolbar(MyObjectBuilder_Toolbar toolbar)
     {
         if (toolbar == null)
             return null;
-        using MemoryStream stream = new MemoryStream();
-        if (!MyObjectBuilderSerializerKeen.SerializeXML(stream, toolbar))
-            return null;
-        return stream.Length > MaxToolbarBytes ? null : Encoding.UTF8.GetString(stream.ToArray());
+        try
+        {
+            using MemoryStream stream = new MemoryStream();
+            if (
+                MyObjectBuilderSerializerKeen.SerializeXML(stream, toolbar)
+                && stream.Length <= MaxToolbarBytes
+            )
+                return Encoding.UTF8.GetString(stream.ToArray());
+            Console.WriteLine(
+                $"[ClusterPlugin] player profile toolbar not written: {stream.Length} bytes"
+            );
+        }
+        catch (Exception error)
+        {
+            Console.WriteLine(
+                "[ClusterPlugin] player profile toolbar not written: " + error.Message
+            );
+        }
+        return null;
     }
 
     /// <summary>

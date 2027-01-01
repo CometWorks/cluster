@@ -117,11 +117,16 @@ internal static partial class SelfTest
                     [
                         [9000, 0, 0],
                         [500, 20, 30],
-                    ]
+                    ],
+                    new UnitKeep([7], ["Drone"])
                 )
             )
                 && bed.Registry.OfflineUnitGridsMissing(0, 1).Length == 0,
-            "a node reads the bags from the save"
+            "a node reads the bags and the owners from the save"
+        );
+        UnitAssert(
+            bed.Registry.OfflineKeeps() is { Count: 1 } keeps && keeps[TestUnit].Owners is [7],
+            "an offline unit says whom it can be loaded for (SE-3262)"
         );
         offline = Occupancy();
         UnitAssert(

@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using SpaceEngineers.Game.Entities.Blocks;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage.Game;
 
 namespace ClusterPlugin;
@@ -19,10 +22,12 @@ internal static partial class GhostGrids
     private static long ReadyWaitMs =>
         KeptView.Enabled ? Math.Max(0, ClusterConfig.GetInt("flip.readyWaitSeconds")) * 1000L : 0;
 
-    /// <summary>Game thread: unit -> the grant whose shadow is on its way, since when (ms), and whether its rest was
-    /// built at once.</summary>
-    private static readonly Dictionary<long, (long Grant, long Since, bool Over)> ShadowWaits =
-        new();
+    /// <summary>Game thread: unit -> the grant whose shadow is on its way, since when (ms), whether its builds were
+    /// hurried (<see cref="Hurry"/>), and whether its rest was built at once.</summary>
+    private static readonly Dictionary<
+        long,
+        (long Grant, long Since, bool Hurried, bool Over)
+    > ShadowWaits = new();
 
     private static bool BuildsOverFrames =>
         KeptView.Enabled && KeepEntity && ClusterConfig.GetInt("ghost.buildMs") > 0;
@@ -32,6 +37,9 @@ internal static partial class GhostGrids
     private static readonly Dictionary<long, long> ShadowBuilds = new();
 
     private const int ShadowBuildRetryMs = 1000;
+
+    /// <summary>The stale mark of a ghost built anew for the grant: it shows the state it was built from.</summary>
+    private const string Renewed = "renewed";
 
     /// <summary>How much longer than its lease a ghost stays after its shadow ended: an abandoned flip is mostly tried
     /// again, 14 s later on the live cluster.</summary>
@@ -50,16 +58,28 @@ internal static partial class GhostGrids
             return 0;
         long now = Environment.TickCount64;
         if (!ShadowWaits.TryGetValue(message.Unit, out var wait) || wait.Grant != message.Grant)
-            wait = (message.Grant, now, false);
+            wait = (message.Grant, now, false, false);
         if (wait.Over)
             return 0;
         int missing = 0;
+        bool under = false;
         foreach (var (grid, header, changed, removed) in message.Grids)
         {
-            if (HasFullGhost(grid))
+            AheadGrid worked = ahead?.Grids.GetValueOrDefault(grid);
+            if (
+                HasFullGhost(grid)
+                && RenewCause(message.Grant, grid, worked?.Change?.Cause) == null
+            )
             {
                 // Nobody may be near it here, and the others take their time.
                 Ghosts[grid].LastNear = now;
+                // It was built while the handler thread compared the state with what stood here before. The owner sends
+                // the state again, else the comparison would take a long frame.
+                if (changed.Count >= AheadBlocks && worked?.Revision != Ghosts[grid].Revision)
+                {
+                    missing++;
+                    under = true;
+                }
                 continue;
             }
             missing++;
@@ -73,7 +93,7 @@ internal static partial class GhostGrids
             if (!message.Snapshot)
                 shadow?.Grids.TryGetValue(grid, out known);
             GridState state =
-                ahead?.Of(grid, known, null)?.Next
+                (worked?.Held == known ? worked?.Next : null)
                 ?? Next(known, header ?? known?.Header, changed, removed);
             if (state.Header == null)
                 return 0; // Refused below, for the header.
@@ -86,7 +106,7 @@ internal static partial class GhostGrids
                     builder,
                     Detail.Full,
                     keepIds: true,
-                    sliced => InstallMissing(source, unit, grid, builder, sliced),
+                    sliced => InstallMissing(source, unit, message.Grant, grid, builder, sliced),
                     known: state
                 );
             }
@@ -100,8 +120,24 @@ internal static partial class GhostGrids
             ShadowWaits.Remove(message.Unit);
             return 0;
         }
+        // SE-3398: built at once, a ship starts again from its first block, and that frame took 8 s. What is under way
+        // gets more of each frame first.
         if (now - wait.Since >= ReadyWaitMs)
         {
+            bool hurries = now - wait.Since < 2 * ReadyWaitMs;
+            if (hurries)
+                foreach (var (grid, _, _, _) in message.Grids)
+                    under |= Hurry(grid);
+            if (hurries && under)
+            {
+                if (!wait.Hurried)
+                    Log(
+                        $"shadow of unit {message.Unit} (grant {message.Grant}) still lacks {missing} of {message.Grids.Count} grids after {now - wait.Since} ms: their builds are hurried"
+                    );
+                wait.Hurried = true;
+                ShadowWaits[message.Unit] = wait;
+                return missing;
+            }
             wait.Over = true;
             Log(
                 "WARNING: shadow of unit "
@@ -121,6 +157,37 @@ internal static partial class GhostGrids
         return wait.Over ? 0 : missing;
     }
 
+    /// <summary>
+    /// SE-2848: why the start would build this grid again although it is here, null when it wouldn't. The ghost is built anew
+    /// over several frames then, before the shadow counts as ready: the owner simulates the unit meanwhile, and nothing is
+    /// left to build when it has stopped.
+    /// </summary>
+    /// <param name="change">What the unit's state has and the ghost can't take in place.</param>
+    private static string RenewCause(long grant, long grid, string change)
+    {
+        if (
+            !StartsOverFrames
+            || !Ghosts.TryGetValue(grid, out Ghost ghost)
+            || ghost.BuiltFor == grant
+            || ghost.Entity is not { MarkedForClose: false } entity
+        )
+            return null;
+        return ghost.Stale
+            ?? change
+            // Damage, repairs or new blocks came since: the first state can't be compared with it.
+            ?? (ghost.Unit == 0 && ghost.State == null ? "its builder is unknown" : null)
+            ?? (
+                ghost.Ran
+                && entity
+                    .GetFatBlocks()
+                    .Any(block =>
+                        block is MyPistonBase or MySafeZoneBlock or MyLandingGear { IsLocked: true }
+                    )
+                    ? "it ran here"
+                    : null
+            );
+    }
+
     private static bool HasFullGhost(long grid) =>
         Ghosts.TryGetValue(grid, out Ghost ghost)
         && ghost.Built == Detail.Full
@@ -135,9 +202,19 @@ internal static partial class GhostGrids
             Shown;
         public GridState Next;
 
-        /// <summary>No full ghost of it is here yet, and whether its build is still to be started.</summary>
+        /// <summary>SE-3377: why the grid already waits for the end marker, null when it follows.</summary>
+        public string Stale;
+
+        /// <summary>No full ghost of it is here yet, or one that is built anew, and whether its build is still to be
+        /// started.</summary>
         public bool Missing,
             ToBuild;
+
+        /// <summary>The ghost's when it was compared. With another one since then, the comparison is worth nothing.</summary>
+        public int Revision;
+
+        /// <summary>It is built anew when the ghost can't take the change.</summary>
+        public bool MayRenew;
 
         /// <summary>Null: not compared.</summary>
         public GridChange Change;
@@ -181,12 +258,27 @@ internal static partial class GhostGrids
         int blocks = 0;
         foreach (var (grid, _, changed, _) in message.Grids)
         {
-            AheadGrid one = new() { Missing = !HasFullGhost(grid) };
+            AheadGrid one = new()
+            {
+                Missing =
+                    !HasFullGhost(grid)
+                    || !message.End && RenewCause(message.Grant, grid, null) != null,
+                MayRenew = !message.End && RenewCause(message.Grant, grid, "") != null,
+            };
             one.ToBuild =
                 one.Missing && !Fetching.Contains(grid) && !ShadowBuilds.ContainsKey(grid);
             shadow?.Grids.TryGetValue(grid, out one.Held);
             if (Ghosts.TryGetValue(grid, out Ghost ghost))
             {
+                one.Revision = ghost.Revision;
+                // A renewed one catches up with the next state (SE-2848).
+                if (
+                    ghost.Unit == message.Unit
+                    && one.Held != null
+                    && !message.End
+                    && ghost.Stale != Renewed
+                )
+                    one.Stale = ghost.Stale;
                 if (ghost.Stale != null || one.Held == null && ghost.Unit == 0 && !one.Missing)
                     one.Shown = ghost.State;
                 else if (one.Held != null)
@@ -235,7 +327,14 @@ internal static partial class GhostGrids
                 // The final state is built or started from, the first one of a grid that isn't here is built.
                 if (message.End || one.ToBuild)
                     ahead.Builders[one.Next] = Assemble(one.Next);
-                if (one.Shown != null && !(message.End && RebuildsAtEnd(message)))
+                // A large grid that waits for the end marker is compared then, once.
+                if (one.Stale != null)
+                    one.Change = new() { Cause = one.Stale };
+                else if (
+                    one.Shown != null
+                    && !one.ToBuild
+                    && !(message.End && RebuildsAtEnd(message))
+                )
                     one.Change = CompareSent(
                         message,
                         one.Held,
@@ -245,6 +344,8 @@ internal static partial class GhostGrids
                         changed,
                         removed
                     );
+                if (one.MayRenew && one.Change?.Cause != null)
+                    ahead.Builders[one.Next] = Assemble(one.Next);
                 ahead.Grids[grid] = one;
             }
             catch (Exception exception)
@@ -259,17 +360,40 @@ internal static partial class GhostGrids
     private static bool InstallMissing(
         string source,
         long unit,
+        long grant,
         long grid,
         MyObjectBuilder_CubeGrid builder,
         (SlicedBuild, GridState)? sliced
     )
     {
         ShadowBuilds.Remove(grid);
-        if (HasFullGhost(grid) || Simulated(grid))
+        bool renews = HasFullGhost(grid);
+        if (
+            sliced?.Item1.Abandoned == true
+            || Simulated(grid)
+            || renews && (!UnitService.MayShadow(unit, grant) || Ghosts[grid].BuiltFor == grant)
+        )
             return false;
         try
         {
-            Install(source, grid, true, Detail.Full, builder, 0, keepIds: true, sliced: sliced);
+            bool shadowed = renews && Ghosts[grid].Unit == unit;
+            if (renews)
+                Undock([builder]);
+            Install(
+                source,
+                grid,
+                true,
+                Detail.Full,
+                builder,
+                0,
+                unit: shadowed ? unit : 0,
+                keepIds: true,
+                sliced: sliced
+            );
+            // It shows the state it was built from. The unit's shadow holds an older one.
+            if (shadowed)
+                Ghosts[grid].Stale = Renewed;
+            Ghosts[grid].BuiltFor = grant;
             Ghosts[grid].Discovered = true;
             Ghosts[grid].LastNear = Environment.TickCount64;
             Watched[grid] = source;
@@ -296,7 +420,7 @@ internal static partial class GhostGrids
 
     /// <summary>Game thread: the ghost can't follow the unit's state in place. False when there is none to keep: the grid
     /// is built now.</summary>
-    private static bool Outdated(long grid, long unit, string cause)
+    internal static bool Outdated(long grid, long unit, string cause)
     {
         if (
             !Ghosts.TryGetValue(grid, out Ghost ghost)

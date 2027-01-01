@@ -48,7 +48,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/snapshots` | snapshot manifests, newest first: kind, cluster time, global/voxel coverage, dirty set (`partitions` is always 0) |
 | `GET /admin/v1/recovery-readiness` | newest reconstructible snapshot, global/voxel coverage (`partitionSaves` is always empty and `maxPartitionSaveAgeSeconds` null), rollback exposure, replica-host floor, missing artifacts, Registry store durability (registry.db checkpoint time, commits, WAL bytes) |
 | `GET /admin/v1/events?cursor=N&limit=M` | ordered event/audit tail: phase changes, node lifecycle transitions, alarms, admin audit records. Resume with the returned `nextCursor`; a gap between the cursor and the first event means bounded retention truncated the tail |
-| `GET /admin/v1/regions` | multi-region view ([SE-2195](https://tasks.cometworks.se/tasks/SE-2195), `features.regions == "v1"`): `homeRegion`; per region `name`, `playersOnline` (by ingress region), `crossRegionPlayers`, `regionMovesPerHour`, `reserve` (its slot reserve, 0 without one) and `relay` {`host`, `main`, `ipc` up/held/lost, `holdSecondsLeft`, `steamLoggedOn`, `steamServerId`, `clients`}; per region relay a `links[]` row {`hostA`, `hostB`, `rttP50Ms`, `rttP99Ms` (null, not measured yet), `state`, `holdSecondsLeft`}, where `links[].state` is `up`, `hold` or `lost` (unlike `relay.ipc` and `linkLoss[].state`, which use `held`); per region host the Registry's link-loss window as a `linkLoss[]` row {`host`, `state` up/held/lost, `holdSeconds`, `holdSecondsLeft`, `openedAt`, `resumedAt`}; `regionMoves`, `regionMovesWithPlayers`, `regionNotices` {`sent`, `held`}. `crossRegionPlayers` is always 0, `crossRegionPairs` and `balancingPaused` always null: they came from the partition balancer, removed in SE-2946. See GhostGrids.md, "Region tier" |
+| `GET /admin/v1/regions` | multi-region view ([SE-2195](https://tasks.cometworks.se/tasks/SE-2195), `features.regions == "v1"`): `homeRegion`; per region `name`, `playersOnline` (by ingress region), `crossRegionPlayers`, `regionMovesPerHour`, `reserve` (its slot reserve, 0 without one) and `relay` {`host`, `main`, `ipc` up/held/lost, `holdSecondsLeft`, `steamLoggedOn`, `steamServerId`, `clients`}; per region relay a `links[]` row {`hostA`, `hostB`, `rttP50Ms`, `rttP99Ms` (round trip of the relay's heartbeats over the last 2 minutes, waits behind other data on the link included; null while the link is down, before the first sample, or with a relay that does not echo heartbeats yet), `state`, `holdSecondsLeft`}, where `links[].state` is `up`, `hold` or `lost` (unlike `relay.ipc` and `linkLoss[].state`, which use `held`); per region host the Registry's link-loss window as a `linkLoss[]` row {`host`, `state` up/held/lost, `holdSeconds`, `holdSecondsLeft`, `openedAt`, `resumedAt`}; `regionMoves`, `regionMovesWithPlayers`, `regionNotices` {`sent`, `held`}. `crossRegionPlayers` is always 0, `crossRegionPairs` and `balancingPaused` always null: they came from the partition balancer, removed in SE-2946. See GhostGrids.md, "Region tier" |
 | `GET /admin/v1/operations?limit=M` | durable admin operations, newest first |
 | `GET`/`PUT /admin/v1/handover-config` | the durable runtime config document `{revision, values}` (the name is historical: it holds the `unit.*` keys and the other node knobs, see GhostGrids.md "Configuration"). PUT (manage scope, `Idempotency-Key`) merges `{key: value}` (`null` removes the key), bumps the revision on change, fans the document out to every Active node's `/cluster/config` and reports per-node `applied`/`refused`/`unreachable` in the operation detail; nodes that missed the fan-out pull it on the next heartbeat, and a registering node receives it in its registration response. Keys are validated by the nodes. A node accepts and ignores the keys of the removed partition code (`partitions.enabled`, `partition.*`, `offline.graceSeconds`, `import.*`, `recovery.*` and the rest of `ClusterConfig.Retired`), so an older deployment config still applies |
 | `GET /admin/v1/operations/{id}` | one durable operation: kind, state, actor, idempotency key, result or error |
@@ -131,6 +131,12 @@ A lost or invalid WA acknowledgement completes the Gateway operation with
 reconcile that WA ledger GUID. The revision check prevents an undelivered old request
 from overwriting a newer decision. Quasar retains this outcome as in progress and
 reconciles the original request after reconnect or restart.
+
+While a World Authority or Gateway swap has the global commands frozen, the Gateway answers these requests at
+once instead of waiting for the swap. A role change and `DELETE /admin/v1/players/{userId}` get HTTP 503 with
+`global_commands_frozen`: nothing was sent and no new operation is recorded, so retry the same key after the swap.
+Quasar does that by itself for 10 minutes. A finished operation is still answered from its record. A moderation read returns
+null `promotions` with the reason in `promotionError`.
 
 Punitive kicks impose five minutes in `AdmissionBook` (`kickTimeoutSeconds` in the admission
 config, default 300; tests set a few seconds). Clearing a cooldown removes
@@ -352,6 +358,9 @@ operation for every heartbeat. Equal refreshes are safe; older revisions/times
 are refused. Quasar renews unchanged active policy every 30 seconds and sends
 changes sooner. The CLI spelling is `player-access-set FILE` (`-` reads stdin).
 The response is `PlayerAccessStatus` in the normal v1 envelope.
+
+While a swap has the global commands frozen, the admission part applies and the answer is HTTP 503 with
+`promotion_not_ready`. The next refresh sends the roles.
 
 The Gateway persists the admission policy in Registry storage before publication
 and checks it both on ticket validation and final admission. Stale enabled

@@ -69,7 +69,12 @@ internal static partial class SelfTest
         ("managed-recovery-update", TestManagedRecoveryUpdate),
         ("plugin-sdk-requirement", TestPluginSdkRequirement),
         ("control-payload", TestControlPayload),
+        ("store-audit-bytes", TestStoreAuditBytes),
+        ("long-save-text", TestLongSaveText),
+        ("stored-save-texts", TestStoredSaveTexts),
         ("control-body-stall", TestControlBodyStall),
+        ("frozen-owner-lookups", TestFrozenOwnerLookups),
+        ("frozen-role-requests", TestFrozenRoleRequests),
         ("admin-auth", TestAdminAuth),
         ("admin-events", TestAdminEvents),
         ("admin-operations", TestAdminOperations),
@@ -89,6 +94,7 @@ internal static partial class SelfTest
         ("roll-gate-units", TestRollGateUnits),
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),
+        ("activated-during-pass", TestActivatedDuringPass),
         ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
         ("retiring-bodyless", TestRetiringBodyless),
         ("retiring-offline-body", TestRetiringOfflineBody),
@@ -96,16 +102,19 @@ internal static partial class SelfTest
         ("character-hop-wakes", TestCharacterHopWakes),
         ("retiring-bodyless-again", TestRetiringBodylessAgain),
         ("late-room", TestLateRoom),
+        ("view-transfer", TestViewTransfer), // SE-3241
         ("late-removal", () => TestLateRemoval(external: false)), // SE-3098
         ("late-removal-external", () => TestLateRemoval(external: true)),
         ("character-follow-retry", TestCharacterFollowRetry),
         ("keeps-views", TestKeepsViews),
         ("late-drop", TestLateDrop),
         ("follow-ends-with-session", TestFollowEndsWithSession), // SE-3167
+        ("late-arrival", TestLateArrival), // SE-3431
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("respawn-neighbors", TestRespawnNeighbors), // SE-3020
         ("stay-home", TestUnitStayHome), // SE-3063
+        ("unit-hold", TestUnitHold), // SE-3366
         ("players-meet", TestPlayersMeet), // SE-3020
         ("contact-course", TestContactCourse), // SE-3026
         ("contact-course-regions", TestContactCourseRegions), // SE-3026
@@ -114,6 +123,7 @@ internal static partial class SelfTest
         ("rider-in-transit", TestRiderInTransit), // SE-3026
         ("region-on-foot", TestRegionOnFoot), // SE-3026
         ("start-wait", TestStartWait), // SE-3008
+        ("start-split", TestStartSplit), // SE-3439
         ("units-held-aboard", TestHeldAboard), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
@@ -142,6 +152,7 @@ internal static partial class SelfTest
         ("region-relay-rejoin-steam", TestRegionRelayRejoinSteam),
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
         ("region-link-continuation", TestRegionLinkContinuation),
+        ("relay-round-trip", TestRelayRoundTrip), // SE-2273
         ("region-relay-steam", TestRegionRelaySteam),
         ("region-relay-same-players", TestRegionRelaySamePlayers),
         ("player-regions", TestPlayerRegions),
@@ -222,6 +233,7 @@ internal static partial class SelfTest
         ("unit-save-clean-stop", TestUnitSaveCleanStop),
         ("unit-empty-holds", TestUnitEmptyHolds),
         ("lost-empty-answer", TestLostEmptyAnswer), // SE-3181
+        ("plugin-stop", TestPluginStop), // SE-3353
         ("lost-final-answer", TestLostFinalAnswer), // SE-3181
         ("unit-grant-lost-closed", TestUnitGrantLostClosed), // SE-2943
         ("unit-save-copies", TestUnitSaveCopies),
@@ -252,10 +264,15 @@ internal static partial class SelfTest
         ("unit-voxel-reset", TestUnitVoxelReset),
         ("unit-ledgers", TestUnitLedgers),
         ("unit-npc-census", TestUnitNpcCensus),
+        ("offline-npc-cleanup", TestOfflineNpcCleanup),
+        ("offline-npc-cleanup-scale", TestOfflineNpcCleanupScale),
         ("unit-npc-convert", TestUnitNpcConvert),
         ("units-only-occupancy", TestUnitsOnlyOccupancy),
         ("unit-placement", TestUnitPlacement),
         ("units-blocked-place", TestBlockedPlace), // SE-2945
+        ("unit-group-moves", TestUnitGroupMoves), // SE-3293
+        ("unit-load-moves", TestUnitLoadMoves), // SE-3358
+        ("unit-load-unmeasured", TestUnitLoadUnmeasured), // SE-3363
         ("unit-control-reassign", TestUnitControlReassign),
         ("unit-control-retiring-target", TestUnitControlRetiringTarget),
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),
@@ -296,6 +313,8 @@ internal static partial class SelfTest
         ("unit-offline-lost-owner", TestUnitOfflineLostOwner),
         ("unit-keep", TestUnitKeep), // SE-2969
         ("unload-session-aboard", TestUnloadSessionAboard), // SE-3019
+        ("unit-drain-idle", TestUnitDrainIdle), // SE-3231
+        ("unit-keeper", TestUnitKeeper), // SE-3262
         ("unit-grant", TestUnitGrant),
         ("unit-grant-refused", TestUnitGrantToOwner),
         ("unit-abandon", TestUnitAbandon),

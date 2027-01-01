@@ -44,3 +44,8 @@ UnitsNoHysteresis.cfg         UnitLifecycle.tla violates:NoFlap     ci
 MailValidated.cfg             FlipMail.tla pass                     ci
 MailNoGate.cfg                FlipMail.tla violates:InOrder         ci
 MailLateArrival.cfg           FlipMail.tla violates:InOrder         ci
+CleanupValidated.cfg          OfflineCleanup.tla pass               ci
+CleanupLater.cfg              OfflineCleanup.tla violates:GoneIsGone ci
+CleanupHeldCopy.cfg           OfflineCleanup.tla violates:GoneIsGone ci
+CleanupValidatedThreeNodes.cfg OfflineCleanup.tla pass              manual
+CleanupValidatedTwoUnloads.cfg OfflineCleanup.tla pass              manual

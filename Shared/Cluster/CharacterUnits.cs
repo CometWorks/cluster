@@ -246,6 +246,10 @@ internal static partial class CharacterUnits
     /// second; a real login or logout later than this is announced as usual.</summary>
     private const long TraversalMs = 15_000;
 
+    /// <summary>SE-3241: as <see cref="TraversalMs"/>, on the source. The client leaves once the Gateway has its view, and
+    /// that may take 30 s.</summary>
+    private const long LeavingMs = 45_000;
+
     private static readonly ConcurrentDictionary<ulong, long> Leaving = new();
     private static readonly ConcurrentDictionary<ulong, long> Arriving = new();
 
@@ -317,7 +321,7 @@ internal static partial class CharacterUnits
 
     /// <summary>The client's session leaves this node with its body (a flip's follow, a hop or a send).</summary>
     internal static bool IsLeaving(ulong client) =>
-        Leaving.TryGetValue(client, out long at) && WallMs - at < TraversalMs;
+        Leaving.TryGetValue(client, out long at) && WallMs - at < LeavingMs;
 
     /// <summary>The client's session comes to this node with its body (a flip's follow, a hop or a send).</summary>
     internal static bool IsArriving(ulong client) =>
@@ -626,34 +630,65 @@ internal static partial class CharacterUnits
         return 0;
     }
 
+    /// <summary>A living body and the client it belongs to.</summary>
+    internal readonly record struct Rider(
+        MyCharacter Body,
+        long Identity,
+        ulong Client,
+        bool Online
+    );
+
+    private static Rider? RiderOf(MyCharacter body)
+    {
+        long identity = body.GetPlayerIdentityId();
+        if (
+            MySession.Static?.Players is not { } players
+            || Dies(body)
+            || identity == 0
+            || RealClient(players, identity) is not ulong client
+        )
+            return null;
+        bool online =
+            players.GetPlayerById(new MyPlayer.PlayerId(client, 0)) is MyPlayer player
+            && player.Character == body;
+        return new Rider(body, identity, client, online);
+    }
+
+    /// <summary>Game thread, before the unit stops (SE-3372). A pilot's body is in the final state already, so a pilot
+    /// <see cref="AtStop"/> doesn't know would be stranded here: when this fails, the unit must not stop.</summary>
+    internal static List<Rider> Pilots(List<MyCubeGrid> grids) =>
+        grids
+            .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
+            .Select(seat => seat.Pilot is MyCharacter pilot ? RiderOf(pilot) : null)
+            .OfType<Rider>()
+            .ToList();
+
     /// <summary>
     /// Game thread, at T, before the unit's grids turn into ghosts (<see cref="GhostGrids"/> StopUnitNow): every body
     /// aboard goes with the final state. A pilot is in its seat's builder; a standing body of an online player stays here
     /// until the Gateway takes it over, one of an offline player is taken now and closed.
     /// </summary>
-    internal static void AtStop(long unit, string target, long grant, List<MyCubeGrid> grids)
+    internal static void AtStop(
+        long unit,
+        string target,
+        long grant,
+        List<MyCubeGrid> grids,
+        List<Rider> pilots
+    )
     {
         if (grids.Count == 0 || MySession.Static?.Players == null)
             return;
-        MyPlayerCollection players = MySession.Static.Players;
         List<SentBody> sent = new List<SentBody>();
 
-        void Take(MyCharacter body, bool seated)
+        void Take(Rider rider, bool seated)
         {
-            long identity = body.GetPlayerIdentityId();
+            (MyCharacter body, long identity, ulong client, bool online) = rider;
             if (
-                Dies(body)
-                || identity == 0
-                || RealClient(players, identity) is not ulong client
                 // The entry of a body alone (a hop or a send) the Gateway has not released gives way: the body sat
                 // down and rides the flip (the release then fails).
-                || Sent.TryGetValue(client, out SentBody prior)
-                    && (prior.Unit != 0 || prior.Released)
+                Sent.TryGetValue(client, out SentBody prior) && (prior.Unit != 0 || prior.Released)
             )
                 return;
-            bool online =
-                players.GetPlayerById(new MyPlayer.PlayerId(client, 0)) is MyPlayer player
-                && player.Character == body;
             SentBody entry = new SentBody
             {
                 Client = client,
@@ -666,10 +701,10 @@ internal static partial class CharacterUnits
                 Online = online,
                 Controlled = seated ? body.GetTopMostParent().EntityId : body.EntityId,
                 SentMs = WallMs,
-                Death = Dying.Remove(client, out var due) ? due.Damage : null,
             };
+            // Without its place on the ship it still goes along, at its place in the world.
             if (!seated)
-                entry.Place = GridPlace.Of(body, grids, StandMeters);
+                Try("place", body, () => entry.Place = GridPlace.Of(body, grids, StandMeters));
             if (!seated && !online)
             {
                 entry.Builder = Serialize(body, entry);
@@ -683,39 +718,63 @@ internal static partial class CharacterUnits
                 entry.Pose = body.WorldMatrix;
                 entry.Velocity = body.Physics?.LinearVelocity ?? Vector3.Zero;
             }
+            if (Dying.Remove(client, out var due))
+                entry.Death = due.Damage;
             Sent[client] = entry;
             sent.Add(entry);
+        }
+
+        // SE-3372: the unit is stopped by now. An exception that left this method kept it standing for 7 s, until it
+        // resumed here, and the next attempt did the same.
+        void Try(string part, MyEntity entity, Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception exception)
+            {
+                Log(
+                    $"unit {unit} stops for {target} (grant {grant}) without the {part} of {entity.EntityId}: {exception}"
+                );
+            }
         }
 
         // A retained ghost never runs MyRemoteControl.Closing to return control to the operator.
         foreach (MyCubeGrid grid in grids)
         foreach (MyRemoteControl remote in grid.GetFatBlocks<MyRemoteControl>())
             if (remote.ControllerInfo.Controller != null)
-                remote.ForceReleaseControl();
+                Try("control release", remote, remote.ForceReleaseControl);
 
-        foreach (MyCubeGrid grid in grids)
-        foreach (MyCockpit seat in grid.GetFatBlocks<MyCockpit>())
-            if (seat.Pilot is MyCharacter pilot)
-                Take(pilot, seated: true);
+        foreach (Rider pilot in pilots)
+            Take(pilot, seated: true);
         List<BoundingBoxD> boxes = grids
             .Select(grid => grid.PositionComp.WorldAABB.GetInflated(StandMeters))
             .ToList();
         // The unit isn't this node's any more: without its own boxes, a crate in its hold would count as a floor to stay on.
         List<(long Unit, BoundingBoxD Box)> live = CarrierBoxes();
         live.AddRange(boxes.Select(box => (unit, box)));
-        foreach (MyEntity entity in MyEntities.GetEntities().ToArray())
-            if (
-                entity is MyCharacter standing
-                && !standing.MarkedForClose
-                // SE-3032: a ghost character is another node's body.
-                && !GhostCharacters.IsGhost(standing)
-                && boxes.Any(box =>
-                    box.Contains(standing.PositionComp.GetPosition()) == ContainmentType.Contains
-                )
-                // SE-3032: on the deck of a unit that stays here. It would arrive where that deck is a ghost, and fall.
-                && (FloorOf(standing, live) is var floor && (floor == 0 || floor == unit))
-            )
-                Take(standing, seated: false);
+        foreach (MyCharacter standing in MyEntities.GetEntities().OfType<MyCharacter>().ToArray())
+            Try(
+                "body",
+                standing,
+                () =>
+                {
+                    if (
+                        !standing.MarkedForClose
+                        // SE-3032: a ghost character is another node's body.
+                        && !GhostCharacters.IsGhost(standing)
+                        && boxes.Any(box =>
+                            box.Contains(standing.PositionComp.GetPosition())
+                            == ContainmentType.Contains
+                        )
+                        // SE-3032: on the deck of a unit that stays here. It would arrive where that deck is a ghost, and fall.
+                        && (FloorOf(standing, live) is var floor && (floor == 0 || floor == unit))
+                        && RiderOf(standing) is Rider rider
+                    )
+                        Take(rider, seated: false);
+                }
+            );
         foreach (SentBody body in sent)
         {
             Interlocked.Increment(ref m_sent);
@@ -1163,6 +1222,7 @@ internal static partial class CharacterUnits
                     or "character-bodyless"
                     or "character-late-room"
                     or "character-release"
+                    or "character-view"
                     or "character-arrive"
                     or "character-bind"
                     or "character-die"
@@ -1291,10 +1351,27 @@ internal static partial class CharacterUnits
                 answer = JsonSerializer.Serialize(new { preview = late, respawn = lateRespawn });
                 break;
             }
+            case "character-view":
+            {
+                // SE-3074: the Gateway needs the view that this node sent to the target itself.
+                ClientHandoverState copy = ViewTransfers.Take(
+                    client,
+                    context.Request.QueryString["change"]
+                );
+                if (copy != null)
+                {
+                    WriteView(context, "{}", ClientHandoverCodec.WriteSmall(copy));
+                    return true;
+                }
+                status = 410;
+                answer = "{\"error\":\"the view is no longer held\"}";
+                break;
+            }
             case "character-release":
             {
                 bool online = context.Request.QueryString["online"] == "true";
                 ClientHandoverState kept = null;
+                byte[] small = null;
                 string state = null,
                     body = null,
                     death = null;
@@ -1365,20 +1442,54 @@ internal static partial class CharacterUnits
                     break;
                 }
                 if (kept != null)
-                    state = Encoded(client, kept);
+                {
+                    Stopwatch watch = Stopwatch.StartNew();
+                    // SE-3241: asked for when the target reads it.
+                    if (context.Request.QueryString["small"] == "true")
+                        small = ClientHandoverCodec.WriteSmall(kept);
+                    else
+                        state = ClientHandoverCodec.Write(kept);
+                    Log(
+                        $"client {client} takes a state of {small?.Length ?? state.Length} bytes along, encoded in {watch.ElapsedMilliseconds} ms, {ClientHandoverCodec.IdsOf(kept)}"
+                    );
+                }
+                // SE-3074: named by the Gateway when the target is in this node's region, and the Gateway isn't.
+                string to = context.Request.QueryString["to"],
+                    change = context.Request.QueryString["change"];
+                Task<string> sending = null;
+                if (small != null && to != null && ClusterConfig.GetBool("flip.directView"))
+                {
+                    ViewTransfers.Hold(client, change, kept);
+                    sending = ViewTransfers.Send(to, client, change, small);
+                }
+                if (online)
+                {
+                    Leaving[client] = WallMs;
+                    if (!WaitQueuedPacketsSent())
+                        Log("client " + client + " leaves before its view's removals are out");
+                }
+                int sent = 0;
+                if (sending != null)
+                    if (sending.GetAwaiter().GetResult() is { } why)
+                        Log($"client {client}: its view goes through the Gateway, {to}: {why}");
+                    else
+                    {
+                        sent = small.Length;
+                        small = null;
+                    }
                 answer = JsonSerializer.Serialize(
                     new
                     {
                         state,
                         body,
                         death,
+                        sent, // bytes of the view the target has already
                     }
                 );
-                if (online)
+                if (small != null)
                 {
-                    Leaving[client] = WallMs;
-                    if (!WaitQueuedPacketsSent())
-                        Log("client " + client + " leaves before its view's removals are out");
+                    WriteView(context, answer, small);
+                    return true;
                 }
                 break;
             }
@@ -1653,18 +1764,29 @@ internal static partial class CharacterUnits
         return true;
     }
 
-    /// <summary>The client's view as the target adopts it. The body was closed here at T, so the view taken now names
-    /// no character and no controlled entity: the target would leave the player without its body.</summary>
-    private static string Encoded(ulong client, ClientHandoverState kept)
+    /// <summary>The JSON, a line end and the view. Between regions that takes seconds, and the thread it is called on
+    /// serves every other request.</summary>
+    private static void WriteView(HttpListenerContext context, string json, byte[] view)
     {
-        Stopwatch watch = Stopwatch.StartNew();
-        string state = ClientHandoverCodec.Write(kept);
-        Log(
-            $"client {client} takes a state of {state.Length} bytes along, encoded in {watch.ElapsedMilliseconds} ms"
-        );
-        return state;
+        byte[] head = Encoding.UTF8.GetBytes(json + "\n");
+        context.Response.ContentType = "application/octet-stream";
+        context.Response.ContentLength64 = head.Length + view.Length;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                context.Response.OutputStream.Write([.. head, .. view]);
+                context.Response.Close();
+            }
+            catch (Exception e)
+            {
+                Log("the Gateway didn't take the whole view: " + e.Message);
+            }
+        });
     }
 
+    /// <summary>The client's view as the target adopts it. The body was closed here at T, so the view taken now names
+    /// no character and no controlled entity: the target would leave the player without its body.</summary>
     private static string WithBody(string state, SentBody sent)
     {
         ClientHandoverState snapshot = ClientHandoverCodec.Read(state);

@@ -33,7 +33,8 @@ NODE_GC_ENVIRONMENT = {
     "workstation": {"DOTNET_gcServer": "0"},
 }
 
-# The game thread also processes Havok jobs. Extra spinning workers compete with other nodes.
+# The game thread also processes Havok jobs. More workers than four gain little and compete with other nodes.
+# Needs linux-native-wrappers v1.0.86: before it, all workers waited on one lock and four were slower than two.
 PERFORMANCE_ID = "454B0F55-C727-4DAB-B1A9-5AE6050A0932"
 
 # SE-2727: the Host kills a node that has not reported ready (Serving) within readyTimeoutSeconds. A regular node
@@ -53,7 +54,7 @@ def node_havok(values: dict) -> dict:
     for entry in values.get("configurations", [values] if values else []):
         settings = entry["configuration"].get("values", {})
         if settings.get("havokThreadCountMode") == "Auto":
-            settings.update(havokThreadCountMode="Manual", havokThreadCount=2)
+            settings.update(havokThreadCountMode="Manual", havokThreadCount=4)
     return values
 
 

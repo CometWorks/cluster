@@ -115,7 +115,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `grant`, `probe` messages | `UnitMessage` `grant` to the owner and `probe` to the target, in every heartbeat answer while pending |
 | `started`, `query`, `abandon`, `answer` messages | `UnitReport.Role` = `sim` at the grant's epoch, `Query`, `Abandoned`, `Answer` |
 | Init (`First` owns at epoch 1) | `GatewayRegistry.CreateUnit` |
-| `RegGrant` | `GatewayRegistry.GrantUnit`. SE-2943: during a maintenance pause `GrantUnit` and `LoadUnit` pass over a node that has not acknowledged it (Models/Maintenance `Claim`), and at any time a retiring node (`RequireUnitTarget`; Models/NodeLifecycle `Retiring`), and `ReassignTarget` gives a lost owner's unit to no node (Models/Maintenance `Reassign`); the model has no pause and no retiring node |
+| `RegGrant` | `GatewayRegistry.GrantUnit`. SE-2943: during a maintenance pause `GrantUnit` and `LoadUnit` pass over a node that has not acknowledged it (Models/Maintenance `Claim`), and at any time a retiring node (`RequireUnitTarget`; Models/NodeLifecycle `Retiring`), and `ReassignTarget` gives a lost owner's unit to no node (Models/Maintenance `Reassign`); the model has no pause and no retiring node. SE-3377: after a flip the target did not start, placement withholds the next grant to that node for a while (`GatewayRegistry.FailedFlips`); the model lets a grant come at any time |
 | `RegResendGrant`, `RegReprobe`, `RegResend` | `UnitMessagesFor`, called by `UnitHeartbeat` |
 | `RegOnAbandon`, `RegOnStarted`, `RegOnAnswer`, `RegOnQuery` | `OnUnitReport` |
 | `Commit`, `SetOwner` | `Commit`, `SetUnitOwner` |
@@ -123,15 +123,15 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `OnGrantOver` | `UnitNodeState.OnGrantOver`; `GhostGrids.DowngradeUnit` then makes the shadow a plain ghost |
 | `RegLost`, `RegReassign` | `ReconcileUnits`, from the lease sweep (`ExpireLeases`); `ReassignTarget` picks the owner before the last flip, else the live node with the fewest units |
 | `seen`, `refused`, `uep`, `role`, `flip` | `UnitNodeState.Seen`, `Refused`, `Epoch`, `Role`, `FlipGrant` and `FlipTarget` |
-| `OnDecision`, `OnGrant`, `OnProbe`, `Abandon` | `UnitNodeState.OnDecision`, `OnGrant`, `OnProbe`, `Abandon`; `Apply` takes a heartbeat answer. `OnProbe` answers "started" as `sim` or `parked` at the grant's epoch (finding 7) |
+| `OnDecision`, `OnGrant`, `OnProbe`, `Abandon` | `UnitNodeState.OnDecision`, `OnGrant`, `OnProbe`, `Abandon`; `Apply` takes a heartbeat answer. `OnProbe` answers "started" as `sim` or `parked` at the grant's epoch (finding 7). SE-3377: `Apply` leaves a probe out while a delta or the end marker of the unit is being worked on (`GhostGrids.WorksOn`, at most 10 s); the Registry repeats it (`RegReprobe`), so to the model it is a probe that was lost |
 | The guards of `OnDelta` and `OnEnd` | `UnitNodeState.MayShadow`, `MayStart` |
 | `Report` | `UnitNodeState.Report`: a simulating node reports its role on every heartbeat |
-| `RegWithdraw` | `GatewayRegistry.WithdrawUnit` (`POST /registry/units/withdraw`): placement withdraws a pending grant by probing its target |
+| `RegWithdraw` | `GatewayRegistry.WithdrawUnit` (`POST /registry/units/withdraw`): placement withdraws a pending grant by probing its target: when it does not flip in time, and when a client aboard starts to load the world (SE-3436, `DirectGateway.PlaceUnits`) |
 | `Tick` with a grant (the deltas) | `GhostGrids.TickShadows` and `SendShadow` (SE-2851): the owner streams the unit's states to the grant's target, started and stopped by `UnitService.Reconcile` |
 | `OnDelta` | `GhostGrids.ApplyShadow`, guarded by `UnitNodeState.OnDelta` (through `UnitService.OnShadowState`). SE-3116: 409 `players`, nothing applied, while a ghost here that the unit would replace still has a player who leaves (`WaitsForPlayers`), at most 15 s: a delta that is late |
 | `AutoSave`, `save` | `GhostGrids.TickUnitSaves` writes `POST /registry/units/save`; `GatewayRegistry.SaveUnit` keeps the newest stamp, from the owner or the owner before the last flip. SE-2893: the owner skips or defers periodic saves (unchanged unit, budget); `AutoSave` has no fairness, so the model already allows any save to be left out |
 | `ver` | The state's stamp: wall-time ticks, raised above every stamp the node has seen (`GhostGrids.NextStamp`, `SeenStamp`) |
-| `Announce` | `GhostGrids.TickFlips` and `SendAnnounce` (SE-2852, `Shared/Cluster/GhostGrids.Flip.cs`): T is `flip.leadMs` ahead in wall time |
+| `Announce` | `GhostGrids.TickFlips` and `SendAnnounce` (SE-2852, `Shared/Cluster/GhostGrids.Flip.cs`): T is `flip.leadMs` ahead in wall time. SE-3377: only once `StreamSettled` finds the target's state recent and no delta on its way; the model may announce at any time, so a later announcement is one of its traces |
 | `OnAnnounce` | `GhostGrids.OnAnnounce` (`POST /cluster/ghost-announce`), guarded by `UnitNodeState.MayAck` |
 | `HoldAnnounce` | `GhostGrids.OnAnnounce` answers 409 `overlap` when `OverlapAtT` finds the unit inside a grid simulated there at T (`StartOverlap`, `Shared/Cluster/UnitOverlap.cs`, at rest `ShapeOverlap` in `GhostGrids.Overlap.cs`; `flip.overlapGuard`), and 409 `voxels` while this node has not applied the rock cut near the unit up to the position the announcement names (`HoldsCuts`; `voxel.fenceSeconds`). SE-3116: 409 `ids` while a grid simulated there holds entity ids of the unit's blocks (`HeldHere`, `GhostGrids.BlockIds.cs`). The `Overlap` switch stands for all three reasons |
 | `OnHeld`, `flip.holds`, `MaxHolds` | `SendAnnounce` keeps the attempt answered 409 `overlap`, `voxels` or `ids` (`FlipState.Held`). While the World Authority owes the source an answer for cuts near the unit, `TickFlips` holds the attempt itself, without a message; the model sees an announcement and its "held". `TickFlips` then calls `HeldAnnouncement`, which announces again after 100 ms without waiting for T and counts the answer in `FlipState.Holds` for `flip.overlapWaitSeconds` from the first one. `Announce` and `Abandon` compare `Attempt - Holds` with `flip.attempts` |
@@ -141,14 +141,14 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | Plugin callbacks at `AtT`, `OnEnd`, `OnStarted` and recovery | `StopUnitNow` captures `PluginHandoverService.Leaving` once after Stop. `SendEnd` and the stopped save carry the same hints. `StartFromShadow` delivers `Arrived` after promotion or rebuild. `DropStopped` calls `Left`, while `Resume` calls `Stayed` for the returning source. The callbacks have no separate ownership transitions. `IgcDeliveryService.UnitStopped`, `UnitReleased` and `UnitArriving` are called at the same points; [FlipMail](#flipmail) models them. |
 | `Abandon` | `TickFlips` after `flip.attempts` announcements: `UnitNodeState.Abandon` |
 | `end` message | `SendEnd`: the final state on the shadow stream with the end marker, repeated until the target answers. With rock cut near the unit since the ack, `AwaitsCuts` sends it when the target has that rock, always before `flip.queryMs`: the message is on its way for longer, no state of its own |
-| `OnEnd` | `GhostGrids.ApplyShadow` with the end marker: `UnitNodeState.OnEnd`, then `StartFromShadow`. The target keeps the resting pose during physics activation (`KeepAsleep`). `Test/unit_rest_pair_scenario.py` checks the effect of gravity outside the model. |
-| `RefuseEnd` | `GhostGrids.ApplyShadow` with the end marker, before `UnitNodeState.OnEnd`: `OverlapAtEnd` finds the final state inside a grid simulated there, and the answer is 409 `overlap`; or `HoldsCuts` finds cuts near the unit that are not applied here, and the answer is 409 `voxels`; or `HeldHere` finds blocks of the unit in a grid simulated there, and the answer is 409 `ids` (SE-3116). The source then queries at once (`StoppedUnit.Refused` in `TickFlips`) instead of after `flip.queryMs`; the model's `Query` has no timer, so that is the same step. A repeated end marker has the stamp the shadow holds and is refused (`UnitNodeState.OnDelta`), where the model may start on it |
+| `OnEnd` | `GhostGrids.ApplyShadow` with the end marker: `UnitNodeState.OnEnd`, then `StartFromShadow`. The target keeps the resting pose during physics activation (`KeepAsleep`). `Test/unit_rest_pair_scenario.py` checks the effect of gravity outside the model. SE-2848: with many blocks to build again (`unit.startOverFrames`, `StartOverFrames`) the grids are built over the next frames with the unit in `Resuming`. The model's step is the end marker, and the target owns the unit from there on: a crash in between is a crash after `OnEnd`, and the unit goes on from its save |
+| `RefuseEnd` | `GhostGrids.ApplyShadow` with the end marker, before `UnitNodeState.OnEnd`: `OverlapAtEnd` finds the final state inside a grid simulated there, and the answer is 409 `overlap`; or `HoldsCuts` finds cuts near the unit that are not applied here, and the answer is 409 `voxels`; or `HeldHere` finds blocks of the unit in a grid simulated there, and the answer is 409 `ids` (SE-3116). The source then queries at once (`StoppedUnit.Refused` in `TickFlips`; since SE-3377 after any 409 but `base`) instead of after `flip.queryMs`; the model's `Query` has no timer, so that is the same step. A repeated end marker has the stamp the shadow holds and is refused (`UnitNodeState.OnDelta`), where the model may start on it |
 | `StopSave`, `MayDrop` | `StopUnit` writes the final state as the auto-save; `GhostGrids.StoppedSaved` is the `mayDrop` of `OnDecision` |
 | `OnStarted` | The end marker's answer (`started`), then `UnitNodeState.OnStarted` in `TickFlips` |
-| `Query` | `UnitService.SetQuery`: a stopped owner without "started", a shadow without a state or end marker, after `flip.queryMs` |
+| `Query` | `UnitService.SetQuery`: a stopped owner without "started", a shadow to which no state or end marker came, after `flip.queryMs`. A state answered with "building" counts as one that came (SE-3407). In any other role it does nothing, as the model's guard says (SE-3444). The model has no clock, so it allows the query at any time |
 | `Resume` | `GhostGrids.ReconcileUnit` and `Resume`: the newest of the stopped copy, the shadow and the Registry's auto-save, by stamp; once the node serves (`TickFlips` retries a unit it owns but holds no grids of). SE-3016: the build waits in the node's queue (`Builds`, `TickBuilds`, `unit.buildBudgetMs` per frame) with the unit still in `Resuming`; the model's step is the build, and the wait is the time the step is enabled and not taken, as the read of the save was before. SE-3116: `WaitsForIds` leaves a unit to the next retry, up to 10 times, while a grid simulated here has blocks of it |
 | Floating objects and bags near the unit (SE-3072) | Part of the unit's state in the model: `StopUnitNow` closes them at T with `TakeLoose`, and the end marker, the stopped copy and the stop's save carry them. `StartFromShadow` and `BuildResumed` build them (`BuildLoose`), so they are where the unit runs. The choice of the unit when several leave at once is `UnitRegroupPlanner.GoesAlong` on the game thread, one unit after the other |
-| Safe zone of a simulated block | `StopUnitNow` closes grids with safe zone blocks at T. `BlockSafeZones.AddedToScene` and `Restore` exclude ghosts. `InPlaceCause` requires a rebuild so the owner alone restores the zone from the final builder. Nearby nodes enforce the reported settings with unsaved `BlockZoneReplicas`. These copies have no ownership role or upkeep, and one that overlaps the restored zone does not keep it off. The model covers ownership, not report latency or zone settings. |
+| Safe zone of a simulated block | At T the stop closes the zone and the grid stays as a ghost (`BlockSafeZones.Leaves`). `BlockSafeZones.AddedToScene` and `Restore` exclude ghosts. `InPlaceCause` requires a rebuild so the owner alone restores the zone from the final builder. Nearby nodes enforce the reported settings with unsaved `BlockZoneReplicas`. These copies have no ownership role or upkeep, and one that overlaps the restored zone does not keep it off. The model covers ownership, not report latency or zone settings. |
 | `role` = `sim` | The unit's grids are simulated entities on the node (`GhostGrids.Materialize`, or SE-2916 `StartInPlace` from the shadow's entities); every other role closes them or, at T, turns them into ghosts that are not simulated (`ToGhosts`) |
 | `reg.owner` = `Offline`, `reg.unl` | `UnitRow.Offline` (`Owner` is `GatewayRegistry.OfflineOwner`), `Unload` (pending, 0 without) and `Unloads` |
 | `RegUnload`, `RegLoad` | `GatewayRegistry.UnloadUnit`, `LoadUnit` (`POST /registry/units/unload`, `/load`) |
@@ -192,16 +192,16 @@ Where the code differs from the model:
 - Placement (SE-2881, `ClusterRegistry/UnitPlacement.cs`) only takes the model's placement actions: `RegLoad`,
   `RegGrant`, `RegWithdraw`, `RegUnload` and `RegKeep`, which the model lets happen at any time, so its rule needs
   no model of its own. The players' meeting rule (SE-3020, `UnitRestPlacement.MeetPairs`) is one more reason for
-  a `RegGrant`, and so is the contact course rule (SE-3026, `UnitContactCourse`). That rule also keeps the other
+  a `RegGrant`, and so are the group moves (SE-3293, `ClusterRegistry/UnitGroupMoves.cs`) and the contact course
+  rule (SE-3026, `UnitContactCourse`). The contact course rule also keeps the other
   rules from granting a unit for a quiet time, and every rule from granting a unit to the node of one it touches
   before the takeover would be over (SE-3029); both only withhold a `RegGrant`. A unit that stays in the home region
   (SE-3063, `ClusterRegistry/UnitStayHome.cs`) gets its `RegLoad` or `RegGrant` for a home node in place of another. It reads the reports the nodes send
   already and changes neither a report nor the flip.
 - `RegUnload` is placement's and has no fairness, like `RegWithdraw`. A grant drops a pending unload, so the owner
   never meets both; the model lets both exist and has the owner refuse to park in a flip. Placement grants a
-  unit with a pending unload in one case (SE-2981): a retiring node's unit that a player, a pin or a summons of
-  another node wants, or that has a player of the retiring node near or a connected player aboard (SE-3019: to
-  the drain's receiver). That is `RegGrant` with `reg.pend # 0`; the model has no retiring node and lets it happen
+  unit with a pending unload in one case (SE-2981): a retiring node's unit, to a node that a player, a pin or a
+  summons wants it on, else to the drain's receiver (SE-3019, and SE-3231 for a unit nobody is near). That is `RegGrant` with `reg.pend # 0`; the model has no retiring node and lets it happen
   at any time.
 - `RegKeep` has no fairness either. The model lets it withdraw any pending unload. Placement withdraws only the
   unload it asked for an idle unit, and only for a player within `unit.wakeMeters`, a pin or a summons, or the
@@ -331,7 +331,8 @@ All found on 2026-12-18, before the code; the decisions are logged on
 are `Test/flip_scenario.py` (P2-UNIT-FLIP, [SE-2852](https://tasks.cometworks.se/tasks/SE-2852)): finding 1 is
 `cut-after-stop` (the probe's "not started" binds the target, the owner resumes) and `cut-before-started`; findings 2
 and 3 are `kill-target` and `kill-after-t` (resume from the newest copy); finding 4 is `late-ack` and `cut-before-t` (the
-grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Registry's answers delayed.
+grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Registry's answers delayed. `next-grant`
+checks the guard of `Query` (SE-3444).
 
 1. **Two owners after a recovery (S1), either reading of the plan.**
    - The Registry names the grant's target (`PlanGrantee`): the ack is late, so the source keeps the
@@ -598,3 +599,32 @@ and a 4 GB heap.
    [SE-2972](https://tasks.cometworks.se/tasks/SE-2972)).** The message reaches the old owner after its word has
    left. It is still sent on, but the new owner may have delivered a later message of the same sender by then.
    Nothing is lost or doubled. Open; `LateArrival = FALSE` in `MailValidated` assumes this does not happen.
+
+## OfflineCleanup
+
+`OfflineCleanup.tla` extends `GhostFlip.tla` with the removal of an offline encounter unit (SE-2130): the Registry ends
+the row of a unit that is offline, while the answer to its last owner's offer may still be on the wire or lost, and
+while a player may call the unit up.
+
+| Model | Code |
+| --- | --- |
+| `Remove` with `AtOnce` | `GatewayRegistry.CleanOfflineNpc` (`ClusterRegistry/OfflineNpcCleanup.cs`): the pick and `EndUnit` under one lock |
+| `LetGoFirst` | The "just unloaded" reason of `StayReason`: `UnitRow.Tell` still has a decision for a node that isn't lost |
+| `CleanNext` once the row ended | `OnUnitReport` and `LoadUnit` find no row and change nothing |
+
+The model has one unit. That an encounter goes whole, and which units stay, is checked by the Registry's
+`--self-test offline-npc-cleanup`.
+
+| Property | Meaning |
+| --- | --- |
+| C1 `GoneIsGone` | No node simulates a removed unit or holds a parked copy of it |
+
+S1 to S5 are checked too. Constants as in the table of `GhostFlip` (ticks, grants, attempts, losses, crashes):
+
+| Run | Constants | Result | States generated, distinct | Time |
+| --- | --- | --- | --- | --- |
+| `CleanupValidated` | 1, 1, 1, 1, 0; 2 nodes, 1 unload | S1 to S5 and C1 hold | 34,561,123, 7,425,460 | 71 s |
+| `CleanupLater` | same; `AtOnce = FALSE` | C1 violated: the unit is loaded between the pick and the end | 89,018, 26,097 | 1 s |
+| `CleanupHeldCopy` | same; `LetGoFirst = FALSE` | C1 violated: the parked owner waits for an answer that never comes | 2,976, 1,177 | 1 s |
+| `CleanupValidatedThreeNodes` (manual) | 1, 1, 1, 1, 0; 3 nodes, 1 unload | S1 to S5 and C1 hold | 100,579,279, 19,199,420 | 190 s |
+| `CleanupValidatedTwoUnloads` (manual) | 0, 1, 1, 1, 0; 2 nodes, 2 unloads | S1 to S5 and C1 hold | 222,368,693, 46,311,540 | 358 s |

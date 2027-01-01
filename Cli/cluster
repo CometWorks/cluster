@@ -17,7 +17,7 @@
 #                             instead of the packaged binaries.
 #   DIRECT_TRANSPORT_SOURCE   developer override: a Direct Transport checkout
 #                             (DirectTransportServer.xml) as a dev folder. Unset: the plugin
-#                             comes from the Magnetar hub (id direct-transport).
+#                             comes from the Magnetar Hub (id direct-transport).
 #   DIRECT_TRANSPORT_BINARIES compiled, pinned DirectTransport/ bundle (DLL, XML and
 #                             LiteNetLib.dll); mutually exclusive with SOURCE. Installed
 #                             locally without resolving or compiling transport on nodes.

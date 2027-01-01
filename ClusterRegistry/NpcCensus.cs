@@ -15,6 +15,8 @@ namespace ClusterRegistry;
 /// at the freeze. The World Authority caps the active drops cluster-wide on these rows (drops.maxActive).
 /// SE-2487: CloseSeconds = an installation grid's (a static NPC grid's) seconds online with no player within
 /// <c>npc.installationVisitRadius</c>, null for other grids and from older nodes.
+/// SE-2130: Spawn = the MES spawn that made the grid (NpcEncounters.cs), empty for none, null from an older node.
+/// Encounter = the number of that spawn in one census answer, set by the Registry in place of Spawn; -1 = none.
 /// </summary>
 internal sealed record NpcGrid(
     [property: JsonPropertyName("id")] long Id,
@@ -45,7 +47,11 @@ internal sealed record NpcGrid(
     ]
         long FrozenAt = 0,
     [property: JsonPropertyName("c"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        double? CloseSeconds = null
+        double? CloseSeconds = null,
+    [property: JsonPropertyName("m"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string? Spawn = null,
+    [property: JsonPropertyName("s"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        int? Encounter = null
 )
 {
     [JsonIgnore]

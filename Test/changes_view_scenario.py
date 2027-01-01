@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 import time
@@ -54,6 +55,7 @@ LOOSE = {
     "ratio": 0.3,
     "charge": 0.1,
     "filled": 0.05,
+    "m_countdownMs": 1000,
 }
 
 # The view has these with a tolerance, or nobody sees them: where a pilot gets out, a timer's frames, the id a server gives
@@ -61,9 +63,10 @@ LOOSE = {
 # real one), and the songs of a jukebox are put into the node's list without the event that tells the clients, so they are
 # missing on the owner's node as well. An empty storage of
 # custom data (the view has the text), a production queue, items and the charge
-# (the view has them), a timer's and a landing gear's frame flags.
+# (the view has them), a timer's and a landing gear's frame flags. Each client turns a searchlight by itself.
 POSE = re.compile(
     r"CubeGrid/(PositionAndOrientation|LinearVelocity|AngularVelocity)\b"
+    r"|.*CubeBlock/(Rotation|Elevation): -?N != -?N$"
     r"|.*CubeBlock/(CurrentAngle: N != N|SelectedSounds: N != N child elements)$"
     r"|.*ComponentContainer/Components(: N != N child elements|/ComponentData#MyModStorageComponent: absent .*)$"
     r"|.*CubeBlock/ComponentContainer: absent on the source side, present on the target side$"
@@ -79,9 +82,13 @@ GHOST = re.compile(
 TOOLBAR = "CubeGrid/CubeBlocks/CubeBlock/Toolbar/Slots/Slot: present on "
 
 
-# Where a pilot last looked, and the speed, which the place's tolerance needs.
-UNSEEN = re.compile(r" sync m_camera|^grid speed$")
+# Where a pilot last looked, how fast a searchlight turns, and the speed, which the place's tolerance needs.
+UNSEEN = re.compile(r" sync (m_camera|m_rotationVelocitySync)|^grid speed$")
 
+
+GHOST_ITEMS = (
+    "SE-3248, a ghost's containers show the items they had when the ghost was built"
+)
 
 MINUS_ZERO = re.compile(r"(?<=:)-0(?![.\d])")
 
@@ -121,10 +128,10 @@ def items_of(text: str | None) -> dict[str, float]:
 
 
 # After these the next start builds the ship again, with flip.keepParts too (SE-3184).
-REBUILDS = "Raze,Grind,Damage,AddBlock,AddLight,Bar,Paint,Group,Door,CustomData"
-
-
-OLD_ITEMS = "SE-3245, the next node takes the items of its ghost of the grid for the client's: the client shows them twice, or a wrong amount"
+REBUILDS = (
+    "Raze,Grind,Damage,AddBlock,AddLight,Bar,Paint,Group,Door,CustomData,"
+    "Filter,AssemblerMode,Projection,Image,Watched,Tools,Countdown"
+)
 
 # The number of stacks in a container.
 STACKS = re.compile(r"/Component/Items: \w+ != \w+ child elements$")
@@ -143,8 +150,6 @@ class Views(Rig):
         self.built_again = False
         self.flips: list[dict] = []
         self.is_open = False  # A's terminal
-        # What was wrong with a client's items before any node change: it stays a known one (OLD_ITEMS), never left out.
-        self.early: dict[int, set[str]] = {client: set() for client in self.clients}
         self.late = False  # at the first change A leaves the docked floor's node before the floor does
 
     def owner(self, grid: int) -> str:
@@ -288,7 +293,18 @@ class Views(Rig):
                     if near == owner
                     else _try(self.node, near, f"/changes-view?grid={grid}") or {}
                 )
-                speed = float(ours.get("grid speed", 0))
+                # A ship that spins has no speed, but its origin moves: 37 m from the center it made 4 m between the
+                # client's reading and the node's.
+                asked = time.time()
+                again = self.node(owner, f"/changes-view?grid={grid}")
+                moved = math.dist(
+                    *(
+                        [float(v[f"grid {axis}"]) for axis in "xyz"]
+                        for v in (ours, again)
+                    )
+                )
+                pace = moved / max(time.time() - asked, 0.05)
+                speed = max(float(ours.get("grid speed", 0)), pace / 4)
                 for key in {*theirs, *ours}:
                     mine = theirs.get(key)
                     if re.search(r" items\d$", key) and mine != nears.get(key):
@@ -388,11 +404,10 @@ class Views(Rig):
                 plain["fields"] |= {f for f in fields if not STACKS.search(f)}
                 print(f"  {label}, {NAMES[client]}: {values[:40]}", flush=True)
                 items = [*self.gaps.values(), *self.counts]
-                self.early[client] |= set(items)
                 self.bench.check(
-                    f"{label}: {NAMES[client]}'s items (information)",
-                    True,
-                    json.dumps(items) + (f" known: {OLD_ITEMS}" if items else ""),
+                    f"{label}: {NAMES[client]} has the items that are there",
+                    not items,
+                    json.dumps(items),
                 )
                 continue
             begun, values, fields = time.time(), [], []
@@ -430,15 +445,8 @@ class Views(Rig):
         values, fields = self.differs(client)
         values = [line for line in values if line.split(":")[0] not in plain["values"]]
         fields = [f for f in fields if f not in plain["fields"]]
-        early = self.early[client]
-        known = [
-            line
-            for line in values
-            if GHOST.match(line) or self.gaps.get(line, "") in early
-        ]
+        known = [line for line in values if GHOST.match(line)]
         values = [line for line in values if line not in known]
-        if self.counts and early.issuperset(self.counts):
-            known += [f for f in fields if STACKS.search(f)]
         if self.built_again:
             known += [f for f in fields if f.startswith(TOOLBAR)]
         fields = [f for f in fields if f not in known]
@@ -496,7 +504,7 @@ class Views(Rig):
         made = self.node(owner, f"/changes-stop?grid={main}", "POST")
         self.bench.check(
             f"round {seed}: every kind of change was made",
-            len(made) == (27 - len(skip.split(",")) * (not hurt)),
+            len(made) == (39 - len(skip.split(",")) * (not hurt)),
             str(made),
         )
 
@@ -534,21 +542,27 @@ class Views(Rig):
                 text,
             )
             starts[name] = [int(n) for n in found.groups()] if found else None
-        self.built_again = self.built_again or starts["main"][2] > 0
+        # The target may also have built the whole ghost again before the start, which then has nothing left to build.
+        anew = f"grid-add entity={self.main['grid']} " in text
+        self.built_again = self.built_again or starts["main"][2] > 0 or anew
         starts["causes"] = re.findall(
             r"grid (\d+) with \d+ blocks is built again from its shadow: ([^\r\n]{0,200})",
             text,
         )
-        print(f"  flip {number} to {target}: {json.dumps(starts)}", flush=True)
+        print(
+            f"  flip {number} to {target}: {json.dumps(starts)}"
+            + (", main built again before the start" if anew else ""),
+            flush=True,
+        )
         self.flips.append(starts)
         self.compare(f"flip {number} to {target}")
         self.each(number, hurt)
         self.compare(f"flip {number} to {target}, a change of each kind later")
 
-    def tell_probe(self, what: str, text: str, event: str) -> dict:
-        """Has A's probe do it, and gives its answer: for a block's items the one about this block."""
-        probe, asked = Probe(Path(self.path(A))), time.time() * 1000
-        ask = Path(f"{self.path(A)}.{what}.new")
+    def tell_probe(self, what: str, text: str, event: str, client: int = A) -> dict:
+        """Has the client's probe do it, and gives its answer: for a block's items the one about this block."""
+        probe, asked = Probe(Path(self.path(client))), time.time() * 1000
+        ask = Path(f"{self.path(client)}.{what}.new")
         ask.write_text(text)
         ask.rename(ask.with_suffix(""))
         found: list[dict] = []
@@ -562,7 +576,7 @@ class Views(Rig):
             )
             or found,
             20,
-            f"A's probe answers {what} {text}",
+            f"{NAMES[client]}'s probe answers {what} {text}",
             interval=0.05,
         )
         return found[-1]
@@ -578,8 +592,8 @@ class Views(Rig):
 
     def old_ghosts(self, rounds: int) -> None:
         """A container gets items while the node that A goes to still has a ghost of its grid with the old ones. A leaves
-        its grid's node first and the grid follows: A has to show the items once, as they are. A container with changed
-        items doesn't yet (OLD_ITEMS); the one without changes, the totals and a new login have to be right.
+        its grid's node first and the grid follows: A has to show the items once, as they are. B goes the same way and only
+        looks on.
         """
         x, y, z = _character(self.bench.apis[A])["position"]
         main, seen = self.main["grid"], {}
@@ -607,15 +621,21 @@ class Views(Rig):
             return {
                 "node": real["ids"],
                 "taken": taken.get(f"{real['at']} items0"),
-                "A": self.tell_probe("box", str(real["block"]), "box")["items"],
+                **{
+                    NAMES[client][0]: self.tell_probe(
+                        "box", str(real["block"]), "box", client
+                    )["items"]
+                    for client in (A, B)
+                },
             }
 
         def right(row: dict) -> bool:
-            return sorted(row["A"].split()) == sorted(row["node"].split())
+            node = sorted(row["node"].split())
+            return all(sorted(row[name].split()) == node for name in "AB")
 
-        def recorded(row: dict) -> bool:
-            """The known fault is in A's list alone: the node takes the container's real items for A's."""
-            return sorted((row["taken"] or "").split()) == sorted(row["node"].split())
+        def go(target: str) -> None:
+            self.follow(A, target)
+            self.follow(B, target)
 
         # What happens to each floor's items on N1, and what is tried after the node change.
         kinds = {
@@ -627,6 +647,14 @@ class Views(Rig):
             "first items": "more",  # its ghost has none at all
             "nothing": "",
         }
+        ships = [*self.units().values(), self.homes[B]]
+        if rounds:
+            # C stays on N2, which has ghosts only near one of its own.
+            moved([self.homes[C]], N2)
+            self.follow(C, N2)
+            moved(ships, N1)
+            go(N1)
+            time.sleep(6)
         for number in range(1, rounds + 1):
             # Every other round A and the grids go at once, but not in the last one, whose stacks A takes.
             together, made, rows = number % 2 == 0 and number < rounds, {}, {}
@@ -671,8 +699,8 @@ class Views(Rig):
                     "before": lists(floor, N1, N1),
                     "ghost": box(N2, floor)["ids"],
                 }
-            moved([*self.units().values(), *(floors if together else [])], N2)
-            self.follow(A, N2)
+            moved([*ships, *(floors if together else [])], N2)
+            go(N2)
             time.sleep(6)
             if not together:
                 for kind, floor in made.items():
@@ -696,10 +724,10 @@ class Views(Rig):
                 rows[kind]["added"] = lists(made[kind], N2, N2)
             for target in (N1, N2):
                 moved(
-                    [*self.units().values(), made["split"], made["split and merged"]],
+                    [*ships, made["split"], made["split and merged"]],
                     target,
                 )
-                self.follow(A, target)
+                go(target)
                 time.sleep(6)
                 for kind in ("split", "split and merged"):
                     rows[kind][f"then on {target}"] = lists(made[kind], target, target)
@@ -709,20 +737,31 @@ class Views(Rig):
             for kind, row in rows.items():
                 print("GHOST " + json.dumps(row), flush=True)
                 self.bench.check(
-                    f"old ghost {number}, {'at once, ' if together else ''}{kind}: A shows the items as they are",
-                    right(row["before"])
-                    and (
-                        right(row["grid changed"])
-                        or kind != "nothing"
-                        and recorded(row["grid changed"])
+                    f"old ghost {number}, {'at once, ' if together else ''}{kind}: A and B show the items as they are",
+                    all(
+                        right(there)
+                        for step, there in row.items()
+                        if isinstance(there, dict)
+                        and "node" in there
+                        and step != "A changed"
                     ),
-                    json.dumps(row)
-                    + ("" if right(row["grid changed"]) else f" known: {OLD_ITEMS}"),
+                    json.dumps(row),
                 )
+                if there := row.get("A changed"):
+                    # Their node has the ghost only: they see what that has.
+                    old = sorted(row["ghost then"].split())
+                    now = sorted(there["node"].split())
+                    show = [sorted(there[name].split()) for name in "AB"]
+                    known = "" if right(there) else f" known: {GHOST_ITEMS}"
+                    self.bench.check(
+                        f"old ghost {number}, {kind}: A and B show the items while the grid is a ghost on their node",
+                        all(items in (now, old) for items in show),
+                        json.dumps(there | {"ghost": row["ghost then"]}) + known,
+                    )
                 seen[made[kind]] = kind
             if number < rounds:
-                moved(self.units().values(), N1)
-                self.follow(A, N1)
+                moved(ships, N1)
+                go(N1)
                 time.sleep(3)
         # A new login, on the node that has the grids.
         self.bench.launch_client(A, 24158, dev_plugins=(PROBE,))
@@ -782,14 +821,22 @@ class Views(Rig):
                     self.node(near, f"/changes-items?grid={ship}&client={A}")
                     | {"": None}
                 ),
-                "A": of(self.shown(A, [ship]).get(str(ship)) or {}),
+                **{
+                    NAMES[client][0]: of(
+                        self.shown(client, [ship]).get(str(ship)) or {}
+                    )
+                    for client in self.clients
+                },
             }
 
         def iron(text: str | None) -> float:
             return items_of(text).get("Iron", 0)
 
         def short(row: dict) -> float:
-            return iron(row["node"]) - iron(row["A"])
+            return sum(
+                abs(iron(row["node"]) - iron(row[NAMES[client][0]]))
+                for client in self.clients
+            )
 
         def opened() -> dict:
             self.is_open = False
@@ -802,8 +849,8 @@ class Views(Rig):
         def still(label: str) -> None:
             row = amounts("still")
             self.bench.check(
-                f"{label}: A has the items of the container without changes",
-                row["A"] == row["node"],
+                f"{label}: the players have the items of the container without changes",
+                all(row[NAMES[client][0]] == row["node"] for client in self.clients),
                 json.dumps(row),
             )
 
@@ -834,18 +881,21 @@ class Views(Rig):
         home = self.spawn("home", (x + 30, y + 60, z), gravity=True, static=True)[
             "grid"
         ]
-        self.stand(A, home, z=0.5)
+        for client in self.clients:
+            self.stand(client, home, z=0.5)
         for number in range(1, moves + 1):
             for unit in (ship, home):
                 self.pin(unit, N1)
-            self.follow(A, N1)
+            for client in self.clients:
+                self.follow(client, N1)
             time.sleep(4)
             # New stacks, so the round before is over for A as well. About as often as a refinery's steps.
             boxes = feed("true", 20)
             time.sleep(6)
             row = {"move": number, "before": amounts("fed")}
             self.pin(home, N2)
-            self.follow(A, N2)
+            for client in self.clients:
+                self.follow(client, N2)
             time.sleep(6)
             row["A changed"] = amounts("fed")
             still(f"move {number}, A")
@@ -856,9 +906,9 @@ class Views(Rig):
             print("MOVE " + json.dumps(row), flush=True)
             still(f"move {number}, the ship")
             self.bench.check(
-                f"move {number}: A has the items added meanwhile",
+                f"move {number}: the players have the items added meanwhile",
                 row["short"] == 0,
-                json.dumps(row) + (f" known: {OLD_ITEMS}" if row["short"] else ""),
+                json.dumps(row),
             )
 
     def take(self, kind: str, floor: int, box, lists) -> dict:
@@ -986,6 +1036,10 @@ class Views(Rig):
             self.compare(f"the {what} is open")
             print(f"  {what}: {self.act(grid, on)}", flush=True)
             self.compare(f"the {what} is closed again")
+        for name, unit in self.units().items():
+            for grid in self.grids_of(name):
+                kept = self.node(self.owner(unit), f"/changes-storage?grid={grid}")
+                print(f"  storage of {name} {grid}: {json.dumps(kept)}", flush=True)
 
 
 def scenario(
@@ -1000,7 +1054,7 @@ def scenario(
 ) -> None:
     rig = Views(bench)
     if logins or moves:
-        rig.clients = [A]
+        rig.clients = [A] if logins else [A, B]
     rig.late = late
     bench.start_cluster(nodes=[N1, N2, "wa-1"])
     config = dict(CONFIG)

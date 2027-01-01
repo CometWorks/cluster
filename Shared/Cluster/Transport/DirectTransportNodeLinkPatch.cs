@@ -213,6 +213,13 @@ public static class DirectTransportNodeLinkPatch
         return State(server).Contains(client) || m_physicalPeerExists(client);
     }
 
+    /// <summary>The largest message to this client that goes over the node link as one unreliable packet; 0 or less without
+    /// a link.</summary>
+    internal static int UnreliableBytes(ulong client) =>
+        m_server is { } server && State(server).TryGetPeer(client, out NetPeer peer)
+            ? peer.GetMaxSinglePacketSize(DeliveryMethod.Unreliable) - NodeLinkCodec.RelayHeader
+            : 0;
+
     /// <summary>
     /// T-0154: <paramref name="ordered"/> false sends on LiteNetLib's ReliableUnordered channel, a
     /// separate queue from the ReliableOrdered one the bulk publishes use, so a small frame never

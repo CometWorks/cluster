@@ -14,6 +14,11 @@ public static class ClientHandoverCodec
 
     /// <summary>SE-3007: a zstd frame with the state follows. Only for a node that said it takes a kept view.</summary>
     private const uint PackedMagic = 0x32564843; // CHV2
+
+    /// <summary>SE-3241: as CHV2, but smaller. The frame behind the state, with the names, is compressed too. A network
+    /// id that follows from the object's key is left out (0), and what belongs to a replicable names it by its place in
+    /// the list. Only for a node that said it reads it (<see cref="KeptView.Status"/>).</summary>
+    private const uint SmallMagic = 0x33564843; // CHV3
     private const int MaxPayloadBytes = 4 * 1024 * 1024;
     private const int MaxReplicables = 100000;
     private const int MaxStrings = 100000;
@@ -27,8 +32,18 @@ public static class ClientHandoverCodec
     /// holds of the player mirror (MirrorHeld null) and a later section follows.</summary>
     private const int NoMirror = -1;
 
-    public static string Write(ClientHandoverState state)
+    public static string Write(ClientHandoverState state) =>
+        Convert.ToBase64String(Write(state, small: false));
+
+    internal static byte[] WriteSmall(ClientHandoverState state) => Write(state, small: true);
+
+    private static byte[] Write(ClientHandoverState state, bool small)
     {
+        Dictionary<ClientReplicableState, uint> places = new();
+        if (small)
+            foreach (ClientReplicableState item in state.Replicables)
+                places[item] = (uint)places.Count;
+        uint NameOf(ClientReplicableState item) => small ? places[item] : item.NetworkId;
         using MemoryStream stream = new MemoryStream();
         using BinaryWriter writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
         writer.Write(Magic);
@@ -55,7 +70,7 @@ public static class ClientHandoverCodec
         WriteCount(writer, state.Replicables.Count, MaxReplicables);
         foreach (ClientReplicableState replicable in state.Replicables)
         {
-            writer.Write(replicable.NetworkId);
+            writer.Write(small && Derived(replicable) ? 0 : replicable.NetworkId);
             writer.Write(replicable.IsPending);
             writer.Write(replicable.IsStreaming);
             writer.Write(replicable.Layer);
@@ -89,14 +104,14 @@ public static class ClientHandoverCodec
             x.InventoryHeld.Count != 0
         );
         // SE-3007: what the client keeps, a fifth optional trailing section. Only for a node that said it reads it.
-        bool kept = state.Replicables.Exists(x => x.Key != 0);
+        bool kept = small || state.Replicables.Exists(x => x.Key != 0);
         bool held = withHeld.Count != 0 || kept;
         if (withInventory.Count != 0 || withVoxel.Count != 0 || mirror || held)
         {
             WriteCount(writer, withInventory.Count, MaxReplicables);
             foreach (ClientReplicableState replicable in withInventory)
             {
-                writer.Write(replicable.NetworkId);
+                writer.Write(NameOf(replicable));
                 WriteCount(writer, replicable.InventoryMessageIds.Count, MaxInventoryGroups);
                 foreach (uint id in replicable.InventoryMessageIds)
                     writer.Write(id);
@@ -107,7 +122,7 @@ public static class ClientHandoverCodec
             WriteCount(writer, withVoxel.Count, MaxReplicables);
             foreach (ClientReplicableState replicable in withVoxel)
             {
-                writer.Write(replicable.NetworkId);
+                writer.Write(NameOf(replicable));
                 writer.Write(replicable.VoxelEntityId);
                 writer.Write(replicable.VoxelApplied);
                 WriteCount(writer, replicable.VoxelGroupIds.Count, MaxVoxelGroups);
@@ -148,7 +163,7 @@ public static class ClientHandoverCodec
             WriteCount(writer, withHeld.Count, MaxReplicables);
             foreach (ClientReplicableState replicable in withHeld)
             {
-                writer.Write(replicable.NetworkId);
+                writer.Write(NameOf(replicable));
                 WriteCount(writer, replicable.InventoryHeld.Count, MaxInventoryGroups);
                 foreach (InventoryHeld inventory in replicable.InventoryHeld)
                 {
@@ -173,25 +188,43 @@ public static class ClientHandoverCodec
         }
         if (kept)
             WriteKept(writer, state);
+        if (small)
+            writer.Write(IdHash(state));
         if (stream.Length > MaxPayloadBytes)
             throw new InvalidDataException("Client handover state exceeds limit");
         if (!kept)
-            return Convert.ToBase64String(stream.ToArray());
+            return stream.ToArray();
         // The blocks of a large base are more than a megabyte, several round trips between regions.
         using Compressor compressor = new Compressor(1);
         byte[] packed =
         [
-            .. BitConverter.GetBytes(PackedMagic),
+            .. BitConverter.GetBytes(small ? SmallMagic : PackedMagic),
             .. compressor.Wrap(stream.ToArray()),
         ];
         byte[] names = Names(state.Grids);
         // An empty frame says that they were left out.
         if (packed.Length + names.Length > MaxPayloadBytes)
             names = Names([]);
-        return Convert.ToBase64String(
-            packed.Length + names.Length > MaxPayloadBytes ? packed : [.. packed, .. names]
-        );
+        if (small)
+            names = compressor.Wrap(names).ToArray();
+        return packed.Length + names.Length > MaxPayloadBytes ? packed : [.. packed, .. names];
     }
+
+    /// <summary>For the log of both nodes: how many network ids the state has, how many of them follow from a key, and a
+    /// hash over all.</summary>
+    internal static string IdsOf(ClientHandoverState state) =>
+        $"ids={state.Replicables.Count} calculated={state.Replicables.Count(Derived)} idHash={IdHash(state):x16}";
+
+    private static ulong IdHash(ClientHandoverState state)
+    {
+        ulong hash = 14695981039346656037;
+        foreach (ClientReplicableState item in state.Replicables)
+            hash = (hash ^ item.NetworkId) * 1099511628211;
+        return hash;
+    }
+
+    private static bool Derived(ClientReplicableState item) =>
+        item.Key != 0 && item.NetworkId == StableNetworkIds.IdOf(item.Key);
 
     /// <summary>SE-3107: the hashes of the kept blocks' texts, as a skippable zstd frame behind the state. A node
     /// from before it passes over the frame.</summary>
@@ -407,23 +440,30 @@ public static class ClientHandoverCodec
     {
         if (string.IsNullOrEmpty(encoded) || encoded.Length > ((MaxPayloadBytes + 2) / 3) * 4)
             throw new InvalidDataException("Client handover state is absent or exceeds limit");
-        byte[] bytes;
         try
         {
-            bytes = Convert.FromBase64String(encoded);
+            return Read(Convert.FromBase64String(encoded));
         }
         catch (FormatException e)
         {
             throw new InvalidDataException("Malformed client handover Base64", e);
         }
+    }
+
+    internal static ClientHandoverState Read(byte[] bytes)
+    {
         ArraySegment<byte> names = default;
-        if (bytes.Length > 4 && BitConverter.ToUInt32(bytes) == PackedMagic)
+        uint form = bytes.Length > 4 ? BitConverter.ToUInt32(bytes) : 0;
+        bool small = form == SmallMagic;
+        if (small || form == PackedMagic)
             try
             {
                 int state = 4 + FrameLength(bytes.AsSpan(4));
                 names = new ArraySegment<byte>(bytes, state, bytes.Length - state);
                 using Decompressor decompressor = new Decompressor();
                 bytes = decompressor.Unwrap(bytes.AsSpan(4, state - 4), MaxPayloadBytes).ToArray();
+                if (small && names.Count != 0)
+                    names = decompressor.Unwrap(names, MaxPayloadBytes).ToArray();
             }
             catch (ZstdException e)
             {
@@ -460,6 +500,13 @@ public static class ClientHandoverCodec
             state.CharacterEntityId = reader.ReadInt64();
             state.Seated = reader.ReadBoolean();
             HashSet<uint> ids = new HashSet<uint>();
+            void CheckId(ClientReplicableState item)
+            {
+                if (item.NetworkId == 0 || !ids.Add(item.NetworkId))
+                    throw new InvalidDataException(
+                        "Duplicate or invalid client replicable NetworkId"
+                    );
+            }
             for (int i = ReadCount(reader, MaxReplicables); i > 0; i--)
             {
                 ClientReplicableState item = new ClientReplicableState
@@ -469,10 +516,8 @@ public static class ClientHandoverCodec
                     IsStreaming = reader.ReadBoolean(),
                     Layer = reader.ReadInt32(),
                 };
-                if (item.NetworkId == 0 || !ids.Add(item.NetworkId))
-                    throw new InvalidDataException(
-                        "Duplicate or invalid client replicable NetworkId"
-                    );
+                if (!(small && item.NetworkId == 0))
+                    CheckId(item);
                 if (reader.ReadBoolean())
                     item.PermanentLayer = reader.ReadByte();
                 state.Replicables.Add(item);
@@ -493,7 +538,7 @@ public static class ClientHandoverCodec
                 Dictionary<uint, ClientReplicableState> byId =
                     new Dictionary<uint, ClientReplicableState>();
                 foreach (ClientReplicableState item in state.Replicables)
-                    byId[item.NetworkId] = item;
+                    byId[small ? (uint)byId.Count : item.NetworkId] = item;
                 for (int i = ReadCount(reader, MaxReplicables); i > 0; i--)
                 {
                     uint networkId = reader.ReadUInt32();
@@ -614,6 +659,15 @@ public static class ClientHandoverCodec
             }
             if (stream.Position != stream.Length)
                 ReadKept(reader, state);
+            foreach (ClientReplicableState item in state.Replicables)
+                if (item.NetworkId == 0)
+                {
+                    item.NetworkId = item.Key == 0 ? 0 : StableNetworkIds.IdOf(item.Key);
+                    CheckId(item);
+                }
+            // A client that is told of another object by an id it knows has the wrong thing on its screen from then on.
+            if (small && reader.ReadUInt64() != IdHash(state))
+                throw new InvalidDataException("The calculated network ids are not the source's");
             ReadNames(names, state);
             if (stream.Position != stream.Length)
                 throw new InvalidDataException("Trailing bytes in client handover state");

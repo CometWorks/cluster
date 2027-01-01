@@ -306,6 +306,17 @@ public static class GpsAuthorityPatch
             MarkDirty(request.Entry.IdentityId);
         if (m_applying || !ClusterRuntime.IsClustered || ClusterRuntime.IsWorldAuthority)
             return true;
+        // The World Authority would refuse it
+        if (!GpsAuthorityCodec.Valid(request.Entry))
+        {
+            Console.WriteLine(
+                "[ClusterPlugin] gps request dropped, invalid entry operation="
+                    + request.Operation
+                    + " identity="
+                    + request.Entry.IdentityId
+            );
+            return false;
+        }
         if (!GlobalStateChannel.SendRequest(Subsystem, GpsAuthorityCodec.WriteRequest(request)))
         {
             Console.WriteLine(
@@ -513,6 +524,7 @@ public static class GpsAuthorityPatch
                 ? gpsByHash
                     .Values.Where(x => !x.IsLocal)
                     .Select(x => From(x, identityId, x.EntityId))
+                    .Where(GpsAuthorityCodec.Valid) // one the nodes refuse would cost them the table
                     .OrderBy(x => x.Hash)
                     .ToArray()
                 : Array.Empty<GpsAuthorityEntry>();

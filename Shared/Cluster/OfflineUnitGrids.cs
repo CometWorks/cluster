@@ -13,7 +13,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2945: the grids of offline units for the lists that show parked ships (the Alt-F10 Entity List, its PCU tab and
 /// cycling, <c>!grids list</c>). The owner reports the rows of a unit (<see cref="OfflineGridRows"/>) for the save it
-/// parks it with; every node reads the rows of an offline unit that has none, or whose bags aren't known (SE-3227), from its save, one unit every
+/// parks it with; every node reads the rows of an offline unit that has none, or whose bags (SE-3227) or MES facts (SE-2130) aren't known, from its save, one unit every
 /// <c>offline.gridBackfillSeconds</c> (an older build parked it, or the converter made it). The lists read them with
 /// <see cref="FetchAsync"/>.
 /// </summary>
@@ -28,13 +28,28 @@ internal static class OfflineUnitGrids
     private static long m_after;
 
     /// <summary>Any thread: the owner's rows and bags of the save it parked <paramref name="unit"/> with.</summary>
-    internal static void Report(long unit, long stamp, object[] grids, double[][] bags)
+    internal static void Report(
+        long unit,
+        long stamp,
+        object[] grids,
+        double[][] bags,
+        GhostGrids.UnitKeep keep,
+        MesUnits.Facts npc
+    )
     {
         if (GatewayRoot != null && grids != null)
-            Task.Run(() => Post(unit, stamp, grids, bags, "parked"));
+            Task.Run(() => Post(unit, stamp, grids, bags, keep, npc, "parked"));
     }
 
-    private static void Post(long unit, long stamp, object[] grids, double[][] bags, string how)
+    private static void Post(
+        long unit,
+        long stamp,
+        object[] grids,
+        double[][] bags,
+        GhostGrids.UnitKeep keep,
+        MesUnits.Facts npc,
+        string how
+    )
     {
         try
         {
@@ -49,6 +64,15 @@ internal static class OfflineUnitGrids
                                 stamp,
                                 grids,
                                 bags,
+                                keep,
+                                npc = npc == null
+                                    ? null
+                                    : new
+                                    {
+                                        stay = npc.Stay,
+                                        spawns = npc.Spawns,
+                                        faction = npc.Faction,
+                                    },
                             }
                         ),
                         Encoding.UTF8,
@@ -114,6 +138,8 @@ internal static class OfflineUnitGrids
                         saved.Stamp,
                         OfflineGridRows.Rows(saved.Builders),
                         OfflineGridRows.Bags(saved.Loose),
+                        GhostGrids.KeepOf(saved.Builders),
+                        MesUnits.Of(saved.Builders, saved.Loose),
                         "read from its save"
                     );
             }
