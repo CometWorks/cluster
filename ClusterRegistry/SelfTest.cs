@@ -69,6 +69,8 @@ internal static partial class SelfTest
         ("managed-recovery-update", TestManagedRecoveryUpdate),
         ("plugin-sdk-requirement", TestPluginSdkRequirement),
         ("control-payload", TestControlPayload),
+        ("store-audit-bytes", TestStoreAuditBytes),
+        ("long-save-text", TestLongSaveText),
         ("control-body-stall", TestControlBodyStall),
         ("admin-auth", TestAdminAuth),
         ("admin-events", TestAdminEvents),

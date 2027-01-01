@@ -1704,10 +1704,12 @@ internal sealed class UnitSave
     public int Grids { get; set; }
 
     /// <summary>Base64 of the body.</summary>
+    [System.Text.Json.Serialization.JsonConverter(typeof(LongTextConverter))]
     public string Body { get; set; } = "";
     public string Sha256 { get; set; } = "";
 
     /// <summary>SE-2880: base64 of the offline profiles of a parked unit's final state; null on any other save.</summary>
+    [System.Text.Json.Serialization.JsonConverter(typeof(LongTextConverter))]
     public string? Profiles { get; set; }
 
     /// <summary>SE-2880: the unit's bounding sphere [x, y, z, r] when it was parked; null on any other save.</summary>
