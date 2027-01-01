@@ -1085,8 +1085,9 @@ internal static class KeepViewRoutes
             }
         );
         // GET /keep-view-settings?grid= -> {FIELD@CELL: VALUE}, as the client's probe lists them. POST with &what=build adds a
-        // light, a door, a container, a jump drive, a screen and a programmable block, lights adds 200 lights. A number changes them, a
-        // battery and the grid, and gives {FIELD@CELL: VALUE} of what differs then. blink&ms= switches all lights each second for so long.
+        // light, a door, a container, a jump drive, a screen and a programmable block, lights adds 200 lights. A number
+        // changes them, a battery and the grid, and gives {FIELD@CELL: VALUE} of what differs then. blink&ms= switches all
+        // lights each second for so long.
         foreach (string verb in new[] { "GET", "POST" })
             TestRoutes.Add(
                 verb,
@@ -2044,7 +2045,8 @@ internal static class KeepViewRoutes
         (
             (MyProgrammableBlock)grid.GetCubeBlock(SettingsScreens).FatBlock
         ).MultiTextPanel.SendChangeTextRequest(0, "screen " + step);
-        ((MyJumpDrive)grid.GetCubeBlock(SettingsJump).FatBlock).IsRecharging = step % 2 == 0;
+        ((MyJumpDrive)grid.GetCubeBlock(SettingsJump).FatBlock).m_isRecharging.Value =
+            step % 2 == 0;
         grid.m_isPowerSwitchOn.Value = step % 2 == 0;
         grid.m_dampenersEnabled.Value = step % 2 == 0;
         grid.m_handBrakeSync.Value = step % 2 == 1;

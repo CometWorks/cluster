@@ -179,8 +179,9 @@ apart on the target while its pilot's seat comes back; in the last two the pilot
 before the first node drops its copy. After each of them the player has to move and to sit down in another ship.
 `CLUSTER_TEST_KEEP_SURVIVAL=1` runs them in a Survival world. In `broken_lost` the pilot dies there, with the cockpit.
 In `broken_hop` the player leaves the seat and goes on to the other node at once.
-In `settings` a light, a door, a battery, a jump drive, a container's items, screens and the switches of a station are set for a player
-on the other node (SE-3228, SE-3248, SE-3255), then 200 lights blink, and `SETTINGS-COST` prints what the feed sent.
+In `settings` a light, a door, a battery, a jump drive, a container's items, screens and the switches of a station are
+set for a player on the other node (SE-3228, SE-3248, SE-3255), then 200 lights blink, and `SETTINGS-COST` prints what
+the feed sent.
 In `usable` both players need the owner and the use spots of every block after each change of node (DIS-202).
 In `broken_crew` another player sits in a seat that stays with the ship and
 flies it on. In `remote` the ship stays whole, and its pilot flies another grid by remote control meanwhile. Run at most
