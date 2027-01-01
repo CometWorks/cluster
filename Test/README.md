@@ -467,6 +467,19 @@ node loads (SE-3156). About five minutes.
 `python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
 antennas must keep its frames under `--limit` ms.
 
+`python Test/docked_return_scenario.py` (P2-DOCKED-RETURN, SE-3458) needs no client. A ship docked to a base, one locked
+to it by a gear and one by a magnetic plate go to the other node and back, twice, with each grid as the unit's root in
+turn. After every start all are locked and their links are in the physics world, and at the end they move with the base.
+A link that leaves the physics world comes back, and a ship 500 m from what it is locked to lets go. A pair that a save
+has docked 5 km apart undocks and becomes two units. `chain` adds a third ship docked on top of the docked one and has
+the node keep all grids, build only the third ship again, or only the base. `undocked` undocks the ship on node-2 right
+before the unit goes home, and it has to stay undocked. `stale` has pairs whose lock is there but whose link is not, and
+nothing may be thrown when they are loaded, when the base's body enters a physics world anew and when the base becomes a
+station. `jump` has the base jump with its docked ship, also with the link lost or the two far apart. `fast` flies the
+unit at 100 m/s through four node changes and a load from a save, and it has to stay docked. `P2-DOCKED-RETURN-REGION`
+runs `chain` across a region border on the multi-region rig: `CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py
+--bed netns --delay on P2-DOCKED-RETURN-REGION`.
+
 `python Test/docked_names_scenario.py` (P2-DOCKED-NAMES, SE-3292) has one client. Three drones are docked to a platform
 on each node when the player logs in. Once undocked, each has to have a row of its own in the remote access list.
 
