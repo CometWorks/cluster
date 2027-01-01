@@ -15,6 +15,7 @@ using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
 using SpaceEngineers.Game.Entities.Blocks;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage;
 using VRage.Game;
 using VRage.Game.Components;
@@ -39,8 +40,8 @@ namespace ClusterPlugin;
 ///   the memory that came along (ScriptMemory), or from their storage.
 ///
 /// A change the appliers don't cover (a block added or removed, an armor block, damage) still builds the grid again, and
-/// so does a start the in-place path refuses (<see cref="InPlaceCause"/>): more than one grid, a locked landing gear or
-/// connector, a pilot, or mod game logic, whose state in memory the shadow doesn't follow.
+/// so does a start the in-place path refuses (<see cref="PartCause"/>, with <c>flip.keepParts</c> off
+/// <see cref="InPlaceCause"/>), like a locked landing gear or connector.
 /// </summary>
 internal static partial class GhostGrids
 {
@@ -67,6 +68,7 @@ internal static partial class GhostGrids
             upgrades = Interlocked.Read(ref m_keptUpgrades),
             starts = Interlocked.Read(ref m_keptStarts),
             rebuiltStarts = causes,
+            held = m_held.Count,
         };
         if (reset)
         {
@@ -170,6 +172,9 @@ internal static partial class GhostGrids
                 if (entity is MyProgrammableBlock pb)
                     StopScript(pb);
             }
+            // SE-3261: closing the grid would do it too, but it puts who sits in it out of the seat.
+            foreach (MySafeZoneBlock block in tree.OfType<MySafeZoneBlock>())
+                BlockSafeZones.Leaves(block);
             grid.Save = false;
             grid.DestructibleBlocks = false;
             grid.Editable = false;
@@ -184,6 +189,7 @@ internal static partial class GhostGrids
                 KeepIds = true,
                 Left = unit,
                 LeftMs = Environment.TickCount64,
+                Ran = true,
                 Disabled = disabled,
                 Blocks = grid.BlocksCount,
                 MaxSpeed = grid.IsStatic
@@ -195,6 +201,7 @@ internal static partial class GhostGrids
                 Interlocked.Increment(ref m_count);
             else
                 ByEntity[grid.EntityId] = ghost;
+            LateIntegrity.Stopped(grid);
             if (pose is GhostPose measured)
             {
                 ghost.Pose = measured;
@@ -223,6 +230,37 @@ internal static partial class GhostGrids
         });
     }
 
+    /// <summary>SE-3256: the grid leaves this node, and its ghost becomes a shadow that gets
+    /// <paramref name="change"/> from the other node, as <see cref="ApplyShadow"/> does it.</summary>
+    internal static void LeftGridSelfTest(MyCubeGrid grid, Action<MyObjectBuilder_CubeGrid> change)
+    {
+        MyObjectBuilder_CubeGrid Builder() => (MyObjectBuilder_CubeGrid)grid.GetObjectBuilder();
+        MyObjectBuilder_CubeGrid changed = Builder();
+        change(changed);
+        GridState old = Encode(Builder()),
+            next = Encode(changed);
+        ToGhosts(grid.EntityId, "self-test", [grid], []);
+        Ghosts[grid.EntityId].Unit = grid.EntityId;
+        var (header, blocks, removed) = Difference(old, next);
+        if (
+            PatchCause(grid.EntityId, () => Compare(old, next, header, blocks, removed), out _) is
+            { } cause
+        )
+            throw new Exception("the shadow didn't take the change: " + cause);
+    }
+
+    /// <summary>SE-3261: the grid leaves this node, as at the stop of its unit.</summary>
+    internal static void LeaveSelfTest(MyCubeGrid grid) =>
+        Leave(grid.EntityId, "self-test", [grid], []);
+
+    internal static void EndSelfTest(MyCubeGrid grid)
+    {
+        if (grid == null)
+            return;
+        Ghosts.Remove(grid.EntityId);
+        Drop(grid);
+    }
+
     /// <summary>Game thread: the ghosts the stop made follow <paramref name="owner"/>'s feed. False when one of them is
     /// gone, and the unit is ghosted from a new snapshot.</summary>
     private static bool AdoptGhosts(string owner, MyObjectBuilder_CubeGrid[] builders)
@@ -240,14 +278,21 @@ internal static partial class GhostGrids
         }
         foreach (Ghost ghost in ghosts)
         {
-            ghost.Source = owner;
             ghost.Auto = true;
-            Watched[ghost.SourceGrid] = owner;
-            // SE-3116: what the owner's grid lost before this node subscribes.
-            ghost.CompareMs = Environment.TickCount64 + 5000;
+            Follow(ghost, owner);
         }
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
         return true;
+    }
+
+    private static void Follow(Ghost ghost, string owner)
+    {
+        ghost.Source = owner;
+        Watched[ghost.SourceGrid] = owner;
+        ghost.Refusals = 0;
+        // SE-3116: what the owner's grid lost before this node subscribes.
+        ghost.CompareMs = Environment.TickCount64 + 5000;
+        BuiltAnew[ghost.SourceGrid] = 0;
     }
 
     /// <summary>Game thread, the end marker: the shadow's entities become the simulated grids. False, with nothing
@@ -260,6 +305,8 @@ internal static partial class GhostGrids
     {
         if (!KeepEntity)
             return false;
+        if (KeepParts)
+            return StartInParts(shadow, builders, steady);
         long started = Stopwatch.GetTimestamp();
         List<Ghost> ghosts = new List<Ghost>();
         string cause = InPlaceCause(shadow.Unit, builders, ghosts);
@@ -295,12 +342,15 @@ internal static partial class GhostGrids
 
     /// <summary>Game thread: the ghosts' entities are the unit's simulated grids again, in the state of
     /// <paramref name="builders"/> (same order): what <see cref="ToGhosts"/> did, undone.</summary>
+    /// <param name="parts">SE-3168, a start grid by grid: the unit's grids that were built again, not in the world yet, and
+    /// the builders of all of its grids.</param>
     private static void SimulateKept(
         long unit,
         List<Ghost> ghosts,
         MyObjectBuilder_CubeGrid[] builders,
         long stamp,
-        HashSet<long> steady
+        HashSet<long> steady,
+        (List<MyEntity> Created, MyObjectBuilder_CubeGrid[] Builders)? parts = null
     )
     {
         List<MyEntity> entities = ghosts.Select(ghost => (MyEntity)ghost.Entity).ToList();
@@ -315,18 +365,17 @@ internal static partial class GhostGrids
         }
         Shadows.Remove(unit);
         // The ghosts' bodies are out of the world: only the grids already here count as neighbors.
-        List<MyCubeGrid> neighbors = SleepingNeighbors(entities);
-        ProtectStart(builders);
+        MyObjectBuilder_CubeGrid[] whole = parts?.Builders ?? builders;
+        List<MyEntity> all = entities.Concat(parts?.Created ?? []).ToList();
+        List<MyCubeGrid> neighbors = SleepingNeighbors(all);
+        ProtectStart(whole);
         for (int i = 0; i < ghosts.Count; i++)
         {
             MyCubeGrid grid = ghosts[i].Entity;
             MyObjectBuilder_CubeGrid builder = builders[i];
-            if (builder.PositionAndOrientation is MyPositionAndOrientation at)
-            {
-                MatrixD matrix = at.GetMatrix();
-                grid.PositionComp.SetWorldMatrix(ref matrix);
-            }
+            MoveTo(grid, builder);
             grid.DestructibleBlocks = builder.DestructibleBlocks;
+            LateIntegrity.Started(grid);
             grid.Editable = builder.Editable;
             grid.Save = true;
             EnableBodies(grid, ghosts[i].Disabled ?? new List<MyEntity>());
@@ -349,14 +398,37 @@ internal static partial class GhostGrids
                 )
                     DeltaAppliers.ResumeTimer(timer, saved);
             }
+            if (!ghosts[i].Ran)
+                FirstStart(grid);
+            if (ghosts[i].BuiltFor != 0)
+                KeptView.TellUnsynced(grid);
         }
-        KeepAsleep(unit, builders, entities, neighbors, steady);
-        UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
+        if (parts is { } mixed)
+        {
+            AddBuilt(mixed.Created);
+            AttachTops(all, whole);
+            DockAgain(ghosts.Select(ghost => ghost.Entity), builders);
+            for (int i = 0; i < ghosts.Count; i++)
+                Seat(ghosts[i].Entity, builders[i]);
+            RelockGears(unit, all);
+        }
+        if (StartsOverFrames && whole.Length > 1)
+            PowerOnce.Begin();
+        KeepAsleep(unit, whole, all, neighbors, steady);
+        UnitService.SetUnitGrids(unit, whole.Select(builder => builder.EntityId));
         ContractOffers.AdoptStarted();
         Held[unit] = UnitService.StateOf(unit).Epoch;
-        ForgetCloses(unit, builders.Select(builder => builder.EntityId), builders.Length);
+        ForgetCloses(unit, whole.Select(builder => builder.EntityId), whole.Length);
         SeenStamp(stamp);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+    }
+
+    private static void MoveTo(MyCubeGrid grid, MyObjectBuilder_CubeGrid builder)
+    {
+        if (builder.PositionAndOrientation is not MyPositionAndOrientation at)
+            return;
+        MatrixD matrix = at.GetMatrix();
+        grid.PositionComp.SetWorldMatrix(ref matrix);
     }
 
     private static long m_keptResumes;
@@ -432,6 +504,9 @@ internal static partial class GhostGrids
             foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
                 switch (block)
                 {
+                    // Its zone closed at the stop.
+                    case MyObjectBuilder_SafeZoneBlock:
+                        return "safe zone block";
                     case MyObjectBuilder_LandingGear { IsLocked: true }:
                         return "landing gear locked";
                     case MyObjectBuilder_ShipConnector { Connected: true }:
@@ -463,6 +538,8 @@ internal static partial class GhostGrids
                 || grid.EntityId != builder.EntityId
             )
                 return "no shadow entity";
+            if (ghost.Stale != null)
+                return "outdated, " + ghost.Stale;
             if (grid.BlocksCount != builder.CubeBlocks.Count)
                 return "block count";
             foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
@@ -478,8 +555,8 @@ internal static partial class GhostGrids
                         return "connector connected";
                 }
             foreach (MyEntity entity in Tree(grid))
-                if (ModLogic(entity.GameLogic))
-                    return "mod logic";
+                if (ModLogic(entity.GameLogic) is { } type)
+                    return "mod logic " + type;
             ghosts.Add(ghost);
         }
         return null;
@@ -491,22 +568,26 @@ internal static partial class GhostGrids
             BindingFlags.Instance | BindingFlags.NonPublic
         );
 
-    /// <summary>A game logic component that is not the game's own: a mod's, with state in memory.</summary>
-    private static bool ModLogic(MyGameLogicComponent logic)
+    /// <summary>The type of a game logic component that is not the game's own, a mod's with state in memory, else null.</summary>
+    private static string ModLogic(MyGameLogicComponent logic)
     {
         if (logic == null || logic is MyNullGameLogicComponent)
-            return false;
+            return null;
         if (
             logic is MyCompositeGameLogicComponent
             && CompositeLogic?.GetValue(logic) is IEnumerable parts
         )
-            return parts.OfType<MyGameLogicComponent>().Any(ModLogic);
+            return parts
+                .OfType<MyGameLogicComponent>()
+                .Select(ModLogic)
+                .FirstOrDefault(x => x != null);
         string assembly = logic.GetType().Assembly.GetName().Name ?? "";
-        return !(
+        return
             assembly.StartsWith("Sandbox", StringComparison.Ordinal)
             || assembly.StartsWith("SpaceEngineers", StringComparison.Ordinal)
             || assembly.StartsWith("VRage", StringComparison.Ordinal)
-        );
+            ? null
+            : logic.GetType().FullName;
     }
 
     private static readonly FieldInfo PbInstance = HarmonyLib.AccessTools.Field(

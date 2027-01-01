@@ -90,6 +90,7 @@ character row names, and as it was at the stop.
 | `closed` | `FinalPass`: `CloseNow(grids)` right after the capture |
 | `Receive` | `GatewayRegistry.SaveUnit` in `ClusterRegistry/UnitOwnership.cs` |
 | `waiting`, `Flush` with `Answer` | `CommitUnitSave` in `ClusterRegistry/UnitSaveDurability.cs`: the group commit, once per `CLUSTER_UNIT_SAVE_COMMIT_MS` |
+| the save in memory after `Flush` | The row's stamp, epoch and other facts; the body of an offline unit's save is read from its committed row (`ClusterRegistry/UnitSaveTexts.cs`, SE-3427), so memory never names a body the disk doesn't hold |
 | `RegistryCrash` | A Gateway restart on `registry.db` |
 | `TakeOver` (`NodeLoss`, `Expire`) | `ReconcileUnits` and `ReassignTarget`; the new owner's `Saved` is null at its epoch (`believed = 0`) |
 | `epoch`, `StaleReceive` with `Fenced` | `SaveUnit` refuses a node with `UnitNodeLost` (unregistered, another process epoch, Dead or Empty) and any node that is neither the row's `Owner` nor its `Previous`; self-test `unit-save-fenced` |
@@ -128,6 +129,23 @@ Models/check.sh UnitSaves --all      # with ValidatedLarge
 
 `Validated.cfg` reaches 63,425 distinct states, `ValidatedLarge.cfg` 1,840,694 (6 s), `GrantLost.cfg`
 9,793 (fewer than with the fence alone since SE-2943: one save per unit at a time).
+
+### A final save that arrives before the flip is committed
+
+`FinalEarly.tla` models a unit that goes back to its previous node during a stop (SE-3243). That node takes the final
+state at the new epoch, and the save can arrive before the Registry has committed the flip. The Registry also takes a
+save of the owner before the last flip, so it stored this one with the old epoch and the node never sent it again.
+
+| Config | Result | What it shows |
+| --- | --- | --- |
+| `FinalEarlyTRUE.cfg` | pass | The code: the save names its epoch and is refused until the commit, so the node sends it again |
+| `FinalEarlyFALSE.cfg` | violates `StopCompletes` | The code before SE-3243: the stop waits for a save at the new epoch until the drain's time limit |
+
+| Model | Code |
+| --- | --- |
+| `Send` | `GhostGrids.SendFinal`, `UnitOwnership.SaveUnit` with `unitEpoch` (`FinalSave.Epoch`) |
+| `Commit` | `UnitHeartbeat` on the target's `Sim` report |
+| `Empty` | `UnitsHoldingEmpty` |
 
 ### Grids removed or split off just before shutdown
 

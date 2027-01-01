@@ -19,14 +19,15 @@ namespace Shared.Patches;
 public static class MyPhysicsPatch
 {
     [HarmonyPrefix]
-    private static void StepWorldsPrefix(out long __state)
+    private static void StepWorldsPrefix(out (long Started, MainThreadTime.Part Part) __state)
     {
-        __state = Stopwatch.GetTimestamp();
+        __state = (Stopwatch.GetTimestamp(), MainThreadTime.Enter(MainThreadTime.Part.PhysicsStep));
     }
 
     [HarmonyPostfix]
-    private static void StepWorldsPostfix(long __state)
+    private static void StepWorldsPostfix((long Started, MainThreadTime.Part Part) __state)
     {
-        MyPhysicsSeams.StepWallTicks += Stopwatch.GetTimestamp() - __state;
+        MyPhysicsSeams.StepWallTicks += Stopwatch.GetTimestamp() - __state.Started;
+        MainThreadTime.Leave(__state.Part);
     }
 }

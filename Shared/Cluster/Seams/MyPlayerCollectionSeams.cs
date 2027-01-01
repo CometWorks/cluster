@@ -217,6 +217,24 @@ public static class MyPlayerCollectionSeams
     }
 
     /// <summary>
+    /// SE-3143: tells one client that nobody controls the entity. The game broadcasts this when a player leaves a seat;
+    /// a client that was changing its node missed it, and takes control of the seat when it gets a new copy of it.
+    /// </summary>
+    public static void ClusterNotifyReleased(
+        this MyPlayerCollection self,
+        ulong client,
+        long entityId
+    ) =>
+        MyMultiplayer.RaiseStaticEvent(
+            (IMyEventOwner s) => MyPlayerCollection.OnControlChangedSuccess,
+            0uL,
+            0,
+            entityId,
+            true,
+            new EndpointId(client)
+        );
+
+    /// <summary>
     /// Re-announces an identity the node already holds. Identities are allocated at the World Authority and
     /// replicated between nodes, but never to clients, so a node can know an identity that the client about to
     /// receive OnPlayerCreated for has never heard of. OnPlayerCreated then returns at its TryGetIdentity guard

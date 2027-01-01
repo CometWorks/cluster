@@ -22,10 +22,14 @@ public sealed record ClusterPositionSnapshot(ClusterPlayerPosition[] Players);
 
 public static class PositionRegistryCodec
 {
+    /// <summary>A position that isn't finite is left out, as the reader refuses the whole snapshot over one.</summary>
     public static string Write(IEnumerable<ClusterPlayerPosition> players) =>
         JsonSerializer.Serialize(
-            new ClusterPositionSnapshot(players.OrderBy(x => x.IdentityId).ToArray())
+            new ClusterPositionSnapshot(players.Where(Finite).OrderBy(x => x.IdentityId).ToArray())
         );
+
+    private static bool Finite(ClusterPlayerPosition player) =>
+        double.IsFinite(player.X) && double.IsFinite(player.Y) && double.IsFinite(player.Z);
 
     public static ClusterPositionSnapshot Read(string payload)
     {
@@ -35,13 +39,7 @@ public static class PositionRegistryCodec
         if (
             snapshot.Players == null
             || snapshot.Players.Length > 4096
-            || snapshot.Players.Any(x =>
-                x == null
-                || x.IdentityId <= 0
-                || !double.IsFinite(x.X)
-                || !double.IsFinite(x.Y)
-                || !double.IsFinite(x.Z)
-            )
+            || snapshot.Players.Any(x => x == null || x.IdentityId <= 0 || !Finite(x))
         )
             throw new InvalidOperationException("Invalid player positions");
         return snapshot;

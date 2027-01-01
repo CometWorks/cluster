@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.EntityComponents;
@@ -53,6 +54,7 @@ internal static partial class ClusterSelfTest
         ("voxel-replay-policy", VoxelReplayPolicyRules),
         ("voxel-carry-policy", VoxelCarryPolicyRules),
         ("fast-motion-tracker", FastMotionTrackerRules),
+        ("load-after-start", LoadAfterStart),
         ("config-normalize", ConfigNormalize),
         ("trash-grace-handover", TrashGraceHandover),
         ("trash-remote-players", TrashRemotePlayers),
@@ -88,16 +90,23 @@ internal static partial class ClusterSelfTest
         ("close-attached-children", CloseAttachedChildren),
         ("network-id-prefetch", NetworkIdPrefetch),
         ("network-id-lockfree", NetworkIdLockFree),
+        ("lcd-texture-list", LcdTextureList), // SE-3182
         ("inventory-message-ids", InventoryMessageIds),
         ("carried-body-ids", CarriedBodyIds),
         ("keep-view", KeepView), // SE-3007
         ("keep-view-ready", KeepViewReady), // SE-3007
+        ("network-id-clash", NetworkIdClash), // SE-3199
         ("leftover-components", LeftoverComponents), // SE-3137
+        ("sliced-build", SlicedBuildRules), // SE-3161
+        ("event-controllers", EventControllerRules), // SE-3256
         ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
+        ("state-packet-size", StatePacketSize), // SE-3226
+        ("state-packet-window", StatePacketWindow), // SE-3226
         ("inventory-held", InventoryHeldItems),
         ("physical-groups", PhysicalGroupRules),
         ("residual-shape", ResidualShapeRules),
+        ("whole-numbers", WholeNumbers),
         ("admin-safezone-retry", AdminSafeZoneRetry),
         ("lobby-entry", LobbyEntry),
         ("lobby-respawn-departure", LobbyRespawnDeparture),
@@ -108,8 +117,11 @@ internal static partial class ClusterSelfTest
         ("ship-storage-retry", ShipStorageRetry),
         ("mod-channel-v1", ModChannelV1Rules),
         ("npc-census", NpcCensusRules),
+        ("registry-token", RegistryToken),
+        ("keep-loaded", KeepLoadedRules),
         ("wreck-cleanup", WreckCleanupRules),
         ("meteor-lifetime", MeteorLifetimeRules),
+        ("main-thread-time", MainThreadTimeRules), // SE-3363
         ("bot-ship-cleanup", BotShipCleanupRules),
         ("drop-cap", DropCapRules),
         ("config-defaults", ConfigDefaultsRules),
@@ -132,9 +144,16 @@ internal static partial class ClusterSelfTest
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
         ("unit-save-trigger", GhostGrids.QueueUnitSavesSelfTest),
         ("unit-save-order", GhostGrids.SaveOrderSelfTest),
+        ("unit-save-late", GhostGrids.LateSaveSelfTest), // SE-3088
+        ("closed-grid-links", ClosedGridLinksSection), // SE-3259
+        ("group-links", GroupLinksSection), // SE-3407
+        ("ghost-rebuild-pause", GhostGrids.RebuildPauseRules), // SE-3336
+        ("stale-grant", GhostGrids.StaleGrantSelfTest), // SE-3379
         ("ghost-seats", GhostGrids.EmptySeatsRules), // SE-2955
         ("ghost-character-feed", GhostCharacters.FeedVersionRules), // SE-3032
         ("returned-pilot", ReturnedPilot), // SE-2849
+        ("new-body-parts", NewBodyParts), // SE-3258
+        ("seat-beside-zone", SeatBesideZone), // SE-3261
     };
 
     /// <summary>
@@ -844,6 +863,179 @@ internal static partial class ClusterSelfTest
     /// client lifts the hold for that client only: Resume (rolled back), Finish (released), and the client leaving the
     /// node, which is also how a client held through a link loss (SE-2197) ends when its hold window runs out.
     /// </summary>
+    /// <summary>SE-3226: a full packet of states, relayed to a client, is one unreliable packet on the node link.</summary>
+    private static void StatePacketSize()
+    {
+        const int link = 1023;
+        int payload = StateSyncSizePatch.Payload(1190, link - NodeLinkCodec.RelayHeader);
+        byte[] frame = NodeLinkCodec.Write(
+            NodeLinkMessage.Relay,
+            1,
+            2,
+            new byte[payload + StateSyncSizePatch.GameHeader],
+            payload + StateSyncSizePatch.GameHeader
+        );
+        Assert(frame.Length == link, $"the frame has {frame.Length} bytes, the link takes {link}");
+        Assert(StateSyncSizePatch.Payload(1190, 0) == 1190, "without a link the game's size stays");
+        Assert(StateSyncSizePatch.Payload(1190, 1400) == 1190, "a larger link changes nothing");
+    }
+
+    /// <summary>SE-3226: no more states for a client with so many packets under way that their numbers would come round.
+    /// The game stopped only at exactly 249.</summary>
+    private static void StatePacketWindow()
+    {
+        var client = (VRage.Network.MyClient)
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
+                typeof(VRage.Network.MyClient)
+            );
+        foreach (byte answered in new byte[] { 0, 100, 250 })
+        foreach (
+            (int underWay, bool sends) in new[]
+            {
+                (0, true),
+                (199, true),
+                (200, false),
+                (249, false),
+                (251, false),
+            }
+        )
+        {
+            client.m_waitingForReset = false;
+            client.m_lastReceivedAckId = answered;
+            client.m_stateSyncPacketId = (byte)(answered + underWay);
+            Assert(
+                client.IsAckAvailable() == sends && !client.m_waitingForReset,
+                $"{underWay} packets under way after {answered}: {(sends ? "sends" : "waits")}"
+            );
+        }
+
+        var window = new StateSyncWindowPatch.Window();
+        for (int id = 0; id < 256; id++)
+            window.Sent((byte)id, 1000);
+        for (int id = 0; id < 256; id++)
+            if (id is not (255 or 0 or 1))
+                window.Answered((byte)id);
+        foreach (
+            (byte last, int after, byte next, string why) in new[]
+            {
+                ((byte)254, 600, (byte)1, "numbers whose answer can still come are left out"),
+                ((byte)10, 600, (byte)10, "answered numbers are used again"),
+                (
+                    (byte)254,
+                    StateSyncWindowPatch.LateMilliseconds,
+                    (byte)254,
+                    "and so are those that nobody waits for any more"
+                ),
+            }
+        )
+        {
+            byte at = last;
+            Assert(window.Next(ref at, 100, 1000 + after) && at == next, why);
+        }
+        for (int id = 0; id < 256; id++)
+            window.Sent((byte)id, 1000);
+        byte none = 10;
+        Assert(
+            !window.Next(ref none, 0, 1600) && none == 10,
+            "no packet when all numbers wait for an answer"
+        );
+
+        // A client that stands still: the last numbers by turns, and none twice within the five that it remembers.
+        byte[] turns = Enumerable.Range(0, 32).Select(_ => (byte)(window.Again(3) + 1)).ToArray();
+        Assert(
+            turns.Take(16).Distinct().Count() == 16
+                && turns.Take(16).SequenceEqual(turns.Skip(16))
+                && turns.All(each => (byte)(3 - each) < 16),
+            "empty packets go on with the last 16 numbers"
+        );
+        byte free = (byte)(turns[^1] - 1);
+        Assert(
+            window.Next(ref free, 0, 1600) && (byte)(free + 1) == turns[^1],
+            "although they wait for an answer"
+        );
+
+        window = new StateSyncWindowPatch.Window();
+        long now = 1000;
+        bool Answers(byte newest, int apart)
+        {
+            now += apart;
+            return window.GivesUp(newest, true, now);
+        }
+        Assert(
+            Enumerable.Range(0, 29 * 60).All(_ => !Answers(7, 1000 / 60)),
+            "a client can take 29 s to get to what is under way"
+        );
+        Assert(!Answers(7, 60000), "a client that stood still for a minute isn't given up on");
+        Assert(!Answers(8, 1000), "an answer to one of them starts it anew");
+        Assert(
+            Enumerable.Range(0, 29).All(_ => !Answers(8, 1000)) && Answers(8, 1000),
+            "after 30 s of answers to nothing under way it is all sent again"
+        );
+        foreach (int still in new[] { 1, 12, 40 })
+            StandsStill(still);
+    }
+
+    /// <summary>SE-3226: 420 packets a second to a client 300 ms away that reads nothing for some seconds and then all at
+    /// once. The numbers it hasn't answered yet must not come again, except in empty packets.</summary>
+    private static void StandsStill(int seconds)
+    {
+        const int Frame = 16,
+            Way = 150;
+        var window = new StateSyncWindowPatch.Window();
+        byte sent = 0,
+            newest = 0;
+        long lastSent = 0;
+        int states = 0;
+        Queue<(long At, byte Id)> there = new(),
+            back = new();
+        HashSet<byte> open = new(); // numbers of packets with states that weren't answered
+        bool Send(long now, bool empty)
+        {
+            byte last = sent;
+            bool again =
+                empty && StateSyncWindowPatch.UnderWay(sent, newest) >= StateSyncWindowPatch.Most;
+            if (again)
+                sent = window.Again(sent);
+            if (!window.Next(ref sent, newest, now))
+                return false;
+            byte id = ++sent;
+            Assert(!open.Contains(id), $"number {id} is still under way ({seconds} s)");
+            if (!empty)
+                open.Add(id);
+            window.Sent(id, now);
+            there.Enqueue((now + Way, id));
+            lastSent = now;
+            if (again)
+                sent = last;
+            return true;
+        }
+        long from = 5000,
+            until = from + seconds * 1000,
+            end = until + 2000;
+        for (long now = 1000; now < end; now += Frame)
+        {
+            while (back.TryPeek(out var answer) && answer.At <= now)
+            {
+                back.Dequeue();
+                window.Answered(answer.Id);
+                open.Remove(answer.Id);
+                newest = answer.Id;
+            }
+            if (StateSyncWindowPatch.UnderWay(sent, newest) < StateSyncWindowPatch.Limit)
+                for (int i = 0; i < 7 && Send(now, empty: false); i++)
+                    states += now >= until ? 1 : 0;
+            else if (now - lastSent > 400)
+                Send(now, empty: true);
+            if (now < from || now >= until)
+                while (there.TryPeek(out (long At, byte Id) packet) && packet.At <= now)
+                    back.Enqueue((now + Way, there.Dequeue().Id));
+        }
+        Assert(
+            states > 500,
+            $"after {seconds} s without reading it goes on: {states} packets in 2 s"
+        );
+    }
+
     private static void SuspendedClientSends()
     {
         var server = (VRage.Network.MyReplicationServer)
@@ -894,6 +1086,28 @@ internal static partial class ClusterSelfTest
         Assert(
             ReplicationClientViewPatch.IsSuspended(server, other),
             "another client's hold is untouched by all of that"
+        );
+
+        // SE-3226: its view went to another node, and it is still connected here.
+        var leaving = (VRage.Network.MyClient)
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
+                typeof(VRage.Network.MyClient)
+            );
+        server.m_clientStates[player] = leaving;
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "a joining client isn't held"
+        );
+        ReplicationClientViewPatch.SuspendForSelfTest(server, player);
+        ReplicationClientViewPatch.Finish(server, player);
+        Assert(
+            ReplicationClientViewPatch.IsSuspended(server, player),
+            "a client that left gets no packets with the next node's numbers"
+        );
+        leaving.IsReady = true;
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "a client that came back gets them again"
         );
         ReplicationClientViewPatch.Finish(server, other);
     }
@@ -964,6 +1178,8 @@ internal static partial class ClusterSelfTest
             return group;
         }
         bool Takes(IMyReplicable obj) => KeptView.TakesReady(server, client, endpoint, obj);
+        // SE-3139: whether the client can be showing it, so that the next node is to remove it.
+        bool Shows(IMyReplicable obj) => KeptView.SentWhole(server, client, endpoint, obj);
 
         void Streams<T>(IMyReplicable obj, int bytes, int parts)
             where T : IMyStreamableReplicable
@@ -971,6 +1187,7 @@ internal static partial class ClusterSelfTest
             string what = $"{typeof(T).Name}, {bytes} bytes: ";
             MyStreamingEntityStateGroup<T> group = Add<T>(obj);
             Assert(!Takes(obj), what + "nothing is sent, the message is about an earlier copy");
+            Assert(!Shows(obj), what + "nothing is sent, so the client can't be showing it");
             var data = group.m_clientStreamData[endpoint];
             data.CreatingData = true;
             Assert(!Takes(obj), what + "the stream is being written");
@@ -983,12 +1200,14 @@ internal static partial class ClusterSelfTest
             for (byte packet = 0; packet < parts; packet++)
             {
                 Assert(!Takes(obj), what + $"{packet} of {parts} parts are sent");
+                Assert(!Shows(obj), what + $"not to be seen with {packet} of {parts} parts");
                 Send(packet);
                 // The client's answer to the last part can come together with the message.
                 Assert(Takes(obj) == (packet == parts - 1), what + "taken with the last part");
                 data.LastSent = null;
             }
             Assert(Takes(obj), what + "all is sent and answered");
+            Assert(Shows(obj), what + "all is sent, the client may be showing it");
             foreach (var part in data.SendPackets.Values.ToArray())
                 data.FailedIncompletePackets.Add(part);
             Assert(Takes(obj), what + "parts are to be sent again");
@@ -1020,6 +1239,7 @@ internal static partial class ClusterSelfTest
         };
         Assert(Takes(body), "an object with other state groups only");
         Assert(Takes(new MyCubeGridReplicable()), "one the client doesn't have is the game's");
+        Assert(!Shows(new MyCubeGridReplicable()), "one the client was never given");
 
         // The client kept its copy and this one was taken over: nobody waits, and the count stays right.
         var kept = new MyCubeGridReplicable();
@@ -1104,9 +1324,110 @@ internal static partial class ClusterSelfTest
             "what the client was shown meanwhile"
         );
         Assert(had.Current().Sum == had.Sum && had.Count == 4, "the shared list stays");
+        // SE-3117: a station that broke apart isn't sent again, however much it lost.
+        GridBlocks whole = new GridBlocks();
+        for (int x = 0; x < 20_000; x++)
+            whole.Add(new Vector3I(x, 0, 0), 0x10001);
+        remove.Clear();
+        build.Clear();
+        change.Clear();
+        Assert(
+            GridBlocks.Compare(
+                whole,
+                Blocks((new Vector3I(0, 0, 0), 0x10001)),
+                remove,
+                build,
+                change
+            )
+                && remove.Count == 19_999
+                && build.Count + change.Count == 0,
+            "blocks that are only gone don't count as too many"
+        );
+        Assert(
+            !GridBlocks.Compare(
+                Blocks((new Vector3I(0, 0, 0), 0x10001)),
+                whole,
+                new List<Vector3I>(),
+                new List<Vector3I>(),
+                new List<Vector3I>()
+            ),
+            "too many blocks to build"
+        );
+        // What is gone stays on the client until the pieces took theirs, what was replaced goes at once.
+        GridBlocks split = had.Own();
+        GridBlocks.Changes changes = new GridBlocks.Changes();
+        changes.Remove.AddRange([new(0, 0, 0), new(2, 0, 0), new(3, 0, 0)]);
+        changes.Build.Add(new Vector3I(3, 0, 0));
+        split.LeaveRest(changes);
+        split.Show(new Vector3I(2, 0, 0), null);
+        Assert(
+            changes.Remove.SequenceEqual([new Vector3I(3, 0, 0)])
+                && split.RestLeft().Select(one => one.At).SequenceEqual([new Vector3I(0, 0, 0)]),
+            "the rest of a station that broke apart"
+        );
+        // A new block may need the place of a gone one that the client still has, so it doesn't count as one it got.
+        // Nor does one of which it got a change only.
+        split.SplitMs = 1;
+        split.Sent(new Vector3I(0, 1, 0), 0x60001, built: true);
+        split.Sent(new Vector3I(0, 1, 0), 0x60002);
+        split.Sent(new Vector3I(-3, 0, 0), 0x20003);
+        List<Vector3I> fresh = split.NewSince(
+            Blocks((new Vector3I(0, 1, 0), 0x60002), (new Vector3I(-3, 0, 0), 0x20003))
+        );
+        Assert(
+            fresh.SequenceEqual([new Vector3I(0, 1, 0)])
+                && split.MayHave(new Vector3I(0, 1, 0), 0x60002)
+                && !split.MayHave(new Vector3I(0, 1, 0), 0x70001)
+                && split.Current().Blocks.Contains((new Vector3I(-3, 0, 0), 0x20003)),
+            "a block that was built before the rest went is sent again"
+        );
+        split.SplitMs = 0;
+        split.Sent(new Vector3I(0, 1, 0), 0x60002);
+        Assert(!split.Has(new Vector3I(0, 1, 0), 0x60002), "a change of a block it doesn't have");
+        split.Sent(new Vector3I(0, 1, 0), 0x60001, built: true);
+        split.Sent(new Vector3I(0, 1, 0), 0x60002);
+        Assert(
+            split.Current().Blocks.Contains((new Vector3I(0, 1, 0), 0x60002)),
+            "a new block, and its change"
+        );
+
+        // SE-3117: which blocks of a piece the client still has in its copy of the grid that broke apart.
+        GridBlocks broken = new() { Grid = 1 };
+        broken.Add(new Vector3I(0, 0, 0), 0x10001);
+        broken.Add(new Vector3I(1, 0, 0), 0x20001);
+        broken.Add(new Vector3I(2, 0, 0), 0x30001);
+        Assert(
+            broken.Has(new Vector3I(1, 0, 0), 0x20001)
+                && broken.Has(new Vector3I(1, 0, 0), 0x20777)
+                && !broken.Has(new Vector3I(1, 0, 0), 0x30001)
+                && !broken.Has(new Vector3I(3, 0, 0), 0x20001),
+            "a block of the piece by its place and id, damaged or not"
+        );
+        broken.Show(new Vector3I(1, 0, 0), null);
+        broken.Show(new Vector3I(2, 0, 0), 0x40001);
+        broken.Show(new Vector3I(3, 0, 0), 0x50001);
+        Assert(
+            broken.Has(new Vector3I(0, 0, 0), 0x10001)
+                && !broken.Has(new Vector3I(1, 0, 0), 0x20001)
+                && !broken.Has(new Vector3I(2, 0, 0), 0x30001)
+                && broken.Has(new Vector3I(2, 0, 0), 0x40001)
+                && broken.Has(new Vector3I(3, 0, 0), 0x50001),
+            "with what the client was sent since: a block goes from its copy once"
+        );
+        Assert(
+            broken
+                .Gone(at => at.X == 0)
+                .Order(Comparer<Vector3I>.Create((a, b) => a.X - b.X))
+                .SequenceEqual([new Vector3I(2, 0, 0), new Vector3I(3, 0, 0)]),
+            "what is in no piece, once"
+        );
+        Assert(
+            !new GridBlocks { Grid = 1, Blocks = null }.Has(new Vector3I(0, 0, 0), 0x10001),
+            "a copy without a list says nothing"
+        );
 
         // SE-3111: messages to a client that leaves with unconfirmed parts, over all its grids: a removal for each such part
-        // of a grid that stays, and one for a grid that goes. The Gateway holds 4,096.
+        // of a grid that stays, and one for a grid that goes.
         static (int Stay, int Messages) Leaves(params int[] open)
         {
             bool[] stays = KeptView.FewestRemovals(open);
@@ -1137,6 +1458,41 @@ internal static partial class ClusterSelfTest
                 .Select(i => MyTimeSpan.FromTicks(i * 7_654_321_987L))
                 .All(sent => Received(KeptView.NewerThan(sent.Milliseconds)) >= Received(sent)),
             "the client takes the next node's value of a property"
+        );
+
+        had.Names = new() { [new Vector3I(0, 0, 0)] = 1, [new Vector3I(-3, 0, 0)] = 2 };
+        Dictionary<Vector3I, uint> current = new()
+        {
+            [new Vector3I(0, 0, 0)] = 1,
+            [new Vector3I(-3, 0, 0)] = 3,
+            [new Vector3I(4, 0, 0)] = 4,
+        };
+        List<Vector3I> Renamed(GridBlocks client) =>
+            GridBlocks.Renamed(
+                client.Names,
+                at => current.TryGetValue(at, out uint hash) ? hash : null
+            );
+        Assert(
+            Renamed(had).SequenceEqual([new Vector3I(-3, 0, 0)]),
+            "a changed text, and not that of a block that is built with it"
+        );
+        GridBlocks withGhost = had.Own();
+        withGhost.Show(new Vector3I(0, 0, 0), null);
+        withGhost.Show(new Vector3I(-3, 0, 0), 5);
+        withGhost.Show(new Vector3I(4, 0, 0), 6, 3);
+        Assert(
+            Renamed(withGhost.Current())
+                .OrderBy(at => at.X)
+                .SequenceEqual([new Vector3I(-3, 0, 0), new Vector3I(4, 0, 0)]),
+            "a hit block keeps its old text, one that a ghost showed has the ghost's"
+        );
+
+        string[] texts = ["", "a", "abcd", "abce", "abcda", "abcdb", "abcd\0"];
+        Assert(
+            texts.Select(text => BlockTexts.HashOf([text])).Distinct().Count() == texts.Length
+                && BlockTexts.HashOf(["ab", "c"]) != BlockTexts.HashOf(["a", "bc"])
+                && BlockTexts.HashOf([new string('x', 9)]) == BlockTexts.HashOf(["xxxxxxxxx"]),
+            "texts by their content"
         );
 
         ClientHandoverState state = new();
@@ -1179,6 +1535,15 @@ internal static partial class ClusterSelfTest
                 Stamp = StableNetworkIds.HashOf("settings") >> 11,
             }
         );
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = 10,
+                Key = 102,
+                RootKey = 102,
+                Groups = ClientReplicableState.NotConfirmed,
+            }
+        );
         state.Grids.Add(had);
         ClientHandoverState read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
         Assert(
@@ -1205,12 +1570,162 @@ internal static partial class ClusterSelfTest
                 && zone.Stamp == StableNetworkIds.HashOf("settings") >> 11,
             "a loose object and a zone with the hash of its settings survive the codec"
         );
+        Assert(
+            read.Replicables.Where(one => one.IsUnconfirmed).Select(one => one.NetworkId).Single()
+                == 10,
+            "a grid that the client may have only in part is marked, and no other"
+        );
+        // SE-3241
+        ulong own0 = StableNetworkIds.KeyOfGrid(4711);
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = StableNetworkIds.IdOf(own0),
+                Key = own0,
+                RootKey = own0,
+            }
+        );
+        state.Replicables[^1].InventoryMessageIds.AddRange([5u, 6u]);
+        byte[] small = ClientHandoverCodec.WriteSmall(state);
+        string encoded = ClientHandoverCodec.Write(state);
+        Assert(
+            ClientHandoverCodec.Write(ClientHandoverCodec.Read(small))
+                == ClientHandoverCodec.Write(ClientHandoverCodec.Read(encoded)),
+            "the small form says the same"
+        );
+        ClientHandoverState again = ClientHandoverCodec.Read(small);
+        JsonSerializerOptions fields = new() { IncludeFields = true };
+        string[] Rows(ClientHandoverState of) =>
+            of.Replicables.Select(one => JsonSerializer.Serialize(one, fields)).ToArray();
+        Assert(
+            Rows(again).SequenceEqual(Rows(ClientHandoverCodec.Read(encoded)))
+                && again
+                    .Replicables.Select(one => one.NetworkId)
+                    .SequenceEqual(state.Replicables.Select(one => one.NetworkId))
+                && ClientHandoverCodec.IdsOf(again) == ClientHandoverCodec.IdsOf(state)
+                && again.Replicables.Count(one =>
+                    one.Key != 0 && one.NetworkId != StableNetworkIds.IdOf(one.Key)
+                ) > 1,
+            "field by field: ids that follow from the key, and those of a clash or from before"
+        );
+        // Its own id is taken by the grid above.
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = 12,
+                Key = own0,
+                RootKey = own0,
+            }
+        );
+        Assert(
+            ClientHandoverCodec
+                .Read(ClientHandoverCodec.WriteSmall(state))
+                .Replicables[^1]
+                .NetworkId == 12,
+            "an object that had to take another id keeps it"
+        );
+        state.Replicables.RemoveAt(state.Replicables.Count - 1);
+        Assert(ViewTransfers.SelfTest(), "a view is held for one change, and adopted once");
+        state.Replicables.Add(state.Replicables[^1]);
+        try
+        {
+            ClientHandoverCodec.Read(ClientHandoverCodec.WriteSmall(state));
+            Assert(false, "an id that is there twice is refused in the small form too");
+        }
+        catch (System.IO.InvalidDataException) { }
+        state.Replicables.RemoveRange(state.Replicables.Count - 2, 2);
+        // SE-3200
+        state.Replicables[1].IsOpen = true;
+        (state.ReadyLog, state.ReadyAt, state.Doubtful) = (ulong.MaxValue, 5, [3, 4]);
+        read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
+        Assert(
+            read is { ReadyLog: ulong.MaxValue, ReadyAt: 5 }
+                && read.Doubtful.SequenceEqual([3u, 4u])
+                && read.Replicables.Select(one => one.IsOpen)
+                    .SequenceEqual(state.Replicables.Select(one => one.IsOpen)),
+            "what the client has not confirmed, and the last message the node handled"
+        );
+        uint[] latest = [11, 12, 13];
+        Assert(
+            KeptView.Later(latest, last: 9, handled: 7).SequenceEqual([12u, 13u])
+                && KeptView.Later(latest, last: 9, handled: 9).Length == 0
+                && KeptView.Later(latest, last: 9, handled: 10).Length == 0
+                && KeptView.Later(latest, last: 9, handled: 1).SequenceEqual(latest),
+            "a message that the old node has handled can be about an earlier copy"
+        );
+        Assert(
+            KeptView.DoubtEnds(),
+            "an object is in doubt until the client confirms something sent after the removal"
+        );
+        Assert(
+            KeptView.TakesConfirmed(),
+            "a grid with its confirmed part, no other; nothing for a while: never loaded"
+        );
+        Assert(
+            KeptView.WaitsForFetches(),
+            "what hangs under a grid that is still to be fetched is held longer, up to a limit, nothing else"
+        );
+        Assert(
+            KeptView.TakesTurns(),
+            "unconfirmed grids are replaced one at a time, and one that doesn't get out doesn't hold up the rest"
+        );
+        Assert(
+            KeptView.ReportsAdd(),
+            "the line about a change of the node counts each grid once, with its longest times"
+        );
+        long ticked = 0;
+        Assert(
+            KeptView.StoodStill(ref ticked, 5000) == 0
+                && KeptView.StoodStill(ref ticked, 5016) == 0
+                && KeptView.StoodStill(ref ticked, 35_016) == 30_000
+                && KeptView.StoodStill(ref ticked, 35_032) == 0,
+            "a long frame is off no deadline"
+        );
         Assert(GhostGrids.LooseSurvivesTheWire(), "loose entities survive the end marker");
         Assert(
             read.Grids.Count == 1
                 && read.Grids[0].Sum == had.Sum
-                && read.Grids[0].Blocks.SequenceEqual(had.Blocks),
-            "the blocks survive the codec"
+                && read.Grids[0].Blocks.SequenceEqual(had.Blocks)
+                && !read.Grids[0].NamesLeftOut
+                && read.Grids[0].Names.OrderBy(x => x.Value).SequenceEqual(had.Names),
+            "the blocks and their names survive the codec"
+        );
+
+        // SE-3106: a block that was just hit gets its integrity from the next node, whatever the hash says.
+        had.Unsure = [new Vector3I(-3, 0, 0)];
+        read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
+        change.Clear();
+        Assert(
+            GridBlocks.Compare(read.Grids[0], had, remove, build, change)
+                && change.SequenceEqual([new Vector3I(-3, 0, 0)]),
+            "a block the client may have otherwise counts as changed"
+        );
+        LateIntegrity.Watch watch = new(100_000);
+        Vector3I once = new(1, 0, 0),
+            always = new(2, 0, 0);
+        watch.Note(new Vector3I(9, 0, 0), 94_000);
+        watch.Note(once, 96_000);
+        List<string> sent = new();
+        for (long at = 100_000; at <= 140_000; at += 500)
+        {
+            // Changes until long after the client came.
+            if (at <= 125_000)
+                watch.Note(always, at);
+            foreach (Vector3I cell in watch.Take(at, 10))
+                sent.Add($"{cell.X}@{(at - 100_000) / 1000.0}");
+        }
+        Assert(
+            sent.SequenceEqual(["1@0", "2@10", "2@20", "2@28"]) && watch.Over(140_000),
+            "once when it is quiet, every ten seconds while it isn't: " + string.Join(" ", sent)
+        );
+        watch = new(100_000);
+        for (int i = 0; i < 25; i++)
+            watch.Note(new Vector3I(i, 0, 0), 100_000);
+        Assert(
+            watch.Take(104_000, 10).Count == 10
+                && watch.Take(104_100, 10).Count == 10
+                && watch.Take(104_200, 10).Count == 5,
+            "no more than asked for at a time"
         );
 
         // As much as a client may keep: the state is written, and only the largest grids go without their blocks.
@@ -1236,6 +1751,7 @@ internal static partial class ClusterSelfTest
             GridBlocks one = new() { Grid = count };
             for (int i = 0; i < count; i++)
                 one.Add(new Vector3I(i % 1000, i / 1000, 0), (uint)i);
+            one.Unsure = count == 100 ? null : [new Vector3I(1, 0, 0)];
             full.Grids.Add(one);
         }
         read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(full));
@@ -1518,20 +2034,71 @@ internal static partial class ClusterSelfTest
         );
         var groups = new VRage.Network.IMyStateGroup[] { clean, source };
         var exported = new List<InventoryHeld>();
+        const int tight = 768 * 1024; // the part kept for inventories with a waiting change
         Assert(
-            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported) == 0
+            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported, tight) == 0
                 && exported.Count == 0,
-            "an inventory with nothing undelivered exports nothing"
+            "an inventory with nothing undelivered leaves the last of the budget to others"
         );
-        sourceData.SendPackets[200] = sent;
         Assert(
             ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported) > 0
+                && exported.Count == 2
+                && exported[0].ItemsSaid
+                && exported[0].Items.Count == 0
+                && exported[1].ItemsSaid
+                && exported[1].Items.SequenceEqual(new[] { iron }),
+            "the client's items go along for inventories with nothing undelivered too"
+        );
+        var same = Group();
+        same.m_clientInventoryUpdate[endpoint].ClientItems.Add(sourceData.ClientItems[0]);
+        var older = Group();
+        var told = new List<VRage.Network.IMyStateGroup>();
+        ReplicationClientViewPatch.ImportInventoryHeld(
+            new VRage.Network.IMyStateGroup[] { Group(), same },
+            endpoint,
+            exported,
+            told.Add
+        );
+        Assert(
+            told.Count == 0 && !same.m_clientInventoryUpdate[endpoint].Dirty,
+            "a target that knows the client's items compares nothing again"
+        );
+        ReplicationClientViewPatch.ImportInventoryHeld(
+            new VRage.Network.IMyStateGroup[] { Group(), older },
+            endpoint,
+            exported,
+            told.Add
+        );
+        Assert(
+            told.SequenceEqual(new[] { older })
+                && older.m_clientInventoryUpdate[endpoint].Dirty
+                && older.m_clientInventoryUpdate[endpoint].ClientItems.Count == 1,
+            "a target with an older copy takes over what the client has"
+        );
+        exported.Clear();
+        Assert(
+            ReplicationClientViewPatch.ExportInventoryHeld(
+                groups,
+                endpoint,
+                exported,
+                tight,
+                replaced: true
+            ) > 0
+                && exported.Count == 2
+                && exported[1].ItemsSaid
+                && exported[1].Items.SequenceEqual(new[] { iron }),
+            "the client's items go with an inventory another one takes the place of"
+        );
+        exported.Clear();
+        sourceData.SendPackets[200] = sent;
+        Assert(
+            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported, tight) > 0
                 && exported.Count == 1
                 && exported[0].Group == 1
                 && !exported[0].ItemsSaid
                 && exported[0].Items.Count == 0
                 && exported[0].Unsent.Count == 1,
-            "an unacknowledged delta is exported without the items of an inventory that has no waiting change"
+            "an unacknowledged delta is exported when there is no room for the items"
         );
         exported.Clear();
         sourceData.Dirty = true;
@@ -1547,7 +2114,7 @@ internal static partial class ClusterSelfTest
             "an inventory past the budget is not exported"
         );
         Assert(
-            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported) > 0
+            ReplicationClientViewPatch.ExportInventoryHeld(groups, endpoint, exported, tight) > 0
                 && exported.Count == 1
                 && exported[0].Group == 1
                 && exported[0].ItemsSaid

@@ -2356,6 +2356,19 @@ internal sealed partial class VoxelJournalService
         }
     }
 
+    /// <summary>
+    /// SE-3067: from here on this World Authority writes and deletes no journal entry: a swap closed it, and its
+    /// successor copies the journal. A node whose append is refused keeps it in its outbox and sends it to the successor.
+    /// </summary>
+    internal void Seal()
+    {
+        lock (m_lock)
+            m_sealed = true;
+    }
+
+    // Written under m_lock.
+    private volatile bool m_sealed;
+
     private VoxelJournalCodec.Entry Append(
         VoxelJournalCodec.Entry proposed,
         bool apply,
@@ -2366,6 +2379,10 @@ internal sealed partial class VoxelJournalService
             index;
         lock (m_lock)
         {
+            if (m_sealed)
+                throw new InvalidOperationException(
+                    "The voxel journal is sealed for the next World Authority"
+                );
             if (m_operations.Contains(proposed.OperationId))
                 // A re-sent operation whose entry was already truncated is fully applied everywhere - that is what
                 // made the truncation safe - so acknowledging it with the proposal itself loses nothing.

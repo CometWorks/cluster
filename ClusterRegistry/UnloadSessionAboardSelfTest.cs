@@ -30,7 +30,8 @@ internal static partial class SelfTest
                 throw new InvalidOperationException("unload-session-aboard: " + what);
         }
 
-        // The rule. The ship is on "one", which retires; "two" is the drain's receiver.
+        // The rule. The ship is on "one", which retires; "two" is the drain's receiver. It did not take the ship without
+        // a player (SE-3231), so the ship unloads.
         var served = new HashSet<string> { "one", "two" };
         var here = new UnitPlace(0, 0, 0, 50, false);
         DirectGateway.UnitDecision Placed(
@@ -47,7 +48,8 @@ internal static partial class SelfTest
                 null,
                 TimeSpan.FromSeconds(120),
                 ownerRetiring: true,
-                drainTo: "two"
+                drainTo: "two",
+                drainRefused: true
             );
         DirectGateway.UnitDecision Aboard(
             UnitRow row,
@@ -295,6 +297,11 @@ internal static partial class SelfTest
         // connected yet.
         object loaderSession = Connect(loader);
         registry.BeginRetiring(["three"], "self-test rotation");
+        // SE-3231: a unit nobody is near goes to the drain's receiver, and unloads only when that one did not take it.
+        (
+            (HashSet<long>)
+                typeof(DirectGateway).GetField("_unitDrainFailed", flags)!.GetValue(gateway)!
+        ).UnionWith(at.Keys);
         Pass();
         Pass();
         long asked = Row(early).Unload;
@@ -352,6 +359,36 @@ internal static partial class SelfTest
             !log.ToString().Contains($"unit {loading} unloaded"),
             "the ship whose client loaded during the retirement was never asked to unload:\n" + log
         );
+
+        // SE-3436: the grants are out when a pilot's client connects anew and loads the world. Its ship's grant goes back,
+        // and the other ship's stands.
+        ((System.Collections.IDictionary)clients).Remove(loader);
+        loaderSession = Connect(loader);
+        Pass();
+        Check(
+            Row(loading).Probing
+                && !Row(early).Probing
+                && log.ToString().Contains("withdrawn: a client aboard loads the world"),
+            "the grant of a ship whose client reconnects goes back:\n" + log
+        );
+        long given = Row(loading).Grant!.Epoch;
+        bed.Beat(
+            Row(loading).Grant!.Target.Node,
+            new UnitReport(
+                loading,
+                UnitReport.Shadow,
+                given,
+                Answer: new UnitAnswer(given, false, true)
+            )
+        );
+        Pass();
+        Check(
+            Row(loading) is { Owner.Node: "three", Grant: null, Probing: false },
+            "the ship stays with its owner while that client loads:\n" + log
+        );
+        Ready(loaderSession);
+        Pass();
+        Check(Row(loading).Grant != null, "and is granted again once it is world-ready:\n" + log);
 
         // An owner that had parked before the grant: its offer of the dropped unload is refused, so it thaws and the
         // grant, which it hears in every answer, moves the unit with the player aboard.

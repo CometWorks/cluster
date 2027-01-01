@@ -1,11 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- T-0122. Offline body-hash reporter.
 
-       EnsureCode.ReportHashes needs the game assemblies LOADED, not decompiled: the hash comes
-       from PatchProcessor.GetCurrentInstructions, which reads the method as the runtime sees it.
-       That does not require a game though - it requires the same DLL files, loaded into a
-       process, and read BEFORE any Harmony patch is applied. A node start satisfies that; so
-       does this console program, and this one does not need a cluster grant or an outage.
+       EnsureCode.ReportHashes uses PatchProcessor.GetOriginalInstructions. It reads
+       the loaded assembly before Harmony transpilers, so a preloader can still change
+       the hash. Use the same game assemblies as the node.
 
        WHAT THIS DOES NOT ESTABLISH: that an offline hash equals the hash the same method reports
        inside a running node. It should - same file, same reader, unpatched in both - but "should"

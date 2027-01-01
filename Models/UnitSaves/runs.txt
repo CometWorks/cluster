@@ -22,3 +22,5 @@ FinalWithoutControlled.cfg StopBody.tla violates:InOneSave ci
 ClosedUnheard.cfg StopBody.tla violates:InOneSave ci
 ParkEmptyTRUE.cfg    ParkEmpty.tla pass                             ci
 ParkEmptyFALSE.cfg   ParkEmpty.tla violates:DrainLosesNothing       ci
+FinalEarlyTRUE.cfg   FinalEarly.tla pass                            ci
+FinalEarlyFALSE.cfg  FinalEarly.tla violates:StopCompletes          ci

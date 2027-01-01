@@ -129,7 +129,8 @@ public static class IgcDeliveryCodec
     /// Encodes an IGC payload for the wire. IGC data is a boxed object whose permitted shapes vanilla restricts to
     /// primitives, strings, immutable arrays and tuples of those. Only the flat shapes are encoded here: an
     /// unsupported one returns false so the send fails the same way an unreachable addressee already does, rather
-    /// than crossing the boundary as something the far side would have to guess at.
+    /// than crossing the boundary as something the far side would have to guess at. A vector or an array with a number
+    /// that isn't finite counts as unsupported.
     /// </summary>
     public static bool TryEncode(object data, out string type, out string payload)
     {
@@ -137,6 +138,12 @@ public static class IgcDeliveryCodec
         payload = null;
         switch (data)
         {
+            // JSON has no form for NaN or an infinity
+            case Vector3D position when !position.IsValid():
+            case Vector3 direction when !direction.IsValid():
+            case double[] doubles when !doubles.All(double.IsFinite):
+            case float[] floats when !floats.All(float.IsFinite):
+                return false;
             case null:
                 return false;
             case string value:

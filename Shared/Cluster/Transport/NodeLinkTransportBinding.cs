@@ -361,6 +361,7 @@ public static class NodeLinkTransportBinding
 
     private static void InstallPatches(Harmony harmony, Type peerType)
     {
+        NodeLinkPacking.Install(harmony);
         Prefix(harmony, peerType, "SendPacket", nameof(SendPrefix));
         Prefix(harmony, peerType, "AcceptSession", nameof(AcceptSessionPrefix));
         Prefix(harmony, peerType, "CloseSession", nameof(CloseSessionPrefix));

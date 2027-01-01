@@ -14,6 +14,7 @@ internal sealed class MaintenancePause
     private long m_reported;
 
     internal string? Held => m_held;
+    internal bool Requested => m_requested != null;
     internal long Pulse => Interlocked.Read(ref m_pulse);
 
     internal void Request(string? id) => m_requested = string.IsNullOrEmpty(id) ? null : id;

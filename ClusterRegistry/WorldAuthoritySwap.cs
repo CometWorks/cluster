@@ -29,6 +29,9 @@ internal sealed partial class DirectGateway
     private TaskCompletionSource _thawed = Thawed();
     private readonly Queue<(byte[] Payload, string Kind)> _frozenFrames = new();
 
+    private FrozenReports _frozenReports = new();
+    private int _freezeOverflow;
+
     // After a thaw, a frame a node still sends under a generation the swap replaced is carried to the new one.
     private long _thawedFrom;
     private long _thawedTo;
@@ -66,7 +69,15 @@ internal sealed partial class DirectGateway
     /// queued it. Otherwise <paramref name="payload"/> and <paramref name="generation"/> may come back carried to
     /// the current generation, for a frame sent under a generation a swap just replaced.
     /// </summary>
-    private bool HoldFrozenFrame(ref byte[] payload, ref long generation, string kind, long current)
+    private bool HoldFrozenFrame(
+        ref byte[] payload,
+        ref long generation,
+        string kind,
+        long current,
+        string origin,
+        long epoch,
+        JsonElement frame
+    )
     {
         if (kind is not ("Request" or "Resync" or "Command"))
             return false;
@@ -78,7 +89,22 @@ internal sealed partial class DirectGateway
                     if (generation < _frozenGeneration || generation > current)
                         return false;
                     if (_frozenFrames.Count >= MaxFrozenFrames)
+                    {
+                        _freezeOverflow++;
                         throw new InvalidDataException("Global freeze queue is full");
+                    }
+                    if (
+                        frame.TryGetProperty("Subsystem", out var subsystem)
+                        && subsystem.ValueKind == JsonValueKind.String
+                        && _frozenReports.Repeated(
+                            origin,
+                            epoch,
+                            kind,
+                            subsystem.GetString(),
+                            payload
+                        )
+                    )
+                        return true;
                     _frozenFrames.Enqueue((payload, kind));
                     return true;
                 }
@@ -114,15 +140,14 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>Ends the freeze: the queued frames go to the current World Authority under its generation, in
-    /// the order they came. Returns how many; without a World Authority they are dropped and counted as
+    /// the order they came. Without a World Authority they are dropped and counted as
     /// rejected, as RouteGlobalMessage would.</summary>
-    private int Thaw()
+    private int Thaw(Dictionary<string, string> phases)
     {
         lock (_freezeLock)
         {
             if (!_globalFrozen)
                 return 0;
-            int sent = 0;
             WorldAuthority authority = _registry!.WorldAuthority();
             NodeRegistration? wa = _registry
                 .Nodes()
@@ -137,7 +162,7 @@ internal sealed partial class DirectGateway
                     : GetNodeLink(
                         EndpointParser.Parse(wa.Endpoint, DirectTransportConstants.DefaultPort)
                     );
-            (sent, int rejected) = SendFrozenFrames(
+            (int sent, int rejected) = SendFrozenFrames(
                 _frozenFrames,
                 link == null
                     ? null
@@ -145,20 +170,28 @@ internal sealed partial class DirectGateway
                         SendGlobal(
                             link,
                             WithGeneration(payload, authority.Generation),
-                            GlobalDelivery(kind)
+                            GlobalDelivery(kind),
+                            requireRelay: true
                         )
             );
             Interlocked.Add(ref _rejectedGlobalMessages, rejected);
             if (link != null && rejected > 0)
                 Console.Error.WriteLine(
-                    $"global thaw: {rejected} queued frame(s) rejected, the World Authority link {link.Endpoint} is not connected"
+                    $"global thaw: {rejected} queued frame(s) rejected, could not drain to World Authority link {link.Endpoint}"
                 );
             _thawedFrom = _frozenGeneration;
             _thawedTo = authority.Generation;
             _carryUntil = DateTimeOffset.UtcNow + FrozenCarryWindow;
             _globalFrozen = false;
             _thawed.TrySetResult();
-            return sent;
+            phases["coalesced"] = _frozenReports.Count.ToString();
+            _frozenReports = new();
+            phases["queued"] = sent.ToString();
+            // RouteGlobalMessage counted overflow at enqueue time.
+            rejected += _freezeOverflow;
+            _freezeOverflow = 0;
+            phases["rejected"] = rejected.ToString();
+            return rejected;
         }
     }
 
@@ -167,11 +200,17 @@ internal sealed partial class DirectGateway
     /// and counted as rejected, as RouteGlobalMessage would, instead of ending the process with an IOException.</summary>
     internal static (int Sent, int Rejected) SendFrozenFrames(
         Queue<(byte[] Payload, string Kind)> frames,
-        Action<byte[], string>? send
+        Action<byte[], string>? send,
+        Action<int>? delay = null
     )
     {
         int sent = 0,
             rejected = 0;
+        // gateway-rs disconnects a reliable channel at 8192 outstanding fragments.
+        // Leave room for concurrent traffic and bound the extra time under _freezeLock.
+        const int burst = 128;
+        int remaining = burst;
+        var elapsed = Stopwatch.StartNew();
         while (frames.TryDequeue(out (byte[] Payload, string Kind) frame))
         {
             if (send == null)
@@ -181,7 +220,20 @@ internal sealed partial class DirectGateway
             }
             try
             {
+                int fragments = 1 + frame.Payload.Length / 1000;
+                if (remaining < fragments && remaining != burst)
+                {
+                    if (elapsed.ElapsedMilliseconds >= 4000)
+                    {
+                        rejected += 1 + frames.Count;
+                        frames.Clear();
+                        break;
+                    }
+                    (delay ?? Thread.Sleep)(10);
+                    remaining = burst;
+                }
                 send(frame.Payload, frame.Kind);
+                remaining -= fragments;
                 sent++;
             }
             catch (IOException)
@@ -190,6 +242,16 @@ internal sealed partial class DirectGateway
             }
         }
         return (sent, rejected);
+    }
+
+    internal static void CheckThaw(int rejected, TimeSpan elapsed, TimeSpan limit)
+    {
+        if (rejected != 0)
+            throw new IOException($"World Authority thaw rejected {rejected} queued frame(s)");
+        if (elapsed > limit)
+            throw new TimeoutException(
+                $"Thaw exceeded the freeze limit of {limit.TotalSeconds:F0} s"
+            );
     }
 
     private void AdminWorldAuthoritySwap(HttpListenerContext context, AdminActor actor)
@@ -254,12 +316,16 @@ internal sealed partial class DirectGateway
             return refusal;
         if (standby != null && !ClusterProtocol.Compatibility.CanPause(standby.Compatibility))
             return "The standby does not support maintenance pauses.";
+        if (_registry!.RollLinkProblem() is { } problem)
+            return problem;
         if (standby == null)
             return "No standby World Authority is waiting.";
         if (expected != null && standby.Node != expected)
             return $"The standby World Authority is '{standby.Node}', not '{expected}'.";
         if (_registry!.StandbyRevisionRefusal(standby) is { } restarting)
             return restarting;
+        if (_registry.StandbyDataRefusal(standby) is { } data)
+            return data;
         NodeRegistration[] nodes = _registry!.Nodes();
         if (
             nodes.FirstOrDefault(node =>
@@ -324,6 +390,20 @@ internal sealed partial class DirectGateway
         }
         string Line() => string.Join(" ", phases.Select(phase => phase.Key + "=" + phase.Value));
         bool recovering = false;
+        string failure = "";
+        // SE-2475: a swap that fails after it closed the old World Authority still ends with one, the standby or the old
+        // slot. The operation runs until then and names it, so a caller does not take the old one for granted.
+        void Failed()
+        {
+            WorldAuthority now = _registry!.WorldAuthority();
+            phases["authority"] = now.Node ?? "none";
+            phases["authorityGeneration"] = now.Generation.ToString();
+            _registry.FailAdminOperation(
+                record.OperationId,
+                "swap_failed",
+                failure + " (" + Line() + ")"
+            );
+        }
         try
         {
             _registry!.HoldStandby(true);
@@ -414,10 +494,11 @@ internal sealed partial class DirectGateway
             );
             Mark("serving");
             Await(ReadyToResume, "The replacement authority and all paused nodes");
-            phases["queued"] = Thaw().ToString();
+            int rejected = Thaw(phases);
             ReleaseWorld();
             Mark("thawed");
             phases["freezeMs"] = phases["thawedMs"];
+            CheckThaw(rejected, clock.Elapsed, maxFreeze);
             Console.WriteLine("wa_swap thawed " + Line());
             _registry.CompleteAdminOperation(record.OperationId, phases);
         }
@@ -425,27 +506,71 @@ internal sealed partial class DirectGateway
         {
             recovering =
                 _registry!.MaintenanceId != null && (_swapClosing != null || !SwapLinksBack());
-            if (!recovering)
+            if (!recovering && !phases.ContainsKey("thawedMs"))
             {
-                phases["queued"] = Thaw().ToString();
+                Thaw(phases);
                 ReleaseWorld();
                 Mark("thawed");
+                phases["freezeMs"] = phases["thawedMs"];
             }
             Console.Error.WriteLine("wa_swap failed: " + exception.Message + " " + Line());
-            _registry!.FailAdminOperation(
-                record.OperationId,
-                "swap_failed",
-                exception.Message + " (" + Line() + ")"
-            );
+            failure = exception.Message;
+            if (!recovering)
+                Failed();
         }
         finally
         {
             _registry!.HoldStandby(false);
             _swapClosing = null;
             if (recovering)
-                RecoverPause();
+                RecoverPause(() =>
+                {
+                    Mark("recovered");
+                    Failed();
+                });
             else
                 Volatile.Write(ref _swapRunning, 0);
         }
+    }
+}
+
+// Only whole periodic reports and snapshot requests. Deltas and commands must keep every occurrence.
+internal sealed class FrozenReports
+{
+    private readonly Dictionary<(string, long, string, string), byte[]> _latest = new();
+    public int Count { get; private set; }
+
+    internal bool Repeated(
+        string origin,
+        long epoch,
+        string kind,
+        string? subsystem,
+        byte[] payload
+    )
+    {
+        if (
+            string.IsNullOrEmpty(subsystem)
+            || !(
+                kind == "Resync"
+                || kind == "Request"
+                    && subsystem
+                        is "igc"
+                            or "respawns"
+                            or "pcu"
+                            or "safezones"
+                            or "positions"
+                            or "online-players"
+                            or "concealable"
+            )
+        )
+            return false;
+        var key = (origin, epoch, kind, subsystem);
+        if (_latest.TryGetValue(key, out var previous) && payload.AsSpan().SequenceEqual(previous))
+        {
+            Count++;
+            return true;
+        }
+        _latest[key] = payload;
+        return false;
     }
 }

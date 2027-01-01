@@ -17,6 +17,17 @@ internal sealed class UnitGridRows
     /// <summary>The stamp of the save they were read from.</summary>
     public long Stamp { get; set; }
     public OfflineGrid[] Grids { get; set; } = [];
+
+    /// <summary>SE-3227: the positions [x, y, z] of the save's inventory bags, for the voxel reset. Null when an older
+    /// build wrote the rows: the reset then keeps <c>unit.looseMeters</c> more distance until a node reads them from the
+    /// save.</summary>
+    public double[][]? Bags { get; set; }
+
+    /// <summary>SE-3262: null when an older build wrote the rows.</summary>
+    public UnitKeep? Keep { get; set; }
+
+    /// <summary>SE-2130: null when an older build wrote the rows.</summary>
+    public UnitNpcFacts? Npc { get; set; }
 }
 
 /// <summary>A grid with the offline unit it is in, as GET /registry/units/offline/grids answers.</summary>
@@ -32,7 +43,15 @@ internal sealed record OfflineUnitGridsAnswer(
     [property: JsonPropertyName("grids")] OfflineUnitGridRow[] Grids
 );
 
-internal sealed record UnitGridsRequest(long Unit, long Stamp, OfflineGrid[] Grids);
+/// <summary>Bags = the positions [x, y, z] of the save's inventory bags; null from an older build.</summary>
+internal sealed record UnitGridsRequest(
+    long Unit,
+    long Stamp,
+    OfflineGrid[] Grids,
+    double[][]? Bags = null,
+    UnitKeep? Keep = null,
+    UnitNpcFacts? Npc = null
+);
 
 internal sealed record UnitGridsMissing(
     [property: JsonPropertyName("unit")] long Unit,
@@ -77,38 +96,53 @@ internal sealed partial class GatewayRegistry
         }
     }
 
-    /// <summary>The next offline units whose grids aren't known, after a unit id, with the stamp of the save to read:
+    /// <summary>The next offline units whose grids or bags aren't known, after a unit id, with the stamp of the save to read:
     /// the caller walks them round.</summary>
     internal UnitGridsMissing[] OfflineUnitGridsMissing(long after, int limit)
     {
         lock (_lock)
         {
-            UnitGridsMissing[] missing =
+            UnitGridsMissing Missing(UnitRow row) =>
+                new(row.Unit, _state.UnitSaves[row.Unit].Stamp);
+            UnitRow[] missing =
             [
                 .. _state
                     .Units.Values.Where(row =>
                         row.Offline
                         && _state.UnitSaves.ContainsKey(row.Unit)
-                        && CurrentGridRows(row.Unit) == null
+                        && (
+                            CurrentGridRows(row.Unit) is not { Bags: not null, Keep: not null } rows
+                            // Only an NPC's unit has anything to tell.
+                            || rows.Npc == null
+                                && _state
+                                    .UnitLedgers.GetValueOrDefault(row.Unit)
+                                    ?.Npc?.Any(grid => grid.IsNpc) == true
+                        )
                     )
-                    .OrderBy(row => row.Unit)
-                    .Select(row => new UnitGridsMissing(
-                        row.Unit,
-                        _state.UnitSaves[row.Unit].Stamp
-                    )),
+                    .OrderBy(row => row.Unit),
             ];
+            // SE-3262: the ships of the players on the server first, they may have to load.
+            var here = _state.CharacterUnits.Values.Select(x => x.Identity).ToHashSet();
+            bool First(UnitRow row) =>
+                CurrentGridRows(row.Unit)
+                    ?.Grids.Any(grid => grid.Powered != false && grid.Owners.Any(here.Contains))
+                == true;
             return
             [
                 .. missing
-                    .Where(x => x.Unit > after)
+                    .Where(x => x.Unit > after && First(x))
+                    .Concat(missing.Where(x => x.Unit > after))
                     .Concat(missing.Where(x => x.Unit <= after))
-                    .Take(limit),
+                    .DistinctBy(x => x.Unit)
+                    .Take(limit)
+                    .Select(Missing),
             ];
         }
     }
 
     /// <summary>A node read the grids of the unit's save of <see cref="UnitGridsRequest.Stamp"/>. Kept only while that
-    /// is the unit's newest save, and only the first answer for it: the park report and a backfill read the same.</summary>
+    /// is the unit's newest save, and only the first answer for it: the park report and a backfill read the same. The bags
+    /// can come later than the grids (SE-3227), which then stay as they are.</summary>
     internal bool SetUnitGrids(UnitGridsRequest request)
     {
         lock (_lock)
@@ -116,14 +150,26 @@ internal sealed partial class GatewayRegistry
             if (
                 !_state.UnitSaves.TryGetValue(request.Unit, out UnitSave? save)
                 || save.Stamp != request.Stamp
-                || CurrentGridRows(request.Unit) != null
+            )
+                return false;
+            if (request.Bags?.Any(bag => bag is not { Length: 3 } || bag.Any(double.IsNaN)) == true)
+                throw new ArgumentException("a bag is [x, y, z]");
+            UnitGridRows? known = CurrentGridRows(request.Unit);
+            if (
+                known != null
+                && (known.Bags != null || request.Bags == null)
+                && (known.Keep != null || request.Keep == null)
+                && (known.Npc != null || request.Npc == null)
             )
                 return false;
             _state.UnitGridRows[request.Unit] = new UnitGridRows
             {
                 Unit = request.Unit,
                 Stamp = request.Stamp,
-                Grids = request.Grids ?? [],
+                Grids = known?.Grids ?? request.Grids ?? [],
+                Bags = known?.Bags ?? request.Bags,
+                Keep = known?.Keep ?? request.Keep,
+                Npc = known?.Npc ?? request.Npc,
             };
             // The rows of ended units go with the next write.
             foreach (

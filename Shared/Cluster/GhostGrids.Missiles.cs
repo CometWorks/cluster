@@ -244,12 +244,17 @@ internal static partial class GhostGrids
                 if (missile.Closed || !missile.InScene)
                     (gone ??= new List<long>()).Add(id);
                 else
-                {
-                    if (Flights.TryGetValue(id, out Flight shown) && shown.Shown.Length > 0)
-                        ReportTurn(missile, shown);
-                    if (Any && (m_frame + id) % CourseEveryFrames == 0)
-                        Consider(missile);
-                }
+                    try
+                    {
+                        if (Flights.TryGetValue(id, out Flight shown) && shown.Shown.Length > 0)
+                            ReportTurn(missile, shown);
+                        if (Any && (m_frame + id) % CourseEveryFrames == 0)
+                            Consider(missile);
+                    }
+                    catch (Exception exception)
+                    {
+                        Failed("missile", id, exception);
+                    }
             foreach (long id in gone ?? Enumerable.Empty<long>())
             {
                 // Closed without MyMissiles.Return: its end is reported all the same.
@@ -767,6 +772,13 @@ internal static partial class GhostGrids
             damageCellsApplied = Interlocked.Read(ref m_damageCellsApplied),
             damageCellsSame = Interlocked.Read(ref m_damageCellsSame),
             damageRefused = Interlocked.Read(ref m_damageRefused),
+            feedMs = Us(Interlocked.Read(ref m_feedTicks)) / 1000,
+            feedMaxMs = Us(Interlocked.Read(ref m_feedMaxTicks)) / 1000,
+            feedShowMs = Us(Interlocked.Read(ref m_showTicks)) / 1000,
+            feedShowMaxMs = Us(Interlocked.Read(ref m_showMaxTicks)) / 1000,
+            blocksSent = Interlocked.Read(ref m_blocksSent),
+            blocksBuilt = Interlocked.Read(ref m_blocksBuilt),
+            blocksRefused = Interlocked.Read(ref m_blocksRefused),
         };
 
     /// <summary>GET /cluster/ghost-missiles: the counters of both sides, the missiles in the scene here and the last 50
@@ -809,6 +821,13 @@ internal static partial class GhostGrids
         Interlocked.Exchange(ref m_damageCellsApplied, 0);
         Interlocked.Exchange(ref m_damageCellsSame, 0);
         Interlocked.Exchange(ref m_damageRefused, 0);
+        Interlocked.Exchange(ref m_feedTicks, 0);
+        Interlocked.Exchange(ref m_feedMaxTicks, 0);
+        Interlocked.Exchange(ref m_showTicks, 0);
+        Interlocked.Exchange(ref m_showMaxTicks, 0);
+        Interlocked.Exchange(ref m_blocksSent, 0);
+        Interlocked.Exchange(ref m_blocksBuilt, 0);
+        Interlocked.Exchange(ref m_blocksRefused, 0);
         lock (RecentMissiles)
             RecentMissiles.Clear();
         return status;

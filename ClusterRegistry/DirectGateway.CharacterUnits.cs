@@ -301,28 +301,113 @@ internal sealed partial class DirectGateway
         }
     }
 
-    /// <summary>SE-3007: whether the node takes over what a client keeps (the node's KeptView). One from before it, one with
-    /// the key off and one that doesn't answer in time don't, and the source clears the client's view.</summary>
-    private async Task<bool> KeepsViews(GatewayRegistry registry, string target)
+    /// <summary>What each node last answered to "do you take over what a client keeps", and in which epoch.</summary>
+    private readonly ConcurrentDictionary<
+        string,
+        (long Epoch, bool Keeps, bool Small)
+    > _keepsViews = new();
+
+    /// <summary>SE-3241: the node reads a view that isn't Base64. It said so with the answer whether it keeps views.</summary>
+    private bool TakesSmallViews(NodeRegistration node) =>
+        _keepsViews.TryGetValue(node.Node, out var known)
+        && known.Epoch == node.Epoch
+        && known.Small;
+
+    /// <summary>How long a target that has never answered is asked: the player is still served by the old node, or waits
+    /// for the same target anyway.</summary>
+    internal static TimeSpan KeepsViewsPatience = TimeSpan.FromSeconds(20);
+
+    /// <summary>SE-3007: whether the node takes over what a client keeps (the node's KeptView), and why not. One from
+    /// before it and one with the key off don't, and the source clears the client's view. One that stands still, such as a
+    /// spare that builds all that comes at a swap, does what it said before (SE-3139: a player lost 152 grids and bodies
+    /// that way). Silence alone is no answer (SE-3168): it is asked again until it says something.</summary>
+    private async Task<(bool Keeps, string? Why)> KeepsViews(
+        GatewayRegistry registry,
+        string target
+    )
     {
-        try
+        var asking = Stopwatch.StartNew();
+        string silent;
+        do
         {
-            // In here: a target that is gone must not throw before FollowBody's try, or the follow never ends.
-            NodeRegistration node = ControlNode(registry, target);
-            using HttpResponseMessage answer = await _http
-                .GetAsync(node.ControlEndpoint!.TrimEnd('/') + "/cluster/keep-view")
-                .WaitAsync(TimeSpan.FromSeconds(1));
-            return answer.IsSuccessStatusCode
-                && JsonDocument
-                    .Parse(await answer.Content.ReadAsStringAsync())
-                    .RootElement.GetProperty("keeps")
-                    .GetBoolean();
-        }
-        catch (Exception)
+            try
+            {
+                // In here: a target that is gone must not throw before FollowBody's try, or the follow never ends.
+                NodeRegistration node = ControlNode(registry, target);
+                try
+                {
+                    return await AskKeepsViews(node).WaitAsync(TimeSpan.FromSeconds(1))
+                        ? (true, null)
+                        : (false, "it said no");
+                }
+                catch (Exception failure)
+                {
+                    if (
+                        _keepsViews.TryGetValue(node.Node, out var known)
+                        && known.Epoch == node.Epoch
+                    )
+                        return (known.Keeps, known.Keeps ? null : "it said no before");
+                    silent = failure.Message;
+                }
+            }
+            catch (InvalidOperationException gone)
+            {
+                silent = gone.Message;
+                break;
+            }
+            await Task.Delay(100);
+        } while (asking.Elapsed < KeepsViewsPatience);
+        Console.WriteLine(
+            $"WARNING: {target} hasn't said in {asking.ElapsedMilliseconds} ms whether it takes over views ({silent}): a client that goes there now loses its view"
+        );
+        return (false, "no answer: " + silent);
+    }
+
+    private async Task<bool> AskKeepsViews(NodeRegistration node)
+    {
+        using HttpResponseMessage answer = await _http.GetAsync(
+            node.ControlEndpoint!.TrimEnd('/') + "/cluster/keep-view"
+        );
+        if (answer.StatusCode == HttpStatusCode.NotFound)
         {
+            _keepsViews[node.Node] = (node.Epoch, false, false);
             return false;
         }
+        using JsonDocument said = JsonDocument.Parse(
+            await answer.EnsureSuccessStatusCode().Content.ReadAsStringAsync()
+        );
+        bool keeps = said.RootElement.GetProperty("keeps").GetBoolean();
+        // wire: older nodes send no smallViews.
+        bool small =
+            said.RootElement.TryGetProperty("smallViews", out JsonElement reads)
+            && reads.GetBoolean();
+        _keepsViews[node.Node] = (node.Epoch, keeps, small);
+        return keeps;
     }
+
+    /// <summary>Asks each node that hasn't answered in its epoch, spares too: before anyone goes there.</summary>
+    private Task LearnWhoKeepsViews() =>
+        Task.WhenAll(
+            (_registry?.Nodes() ?? [])
+                .Where(node =>
+                    node.Role == NodeRole.Regular
+                    && node.State == NodeState.Active
+                    && !string.IsNullOrEmpty(node.ControlEndpoint)
+                    && !(
+                        _keepsViews.TryGetValue(node.Node, out var known)
+                        && known.Epoch == node.Epoch
+                    )
+                )
+                .Select(async node =>
+                {
+                    try
+                    {
+                        await AskKeepsViews(node).WaitAsync(KeepWarmInterval);
+                    }
+                    // It starts or stands still: asked again the next time.
+                    catch (Exception) { }
+                })
+        );
 
     private async Task FollowBody(CharacterFollow follow)
     {
@@ -336,6 +421,8 @@ internal sealed partial class DirectGateway
         // A hop the target never got a body of: the source keeps the body if the hop fails.
         bool hopKept = follow.Grant < 0;
         var arrived = new StrongBox<bool>();
+        // SE-3167: the session whose view the follow took. One the client opened since then isn't the follow's to end.
+        var carried = new StrongBox<ClientSession?>();
         // SE-2985: a session already on the target has nothing to follow, so a failure leaves it alone. Asked before the
         // move: a switch that fails halfway may name the target as well.
         bool there = SessionOn(follow.Client, follow.Target);
@@ -346,12 +433,13 @@ internal sealed partial class DirectGateway
         if (hopKept)
             registry.CharacterMoveStarted(follow.Client);
         // Asked while the unit's start is waited for, so it costs the player nothing.
-        Task<bool> keeps = KeepsViews(registry, follow.Target);
+        Task<(bool, string?)> keeps = KeepsViews(registry, follow.Target);
         try
         {
             // A hop: the source keeps the session of the body as sent from now on, as at a flip's T.
             if (follow.Grant < 0)
             {
+                await keeps;
                 await BeginBodyMove();
                 moving = true;
                 await WakeTarget(follow);
@@ -429,7 +517,7 @@ internal sealed partial class DirectGateway
                 await BeginBodyMove();
                 moving = true;
             }
-            (outcome, switchedMs) = await CarryBody(follow, watch, arrived, keeps, steps);
+            (outcome, switchedMs) = await CarryBody(follow, watch, arrived, keeps, steps, carried);
             // A hop whose body sat down or died on the source meanwhile: the source keeps it and the session.
             if (outcome == "kept")
                 return;
@@ -482,6 +570,7 @@ internal sealed partial class DirectGateway
                 && !movedOn
                 && (!follow.Retry || SessionOn(follow.Client, follow.Source))
                 && _clients.TryGetValue(follow.Client, out ClientSession? stranded)
+                && (carried.Value == null || ReferenceEquals(carried.Value, stranded))
             )
                 ForceReconnect(
                     stranded,
@@ -525,13 +614,16 @@ internal sealed partial class DirectGateway
     /// <summary>The steps of a follow once the body may go (SE-2940), shared by the flip's follow and SE-2943's send of a
     /// body alone: the source lets the client go and hands over a standing body, the target takes the body and binds the
     /// client's view, the session switches, the source drops what it kept. <paramref name="arrived"/>, when given, turns
-    /// true once the target holds the body. Answers the outcome and when the session switched.</summary>
+    /// true once the target holds the body. Answers the outcome and when the session switched.
+    /// SE-3167: only the session whose view was taken switches (<paramref name="carried"/>). When it ends meanwhile, the body
+    /// goes on alone, as an offline player's does, and the client's next session joins where the body is.</summary>
     private async Task<(string Outcome, long SwitchedMs)> CarryBody(
         CharacterFollow follow,
         Stopwatch watch,
         StrongBox<bool>? arrived,
-        Task<bool>? keepsViews = null,
-        StringBuilder? steps = null
+        Task<(bool Keeps, string? Why)>? keepsViews = null,
+        StringBuilder? steps = null,
+        StrongBox<ClientSession?>? carried = null
     )
     {
         GatewayRegistry registry = _registry!;
@@ -540,39 +632,67 @@ internal sealed partial class DirectGateway
         // SE-2943: a source closed meanwhile still runs until it is Empty, and lets the body go.
         NodeRegistration source = ControlNode(registry, follow.Source, closed: true);
         NodeRegistration target = ControlNode(registry, follow.Target);
-        _clients.TryGetValue(follow.Client, out ClientSession? session);
-        if (session?.Client == null)
-            session = null;
+        ClientSession? Connected() =>
+            _clients.TryGetValue(follow.Client, out ClientSession? current)
+            && current.Client != null
+                ? current
+                : null;
+        ClientSession? session = Connected();
         // A body alone (a hop, grant -1, or a send, unit 0): the source refuses its release when the body sat down,
         // died or rides a flip meanwhile, and keeps it and the session.
         bool alone = follow.Grant < 0 || follow.Unit == 0;
-        bool keep = session != null && await (keepsViews ?? KeepsViews(registry, follow.Target));
+        (bool keep, string? cleared) =
+            session == null
+                ? (false, "no client")
+                : await (keepsViews ?? KeepsViews(registry, follow.Target));
+        // The target may take a while to answer. Nothing of the client was touched before this.
+        if (session != null)
+            session = Connected();
+        if (carried != null)
+            carried.Value = session;
+        if (session != null)
+            steps?.Append(keep ? " view=kept" : $" view=cleared why=\"{cleared}\"");
         // SE-3007: the client never arrived at the source: its view is still the one from the node before.
-        string? unadopted =
+        PlayerView? unadopted =
             session == null ? null : Interlocked.Exchange(ref session.UnadoptedView, null);
-        if (unadopted != null && !keep)
+        bool small = keep && TakesSmallViews(target);
+        if (unadopted != null && (!keep || unadopted.Bytes != null && !small))
             throw new InvalidOperationException(
                 $"{target.Node} doesn't take over the view the client has"
             );
         JsonElement released;
+        byte[]? view;
+        string? direct =
+            small && unadopted == null && KeepsViewInRegion(source.Node, target.Node)
+                ? Guid.NewGuid().ToString("N")
+                : null;
         try
         {
-            released = await PostNode(
+            (released, view) = await FetchView(
                 source,
-                $"character-release?client={follow.Client}&online={(session != null && unadopted == null ? "true" : "false")}{(alone ? "&alone=true" : "")}{(keep ? "&keep=true" : "")}",
-                null
+                $"character-release?client={follow.Client}&online={(session != null && unadopted == null ? "true" : "false")}{(alone ? "&alone=true" : "")}{(keep ? "&keep=true" : "")}{(small ? "&small=true" : "")}{(direct == null ? "" : $"&to={Uri.EscapeDataString(target.Node)}&change={direct}")}"
             );
         }
         catch when (alone)
         {
             return ("kept", -1);
         }
-        string? state =
-            released.TryGetProperty("state", out JsonElement s)
+        // wire: older nodes send no sent, and give the view.
+        int sent = released.TryGetProperty("sent", out JsonElement bytes) ? bytes.GetInt32() : 0;
+        PlayerView? state =
+            view != null ? new PlayerView(null, view)
+            : released.TryGetProperty("state", out JsonElement s)
             && s.ValueKind == JsonValueKind.String
-                ? s.GetString()
-                : unadopted;
+                ? new PlayerView(s.GetString())
+            : sent > 0 ? new PlayerView(null, Source: source, Change: direct)
+            : unadopted;
         Done("released");
+        if (state != null)
+            steps?.Append(
+                state.Source != null
+                    ? $" viewBytes={sent} viewDirect=true"
+                    : $" viewBytes={state.Bytes?.Length ?? state.Text!.Length}"
+            );
         await CarryDeath(follow.Client, released, target);
         if (
             released.TryGetProperty("body", out JsonElement body)
@@ -587,24 +707,34 @@ internal sealed partial class DirectGateway
             // A seated pilot arrived in the carrier's final state, before the release.
             arrived.Value = true;
         if (session != null && state != null)
-        {
-            string bind = $"character-bind?client={follow.Client}";
-            if (keep)
-                // Only tells the target that the client's join is a move. The answer isn't waited for: between regions
-                // that is a round trip in which the player stands still. The adopt binds the state.
-                _ = PostNode(target, bind, "")
-                    .ContinueWith(
-                        x => Console.WriteLine($"{bind} failed: {x.Exception!.Message}"),
-                        TaskContinuationOptions.OnlyOnFaulted
+            try
+            {
+                EnsureCurrentClientSession(session);
+                string bind = $"character-bind?client={follow.Client}";
+                if (keep)
+                    // Only tells the target that the client's join is a move. The answer isn't waited for: between regions
+                    // that is a round trip in which the player stands still. The adopt binds the state.
+                    _ = PostNode(target, bind, "")
+                        .ContinueWith(
+                            x => Console.WriteLine($"{bind} failed: {x.Exception!.Message}"),
+                            TaskContinuationOptions.OnlyOnFaulted
+                        );
+                else
+                    state = new PlayerView(
+                        (await PostNode(target, bind, state.Text)).GetProperty("state").GetString()
                     );
-            else
-                state = (await PostNode(target, bind, state)).GetProperty("state").GetString()!;
-            Done("bound");
-            await MoveSessionToBody(session, target, state, bind: keep, done: Done);
-            switchedMs = watch.ElapsedMilliseconds;
-        }
+                Done("bound");
+                await MoveSessionToBody(session, target, state, bind: keep, done: Done);
+                switchedMs = watch.ElapsedMilliseconds;
+            }
+            catch (Exception ended) when (!IsCurrentClientSession(session))
+            {
+                Console.WriteLine(
+                    $"Character follow of client {follow.Client}: its session ended before it switched to {follow.Target} ({ended.Message}); the body goes on alone"
+                );
+            }
         await DropCopy(follow, source, switched: switchedMs >= 0);
-        return (session != null && state != null ? "switched" : "moved", switchedMs);
+        return (switchedMs >= 0 ? "switched" : "moved", switchedMs);
     }
 
     /// <summary>SE-3135: the source lets go of its copy of the body. That may fail once the client has switched, when the
@@ -629,7 +759,7 @@ internal sealed partial class DirectGateway
     private async Task MoveSessionToBody(
         ClientSession session,
         NodeRegistration target,
-        string? state,
+        PlayerView? state,
         NodeRegistration? deadSource = null,
         bool bind = false,
         Action<string>? done = null
@@ -644,6 +774,7 @@ internal sealed partial class DirectGateway
         bool healthy = true;
         string? respawn = null,
             preview = null;
+        DateTime asked = DateTime.UtcNow;
         try
         {
             if (deadSource != null)
@@ -656,7 +787,7 @@ internal sealed partial class DirectGateway
                     $"character-bodyless?client={session.ClientId}",
                     null
                 );
-                state = left.GetProperty("state").GetString();
+                state = new PlayerView(left.GetProperty("state").GetString());
                 // The respawn the player already chose goes on at the target. wire: older nodes send none.
                 if (left.TryGetProperty("respawn", out JsonElement chosen))
                     respawn = chosen.GetString();
@@ -691,18 +822,44 @@ internal sealed partial class DirectGateway
                 }
             );
             if (deadSource != null)
-                preview = await LateRoom(deadSource, session.ClientId) ?? preview;
-            AttachBackend(session);
-            for (var asking = Stopwatch.StartNew(); ; )
                 try
                 {
-                    await PostNode(
+                    (string? room, string? pressed) = await LateRoom(deadSource, session.ClientId);
+                    preview = room ?? preview;
+                    respawn = pressed ?? respawn;
+                }
+                catch (Exception e)
+                {
+                    // The source took the room with it. An older node has no such route.
+                    string? passed = RoomSince(session, asked - RoomSlack);
+                    Console.WriteLine(
+                        $"Client {session.ClientId}: no answer from {deadSource.Node} about a room selected late{(passed == null ? "" : ", it goes on with the one the client asked for")}: {e.Message}"
+                    );
+                    preview = passed ?? preview;
+                }
+            AttachBackend(session);
+            // SE-3241: the target holds a view that is sent as bytes, under this name, and adopts the client once for it.
+            string? change =
+                state.Change ?? (state.Bytes == null ? null : Guid.NewGuid().ToString("N"));
+            bool held = state.Source != null,
+                lost = false;
+            // From its first answer on: sending the view has a limit of its own.
+            Stopwatch? asking = null;
+            bool AsksOn() =>
+                (asking ??= Stopwatch.StartNew()).Elapsed < AdoptReadyLimit - 1.5 * AdoptReadyWait;
+            while (true)
+                try
+                {
+                    await AskAdoption(
+                        session,
                         target,
                         $"adopt-ready?client={session.ClientId}&adopt=true&waitMs={(long)AdoptReadyWait.TotalMilliseconds}"
                             + (bind ? "&bind=true" : "")
                             + (respawn == null ? "" : "&respawn=" + Uri.EscapeDataString(respawn))
-                            + (preview == null ? "" : "&preview=" + Uri.EscapeDataString(preview)),
-                        state
+                            + (preview == null ? "" : "&preview=" + Uri.EscapeDataString(preview))
+                            + (change == null ? "" : "&change=" + change)
+                            + (held ? "&held=true" : ""),
+                        held ? null : state
                     );
                     break;
                 }
@@ -710,8 +867,22 @@ internal sealed partial class DirectGateway
                 catch (InvalidOperationException notReady)
                     when (notReady.Message.Contains("answered 503", StringComparison.Ordinal)
                         && (deadSource != null || !_nextFollows.ContainsKey(session.ClientId))
-                        && asking.Elapsed < AdoptReadyLimit - AdoptReadyWait / 2
-                    ) { }
+                        && AsksOn()
+                    )
+                {
+                    held = change != null;
+                }
+                // The answer was lost, once: the target knows whether it has adopted the client.
+                catch (HttpRequestException) when (change != null && !lost)
+                {
+                    held = lost = true;
+                }
+                catch (InvalidOperationException gone)
+                    when (held && gone.Message.Contains("answered 410", StringComparison.Ordinal))
+                {
+                    held = false;
+                    state = await InHand(state, session.ClientId);
+                }
                 catch (InvalidOperationException notReady)
                     when (notReady.Message.Contains("answered 503", StringComparison.Ordinal)
                         && deadSource == null
@@ -719,7 +890,7 @@ internal sealed partial class DirectGateway
                     )
                 {
                     // The body left the target again. The next follow takes the view along.
-                    session.UnadoptedView = state;
+                    session.UnadoptedView = await InHand(state, session.ClientId);
                     throw;
                 }
         }
@@ -751,29 +922,89 @@ internal sealed partial class DirectGateway
         }
     }
 
+    /// <summary>SE-3167: per client, the session for which a node is asked to adopt the client just now.</summary>
+    private readonly ConcurrentDictionary<ulong, ClientSession> _adoptionAsks = new();
+
+    /// <summary>The node adopts whichever session of the client it has, and then sends it nothing the state says it
+    /// already got. So the session is checked before each request, and a join waits for the one under way
+    /// (<see cref="RouteOfJoin"/>): a client that came back would stay without a character.</summary>
+    private async Task AskAdoption(
+        ClientSession session,
+        NodeRegistration target,
+        string request,
+        PlayerView? state
+    )
+    {
+        _adoptionAsks[session.ClientId] = session;
+        try
+        {
+            EnsureCurrentClientSession(session);
+            if (state?.Bytes is { } view)
+                // Again and again, for the target takes the client's join for a move only for a while after it.
+                await SendView(target, request, view, $"character-bind?client={session.ClientId}");
+            else
+                await PostNode(target, request, state?.Text);
+        }
+        finally
+        {
+            _adoptionAsks.TryRemove(new(session.ClientId, session));
+        }
+    }
+
+    /// <summary>Where a joining client goes (<see cref="GatewayRegistry.ResolveClientRoute"/>).</summary>
+    private ClientRoute? RouteOfJoin(ulong client) =>
+        _adoptionAsks.ContainsKey(client)
+            ? throw new RegistryBusyException(
+                $"Client {client}: a node is still asked to take over its last session"
+            )
+            : _registry?.ResolveClientRoute(client);
+
     /// <summary>How long a dead player's switch waits for <see cref="LateRoom"/>: its client is held meanwhile.</summary>
     private static readonly TimeSpan LateRoomWait = TimeSpan.FromSeconds(2);
 
     /// <summary>SE-3098: the medical room a dead player selected after <paramref name="source"/> let it go and before
-    /// the Gateway held its packets. The source has them all: it acknowledged the detach, which came after them. Null
-    /// for none, and when the source doesn't answer: the player can select the room again.</summary>
-    private async Task<string?> LateRoom(NodeRegistration source, ulong client)
+    /// the Gateway held its packets. The source has them all: it acknowledged the detach, which came after them. With
+    /// it comes the respawn the player asked for in that time. Null for none; throws when the source doesn't answer.</summary>
+    private async Task<(string? Room, string? Respawn)> LateRoom(
+        NodeRegistration source,
+        ulong client
+    )
     {
-        try
-        {
-            JsonElement late = await PostNode(source, $"character-late-room?client={client}", null)
-                .WaitAsync(LateRoomWait);
-            return late.TryGetProperty("preview", out JsonElement room) ? room.GetString() : null;
-        }
-        catch (Exception e)
-        {
-            // An older node has no such route.
-            Console.WriteLine(
-                $"Client {client}: no answer from {source.Node} about a room selected late: {e.Message}"
-            );
-            return null;
-        }
+        JsonElement late = await PostNode(source, $"character-late-room?client={client}", null)
+            .WaitAsync(LateRoomWait);
+        // wire: older nodes send no respawn.
+        return (
+            late.TryGetProperty("preview", out JsonElement room) ? room.GetString() : null,
+            late.TryGetProperty("respawn", out JsonElement respawn) ? respawn.GetString() : null
+        );
     }
+
+    /// <summary>A request this much older than the switch may have reached the source after it let the client go.</summary>
+    private static readonly TimeSpan RoomSlack = TimeSpan.FromSeconds(1);
+
+    /// <summary>SE-3104: the medical room a client asked its node for last, in the nodes' form. The game asks once, and the
+    /// node that got the request may be gone (<see cref="MoveSessionToBody"/>).</summary>
+    internal sealed record AskedRoom(ReplicationRequest Request, DateTime At);
+
+    private static void NoteRoom(ClientSession session, ReplicationRequest asked)
+    {
+        if (asked.Add && asked.Medical != 0)
+            session.Room = new AskedRoom(asked, DateTime.UtcNow);
+        else if (!asked.Add && session.Room?.Request.Entity == asked.Entity)
+            session.Room = null;
+    }
+
+    private static string? RoomSince(ClientSession session, DateTime since) =>
+        session.Room is { } room && room.At >= since
+            ? JsonSerializer.Serialize(
+                new
+                {
+                    room.Request.Entity,
+                    room.Request.Medical,
+                    room.Request.Flags,
+                }
+            )
+            : null;
 
     private static NodeRegistration ControlNode(
         GatewayRegistry registry,
@@ -935,11 +1166,70 @@ internal sealed partial class DirectGateway
 
     private async Task<JsonElement> PostNode(NodeRegistration node, string route, string? body)
     {
-        using HttpResponseMessage response = await _http.PostAsync(
-            node.ControlEndpoint!.TrimEnd('/') + "/cluster/" + route,
-            new StringContent(body ?? string.Empty)
-        );
-        string payload = await response.Content.ReadAsStringAsync();
+        // The node holds a bind only when it has a state.
+        bool arrival =
+            route.StartsWith("character-arrive?", StringComparison.Ordinal)
+            || route.StartsWith("character-bind?", StringComparison.Ordinal)
+                && !string.IsNullOrEmpty(body);
+        using var ended = new CancellationTokenSource();
+        async Task<JsonElement> Post()
+        {
+            using HttpResponseMessage response = await (arrival ? _viewHttp : _http).PostAsync(
+                NodeUrl(node, route),
+                new StringContent(body ?? string.Empty),
+                ended.Token
+            );
+            return await AnswerOf(node, route, response, ended.Token);
+        }
+        Task<JsonElement> call = Post();
+        if (!arrival)
+            return await call;
+        var watch = Stopwatch.StartNew();
+        await Task.WhenAny(call, Task.Delay(_http.Timeout));
+        // A node that is gone or silent gets no longer than for any other call: the move counts among MaxBodySends, and a
+        // maintenance pause waits for it.
+        while (!call.IsCompleted && watch.Elapsed < ArrivalTimeout && Heard())
+            await Task.WhenAny(call, Task.Delay(250));
+        if (!call.IsCompleted)
+            ended.Cancel();
+        try
+        {
+            return await call;
+        }
+        catch (OperationCanceledException late) when (ended.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"{node.Node} /cluster/{route.Split('?')[0]} didn't answer in {watch.ElapsedMilliseconds} ms",
+                late
+            );
+        }
+        bool Heard() =>
+            _registry!
+                .Nodes()
+                .Any(x =>
+                    x.Node == node.Node
+                    && x.Epoch == node.Epoch
+                    && x.State == NodeState.Active
+                    && DateTimeOffset.UtcNow - x.Heard < _registry.LeaseTtl
+                );
+    }
+
+    /// <summary>SE-3431: a node that still builds the ship a body stands on answers once the ship runs, after 20 s at most
+    /// (GhostGrids.DeferUntilStarted), and then has the time of any other call. Given up before that, the player was forced
+    /// to reconnect although all went well.</summary>
+    internal static TimeSpan ArrivalTimeout => TimeSpan.FromSeconds(20) + NodeCallTimeout;
+
+    private static string NodeUrl(NodeRegistration node, string route) =>
+        node.ControlEndpoint!.TrimEnd('/') + "/cluster/" + route;
+
+    private static async Task<JsonElement> AnswerOf(
+        NodeRegistration node,
+        string route,
+        HttpResponseMessage response,
+        CancellationToken ended
+    )
+    {
+        string payload = await response.Content.ReadAsStringAsync(ended);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException(
                 $"{node.Node} /cluster/{route.Split('?')[0]} answered {(int)response.StatusCode}: {payload.Trim()}"

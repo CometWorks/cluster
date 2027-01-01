@@ -281,6 +281,119 @@ def p3_con_origin_confirm(bench):
     _run(bench, committed=True)
 
 
+def p3_con_unpaid(bench):
+    """SE-2849: a player who can't pay the collateral hears so, and takes the offer once the money is there.
+
+    The refused activation had already put the time of the grant on the request, so the origin's next Reserve carried
+    another payload under the same operation. The World Authority rejected it, the origin asked again without end, and
+    the player's contract block never answered.
+    """
+    client = scenarios_contracts.CLIENT_ID
+    bench.start_cluster(nodes=[*REGULAR, "wa-1"])
+    ledger = _Ledger(bench)
+    poster = _identity(bench, "ContractUnpaidPoster")
+    bench.start_client(client)
+    bench.wait_spawned(client)
+    origin, _ = wait_until(
+        lambda: _client_partition(bench, client),
+        RECOVERY_TIMEOUT,
+        "player partition",
+    )
+    bench.cluster.post("/automatic/pause")
+    try:
+        _disable_contract_fixture_trash(ledger)
+        payer = int(
+            ledger.node(origin, f"/respawn-test-player?userId={client}")["identityId"]
+        )
+        balance = ledger.balance(payer)
+        _require(bench, "payer's opening balance is known", isinstance(balance, int))
+        collateral = balance + 1000
+        _, start, _ = _block_grid(bench, ledger, poster, 900000, origin, anyone=True)
+        _, end, _ = _block_grid(bench, ledger, poster, 930000, origin, anyone=True)
+        posted = ledger.node(
+            origin,
+            f"/contract-test-post-hauling?block={start}&end={end}&reward={REWARD}"
+            f"&collateral={collateral}&minutes=60",
+            "POST",
+        )
+        _require(bench, "courier posted", posted.get("success") is True, str(posted))
+        contract = int(posted["contractId"])
+        query = f"&userId={client}&contract={contract}&block={start}"
+
+        def player(op):
+            return ledger.node(origin, "/contract-test-rpc?op=" + op + query, "POST")
+
+        def replies(count):
+            state = player("status")
+            return state if state["acceptReplies"] >= count else None
+
+        player("watch-accept-replies")
+        player("queue-accept")
+        try:
+            refused = wait_until(
+                lambda: replies(1), 30, "the player hears that the collateral is short"
+            )
+        except Exception:
+            line = _node_line(bench, origin, "contract_ledger_unanswered kind=Reserve")
+            bench.check(f"[INFO] the origin's line: {line}", True)
+            raise
+        _require(
+            bench,
+            "one refusal, no package, no contract",
+            refused["acceptReplies"] == 1
+            and refused["packagesAfter"] == 0
+            and not refused["contract"]["active"],
+            str(refused),
+        )
+        intents = (
+            bench.cluster.config.node_data(_nodes(bench)[origin])
+            / "cluster"
+            / "contract-accepts"
+        )
+        wait_until(
+            lambda: not any(intents.glob("*.intent"))
+            and not any(intents.glob("*.release")),
+            RECOVERY_TIMEOUT,
+            "the origin removed the refused intent",
+        )
+        row = ledger.active(ledger.wa, contract, payer)
+        _require(
+            bench,
+            "the authority released the offer and took no money",
+            not row.get("reserved")
+            and not row.get("active")
+            and ledger.balance(payer) == balance,
+            str(row),
+        )
+
+        ledger.node(
+            origin, f"/banking-test-change?ownerId={payer}&amount={FUNDS}", "POST"
+        )
+        wait_until(
+            lambda: ledger.balance(payer) == balance + FUNDS,
+            RECOVERY_TIMEOUT,
+            "funded payer",
+        )
+        player("queue-accept")
+        accepted = wait_until(
+            lambda: replies(2), 60, "the same player hears back from the second click"
+        )
+        _require(
+            bench,
+            "the second click takes the offer with one package",
+            accepted["packagesAfter"] == 1 and accepted["contract"].get("active"),
+            str(accepted),
+        )
+        wait_until(
+            lambda: ledger.balance(payer) == balance + FUNDS - collateral,
+            RECOVERY_TIMEOUT,
+            "the collateral was charged once",
+        )
+        bench.exercised(contract=contract, origin=origin)
+    finally:
+        bench.cluster.post("/automatic/resume")
+
+
 def p3_con_old_authority(bench):
     """SE-1909: a World Authority that does not know Reserve (a mixed-version deploy) answers a player's acceptance.
 
@@ -421,6 +534,11 @@ SCENARIOS_CONTRACT_ORIGIN = {
     "P3-CON-ORIGIN-CONFIRM": (
         p3_con_origin_confirm,
         "Confirm a committed courier after an origin crash",
+        "3",
+    ),
+    "P3-CON-UNPAID": (
+        p3_con_unpaid,
+        "SE-2849: a player who can't pay the collateral gets an answer and can try again",
         "3",
     ),
     "P3-CON-OLD-AUTHORITY": (

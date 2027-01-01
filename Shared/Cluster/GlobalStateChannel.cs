@@ -552,6 +552,7 @@ public static class GlobalStateChannel
             return;
         }
         ApplyReplicaQueue();
+        NoteFirstState();
         string[] subsystems;
         long generation;
         lock (Sync)
@@ -573,6 +574,27 @@ public static class GlobalStateChannel
             )
                 return;
     }
+
+    /// <summary>The frame of the step that completed the World Authority's state for the first time in this process.</summary>
+    private static long m_firstStateFrame = long.MaxValue;
+
+    private static void NoteFirstState()
+    {
+        if (m_firstStateFrame != long.MaxValue || ClusterRuntime.AuthorityGeneration <= 0)
+            return;
+        lock (Sync)
+            if (PendingResync.Count != 0)
+                return;
+        Volatile.Write(ref m_firstStateFrame, MySession.Static.GameplayFrameCounter);
+    }
+
+    /// <summary>
+    /// Any thread: whether this node, seen at <paramref name="frame"/>, is still taking over the World Authority's state for
+    /// the first time. The step that does it can take minutes on a loaded host, and the Registry must not read it as a
+    /// stall (SE-3181).
+    /// </summary>
+    internal static bool FirstStatePending(long frame) =>
+        !ClusterRuntime.IsWorldAuthority && frame <= Volatile.Read(ref m_firstStateFrame);
 
     public static object Status()
     {

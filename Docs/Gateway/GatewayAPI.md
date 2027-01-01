@@ -54,15 +54,18 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   owners, mass, physical and mechanical group, a functional terminal block, a working power source, a registered
   station, the block-limit usage per builder and the safe zone blocks whose zone was on), without loading anything.
   The lists of parked ships read from here. The rows hold for one save of the unit: the owner posts them for the save
-  it parks the unit with (`POST /registry/units/offline/grids`, `{unit, stamp, grids}`, `{set}`; refused unless
-  `stamp` is the unit's newest save and it has no rows yet), and a newer save makes them stale. `unknown` counts the
-  offline units without rows; the nodes read them from the save, one unit per node every
+  it parks the unit with (`POST /registry/units/offline/grids`, `{unit, stamp, grids, bags}`, `{set}`; refused
+  unless `stamp` is the unit's newest save and it has no rows yet), and a newer save makes them stale. `bags` are the
+  `[x,y,z]` of the save's inventory bags, for the voxel reset (SE-3227); a node before it sends none, and a later post
+  adds them. `unknown` counts the offline units without rows; the nodes read rows and bags that are missing from the
+  save, one unit per node every
   `offline.gridBackfillSeconds`, with `GET .../grids/missing?after=&limit=` (`[{unit, stamp}]`). Rows read from a save
   have no m, g, mg, f, p or t: unknown, not false.
 - **Voxel reset occupancy** (SE-1595, SE-2941): `GET /registry/voxel-reset-occupancy` answers
   `{complete, reason, ageSeconds, spheres, remembered, memberless}`. `spheres` are the `[x,y,z,r]` spheres of every
-  unit, online where its owner last reported it and offline at its parked sphere, plus a 10 m sphere around each far
-  rider a unit carries. `complete` is false, with the first few unit ids in `reason`, while a unit has no known
+  unit, online where its owner last reported it and offline at its parked sphere, plus a 10 m sphere around each bag a
+  unit carries outside its sphere and each logged-off body that stands alone. A unit whose bags aren't known keeps
+  `unit.looseMeters` around it (SE-3227). `complete` is false, with the first few unit ids in `reason`, while a unit has no known
   position (made, and its owner has not reported yet). `ageSeconds`, `remembered` and `memberless` are always 0, kept
   for World Authorities before SE-2946. The World Authority's `VoxelResetService` polls it every
   `voxelReset.scanSeconds`, resets nothing while it is incomplete or its last answer is older than three scans and
@@ -70,8 +73,8 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
 - **Units** (SE-2850, SE-2851): `GET /registry/units` answers the unit owner rows; `POST /registry/units/create?unit=&node=`,
   `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=` and `/load?unit=&node=` are placement's and the tests'.
   `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=` stores a unit's auto-save, `GET /registry/units/save?unit=`
-  answers its body with the stamp in `X-Unit-Stamp`. Also `/units/summon`, `/units/respawns`, `/units/regroup`,
-  `/units/riders`, `/units/lineage` and `/units/pins`/`pin`, `/registry/unit-copies/*`, `/registry/unit-ledgers` and
+  answers its body with the stamp in `X-Unit-Stamp`. Also `/units/summon`, `/units/hold` (SE-3366), `/units/respawns`, `/units/regroup`,
+  `/units/riders`, `/units/lineage` and `/units/pins`/`pin`, `/units/kept` (SE-3262), `/registry/unit-copies/*`, `/registry/unit-ledgers` and
   `/registry/character-units` (`/follow`). See `Docs/GhostGrids.md` and StateDurability.md.
 - **Voxel resets** (SE-1706): `GET /registry/voxel-resets` answers `{storage: unixSeconds}`, the newest reset of any
   cube of each voxel storage (an asteroid resets whole, a planet by 64 m cubes). The World Authority posts the same
@@ -90,6 +93,18 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   `DELETE /admin/v1/artifacts/{id}?backup=stored`, as Quasar does once it has stored and verified the backup), absent
   until the first one since the Gateway started. A release without `backup=stored`, from a failed or interrupted
   backup, ends the retention hold but leaves `backupAt` alone (SE-1351). The nodes' bot ship cleanup (`cleanup.botShips`) runs once for each new value.
+- **NPC encounters** (SE-2130): an NPC row of the census also has `s`, the number of its MES encounter in that answer:
+  the grids of one spawn share it, and a grid no build has read counts alone. `POST /registry/npc-encounters/reserve`
+  with `{"Box": [minX, minY, minZ, maxX, maxY, maxZ], "Limit": n}` asks for a place for one more encounter in the box
+  and answers `{granted, count}`. A granted place counts for 60 s, for every node, and only in memory.
+  `GET /registry/npc-offline-cleanup?limit=` is the dry run of the offline cleanup (`npc.offlineMax` without a limit):
+  the encounter units offline, how many could go, the reasons the others stay, and the units, grids, save size,
+  antennas and ledger size a removal down to the limit would free. `globalEncounters` counts the offline units of live
+  global encounters, which stay and are in none of the other numbers. `unknown` units and those kept as `not read yet` wait
+  for a node to read their save. `emptied` counts those of the units whose MES record names no spawn, and `emptiedSplit`
+  splits them. `other` splits the NPC units without a record of MES by faction and offline time. It
+  changes nothing. `POST /registry/npc-offline-cleanup/keep` with `{"Source": name, "Grids": [ids]}` replaces the grids
+  that source wants kept, which is how the World Authority passes on the contracts' targets.
 - **Handover config**: `GET /registry/handover-config` — the node-pull side of
   `/admin/v1/handover-config`; every node, the World Authority too (SE-2036), fetches it when a
   heartbeat response's `HandoverConfigRevision` moves, and skips the keys its build does not know.
@@ -108,7 +123,8 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
 - **Clients & world state**: `GET /registry/client-routes`, `GET /registry/pod-placement`, `POST /registry/respawns/switch`,
   `GET /registry/lobby-landing`, `GET|POST /registry/voxel-bases`,
   `GET|POST /registry/voxel-journals`, `GET|POST /registry/voxel-replicas`,
-  `GET /registry/world-authority`
+  `GET /registry/world-authority`, `POST /registry/world-authority/data?node=&epoch=&root=` (the World Authority has
+  taken over the other slot's voxel journal and mod Storage, SE-3067)
 - **Steam ownership** (SE-1158): `POST /registry/steam/skins` takes `{userId, data}`, the inventory blob a client sends its
   node (base64), and answers `{skins}`, the armor and block skins Steam says are in it. Only for a player the Steam
   frontend admitted; 503 without a Steam frontend, 422 when Steam refuses the blob.

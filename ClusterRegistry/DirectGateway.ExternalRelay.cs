@@ -227,6 +227,14 @@ internal sealed partial class DirectGateway
     {
         private int _answered;
         public ulong Session => session;
+
+        /// <summary>SE-3197: whether the login is among what waits at gateway-rs; null from one that doesn't say.</summary>
+        public bool? LoginWaits =>
+            message.Json.TryGetProperty("login", out JsonElement login) ? login.GetBoolean() : null;
+        public TimeSpan Waited =>
+            message.Json.TryGetProperty("waitedMs", out JsonElement waited)
+                ? TimeSpan.FromMilliseconds(waited.GetInt64())
+                : TimeSpan.Zero;
         public NetDataReader? Data => null;
         public object RemoteEndPoint => remote;
         public string? Region => relay.Region;
@@ -515,8 +523,10 @@ internal sealed partial class DirectGateway
                 request.Reject();
                 return;
             }
-            if (_clients.ContainsKey(userId))
+            if (_clients.TryGetValue(userId, out ClientSession? existing))
             {
+                if (HeldForOtherRelay(request, existing))
+                    return;
                 Console.Error.WriteLine(
                     $"Refused Steam session with {userId}: a session is already open"
                 );
@@ -529,7 +539,7 @@ internal sealed partial class DirectGateway
             try
             {
                 if (!waitingForAccess)
-                    route = _registry?.ResolveClientRoute(userId);
+                    route = RouteOfJoin(userId);
             }
             // T-0237: "come back shortly" is resolved again at admission (AdmitValidatedClient).
             catch (RegistryBusyException busy)
@@ -575,6 +585,45 @@ internal sealed partial class DirectGateway
             if (session != null)
                 RemoveSession(session);
         }
+    }
+
+    /// <summary>A younger session isn't ended by a login on another relay, or two logins at almost the same time would
+    /// end each other. It is also how long a join without a login waits for one.</summary>
+    internal static TimeSpan RelayChangeAge = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// SE-3197: a player whose session is open on another relay. A login says that the player left it (the leave got lost),
+    /// so that session ends, as it does on Direct Transport (<see cref="OnConnectionRequest(ConnectionRequest)"/>) and as
+    /// gateway-rs ends one of its own relay. A session request or a late packet of the old connection says nothing, so the
+    /// join is held until gateway-rs reports the login. It is held for one more round after the end: the old session leaves
+    /// its node over another link than the new one comes in on. False: refuse it, as within one relay.
+    /// </summary>
+    private bool HeldForOtherRelay(ExternalJoinRequest request, ClientSession existing)
+    {
+        if (
+            request.Relay is not { } through
+            || (existing.Relay ?? _mainRelay) is not { } previous
+            || ReferenceEquals(through, previous)
+            || request.LoginWaits is not { } login
+            || !login && request.Waited >= RelayChangeAge
+        )
+            return false;
+        if (
+            login
+            && !existing.SwitchingBackend
+            && existing.DisconnectReason == null
+            && DateTimeOffset.UtcNow - existing.ConnectedAt >= RelayChangeAge
+        )
+        {
+            lock (existing.RelayLock)
+                existing.DisconnectReason ??= "logged in through another relay";
+            Console.WriteLine(
+                $"Ending client {existing.ClientId}'s session through relay {RelayName(previous)}: the player logs in again "
+                    + $"through relay {RelayName(through)} (SE-3197)"
+            );
+            RemoveDeadSession(existing, "the player logged in through another relay");
+        }
+        return request.Hold("the player's session on another relay is still open");
     }
 
     /// <summary>SteamEvent: the frontend's TicketValidated and GroupStatus callbacks, from gateway-rs.</summary>
@@ -1149,10 +1198,11 @@ internal sealed partial class DirectGateway
     }
 
     // DetachAck is ordered behind the source's remaining credit (up to 4 MiB).
-    // Only traffic on that session and link buys more time. Never attach without the ack.
+    // After the limit only traffic on that session and link buys more time. Never attach without the ack.
     private bool WaitForDetach(
         ClientSession session,
         NodeLink source,
+        TimeSpan limit,
         TimeSpan timeout,
         CancellationToken abandon
     )
@@ -1160,7 +1210,14 @@ internal sealed partial class DirectGateway
         const int maxWaits = 4;
         for (int attempt = 1; ; attempt++)
         {
-            if (WaitForSwitchSignal(session, session.DetachCompleted, timeout, abandon))
+            if (
+                WaitForSwitchSignal(
+                    session,
+                    session.DetachCompleted,
+                    attempt == 1 ? limit : timeout,
+                    abandon
+                )
+            )
                 return true;
             if (
                 attempt >= maxWaits
@@ -1383,6 +1440,11 @@ internal sealed partial class DirectGateway
             case "switchPackets":
                 // SE-3098: late are the old node's packets that came after the switch began, such as removals.
                 Console.WriteLine($"Client {session.ClientId} switch packets: {detail}");
+                return;
+            case "waited":
+                Console.WriteLine(
+                    $"Client {session.ClientId} was behind, packets waited here: {detail}"
+                );
                 return;
         }
     }
@@ -1627,11 +1689,13 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>A control frame toward a node through gateway-rs (the external half of SendNodeLink).
-    /// <paramref name="via"/>: the relay of the client's session, when the caller has it.</summary>
+    /// <paramref name="via"/>: the relay of the client's session, when the caller has it.
+    /// <paramref name="requireRelay"/>: throw instead of dropping the frame when no relay holds the link.</summary>
     private static void SendExternalNodeLink(
         NodeLink link,
         NodeLinkPacket packet,
-        RelayIpcServer? via = null
+        RelayIpcServer? via = null,
+        bool requireRelay = false
     )
     {
         // A client's frames go through the relay that terminates it (SE-2194); Global and Plugin
@@ -1643,7 +1707,11 @@ internal sealed partial class DirectGateway
             ? ClientFrameRelay(via, () => link.RelayFor?.Invoke(packet.ClientId), link.Relay)
             : link.Relay;
         if (relay == null)
+        {
+            if (requireRelay)
+                throw new IOException("Missing relay for " + link.Endpoint);
             return;
+        }
         try
         {
             switch (packet.Kind)
@@ -1719,7 +1787,12 @@ internal sealed partial class DirectGateway
                     return;
             }
         }
-        catch (IOException) { }
+        catch (IOException error) when (!requireRelay)
+        {
+            Console.Error.WriteLine(
+                $"relay: failed to send {packet.Kind} to {link.Endpoint}: {error.Message}"
+            );
+        }
     }
 
     /// <summary>SE-2220: the smallest cap any region's path MTU asks for, 0 when none does.</summary>

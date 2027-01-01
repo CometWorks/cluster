@@ -35,6 +35,11 @@ pub struct Config {
     pub allow_peer_address_change: bool,
     /// `PacketPoolSize`.
     pub packet_pool_size: usize,
+    /// Not in LiteNetLib: messages that wait on a ReliableOrdered channel leave together, as many as fit the MTU, in one
+    /// message `[this byte]([length u16 LE][message])+`. A channel carries 64 packets per round trip, whatever their size,
+    /// so on a slow link small ones would wait for each other. The receiver has to take them apart. A message that
+    /// leaves alone stays as it is, and so do fragments.
+    pub pack_waiting: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +67,7 @@ impl Default for Config {
             mtu_override: 0,
             allow_peer_address_change: false,
             packet_pool_size: 1000,
+            pack_waiting: None,
         }
     }
 }

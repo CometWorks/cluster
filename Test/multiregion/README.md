@@ -87,11 +87,28 @@ three-region run in the bed, from `Test/` on any host whose `host.env` has the s
 CLUSTER_MR_BED_HOSTS=3 CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py --bed netns --delay on P2-REGION-JOIN
 ```
 
+## Two builds in two regions
+
+The scenarios of `mixed_bench.py` run here too, with node-1 at home and node-2 in the far region. `CLUSTER_PACKAGE` is
+the build that runs now and `CLUSTER_MR_NEW_PACKAGE` the candidate; without the second one both sides run the first.
+From `Test/`:
+
+```sh
+CLUSTER_MR_REGIONS=1 CLUSTER_MR_CLIENT_REGION=far .venv/bin/python multiregion/rig.py --bed netns --delay on \
+    MIX-WA-STANDBY MIX-UNIT-ABOARD MIX-UNIT-FLIGHT
+```
+
+The client joins through the far relay. Omit `CLUSTER_MR_CLIENT_REGION` to join at home. `suite.log` has the freezes,
+the time each move took and every failed command. A selection of scenarios writes `complete: false` and cannot qualify
+a release for an online update: that takes the whole bench. The rig uses Direct Transport and cluster-hostd, so the
+Quasar part and Steam need `scripts/deploy-octahedron/online_drill.py` in the workspace repository.
+
 ## The delay
 
 On each host the interface towards the other gets a `prio` root qdisc with a fourth band that holds
 `netem delay <CLUSTER_MR_DELAY_MS>ms <CLUSTER_MR_JITTER_MS>ms` with a `pfifo` under it, so the jitter
-does not reorder packets. With three hosts every pair is delayed: the main host and each remote host
+does not reorder packets. `CLUSTER_MR_RATE_MBIT` adds a bandwidth limit in each direction (netem `rate`); without it the
+link is as fast as the machine. With three hosts every pair is delayed: the main host and each remote host
 by `CLUSTER_MR_DELAY_MS`, the two remote hosts by `CLUSTER_MR_REMOTE_PAIR_DELAY_MS` ±
 `CLUSTER_MR_REMOTE_PAIR_JITTER_MS` (75 ± 10 ms each way). An interface gets one band per peer. A
 host with `_SUDO=none` gets no qdisc: the other side of each of its pairs carries the whole round

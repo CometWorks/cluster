@@ -189,7 +189,8 @@ public static class ReplicationClientViewPatch
             client,
             tree,
             replicable => server.GetNetworkIdByObject(replicable).Value,
-            replicable => GroupsOf(server, replicable)
+            replicable => GroupsOf(server, replicable),
+            replaced: true
         );
 
     /// <summary>SE-3007: what Adopt does for one replicable the client has whole: the inventories go on from the source's
@@ -602,10 +603,13 @@ public static class ReplicationClientViewPatch
         return state;
     }
 
+    /// <param name="spared">Roots that leave the view with all below them, but the client isn't told: the next node does
+    /// that (KeptView.Unconfirmed).</param>
     public static int Prune(
         MyReplicationServer server,
         Endpoint endpoint,
-        ClientHandoverState state
+        ClientHandoverState state,
+        ICollection<IMyReplicable> spared = null
     )
     {
         if (!server.m_clientStates.TryGetValue(endpoint, out MyClient client))
@@ -722,6 +726,21 @@ public static class ReplicationClientViewPatch
                         layer.LayerPCU -= extra.PCU ?? 0;
             }
             int destroyedRoots = 0;
+            // SE-3341: a pilot's body can reach the client long before its ship. The client drops a ship that it hasn't
+            // built yet without looking for what hangs under it, so such a body needs a removal of its own.
+            foreach (IMyReplicable extra in extras)
+                if (
+                    extra is MyCharacterReplicable
+                    && ReplicationNetworkIdPatch.ParentOf(server, extra) is IMyReplicable ship
+                    && extraSet.Contains(ship)
+                    && spared?.Contains(ship) != true
+                    && client.Replicables.TryGetValue(ship, out MyReplicableClientData sent)
+                    && (sent.IsPending || sent.IsStreaming)
+                )
+                {
+                    server.RemoveForClient(extra, client, true);
+                    destroyedRoots++;
+                }
             foreach (IMyReplicable extra in extras)
             {
                 if (
@@ -729,7 +748,7 @@ public static class ReplicationClientViewPatch
                     && extraSet.Contains(parent)
                 )
                     continue;
-                server.RemoveForClient(extra, client, true);
+                server.RemoveForClient(extra, client, spared?.Contains(extra) != true);
                 destroyedRoots++;
             }
             // Skipping a child because its parent's removal will cascade to it assumes GetParent() and the
@@ -811,8 +830,16 @@ public static class ReplicationClientViewPatch
         client.IsReady = true;
     }
 
-    public static void Finish(MyReplicationServer server, Endpoint endpoint) =>
+    /// <summary>SE-3226: clients whose view went to another node for good. They stay connected here for a second or so.
+    /// One that is ready again was adopted back.</summary>
+    private static readonly ConditionalWeakTable<MyClient, object> Left = new();
+
+    public static void Finish(MyReplicationServer server, Endpoint endpoint)
+    {
         Suspended.GetOrCreateValue(server).Remove(endpoint);
+        if (server.m_clientStates.TryGetValue(endpoint, out MyClient client))
+            Left.AddOrUpdate(client, null);
+    }
 
     /// <summary>SE-2228 self-test: marks a client suspended as Prune does, without a view to prune.</summary>
     internal static void SuspendForSelfTest(MyReplicationServer server, Endpoint endpoint) =>
@@ -820,12 +847,16 @@ public static class ReplicationClientViewPatch
             .GetOrCreateValue(server)
             .Add(endpoint, new List<KeyValuePair<IMyReplicable, byte>>());
 
-    /// <summary>SE-2228: the client's view was exported for a handover and not yet resumed or finished.</summary>
+    /// <summary>SE-2228: the client's view was exported for a handover and not yet resumed, or it has left. Or it is on
+    /// its way here and its view, with the numbers to go on from, isn't there yet.</summary>
     public static bool IsSuspended(MyReplicationServer server, Endpoint endpoint) =>
         Suspended.TryGetValue(
             server,
             out Dictionary<Endpoint, List<KeyValuePair<IMyReplicable, byte>>> suspended
-        ) && suspended.ContainsKey(endpoint);
+        ) && suspended.ContainsKey(endpoint)
+        || server.m_clientStates.TryGetValue(endpoint, out MyClient client)
+            && !client.IsReady
+            && (Left.TryGetValue(client, out _) || CharacterUnits.IsArriving(endpoint.Id.Value));
 
     public static int Adopt(
         MyReplicationServer server,
@@ -1294,6 +1325,21 @@ public static class ReplicationClientViewPatch
             _ => true,
         };
 
+    /// <summary>The grid's data was taken for the client, and not all of it is out.</summary>
+    internal static bool StreamUnderWay(IMyStateGroup group, Endpoint endpoint) =>
+        group is MyStreamingEntityStateGroup<MyCubeGridReplicable> { m_clientStreamData: { } all }
+        && all.TryGetValue(endpoint, out var data)
+        && (data.CreatingData || data.ObjectData != null && data.RemainingBits > 0);
+
+    /// <summary>The next packet of a grid's stream is its last one, or close to it: they have up to 1 MB each.</summary>
+    internal static bool StreamEnds(IMyStateGroup group, Endpoint endpoint) =>
+        group is MyStreamingEntityStateGroup<MyCubeGridReplicable> { m_clientStreamData: { } all }
+        && all.TryGetValue(endpoint, out var data)
+        && !data.CreatingData
+        && data.ObjectData != null
+        && data.LastSent == null
+        && data.RemainingBits <= 8 * 1024 * 1024;
+
     private static bool StreamSent<T>(MyStreamingEntityStateGroup<T> group, Endpoint endpoint)
         where T : IMyStreamableReplicable =>
         group.m_clientStreamData == null
@@ -1422,7 +1468,8 @@ public static class ReplicationClientViewPatch
         MyClient client,
         IEnumerable<IMyReplicable> replicables,
         Func<IMyReplicable, uint> getId,
-        Func<IMyReplicable, IEnumerable<IMyStateGroup>> inventoryGroups = null
+        Func<IMyReplicable, IEnumerable<IMyStateGroup>> inventoryGroups = null,
+        bool replaced = false
     )
     {
         if (!client.IsReady)
@@ -1494,7 +1541,8 @@ public static class ReplicationClientViewPatch
                         inventoryGroups(replicable),
                         client.State.EndpointId,
                         exported.InventoryHeld,
-                        heldBudget
+                        heldBudget,
+                        replaced
                     );
             }
             state.Replicables.Add(exported);
@@ -1543,6 +1591,12 @@ public static class ReplicationClientViewPatch
     /// left to the old behaviour: the target takes its own items for the client's.</summary>
     private const int MaxHeldBytes = 1024 * 1024;
     private const int HeldItemBytes = 24;
+    private const int HeldInventoryBytes = 24;
+
+    /// <summary>The part of the budget that lists of unchanged inventories leave for those with a waiting change. What they
+    /// may take is about 10,000 stacks, 100 kB packed: a change of the node fails more often the larger the state is, when
+    /// the link loses packets (SE-3241).</summary>
+    private const int HeldReserveBytes = MaxHeldBytes * 3 / 4;
 
     /// <summary>
     /// SE-1554: an inventory's items reach a client as deltas against ClientItems, what the node knows the client
@@ -1553,13 +1607,20 @@ public static class ReplicationClientViewPatch
     /// not acknowledged, when it did not arrive, left a gap in the ids: the client then holds every later delta
     /// back and its list freezes, while mass and volume, plain Syncs, stay right. So the source's ClientItems of
     /// every inventory with a waiting change go with the view, and its unacknowledged deltas too.
+    /// SE-3245: the items of the other inventories go along as well while there is room. The target may still have an
+    /// older copy of the grid, whose items it would take for the client's: the client then showed stacks or amounts that
+    /// weren't there until the next login.
     /// </summary>
+    /// <param name="replaced">Another entity with other items takes this one's place. A ghost's items are as old as the
+    /// ghost, and nothing here changed them: without the client's items the next owner would take its own for the client's,
+    /// and an opened inventory would show the old ones for good. The same goes for a ghost whose client leaves.</param>
     /// <returns>The bytes the exported state takes, roughly.</returns>
     internal static int ExportInventoryHeld(
         IEnumerable<IMyStateGroup> groups,
         Endpoint endpoint,
         List<InventoryHeld> into,
-        int budget = int.MaxValue
+        int budget = int.MaxValue,
+        bool replaced = false
     )
     {
         int index = -1,
@@ -1575,14 +1636,16 @@ public static class ReplicationClientViewPatch
                     endpoint,
                     out MyEntityInventoryStateGroup.InventoryClientData data
                 )
-                || (
-                    !data.Dirty
-                    && data.SendPackets.Count == 0
-                    && data.FailedIncompletePackets.Count == 0
-                )
             )
                 continue;
-            InventoryHeld held = new InventoryHeld { Group = index, ItemsSaid = data.Dirty };
+            bool changed = data.Dirty || replaced || GhostGrids.IsGhost(inventory.Inventory.Owner);
+            bool said =
+                changed
+                || bytes + HeldInventoryBytes + data.ClientItems.Count * HeldItemBytes
+                    <= budget - HeldReserveBytes;
+            if (!said && data.SendPackets.Count == 0 && data.FailedIncompletePackets.Count == 0)
+                continue;
+            InventoryHeld held = new InventoryHeld { Group = index, ItemsSaid = said };
             foreach (
                 MyEntityInventoryStateGroup.InventoryDeltaInformation delta in data
                     .SendPackets.Values.Concat(data.FailedIncompletePackets)
@@ -1599,7 +1662,10 @@ public static class ReplicationClientViewPatch
                             item.Item.Content.TypeId + "/" + item.Item.Content.SubtypeName
                         )
                     );
-            int size = held.Items.Count * HeldItemBytes + held.Unsent.Sum(delta => delta.Length);
+            int size =
+                HeldInventoryBytes
+                + held.Items.Count * HeldItemBytes
+                + held.Unsent.Sum(delta => delta.Length);
             if (size > budget - bytes)
                 continue;
             bytes += size;
@@ -1640,6 +1706,8 @@ public static class ReplicationClientViewPatch
                     data.FailedIncompletePackets.Add(InventoryDeltaWire.Read(delta));
             if (each.ItemsSaid)
             {
+                if (each.Unsent.Count == 0 && SameItems(each.Items, data.ClientItems))
+                    continue;
                 data.ClientItems.Clear();
                 data.ClientItemsSorted.Clear();
                 foreach (MyEntityInventoryStateGroup.ClientInvetoryData row in HeldRows(each))
@@ -1652,6 +1720,25 @@ public static class ReplicationClientViewPatch
             markDirty(inventories[each.Group]);
         }
         return held.Count;
+    }
+
+    private static bool SameItems(
+        List<InventoryHeldItem> held,
+        List<MyEntityInventoryStateGroup.ClientInvetoryData> own
+    )
+    {
+        if (held.Count != own.Count)
+            return false;
+        for (int i = 0; i < held.Count; i++)
+            if (
+                held[i].ItemId != own[i].Item.ItemId
+                || held[i].AmountRaw != own[i].Amount.RawValue
+                || held[i].Gas != own[i].GasAmount
+                || !MyDefinitionId.TryParse(held[i].Definition, out MyDefinitionId id)
+                || id != own[i].Item.Content.GetId()
+            )
+                return false;
+        return true;
     }
 
     /// <summary>The source's record of the client's items as rows of the target's record. An item of a definition this

@@ -12,13 +12,15 @@ plain ghost the withdrawn grant leaves.
                    counts the unit once, and node-2's own limit verdict sees the same total
   offline-antenna  a unit with a broadcasting antenna is unloaded: the antenna stays in the World Authority's antenna
                    graph with the origin unit:ID
+  flying-antenna   the same with a ship that flies at 100 m/s when it is unloaded (SE-3263): the antenna is where the
+                   ship was parked, not where the last regular report had it
   offline-jump     the jump obstacle query of a departure node gets the offline unit's grid box from the World Authority
   contract-ghost   an offer posted at the unit's contract block: node-2's shadow doesn't offer it as well, and after a
                    flip to node-2 the cluster offers it once, on node-2
   ghost-store      node-2 stores node-1's unit at a Services terminal through its ghost: refused, the unit keeps flying
                    on node-1 and no stored copy appears
   offline-safezone a unit with a safe zone that is on is unloaded: the World Authority's safe zone ledger keeps the
-                   zone under the offline origin, and node-2 still lists it
+                   zone under the offline origin, and node-2 still lists it, with its center
   cleaner-unit     an ownerless 8-block armor wreck is a unit of node-1: the wreckage cleaner removes it
                    (cleanup.wreckSeconds 10) and its log line names the unit
   remote-pull      node-1's partition-of answers the unit of a unit grid: the remote pull's summons look it up there.
@@ -47,8 +49,11 @@ Prints a line per check and PASS or FAIL.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import math
 import random
+import re
 import time
 from datetime import datetime, timezone
 
@@ -62,6 +67,7 @@ CASES = [
     "offline-pcu",
     "ghost-pcu",
     "offline-antenna",
+    "flying-antenna",
     "offline-jump",
     "contract-ghost",
     "ghost-store",
@@ -350,6 +356,48 @@ def case_offline_antenna(bench, fx: Fixture, index: int) -> None:
     )
 
 
+def case_flying_antenna(bench, fx: Fixture, index: int) -> None:
+    spawned = fx.station("flying-antenna", index, "&antenna=1&static=0")
+    grid = spawned["grid"]
+    time.sleep(
+        12
+    )  # the first report has gone; a moving unit's next one is a minute away
+    # Offline production observes a moving ship for a minute before it parks, long enough for that next report.
+    bench.cluster.handover_config({"offline.compensate": "false"})
+    try:
+        node(bench, N1, f"/shadow-test-push?grids={grid}&mps=100", "POST")
+        fx.unload("flying-antenna", grid)
+    finally:
+        bench.cluster.handover_config({"offline.compensate": "true"})
+    ledger = next(r for r in ledgers(bench) if r["Unit"] == grid)
+    builder = base64.b64decode(json.loads(ledger["Antennas"])[0]["Builder"]).decode()
+    place = re.search(r'Position x="(\S+)" y="(\S+)" z="(\S+)"', builder)
+    antenna = [float(v) for v in place.groups()]
+    *parked, radius = row(bench, grid)["Sphere"]
+    flown = math.dist(parked, (index * 20000.0, 0.0, 50000.0))
+    off = math.dist(antenna, parked)
+    sphere = math.dist(ledger["Spheres"][0][:3], parked)
+    bench.record(
+        "flying-antenna",
+        {"flown": flown, "antenna": antenna, "parked": parked, "ledger": ledger},
+    )
+    bench.check(
+        "flying-antenna: the ship flew before it was unloaded",
+        flown > 500,
+        f"{flown:.0f} m",
+    )
+    bench.check(
+        "flying-antenna: the offline antenna is where the ship was parked",
+        off <= radius + 1,
+        f"{off:.1f} m from the parked position, radius {radius:.1f}",
+    )
+    bench.check(
+        "flying-antenna: the offline unit's grid sphere is there too (jump obstacles)",
+        sphere <= 1,
+        f"{sphere:.1f} m from the parked position",
+    )
+
+
 def case_offline_jump(bench, fx: Fixture, index: int) -> None:
     spawned = fx.station("offline-jump", index)
     grid = spawned["grid"]
@@ -557,6 +605,13 @@ def case_offline_safezone(bench, fx: Fixture, index: int) -> None:
         bool(online) and on.get("enabled") is True,
         json.dumps({"on": on, "wa": views.get(WA)}),
     )
+
+    def center():
+        """The zone's center in node-2's view of the others' zones (SE-3048)"""
+        rows = node(bench, N2, "/safe-zone-ledger")["remote"]
+        return next((z.get("center") for z in rows if z["block"] == block), None)
+
+    online_center = poll(center, SETTLE)
     fx.unload("offline-safezone", grid)
     offline = poll(lambda: under(WA, "offline:partitions"), SETTLE)
     remote = poll(
@@ -578,6 +633,12 @@ def case_offline_safezone(bench, fx: Fixture, index: int) -> None:
         "offline-safezone: node-2 still lists the zone",
         bool(remote),
         json.dumps(node(bench, N2, "/safe-zone-ledger")["remote"]),
+    )
+    offline_center = center()
+    bench.check(
+        "offline-safezone: node-2 has the zone's center, the same online and offline",
+        bool(online_center) and online_center == offline_center,
+        json.dumps({"online": online_center, "offline": offline_center}),
     )
 
 
@@ -645,12 +706,12 @@ def case_remote_pull(bench, fx: Fixture, index: int) -> None:
     )
 
 
-def covers(sphere, grids: list[dict], loose: float) -> bool:
-    """The sphere, less the unit.looseMeters the Registry grows it by, holds each grid's bounding sphere (1 m slack)."""
+def covers(sphere, grids: list[dict]) -> bool:
+    """The sphere holds each grid's bounding sphere (1 m slack) and is no larger than the unit (SE-3227)."""
     x, y, z, radius = sphere[:4]
-    return all(
+    return radius < 500 and all(
         sum((a - b) ** 2 for a, b in zip((x, y, z), g["center"])) ** 0.5 + g["radius"]
-        <= radius - loose + 1
+        <= radius + 1
         for g in grids
     )
 
@@ -684,21 +745,19 @@ def case_rest_join(bench, fx: Fixture, index: int) -> None:
     )
     if not unit:
         return
-    config = bench.cluster.handover_config()
-    loose = float((config.get("config") or config).get("unit.looseMeters") or 1000)
 
     def occupancy():
         return bench.cluster.get("/registry/voxel-reset-occupancy")
 
     def held():
-        return any(covers(s, grids, loose) for s in occupancy()["spheres"])
+        return any(covers(s, grids) for s in occupancy()["spheres"])
 
     online = poll(held, SETTLE)
     rows = {"online": row(bench, unit)}
     bench.check(
         "rest-join: the voxel reset occupancy holds a sphere around both stations",
         bool(online),
-        json.dumps({"grids": grids, "row": rows["online"], "loose": loose})[:600],
+        json.dumps({"grids": grids, "row": rows["online"]})[:600],
     )
     bench.cluster.post(f"/registry/units/unload?unit={unit}")
     gone = poll(
@@ -718,7 +777,6 @@ def case_rest_join(bench, fx: Fixture, index: int) -> None:
         {
             "unit": unit,
             "grids": grids,
-            "loose": loose,
             "rows": rows,
             "occupancy": occupancy(),
         },

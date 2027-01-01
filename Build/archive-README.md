@@ -11,7 +11,7 @@ variables.
 Every node is the stock `DedicatedServer64` started through `MagnetarInterim.bin`; the cluster
 behaviour comes from two plugins, `cluster-node` (a regular node) and `cluster-wa` (the World
 Authority), plus `direct-transport` for the Gateway's UDP transport. Magnetar's compatibility
-plugins (dotnet-compat, linux-compat) are fetched from the MagnetarHub on first start, so the
+plugins (dotnet-compat, linux-compat) are fetched from the Magnetar Hub on first start, so the
 host needs network access to GitHub once per node config directory.
 
 ## Requirements

@@ -27,9 +27,35 @@ public static class RemotePullService
     private static readonly Dictionary<(ulong, long), long> LastDemand = new();
     private static readonly Dictionary<ulong, Queue<long>> WakeTimes = new();
 
-    // The dead players who left this node: when, and the room they asked it for since then, if any.
-    private static readonly Dictionary<ulong, (Preview Room, long At)> Left = new();
+    // The dead players who left this node, and when.
+    private static readonly Dictionary<ulong, long> Left = new();
     private const long LeftMs = 60000;
+
+    // The respawns they asked for after that.
+    private static readonly Dictionary<ulong, string> LateRespawns = new();
+
+    /// <summary>SE-3104: the room each dead player here selected last on its respawn screen (<see cref="KeepRooms"/>).</summary>
+    private static readonly Dictionary<ulong, Selection> Selected = new();
+
+    /// <summary>How long a selection is answered again: a player who left the screen open doesn't hold a base for good.</summary>
+    private const long SelectedMs = 300000;
+
+    /// <summary>A player who is alive again keeps the pin that long, as its client may still be on its way to the room.</summary>
+    private const long AliveMs = 10000;
+
+    /// <summary>A client that has had its room for so long without a break is left to the game again.</summary>
+    private const long HeldMs = 60000;
+
+    private sealed class Selection
+    {
+        public Preview Room;
+        public long At,
+            AliveSince,
+            HeldSince,
+            MissingSince;
+        public bool Reported;
+    }
+
     private static readonly Dictionary<string, long> Counters = new();
     private static readonly HttpClient Gateway = ClusterHttp.Client(TimeSpan.FromSeconds(120));
     private static readonly string Node =
@@ -52,7 +78,8 @@ public static class RemotePullService
     {
         ClusterRuntime.AuthorizeRegistryClient(Gateway);
         ClusterReplicationDemand.Request = Request;
-        ClusterReplicationDemand.LateRoom = NoteLateRoom;
+        ClusterReplicationDemand.Room = NoteRoom;
+        ClusterReplicationDemand.Vicinity = NoteVicinity;
     }
 
     private static void Count(string outcome)
@@ -71,67 +98,257 @@ public static class RemotePullService
             };
     }
 
-    /// <summary>SE-3063: ends the preview of a medical room that dead <paramref name="user"/> waits for and gives it to
-    /// the node its session goes to (<see cref="AddPreview"/>): the client's screen asks once per selected room. Null
-    /// for none.</summary>
+    /// <summary>SE-3063: ends the preview of the medical room that dead <paramref name="user"/> selected last and gives it
+    /// to the node its session goes to (<see cref="AddPreview"/>), also when this node has shown the room already: the
+    /// client's screen asks once per selected room. Null for none.</summary>
     internal static string TakePreview(ulong user)
     {
         lock (Sync)
         {
             long now = Environment.TickCount64;
             foreach (
-                ulong gone in Left.Where(x => now - x.Value.At >= LeftMs)
-                    .Select(x => x.Key)
-                    .ToArray()
+                ulong gone in Left.Where(x => now - x.Value >= LeftMs).Select(x => x.Key).ToArray()
             )
+            {
                 Left.Remove(gone);
-            Left[user] = (null, now);
-            Demand preview = Pending.Values.FirstOrDefault(x =>
-                x.Sender.Id.Value == user && x.Medical != 0 && !x.Cancelled
-            );
-            if (preview == null)
+                LateRespawns.Remove(gone);
+            }
+            Left[user] = now;
+            LateRespawns.Remove(user);
+            CancelRooms(user, 0);
+            if (!Selected.TryGetValue(user, out Selection last) || now - last.At >= SelectedMs)
                 return null;
-            preview.Cancelled = true;
-            Pending.Remove((preview.Sender, preview.Entity));
             Count("preview-left");
-            return JsonSerializer.Serialize(
-                new Preview(preview.Entity, preview.Medical, preview.Flags)
-            );
+            return JsonSerializer.Serialize(last.Room);
         }
     }
 
-    /// <summary>SE-3098: the Gateway holds a client's packets only once this node has let the client go. A room selected
-    /// in between came here for nobody, and the client's screen doesn't ask again. The game may still know the client: it
-    /// forgets it with the disconnect.</summary>
-    private static void NoteLateRoom(Endpoint sender, long entity, long medical, byte flags)
+    private static void CancelRooms(ulong user, long but)
     {
-        lock (Sync)
-            if (Left.TryGetValue(sender.Id.Value, out var left))
-                Left[sender.Id.Value] = (new Preview(entity, medical, flags), left.At);
+        foreach (
+            Demand old in Pending
+                .Values.Where(x => x.Sender.Id.Value == user && x.Medical != 0 && x.Entity != but)
+                .ToArray()
+        )
+        {
+            old.Cancelled = true;
+            Pending.Remove((old.Sender, old.Entity));
+        }
     }
 
-    /// <summary>The room <paramref name="user"/> asked for after <see cref="TakePreview"/>, null for none. The Gateway
+    /// <summary>SE-3098: also from a client that this node has let go already. The Gateway holds its packets only from
+    /// then on, and the client's screen doesn't ask again (<see cref="TakeLateRoom"/>). The game may still know the
+    /// client: it forgets it with the disconnect.</summary>
+    private static void NoteRoom(Endpoint sender, long entity, long medical, byte flags)
+    {
+        lock (Sync)
+        {
+            Selected[sender.Id.Value] = new Selection
+            {
+                Room = new Preview(entity, medical, flags),
+                At = Environment.TickCount64,
+            };
+            CancelRooms(sender.Id.Value, entity);
+        }
+    }
+
+    /// <summary>SE-3104: the respawn screen names the grid of each room the player selects here, also when it doesn't ask
+    /// for the room: the client still has the grid, or asked for it last. That grid may be about to leave the client.
+    /// Game thread.</summary>
+    private static void NoteVicinity(ulong user, long entity)
+    {
+        if (!ClusterRuntime.IsClustered || ClusterRuntime.IsWorldAuthority || Alive(user))
+            return;
+        lock (Sync)
+            if (Selected.TryGetValue(user, out Selection same) && same.Room.Entity == entity)
+            {
+                same.At = Environment.TickCount64;
+                return;
+            }
+        ClusterRespawnPoint room = RespawnRegistryService.Points.FirstOrDefault(x =>
+            x.GridEntityId == entity && x.Working && MaySpawnAt(x, user)
+        );
+        if (room == null)
+            return;
+        Count("room-named");
+        NoteRoom(new Endpoint(new EndpointId(user), 0), entity, room.RespawnEntityId, 0);
+    }
+
+    /// <summary>SE-3104: the player pressed Respawn for this room, which is the last selection then. The screen names a
+    /// selected grid only after half a second: with the one before still noted here, its session went back there.</summary>
+    /// <param name="medical">0: something else than a medical room.</param>
+    internal static void NoteRespawn(ulong user, long medical)
+    {
+        ClusterRespawnPoint room =
+            medical == 0
+                ? null
+                : RespawnRegistryService.Points.FirstOrDefault(x => x.RespawnEntityId == medical);
+        lock (Sync)
+        {
+            if (room != null)
+            {
+                if (!Selected.TryGetValue(user, out Selection same) || same.Room.Medical != medical)
+                    NoteRoom(new Endpoint(new EndpointId(user), 0), room.GridEntityId, medical, 0);
+            }
+            else if (Selected.Remove(user))
+                CancelRooms(user, 0);
+        }
+    }
+
+    private static bool Alive(ulong user) =>
+        MySession.Static.Players.TryGetPlayerBySteamId(user, out MyPlayer player)
+        && player.Character is { IsDead: false };
+
+    /// <summary>
+    /// SE-3104, game thread, once a second: a dead player's client gets the room it selected last until it has it, and
+    /// again when it loses it. The respawn screen asks at most once per selection, and its button works only while the
+    /// client has the room. The request can end with a grid that is replaced or leaves, or not come at all
+    /// (<see cref="NoteVicinity"/>). A room that is gone, or that the player may not use, isn't asked for again, and a grid
+    /// that isn't here is called up for no longer than one request does it.
+    /// </summary>
+    internal static void KeepRooms()
+    {
+        if (MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server)
+            return;
+        List<(Endpoint Client, Preview Room)> missing = new();
+        lock (Sync)
+        {
+            long now = Environment.TickCount64;
+            long callUpMs =
+                Math.Clamp(ClusterConfig.GetInt("offline.callUpSeconds"), 1, 1200) * 1000L;
+            foreach ((ulong user, Selection selection) in Selected.ToArray())
+            {
+                if (Left.ContainsKey(user))
+                {
+                    if (now - selection.At >= LeftMs)
+                        Selected.Remove(user);
+                    continue;
+                }
+                var endpoint = new Endpoint(new EndpointId(user), 0);
+                if (
+                    now - selection.At >= SelectedMs
+                    || !server.m_clientStates.TryGetValue(endpoint, out MyClient client)
+                )
+                {
+                    Selected.Remove(user);
+                    continue;
+                }
+                Preview room = selection.Room;
+                IMyReplicable grid = GhostGrids.IsShadowGrid(room.Entity)
+                    ? null
+                    : server.m_callback.GetReplicableByEntityId(room.Entity);
+                if (Alive(user))
+                {
+                    CancelRooms(user, 0);
+                    if (selection.AliveSince == 0)
+                        selection.AliveSince = now;
+                    if (now - selection.AliveSince < AliveMs)
+                        continue;
+                    // The client takes back only what it asked for itself.
+                    if (grid != null)
+                        client.PermanentReplicables.Remove(grid);
+                    Selected.Remove(user);
+                    continue;
+                }
+                bool shown = grid != null && client.Replicables.ContainsKey(grid);
+                if (shown && client.PermanentReplicables.ContainsKey(grid))
+                {
+                    if (selection.Reported)
+                        Report(user, selection, now, "has it");
+                    selection.MissingSince = 0;
+                    selection.Reported = false;
+                    if (selection.HeldSince == 0)
+                        selection.HeldSince = now;
+                    else if (now - selection.HeldSince >= HeldMs)
+                        Selected.Remove(user);
+                    continue;
+                }
+                selection.HeldSince = 0;
+                if (!shown)
+                {
+                    if (selection.MissingSince == 0)
+                        selection.MissingSince = now;
+                    else if (!selection.Reported && now - selection.MissingSince >= WaitsMs)
+                    {
+                        selection.Reported = true;
+                        Report(user, selection, now, "still waits");
+                    }
+                }
+                if (
+                    !Pending.ContainsKey((endpoint, room.Entity))
+                    && (grid != null || now - selection.At < callUpMs)
+                    && RespawnRegistryService.Points.Any(x =>
+                        x.GridEntityId == room.Entity
+                        && x.RespawnEntityId == room.Medical
+                        && x.Working
+                        && MaySpawnAt(x, user)
+                    )
+                )
+                    missing.Add((endpoint, room));
+            }
+        }
+        foreach ((Endpoint client, Preview room) in missing)
+        {
+            Count("room-again");
+            Request(client, room.Entity, true, room.Medical, 0, room.Flags);
+        }
+    }
+
+    /// <summary>A dead player whose room takes longer than this is logged: its Respawn button is off meanwhile.</summary>
+    private const long WaitsMs = 5000;
+
+    private static void Report(ulong user, Selection selection, long now, string what) =>
+        Console.WriteLine(
+            $"[ClusterPlugin] respawn-room client={user} grid={selection.Room.Entity} room={selection.Room.Medical} {what} after {(now - selection.MissingSince) / 1000.0:f1} s"
+        );
+
+    /// <summary>The room <paramref name="user"/> selected after <see cref="TakePreview"/>, null for none. The Gateway
     /// asks once the client is detached: its last packets came before that.</summary>
     internal static string TakeLateRoom(ulong user)
     {
         lock (Sync)
         {
-            if (
-                !Left.Remove(user, out var left)
-                || left.Room == null
-                || Environment.TickCount64 - left.At >= LeftMs
-            )
+            bool left = Left.Remove(user, out long at);
+            if (!Selected.Remove(user, out Selection last) || !left || last.At < at)
                 return null;
             Count("preview-late");
-            return JsonSerializer.Serialize(left.Room);
+            return JsonSerializer.Serialize(last.Room);
         }
     }
 
-    /// <summary><paramref name="user"/> is here again: what it asked for on its last way out is void.</summary>
-    internal static void ForgetLateRoom(ulong user)
+    /// <summary>This node has let dead <paramref name="user"/> go to another one.</summary>
+    internal static bool IsLeaving(ulong user)
     {
         lock (Sync)
+            return Left.TryGetValue(user, out long at) && Environment.TickCount64 - at < LeftMs;
+    }
+
+    internal static void LeaveLateRespawn(ulong user, string respawn)
+    {
+        lock (Sync)
+            LateRespawns[user] = respawn;
+    }
+
+    /// <summary>The respawn <paramref name="user"/> asked for after <see cref="TakePreview"/>, null for none. To be taken
+    /// before <see cref="TakeLateRoom"/>.</summary>
+    internal static string TakeLateRespawn(ulong user)
+    {
+        lock (Sync)
+            return LateRespawns.Remove(user, out string respawn) ? respawn : null;
+    }
+
+    /// <summary><paramref name="user"/> is here again: what it selected on its last way out is void, and a respawn it asked
+    /// for goes on here.</summary>
+    internal static void ForgetLateRoom(ulong user)
+    {
+        string respawn = TakeLateRespawn(user);
+        lock (Sync)
+        {
             Left.Remove(user);
+            Selected.Remove(user);
+        }
+        if (respawn != null)
+            RespawnRegistryService.AddPending(respawn);
     }
 
     /// <summary>Goes on with a preview another node held for a client that came here.</summary>
@@ -139,14 +356,9 @@ public static class RemotePullService
     {
         Preview preview = JsonSerializer.Deserialize<Preview>(taken);
         Count("preview-came");
-        Request(
-            new Endpoint(new EndpointId(user), 0),
-            preview.Entity,
-            true,
-            preview.Medical,
-            0,
-            preview.Flags
-        );
+        var client = new Endpoint(new EndpointId(user), 0);
+        NoteRoom(client, preview.Entity, preview.Medical, preview.Flags);
+        Request(client, preview.Entity, true, preview.Medical, 0, preview.Flags);
     }
 
     private sealed record Preview(long Entity, long Medical, byte Flags);
@@ -176,6 +388,11 @@ public static class RemotePullService
             var key = (sender, entity);
             if (!add)
             {
+                if (
+                    Selected.TryGetValue(sender.Id.Value, out Selection left)
+                    && left.Room.Entity == entity
+                )
+                    Selected.Remove(sender.Id.Value);
                 if (Pending.Remove(key, out Demand cancelled))
                     cancelled.Cancelled = true;
                 return;

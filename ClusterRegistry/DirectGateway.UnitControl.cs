@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 
 namespace ClusterRegistry;
@@ -82,6 +83,18 @@ internal sealed partial class DirectGateway
         ReconnectSessionsAwayFromCharacter(served);
         if (registry.MaintenanceId != null)
             return;
+        // A spare that began to serve meanwhile is in no report yet: its retiring node's units would go elsewhere.
+        if (
+            !ServedNodes()
+                .Select(x => (x.Node, x.Epoch))
+                .SequenceEqual(served.Select(x => (x.Node, x.Epoch)))
+        )
+        {
+            Console.WriteLine(
+                "Unit control: the serving nodes changed while they reported, the next pass decides"
+            );
+            return;
+        }
         // Not on a partial pass: SettleRetiring reads a node without a report as owning nothing and closes it.
         HashSet<string> retiring =
             missing == null && !_automaticSuspended
@@ -89,6 +102,9 @@ internal sealed partial class DirectGateway
                 : [.. registry.RetiringNodes()];
         _unheardNodes = [.. silent.Select(x => x.Node)];
         PlaceUnits(reports);
+        // After placement, which has loaded what players came near to.
+        if (missing == null && !_automaticSuspended)
+            OfflineNpcPass(now);
         CostModel model = _costModel;
         string? rotation = RotationCause();
         string? pause =
@@ -318,6 +334,7 @@ internal sealed partial class DirectGateway
         IReadOnlySet<string> retiring
     )
     {
+        ForgetBodiesToCome(retiring.SelectMany(node => BodiesAloneOn(registry, node)));
         if (retiring.Count == 0)
             return;
         var served = reports.Select(x => x.Node.Node).ToHashSet();
@@ -336,7 +353,10 @@ internal sealed partial class DirectGateway
                     && registry.LostBodySave(client, node, answered) == null
                 )
                     continue;
-                SendBodyAlone(client, node, receiver, $"its node {node} retires");
+                if (BodyWaitsForGrids(registry, client, receiver))
+                    continue;
+                if (SendBodyAlone(client, node, receiver, $"its node {node} retires"))
+                    _bodiesToCome.Remove(client);
             }
         }
     }
@@ -463,11 +483,15 @@ internal sealed partial class DirectGateway
         long switchedMs = -1;
         bool sent = false;
         NodeRegistration? source = null;
+        var steps = new StringBuilder();
         // CharacterUnits HoldSendJoin: a join waits from here until the target reports the body.
         registry.CharacterMoveStarted(follow.Client);
         bool moving = false;
         try
         {
+            // Answered before the source lets the body go.
+            Task<(bool, string?)> keeps = KeepsViews(registry, follow.Target);
+            await keeps;
             await BeginBodyMove();
             moving = true;
             source = ControlNode(registry, follow.Source, closed: true);
@@ -499,7 +523,7 @@ internal sealed partial class DirectGateway
                 return;
             }
             sent = true;
-            (outcome, switchedMs) = await CarryBody(follow, watch, arrived);
+            (outcome, switchedMs) = await CarryBody(follow, watch, arrived, keeps, steps);
             // The body sat down, died or rides a flip on the source meanwhile: it stays there. SE-2943: so does one whose
             // release failed. The send had taken a logged-off body out of the world already, and with nobody to keep it
             // the body was gone: the client respawned.
@@ -555,7 +579,7 @@ internal sealed partial class DirectGateway
             while (_characterFollowLog.Count > 50)
                 _characterFollowLog.TryDequeue(out _);
             Console.WriteLine(
-                $"character_send client={follow.Client} {follow.Source}->{follow.Target} outcome={outcome} switchedMs={switchedMs} totalMs={watch.ElapsedMilliseconds}"
+                $"character_send client={follow.Client} {follow.Source}->{follow.Target} outcome={outcome} switchedMs={switchedMs} totalMs={watch.ElapsedMilliseconds}{steps}"
             );
         }
     }

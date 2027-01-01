@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Sandbox.Game.Entities;
+using VRage.Game;
 
 namespace ClusterPlugin;
 
@@ -20,7 +21,18 @@ internal static partial class GhostGrids
     private static long m_listedMs;
     private static string m_silentNodes = "";
 
-    internal static void Discover(JsonElement views)
+    /// <summary>SE-3398: the grids of the last list that aren't here yet, and the Registry's time of that list. A player
+    /// who is about to come waits for those around them.</summary>
+    internal sealed record LackedGrids(long AsOf, long[] Grids);
+
+    private const int MaxLacked = 500;
+    private static LackedGrids m_lacked;
+
+    /// <summary>Any thread; null before the first list, and with a Registry that doesn't date its lists.</summary>
+    internal static LackedGrids Lacked => Volatile.Read(ref m_lacked);
+
+    /// <param name="asOf">The Registry's time of the list, 0 from one that doesn't say.</param>
+    internal static void Discover(JsonElement views, long asOf)
     {
         if (views.ValueKind != JsonValueKind.Array)
             return;
@@ -40,6 +52,18 @@ internal static partial class GhostGrids
         Post(() =>
         {
             Nearby = next;
+            if (asOf != 0)
+                Volatile.Write(
+                    ref m_lacked,
+                    new LackedGrids(
+                        asOf,
+                        next.OrderBy(view => view.Value.Gap)
+                            .Select(view => view.Key)
+                            .Where(id => MyEntities.GetEntityById(id) == null)
+                            .Take(MaxLacked)
+                            .ToArray()
+                    )
+                );
             long now = Environment.TickCount64;
             foreach (long id in RetryAfter.Keys.Where(id => !next.ContainsKey(id)).ToArray())
                 RetryAfter.Remove(id);
@@ -51,7 +75,13 @@ internal static partial class GhostGrids
                     ghost.LastNear = Math.Min(now, ghost.LastNear + unheard);
             m_listedMs = now;
             NoteSilent(next);
-            int over = 0;
+            KeptView.StillThere(
+                next.Where(x => MyEntities.GetEntityById(x.Key) == null)
+                    .Select(x => (x.Key, x.Value.Silent))
+            );
+            int over = 0,
+                blocks = 0,
+                wait = 0;
             foreach (Ghost ghost in Ghosts.Values.ToArray())
             {
                 if (ghost.Unit != 0 || !ghost.Auto || !ghost.KeepIds)
@@ -77,6 +107,11 @@ internal static partial class GhostGrids
                 // SE-3116: a player leaves from it: at the next view.
                 if (Occupied(ghost.Entity))
                     continue;
+                if (!listed && !LeaseEndFits(ref blocks, ghost.Entity?.BlocksCount ?? 0))
+                {
+                    wait++;
+                    continue;
+                }
                 Watched.TryRemove(id, out _);
                 Ghosts.Remove(id);
                 // Another node has it now: its ghost comes with the next fetch.
@@ -86,8 +121,25 @@ internal static partial class GhostGrids
                     over++;
             }
             if (over != 0)
-                Log("ghosts dropped at the end of their lease: " + over);
+                Log(
+                    "ghosts dropped at the end of their lease: "
+                        + over
+                        + (wait == 0 ? "" : " wait=" + wait)
+                );
         });
+    }
+
+    /// <summary>SE-3161: a player leaves for another node, and all the ghosts it had around it run out at once. The game
+    /// closes them in one frame, 0.03 ms a block: 54 stations took 2.5 s, for everyone who stayed. So each list drops one
+    /// ghost, and more only up to this many blocks; the others go with the next lists, a second apart.</summary>
+    private const int LeaseEndBlocks = 2000;
+
+    internal static bool LeaseEndFits(ref int blocks, int more)
+    {
+        if (blocks != 0 && blocks + more > LeaseEndBlocks)
+            return false;
+        blocks += Math.Max(1, more);
+        return true;
     }
 
     /// <summary>A list comes with each heartbeat, every second.</summary>
@@ -194,6 +246,45 @@ internal static partial class GhostGrids
         });
     }
 
+    /// <summary>
+    /// Heartbeat thread (SE-3336): the Registry's answer to <see cref="AskSilent"/>, the nodes that have those grids. A ghost
+    /// that a unit's stop left here follows the flip's target. When the unit goes on from there, the ghost follows it to
+    /// its next owner; it asked the old one for its shell every second. The ghosts in this node's view are left to
+    /// <see cref="Discover"/>.
+    /// </summary>
+    internal static void TakeSources(JsonElement sources)
+    {
+        if (sources.ValueKind != JsonValueKind.Array)
+            return;
+        (string Source, long Grid)[] owned =
+        [
+            .. sources
+                .EnumerateArray()
+                .SelectMany(x =>
+                    x.GetProperty("Grids")
+                        .EnumerateArray()
+                        .Select(id => (x.GetProperty("Source").GetString(), id.GetInt64()))
+                ),
+        ];
+        Post(() =>
+        {
+            foreach ((string source, long grid) in owned)
+                if (
+                    source != NodeId
+                    && Ghosts.TryGetValue(grid, out Ghost ghost)
+                    && ghost.Unit == 0
+                    && ghost.Auto
+                    && ghost.Source != source
+                    && !Nearby.ContainsKey(grid)
+                )
+                {
+                    Log($"ghost of grid {grid} follows {source}, no longer {ghost.Source}");
+                    Follow(ghost, source);
+                    Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+                }
+        });
+    }
+
     private static bool CanDiscover(long grid) =>
         !Ghosts.ContainsKey(grid)
         && !UnitService.IsUnitGrid(grid)
@@ -204,7 +295,8 @@ internal static partial class GhostGrids
         if (Nearby.Count == 0 || Fetching.Count >= 4 || now < m_nextFetch)
             return;
         m_nextFetch = now + 50;
-        foreach (var pair in Nearby)
+        // SE-3161: the builds take their time, so what is next to a player comes first.
+        foreach (var pair in Nearby.OrderBy(pair => pair.Value.Gap))
         {
             long grid = pair.Key;
             if (
@@ -223,7 +315,27 @@ internal static partial class GhostGrids
                 try
                 {
                     byte[] snapshot = FetchSnapshot(source, grid, detail);
-                    Post(() => InstallNearby(source, grid, detail, snapshot));
+                    MyObjectBuilder_CubeGrid builder = ReadSnapshot(grid, snapshot);
+                    Post(() =>
+                    {
+                        if (IsWanted(source, grid))
+                            BuildSliced(
+                                builder,
+                                detail,
+                                keepIds: true,
+                                sliced =>
+                                    InstallNearby(
+                                        source,
+                                        grid,
+                                        detail,
+                                        builder,
+                                        snapshot.Length,
+                                        sliced
+                                    )
+                            );
+                        else
+                            Fetching.Remove(grid);
+                    });
                 }
                 catch (Exception error)
                 {
@@ -239,19 +351,30 @@ internal static partial class GhostGrids
         }
     }
 
-    private static void InstallNearby(string source, long grid, Detail detail, byte[] snapshot)
+    private static bool IsWanted(string source, long grid) =>
+        Nearby.TryGetValue(grid, out var view) && view.Source == source && CanDiscover(grid);
+
+    private static bool InstallNearby(
+        string source,
+        long grid,
+        Detail detail,
+        MyObjectBuilder_CubeGrid builder,
+        int bytes,
+        (SlicedBuild, GridState)? sliced
+    )
     {
         Fetching.Remove(grid);
-        if (!Nearby.TryGetValue(grid, out var view) || view.Source != source || !CanDiscover(grid))
-            return;
+        if (sliced?.Item1.Abandoned == true || !IsWanted(source, grid))
+            return false;
         try
         {
-            Install(source, grid, true, detail, snapshot, keepIds: true);
+            Install(source, grid, true, detail, builder, bytes, keepIds: true, sliced: sliced);
             Ghosts[grid].Discovered = true;
             Ghosts[grid].LastNear = Environment.TickCount64;
             Watched[grid] = source;
             RetryAfter.Remove(grid);
             Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+            return true;
         }
         catch
         {

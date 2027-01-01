@@ -231,12 +231,9 @@ public class EnsureCode : Attribute
     /// it targets, whether or not it declares [EnsureCode], and whether or not the hash matches.
     /// Report-only: it never throws and never blocks a load, so it is safe to run on a live node.
     ///
-    /// This exists because the hash is a RUNTIME quantity - PatchProcessor.GetCurrentInstructions
-    /// reads the method as currently loaded, so it cannot be precomputed offline against the game
-    /// DLLs and trusted. (Hashing has a Mono.Cecil overload, but it mixes in instruction OFFSETS
-    /// where the Harmony one mixes in LABELS; the two do not agree and must not be substituted for
-    /// one another.) Adding [EnsureCode] with a guessed or stale hash stops a node from starting,
-    /// so the safe order is: run this on a node, take the real hashes, then declare them.
+    /// Hash the loaded body before Harmony transpilers, including any edits a preloader
+    /// made to the assembly. Compare the offline report with a node using the same game
+    /// and preloader versions before declaring new hashes.
     ///
     /// Line format is `EnsureCode-hash <hash> <declared|-> <PatchClass>.<Method> -> <target>` so a
     /// node log can be grepped straight into a table.
@@ -389,6 +386,20 @@ public class EnsureCode : Attribute
         return "no patch method with a resolvable target was found to test the guard against";
     }
 
+    private static void LogOtherTranspilers(MethodBase target, Type patchType)
+    {
+        var others = Harmony
+            .GetPatchInfo(target)
+            ?.Transpilers.Where(t => t.PatchMethod.DeclaringType?.Assembly != patchType.Assembly)
+            .Select(t => t.owner)
+            .Distinct()
+            .ToList();
+        if (others?.Count > 0)
+            Plugin.Common.Logger?.Info(
+                $"{target.DeclaringType?.Name}.{target.Name} is also transpiled by {string.Join(", ", others)}"
+            );
+    }
+
     private IEnumerable<CodeChange> VerifyMethod(MethodInfo patchMethod)
     {
         // Null until Plugin.Common.Init runs. That is never the case on a node, but EnsureCode is
@@ -427,7 +438,9 @@ public class EnsureCode : Attribute
             foreach (var target in computed)
             {
                 var hash = HashOf(target);
-                if (!IsAllowed(hash))
+                if (IsAllowed(hash))
+                    LogOtherTranspilers(target, patchType);
+                else
                     yield return new CodeChange(
                         target as MethodInfo,
                         target as ConstructorInfo,
@@ -449,7 +462,10 @@ public class EnsureCode : Attribute
             patchedMethod != null ? patchedMethod.HashBody() : patchedConstructor.HashBody()
         ).ToString("x8");
         if (IsAllowed(methodBodyHash))
+        {
+            LogOtherTranspilers((MethodBase)patchedMethod ?? patchedConstructor, patchType);
             yield break;
+        }
 
         yield return new CodeChange(
             patchedMethod,

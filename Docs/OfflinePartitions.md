@@ -340,7 +340,8 @@ The medical room a dead player selects on the respawn screen replaces the client
 has no cooldown: the screen asks once and keeps its button disabled until the client has the room.
 While the room's base stands on the node only as the shadow of a unit on its way there, the request waits
 until the base is simulated: the start can build the base again, and a request met by the shadow is lost
-with it (SE-3098).
+with it (SE-3098). The node repeats the request until the client has the room (SE-3104, "Keeping the client's view" in
+[GhostGrids.md](GhostGrids.md)).
 
 A directed request loads onto the caller's node and reasserts while pending; an unavailable caller
 is refused without redirecting. A same-node approach refresh preserves the reservation. A second

@@ -547,7 +547,7 @@ internal sealed partial class DirectGateway
             {
                 ["revision"] = document.Revision.ToString(),
             };
-            string body = JsonSerializer.Serialize(document.Values);
+            string body = JsonSerializer.Serialize(document.ForNode().Values);
             foreach (
                 NodeRegistration node in _registry
                     .Nodes()

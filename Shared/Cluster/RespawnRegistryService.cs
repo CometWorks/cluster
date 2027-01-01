@@ -204,13 +204,25 @@ public static class RespawnRegistryService
         // Pod respawns legitimately carry NewIdentity (vanilla sets it from FirstSpawnDone), so the
         // ship check comes first; the identity recreation runs on the executing node through the
         // same seams the local pod spawn uses.
-        if (!string.IsNullOrEmpty(msg.RespawnShipId))
-            return RoutePodSpawn(msg);
         ulong userId = MyEventContext.Current.Sender.Value;
+        if (!string.IsNullOrEmpty(msg.RespawnShipId))
+        {
+            RemotePullService.NoteRespawn(userId, 0);
+            return RoutePodSpawn(msg);
+        }
         if (RejectLobbyRespawn(userId, msg.PlayerSerialId, msg.RespawnEntityId))
             return false;
         if (SpawnsLocally(msg, id => MyEntities.GetEntityById(id) is MyPlanet))
             return true;
+        RemotePullService.NoteRespawn(userId, msg.RespawnEntityId);
+        // SE-3104: this node has let the client go, and its last packets still arrive. A body made here now would be
+        // without its player. The request goes where the client goes.
+        if (RemotePullService.IsLeaving(userId))
+        {
+            QueuePendingRespawn(Guid.NewGuid(), userId, msg);
+            RemotePullService.LeaveLateRespawn(userId, TakePending(userId));
+            return false;
+        }
         // SE-2911: a medical room of a unit this node simulates. It is in no partition, so vanilla answers it here.
         if (UnitRespawns.SimulatedUnitOf(msg.RespawnEntityId) != 0)
             return true;
@@ -1271,6 +1283,8 @@ public static class RespawnRegistryService
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
         UnitRespawns.Update();
         CharacterUnits.Update();
+        if (!ClusterRuntime.IsWorldAuthority)
+            RemotePullService.KeepRooms();
         // SE-2946: the node reports no points of its own; a unit's come from UnitRespawns.
         ClusterRespawnPoint[] local = Array.Empty<ClusterRespawnPoint>();
         if (ClusterRuntime.IsWorldAuthority)

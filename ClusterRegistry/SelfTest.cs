@@ -58,6 +58,7 @@ internal static partial class SelfTest
         ("managed-roll", TestManagedRoll),
         ("managed-standby", TestManagedStandby),
         ("wa-standby-newest-slot", TestStandbyNewestSlot),
+        ("wa-data", TestWorldAuthorityData),
         ("wa-parked-holder", TestParkedWorldAuthorityHolder),
         ("managed-roll-back", TestManagedRollBack),
         ("managed-roll-gateway-only", TestManagedRollGatewayOnly),
@@ -68,7 +69,12 @@ internal static partial class SelfTest
         ("managed-recovery-update", TestManagedRecoveryUpdate),
         ("plugin-sdk-requirement", TestPluginSdkRequirement),
         ("control-payload", TestControlPayload),
+        ("store-audit-bytes", TestStoreAuditBytes),
+        ("long-save-text", TestLongSaveText),
+        ("stored-save-texts", TestStoredSaveTexts),
         ("control-body-stall", TestControlBodyStall),
+        ("frozen-owner-lookups", TestFrozenOwnerLookups),
+        ("frozen-role-requests", TestFrozenRoleRequests),
         ("admin-auth", TestAdminAuth),
         ("admin-events", TestAdminEvents),
         ("admin-operations", TestAdminOperations),
@@ -84,9 +90,11 @@ internal static partial class SelfTest
         ("steam-logon", TestSteamLogon),
         ("maintenance-pause", TestMaintenancePause),
         ("maintenance-pause-units", TestMaintenancePauseUnits),
+        ("unit-save-limit", TestUnitSaveLimit), // SE-3088
         ("roll-gate-units", TestRollGateUnits),
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),
+        ("activated-during-pass", TestActivatedDuringPass),
         ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
         ("retiring-bodyless", TestRetiringBodyless),
         ("retiring-offline-body", TestRetiringOfflineBody),
@@ -94,14 +102,19 @@ internal static partial class SelfTest
         ("character-hop-wakes", TestCharacterHopWakes),
         ("retiring-bodyless-again", TestRetiringBodylessAgain),
         ("late-room", TestLateRoom),
+        ("view-transfer", TestViewTransfer), // SE-3241
         ("late-removal", () => TestLateRemoval(external: false)), // SE-3098
         ("late-removal-external", () => TestLateRemoval(external: true)),
         ("character-follow-retry", TestCharacterFollowRetry),
+        ("keeps-views", TestKeepsViews),
         ("late-drop", TestLateDrop),
+        ("follow-ends-with-session", TestFollowEndsWithSession), // SE-3167
+        ("late-arrival", TestLateArrival), // SE-3431
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("respawn-neighbors", TestRespawnNeighbors), // SE-3020
         ("stay-home", TestUnitStayHome), // SE-3063
+        ("unit-hold", TestUnitHold), // SE-3366
         ("players-meet", TestPlayersMeet), // SE-3020
         ("contact-course", TestContactCourse), // SE-3026
         ("contact-course-regions", TestContactCourseRegions), // SE-3026
@@ -110,6 +123,7 @@ internal static partial class SelfTest
         ("rider-in-transit", TestRiderInTransit), // SE-3026
         ("region-on-foot", TestRegionOnFoot), // SE-3026
         ("start-wait", TestStartWait), // SE-3008
+        ("start-split", TestStartSplit), // SE-3439
         ("units-held-aboard", TestHeldAboard), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
@@ -135,8 +149,10 @@ internal static partial class SelfTest
         ("region-start-grace", TestRegionStartGrace), // SE-2663
         ("region-late-host-fenced", TestRegionLateHostFenced), // SE-2663
         ("region-relay-rejoin", TestRegionRelayRejoin),
+        ("region-relay-rejoin-steam", TestRegionRelayRejoinSteam),
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
         ("region-link-continuation", TestRegionLinkContinuation),
+        ("relay-round-trip", TestRelayRoundTrip), // SE-2273
         ("region-relay-steam", TestRegionRelaySteam),
         ("region-relay-same-players", TestRegionRelaySamePlayers),
         ("player-regions", TestPlayerRegions),
@@ -205,6 +221,7 @@ internal static partial class SelfTest
         ("world-authority-shutdown", TestWorldAuthorityShutdown),
         ("global-save-stands-without-authority", TestGlobalSaveStandsWithoutAuthority),
         ("simulation-stall", TestSimulationStall),
+        ("start-stall", TestStartStall), // SE-3181
         ("snapshot-expiry", TestSnapshotExpiry),
         ("lease-stall-shield", TestLeaseStallShield),
         ("lease-self-fence", TestLeaseSelfFence),
@@ -215,6 +232,9 @@ internal static partial class SelfTest
         ("unit-save-link-loss", TestUnitSaveLinkLoss),
         ("unit-save-clean-stop", TestUnitSaveCleanStop),
         ("unit-empty-holds", TestUnitEmptyHolds),
+        ("lost-empty-answer", TestLostEmptyAnswer), // SE-3181
+        ("plugin-stop", TestPluginStop), // SE-3353
+        ("lost-final-answer", TestLostFinalAnswer), // SE-3181
         ("unit-grant-lost-closed", TestUnitGrantLostClosed), // SE-2943
         ("unit-save-copies", TestUnitSaveCopies),
         ("unit-save-import-regroup", TestUnitSaveImportRegroup),
@@ -244,10 +264,15 @@ internal static partial class SelfTest
         ("unit-voxel-reset", TestUnitVoxelReset),
         ("unit-ledgers", TestUnitLedgers),
         ("unit-npc-census", TestUnitNpcCensus),
+        ("offline-npc-cleanup", TestOfflineNpcCleanup),
+        ("offline-npc-cleanup-scale", TestOfflineNpcCleanupScale),
         ("unit-npc-convert", TestUnitNpcConvert),
         ("units-only-occupancy", TestUnitsOnlyOccupancy),
         ("unit-placement", TestUnitPlacement),
         ("units-blocked-place", TestBlockedPlace), // SE-2945
+        ("unit-group-moves", TestUnitGroupMoves), // SE-3293
+        ("unit-load-moves", TestUnitLoadMoves), // SE-3358
+        ("unit-load-unmeasured", TestUnitLoadUnmeasured), // SE-3363
         ("unit-control-reassign", TestUnitControlReassign),
         ("unit-control-retiring-target", TestUnitControlRetiringTarget),
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),
@@ -288,6 +313,8 @@ internal static partial class SelfTest
         ("unit-offline-lost-owner", TestUnitOfflineLostOwner),
         ("unit-keep", TestUnitKeep), // SE-2969
         ("unload-session-aboard", TestUnloadSessionAboard), // SE-3019
+        ("unit-drain-idle", TestUnitDrainIdle), // SE-3231
+        ("unit-keeper", TestUnitKeeper), // SE-3262
         ("unit-grant", TestUnitGrant),
         ("unit-grant-refused", TestUnitGrantToOwner),
         ("unit-abandon", TestUnitAbandon),
@@ -630,7 +657,7 @@ internal static partial class SelfTest
         var wrongNodeVersion = new NetDataWriter();
         wrongNodeVersion.Put(DirectTransportConstants.ProtocolKey);
         wrongNodeVersion.Put(DirectTransportCodec.NodeLinkId);
-        wrongNodeVersion.Put("SE-ClusterNodeLink-v1");
+        wrongNodeVersion.Put("SE-ClusterNodeLink-v2");
         wrongNodeVersion.Put(CurrentToken);
         var wrongNodeReader = new NetDataReader(wrongNodeVersion.CopyData());
         Assert(
@@ -640,7 +667,7 @@ internal static partial class SelfTest
         var untokenedNodeHandshake = new NetDataWriter();
         untokenedNodeHandshake.Put(DirectTransportConstants.ProtocolKey);
         untokenedNodeHandshake.Put(DirectTransportCodec.NodeLinkId);
-        untokenedNodeHandshake.Put("SE-ClusterNodeLink-v2");
+        untokenedNodeHandshake.Put("SE-ClusterNodeLink-v4");
         var untokenedReader = new NetDataReader(untokenedNodeHandshake.CopyData());
         Assert(
             DirectTransportCodec.TryDecodeHandshake(untokenedReader, out _)
@@ -1866,6 +1893,28 @@ internal static partial class SelfTest
                     document.Revision == 2
                         && document.Values.Count == 2
                         && document.Values["tee.async"] == "true"
+                );
+                var mixed = reopened.SetHandoverConfig(
+                    new Dictionary<string, string?>
+                    {
+                        ["roll.settleSeconds"] = "5",
+                        ["roll.stepTimeoutSeconds"] = "120",
+                        ["roll.minSimSpeed"] = "0.9",
+                        ["roll.maxHandoverAborts"] = "0",
+                        ["rotation.lifetimeSeconds"] = "0",
+                        ["roll.typo"] = "1",
+                    }
+                );
+                var node = mixed.ForNode();
+                Assert(node.Revision == mixed.Revision && mixed.Revision == 3);
+                Assert(
+                    node.Values.Count == 3
+                        && node.Values["tee.async"] == "true"
+                        && node.Values["rotation.lifetimeSeconds"] == "0"
+                );
+                Assert(
+                    mixed.Values.Count == 8
+                        && reopened.HandoverConfig().Values["roll.settleSeconds"] == "5"
                 );
             }
         }
@@ -3501,7 +3550,8 @@ internal static partial class SelfTest
                 TimeSpan.FromMinutes(2)
             );
             NodeRegistration node = Register(registry, "stalled", "local", Guid.NewGuid());
-            registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1);
+            registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 0);
+            registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1); // a step since it serves: it has started
             now += TimeSpan.FromSeconds(45); // SimulationStallDrain (SE-2013)
             Assert(
                 registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1).State
@@ -6292,33 +6342,31 @@ internal static partial class SelfTest
                 nodePeers[index] = request.Accept();
                 Interlocked.Increment(ref nodeConnections[index]);
             };
-            listener.NetworkReceiveEvent += (peer, reader, _, delivery) =>
-            {
-                NodeLinkPacket packet = DirectTransportCodec.DecodeNodeLink(
-                    reader.GetRemainingBytes(),
-                    delivery
-                );
-                nodePackets.Enqueue((index, packet));
-                if (packet.Kind is NodeLinkMessage.Attach or NodeLinkMessage.Detach)
+            listener.OnNodeLinkPacket(
+                (peer, packet) =>
                 {
-                    NodeLinkMessage kind =
-                        packet.Kind == NodeLinkMessage.Attach
-                            ? NodeLinkMessage.AttachAck
-                            : NodeLinkMessage.DetachAck;
-                    NodeLinkPacket ack = new(
-                        kind,
-                        packet.ClientId,
-                        0,
-                        [],
-                        DeliveryMethod.ReliableOrdered
-                    );
-                    peer.Send(
-                        DirectTransportCodec.EncodeNodeLink(ack),
-                        (byte)(packet.ClientId % 16),
-                        ack.Delivery
-                    );
+                    nodePackets.Enqueue((index, packet));
+                    if (packet.Kind is NodeLinkMessage.Attach or NodeLinkMessage.Detach)
+                    {
+                        NodeLinkMessage kind =
+                            packet.Kind == NodeLinkMessage.Attach
+                                ? NodeLinkMessage.AttachAck
+                                : NodeLinkMessage.DetachAck;
+                        NodeLinkPacket ack = new(
+                            kind,
+                            packet.ClientId,
+                            0,
+                            [],
+                            DeliveryMethod.ReliableOrdered
+                        );
+                        peer.Send(
+                            DirectTransportCodec.EncodeNodeLink(ack),
+                            (byte)(packet.ClientId % 16),
+                            ack.Delivery
+                        );
+                    }
                 }
-            };
+            );
             NetManager manager = TestManager(listener);
             Assert(manager.Start(IPAddress.Loopback, IPAddress.IPv6Any, nodePorts[index]));
             return manager;
@@ -6907,6 +6955,13 @@ internal static partial class SelfTest
                         "handover-capture=2:2-2",
                         $"handover-capture={writes}:2-{to}"
                     );
+                // SE-3067: a Gateway swap keeps the relays, so the new build must read their IPC version.
+                static ClusterProtocol.Compatibility.Surface[] Relay(string reads) =>
+                    ClusterProtocol.Compatibility.Parse("relay-ipc=0:" + reads)!;
+                Assert(RelayIpcRefusal(ClusterProtocol.Compatibility.Surfaces) == null);
+                Assert(RelayIpcRefusal([]) == null);
+                Assert(RelayIpcRefusal(Relay("4-5")) == null);
+                Assert(RelayIpcRefusal(Relay("5-5"))!.Contains("speak 4"));
                 Assert(Bumped(2, 3) != ClusterProtocol.Compatibility.Own);
                 Assert(ClusterProtocol.Compatibility.Refusal(Bumped(2, 3)) == null);
                 Assert(
@@ -6926,6 +6981,15 @@ internal static partial class SelfTest
                 );
                 // A surface the other side lacks, which this build writes.
                 Assert(ClusterProtocol.Compatibility.Refusal("registry-api=1:1-1") != null);
+                // SE-3199: the nodes of 0.4.45 calculate other network ids for grids.
+                Assert(
+                    ClusterProtocol.Compatibility.Refusal(
+                        ClusterProtocol.Compatibility.Own.Replace(
+                            "handover-client=2:2-2",
+                            "handover-client=1:1-1"
+                        )
+                    ) == "handover-client: the node writes 1, the Gateway reads 2-2"
+                );
                 // The contract follows the constants it describes.
                 foreach (string route in new[] { "registry-api", "node-control" })
                 {

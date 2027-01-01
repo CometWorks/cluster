@@ -31,10 +31,12 @@ internal static class StreamHoldRoutes
     private static long m_grid;
     private static long m_heldSends;
     private static bool m_patched;
+    private static bool m_taken;
 
     public static void Register()
     {
-        // POST /stream-test-hold?client=&entity= - arm: the stream of grid `entity` to client `client` is held.
+        // POST /stream-test-hold?client=&entity=[&taken=true] - arm: the stream of grid `entity` to client `client` is
+        // held. taken: only once the node has taken the grid's data for it, so the client gets the grid as it was then.
         TestRoutes.Add(
             "POST",
             "/stream-test-hold",
@@ -45,12 +47,14 @@ internal static class StreamHoldRoutes
                     System.Globalization.CultureInfo.InvariantCulture
                 );
                 long grid = TestRoutes.Long(context, "entity");
+                bool taken = TestRoutes.Query(context, "taken", "false") == "true";
                 TestRoutes.Json(
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
                     {
                         EnsurePatched();
+                        m_taken = taken;
                         m_client = client;
                         Interlocked.Exchange(ref m_heldSends, 0);
                         Interlocked.Exchange(ref m_grid, grid);
@@ -147,6 +151,12 @@ internal static class StreamHoldRoutes
         if (grid == 0 || client?.State == null || client.State.EndpointId.Id.Value != m_client)
             return true;
         if (entry?.Owner is not IMyEntityReplicable owner || owner.EntityId != grid)
+            return true;
+        if (
+            m_taken
+            && entry.Group.IsProcessingForClient(client.State.EndpointId)
+                == MyStreamProcessingState.None
+        )
             return true;
         // Not sent: keep it scheduled, as the dirty group would be after a send that wrote nothing.
         Interlocked.Increment(ref m_heldSends);

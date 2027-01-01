@@ -10,7 +10,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-3103: what waits on a node link for a client that leaves. A reliable channel carries 64 packets per round trip, so
 /// on a far node the "new object" messages of a large area wait for many seconds, and the answer to the Detach behind
-/// them. The Gateway holds what arrives meanwhile and reconnects the client at 4,096 messages.
+/// them. The Gateway holds what arrives meanwhile and reconnects the client at 65,536 messages or 48 MiB.
 ///
 /// They have no use any more for an object that the node takes from the client as it leaves (<see cref="Released"/>): the
 /// next node sends it again. A removal of an object the client never got does nothing, and a state of it is skipped. But

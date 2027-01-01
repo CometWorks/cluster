@@ -1013,3 +1013,47 @@ fn dropped_messages_leave_no_gap_and_the_rest_keeps_its_order() {
         assert!(sim.nodes[c].events.iter().all(|e| !matches!(e, Event::Disconnected { .. })));
     }
 }
+
+/// SE-3133: 20,000 small messages on a far link, with some in fragments between them. One by one they take 43 s; packed
+/// they are there within two seconds, all of them, in order. One that nothing waits behind goes out as it is.
+#[test]
+fn waiting_messages_are_packed_into_one() {
+    const PACKED: u8 = 9;
+    const MESSAGES: u16 = 20_000;
+    for pack in [false, true] {
+        let mut sim = Sim::new(LinkModel { delay_ms: 69, loss: 0.02, ..LinkModel::default() }, 1);
+        let config = || Config { disconnect_timeout_ms: 30_000, pack_waiting: pack.then_some(PACKED), ..Config::default() };
+        let s = sim.add(addr(1000), config());
+        let c = sim.add(addr(2000), config());
+        let (peer, _) = connected_pair(&mut sim, s, c, b"");
+        sim.send(c, peer, &[7; 20], 0, DeliveryMethod::ReliableOrdered);
+        sim.run_ms(300);
+        let message = |i: u16| [&i.to_le_bytes()[..], &vec![1; if i % 5000 == 4999 { 3000 } else { i as usize % 60 }]].concat();
+        for i in 0..MESSAGES {
+            sim.send(c, peer, &message(i), 0, DeliveryMethod::ReliableOrdered);
+        }
+        sim.run_ms(3000);
+        let received: Vec<Vec<u8>> = sim.nodes[s].events.iter().filter_map(|e| if let Event::Receive { packet, .. } = e { Some(packet.data().to_vec()) } else { None }).collect();
+        assert_eq!(received[0], [7; 20], "alone it stays as it is");
+        if !pack {
+            assert!(received.len() < 2000, "{} received", received.len());
+            continue;
+        }
+        let mut messages = Vec::new();
+        for packet in &received[1..] {
+            // A message of these begins with its number, and none that is alone has the number 9.
+            if packet[0] != PACKED || packet.len() > 1020 {
+                messages.push(packet.clone());
+                continue;
+            }
+            let mut rest = &packet[1..];
+            while !rest.is_empty() {
+                let length = u16::from_le_bytes([rest[0], rest[1]]) as usize;
+                messages.push(rest[2..2 + length].to_vec());
+                rest = &rest[2 + length..];
+            }
+        }
+        assert_eq!(messages.len(), MESSAGES as usize);
+        assert!(messages.iter().enumerate().all(|(i, m)| *m == message(i as u16)), "all of them in order");
+    }
+}

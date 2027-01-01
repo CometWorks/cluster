@@ -6,6 +6,7 @@ using HarmonyLib;
 using Sandbox.Engine.Networking;
 using Sandbox.Game.Replication;
 using VRage;
+using VRage.Collections;
 using VRage.Library.Collections;
 using VRage.Network;
 using VRage.Replication;
@@ -150,6 +151,23 @@ internal static partial class ClusterSelfTest
                 && !LeftoverComponentPatch.Concerns(fromRegistry, 70001)
                 && !LeftoverComponentPatch.Concerns(block, StableNetworkIds.IdOf(777)),
             "only removals that the next node sends again are taken back"
+        );
+        // A pilot sits down only once the client has the seat: the game drops an event of a block it wasn't given.
+        MyClient rider = NewClient();
+        AccessTools
+            .Field(typeof(MyClient), "Replicables")
+            .SetValue(rider, new MyConcurrentDictionary<IMyReplicable, MyReplicableClientData>());
+        long until = 0;
+        bool SeatWaits(long now) => KeptView.WaitsForSeat(rider, block, ref until, now);
+        Assert(SeatWaits(1000), "a pilot waits for a seat that the client wasn't given");
+        rider.Replicables[block] = new MyReplicableClientData { IsPending = true };
+        Assert(SeatWaits(2000), "and until the client has confirmed it");
+        rider.Replicables[block] = new MyReplicableClientData { IsPending = false };
+        Assert(!SeatWaits(3000), "then it sits down");
+        rider.Replicables.Remove(block);
+        Assert(
+            SeatWaits(15_999) && !SeatWaits(16_000),
+            "it waits 15 s for a seat at most, counted from the first time"
         );
         Assert(
             Harmony

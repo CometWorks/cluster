@@ -118,7 +118,7 @@ internal static class GhostCharacterTestRoutes
         );
     }
 
-    private static MyCharacter Body(Vector3D at) =>
+    internal static MyCharacter Body(Vector3D at) =>
         MyCharacter.CreateCharacter(
             MatrixD.CreateTranslation(at),
             Vector3.Zero,

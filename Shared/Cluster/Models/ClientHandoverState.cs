@@ -8,6 +8,14 @@ public sealed class ClientHandoverState
     public byte StreamingPacketId;
     public byte LastReceivedAckId;
     public byte LastClientStreamingAck;
+
+    /// <summary>SE-3200: the relay's list of what the client has loaded, and the last message in it that the node handled.</summary>
+    public ulong ReadyLog;
+    public uint ReadyAt;
+
+    /// <summary>SE-3200: a message about these can be about a copy that was taken away.</summary>
+    public List<uint> Doubtful = new();
+
     public byte LastProcessedClientPacketId;
     public double ClientTimestampMilliseconds;
     public float PriorityMultiplier;
@@ -21,6 +29,14 @@ public sealed class ClientHandoverState
     public uint CharacterReplicableId;
     public long ControlledEntityId;
     public long CharacterEntityId;
+
+    /// <summary>The body sat in the grid <see cref="ControlledEntityId"/> when the ship left. What the client keeps doesn't
+    /// always say so: the ship may have lost the seat here since.</summary>
+    public bool Seated;
+
+    /// <summary>SE-3143, on the target only, not sent: the ship the body sat in when this was taken, once it isn't in
+    /// that ship any more. The client's copy of it goes at the adopt.</summary>
+    public long LeftGrid;
     public readonly List<ClientReplicableState> Replicables = new List<ClientReplicableState>();
     public readonly List<string> CachedVoxelNames = new List<string>();
     public readonly Dictionary<long, HashSet<long>> KnownSectors =
@@ -68,6 +84,16 @@ public sealed class ClientReplicableState
     public ulong Key;
     public ulong RootKey;
     public byte Groups;
+
+    /// <summary>SE-3139: <see cref="Groups"/> of a grid that was sent to the client whole and that the client hasn't
+    /// confirmed, or not all of its parts. The client may show it, so the next node removes it, right before it sends its
+    /// own copy. No object has that many groups, so a node of an older version doesn't take the copy over either.</summary>
+    internal const byte NotConfirmed = byte.MaxValue;
+
+    public bool IsUnconfirmed => Key != 0 && Groups == NotConfirmed;
+
+    /// <summary>SE-3200: the client was sent all of it and has not confirmed it (KeptView.Ready.cs).</summary>
+    public bool IsOpen;
 
     /// <summary>The newest time (ms) of its synced properties. The client ignores a value with an older one.</summary>
     public double Stamp;

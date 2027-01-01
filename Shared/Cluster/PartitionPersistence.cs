@@ -407,6 +407,13 @@ internal sealed partial class PartitionPersistence
     }
 
     private DateTime m_lastHitchUtc = DateTime.MinValue;
+    private readonly EmptyReport m_emptyReport = new EmptyReport();
+
+    /// <summary>The Registry writes a node's state as its name or its number (NodeState).</summary>
+    private static bool IsNodeState(JsonElement state, string name, int number) =>
+        state.ValueKind == JsonValueKind.String
+            ? state.GetString() == name
+            : state.GetInt32() == number;
 
     private void RegistryLoop(HttpClient client)
     {
@@ -422,6 +429,8 @@ internal sealed partial class PartitionPersistence
                 HitchRecorder.Hitch[] hitches = HitchRecorder.Snapshot(m_lastHitchUtc);
                 if (hitches.Length != 0)
                     m_lastHitchUtc = hitches[^1].Utc;
+                // Read once: a frame reported with "nothing pending" must be later than the step that ended the wait.
+                long frame = MySession.Static?.GameplayFrameCounter ?? -1;
                 using JsonDocument heartbeat = PostJson(
                     client,
                     "/registry/nodes/heartbeat",
@@ -445,11 +454,13 @@ internal sealed partial class PartitionPersistence
                         AuthorityMilliseconds = ClusterRuntime.IsWorldAuthority
                             ? ClusterRuntime.AuthorityClockMilliseconds
                             : (double?)null,
-                        SimulationFrame = MySession.Static?.GameplayFrameCounter ?? -1,
+                        SimulationFrame = frame,
                         // SE-2013: a journal catch-up holds the game thread, so the registry gives it a long stall
                         // budget while it runs. SE-3016: resumed units waiting for their build do not count: their
                         // frames go on, so a node that stops making frames with builds queued is hung.
-                        RecoveryLoadsPending = VoxelJournalService.Instance?.PendingApplies ?? 0,
+                        // SE-3181: the World Authority's shared state counts until it is in for the first time.
+                        RecoveryLoadsPending = (VoxelJournalService.Instance?.PendingApplies ?? 0)
+                            + (GlobalStateChannel.FirstStatePending(frame) ? 1 : 0),
                         // T-0059: registry Active is set at registration; placement must wait for Serving.
                         Serving = ClusterRuntime.IsServing,
                         // SE-2326: the region host's journal budget is split among its nodes that are behind.
@@ -521,10 +532,8 @@ internal sealed partial class PartitionPersistence
                         : 0
                 );
                 NoteRegistryReachable(true, null);
-                bool closed =
-                    state.ValueKind == JsonValueKind.String
-                        ? state.GetString() == "Closed"
-                        : state.GetInt32() == 1;
+                bool closed = IsNodeState(state, "Closed", 1);
+                bool empty = IsNodeState(state, "Empty", 3);
                 if (closed)
                 {
                     if (
@@ -537,12 +546,21 @@ internal sealed partial class PartitionPersistence
                         // SE-2236: past the force-drain deadline the WA outbox journals what it cannot send.
                         WaOutbox.StopBy(deadline.GetDateTimeOffset().UtcDateTime);
                     m_closed = true;
+                    ClusterRuntime.StopPlugins();
+                }
+                bool accepted;
+                try
+                {
                     // SE-2942: Empty once every unit this node simulates is saved with its final state. Then every body:
                     // aboard one of them, or alone with a save of its own.
-                    if (GhostGrids.FinalSavesWritten() && CharacterUnits.FinalReported())
-                    {
-                        try
-                        {
+                    accepted = m_emptyReport.Accepted(
+                        closed,
+                        empty,
+                        () =>
+                            GhostGrids.FinalSavesWritten()
+                            && CharacterUnits.FinalReported()
+                            && ClusterRuntime.PluginStop.Over(waitMs: 250),
+                        () =>
                             Post(
                                     client,
                                     "/registry/nodes/empty?node="
@@ -550,28 +568,31 @@ internal sealed partial class PartitionPersistence
                                         + "&epoch="
                                         + m_nodeEpoch.ToString(CultureInfo.InvariantCulture)
                                 )
-                                .Dispose();
-                        }
-                        catch (HttpRequestException notYet)
-                            when (notYet.StatusCode == HttpStatusCode.ServiceUnavailable)
-                        {
-                            // SE-2943: a unit given to this node is not saved here yet; the final pass takes it.
-                            MyLog.Default?.WriteLineAndConsole(
-                                "[ClusterPlugin] drain: Empty not yet: "
-                                    + SecretRedactor.Redact(notYet.Message)
-                            );
-                            Thread.Sleep(1000);
-                            continue;
-                        }
-                        MyLog.Default?.WriteLineAndConsole(
-                            "[ClusterPlugin] drain finals registered; node Empty"
-                        );
-                        // SE-2236: what the outbox still holds is sent or journaled for the next start, within a bound.
-                        WaOutbox.Flush(TimeSpan.FromSeconds(10));
-                        m_exitRequested = true;
-                        ClusterRuntime.ArmExitWatchdog("drain complete; node Empty");
-                        return;
-                    }
+                                .Dispose()
+                    );
+                }
+                catch (HttpRequestException notYet)
+                    when (notYet.StatusCode == HttpStatusCode.ServiceUnavailable)
+                {
+                    // SE-2943: a unit given to this node is not saved here yet; the final pass takes it.
+                    MyLog.Default?.WriteLineAndConsole(
+                        "[ClusterPlugin] drain: Empty not yet: "
+                            + SecretRedactor.Redact(notYet.Message)
+                    );
+                    Thread.Sleep(1000);
+                    continue;
+                }
+                if (accepted)
+                {
+                    MyLog.Default?.WriteLineAndConsole(
+                        "[ClusterPlugin] drain finals registered; node Empty"
+                            + (empty ? " (its answer was lost, the heartbeat says so)" : "")
+                    );
+                    // SE-2236: what the outbox still holds is sent or journaled for the next start, within a bound.
+                    WaOutbox.Flush(TimeSpan.FromSeconds(10));
+                    m_exitRequested = true;
+                    ClusterRuntime.ArmExitWatchdog("drain complete; node Empty");
+                    return;
                 }
             }
             catch (HttpRequestException exception)

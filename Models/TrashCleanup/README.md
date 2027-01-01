@@ -8,7 +8,7 @@
 | `start`, `UnitGrace` | `GhostGrids.MaterializeNow` (a flip rebuilt from the shadow, a resume from a save or a parked state, a refused unload), `StartInPlace` (a flip in place) and `BuildLoose` add a unit's entities. `UnitGrace` is their `ProtectStart` call: `MySessionComponentTrashPatch.ProtectArrivals` for `unit.arrivalGraceSeconds`. |
 | `marked`, `closed` | `MyCubeGrid.MarkedAsTrash` and `MarkedForClose`. The latter ends the run for this grid. |
 | `loose`, `reconnect` | `CleanupGroup.Settling` starts the additional window at the first removal of a multi-block head. A retry leaves its deadline alone. |
-| `Guard` | `CleanupGroup.CanTrash` refuses a grid in arrival grace and a loose head in its reconnect window. |
+| `Guard` | `CleanupGroup.CanTrash` refuses a grid in arrival grace and a loose head in its reconnect window. It also refuses a grid a server plugin says is in use (SE-1711), which the model leaves out: such a grid is never removed. |
 | `linked`, `debris` | After the grace, `CleanupGroup.Single` sees a formed link or a standalone grid. Debris here has exhausted any loose-head timers. |
 | `Sweep`, `Remove` | The prefixes on `UpdateTrash` and `RemoveGrid` call `CleanupGroup.CanTrash`. Refusing removal cancels the mark. Vanilla proximity (`IsCloseToPlayerOrCameraPrefix`) prevents a fresh mark during the grace. |
 

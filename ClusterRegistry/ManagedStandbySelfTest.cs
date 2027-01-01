@@ -82,7 +82,12 @@ internal static partial class SelfTest
                 "the deployment reports ready while the standby waits"
             );
 
-            var waiting = standby with { Instance = Guid.NewGuid(), ClusterConfigHash = candidate };
+            var waiting = standby with
+            {
+                Instance = Guid.NewGuid(),
+                ClusterConfigHash = candidate,
+                DeploymentRevision = candidate,
+            };
             Check(
                 Throws<RegistryConflictException>(() => registry.StandbyPoll(waiting)),
                 "a standby on the candidate is refused before a roll"
@@ -101,6 +106,12 @@ internal static partial class SelfTest
             Check(
                 !registry.StandbyPoll(waiting) && registry.Standby()?.Node == "wa-2",
                 "the standby restarted on the candidate is admitted and waits"
+            );
+            Check(registry.RollStatus().StandbyRevision == candidate, "the candidate is parked");
+            fleet.Tick(6);
+            Check(
+                registry.RollStatus().StandbyRevision == null,
+                "an expired standby is not reported"
             );
             Check(!registry.StandbyStops, "a serving cluster keeps its standby");
             registry.BeginShutdown(emergency: false, TimeSpan.FromSeconds(90));

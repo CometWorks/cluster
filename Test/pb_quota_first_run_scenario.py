@@ -192,6 +192,11 @@ def offences(bench) -> list[tuple[str, float]]:
     return found
 
 
+def out(pb: dict) -> bool:
+    """Whether the quota turned the probe off or the run limit stopped it."""
+    return pb.get("enabled") is False or pb.get("termination") not in (None, "None")
+
+
 def spread(at: dict) -> dict:
     known = [v for v in at.values() if v is not None and v >= 0]
     return {
@@ -266,10 +271,10 @@ class Rig:
 
         def ran(pbs: dict) -> bool:
             # Each probe started anew on the other node (a move) or simply running on (spawn, steady), twice at least, or
-            # turned off
+            # out of the run
             for name in names:
                 pb, old = pbs.get(name), before.get(name)
-                if pb and pb.get("enabled") is False:
+                if pb and out(pb):
                     continue
                 if not pb or pb.get("m", 0) < 2:
                     return False
@@ -277,14 +282,18 @@ class Rig:
                     return False
             return True
 
-        deadline = time.monotonic() + 240
-        while not ran(probes(self.bench)):
-            if time.monotonic() > deadline:
-                raise ClusterError(f"{label}: the probes did not run: {json.dumps(summary(probes(self.bench)))}")
-            time.sleep(1)
-        first = probes(self.bench)
+        def read() -> dict:
+            # A save runs the script's Save(), which empties its echo until the next run: such a reading is taken again.
+            deadline = time.monotonic() + 240
+            while not ran(found := probes(self.bench)):
+                if time.monotonic() > deadline:
+                    raise ClusterError(f"{label}: the probes did not run: {json.dumps(summary(found))}")
+                time.sleep(1)
+            return found
+
+        first = read()
         time.sleep(WINDOW)
-        after = probes(self.bench)
+        after = read()
         row = {
             "event": label,
             "seconds": round(time.monotonic() - started, 1),
@@ -309,8 +318,8 @@ class Rig:
         found = {}
         for name in names:
             old, new, last = before[name], first[name], after[name]
-            if new.get("enabled") is False or last.get("enabled") is False:
-                continue  # the quota's checks report it
+            if out(new) or out(last):
+                continue  # the checks of the quota and the run limit report it
             elsewhere = {n: at for n, at in last["copies"].items() if n != last["node"]}
             wrong = []
             if new["node"] == old["node"]:

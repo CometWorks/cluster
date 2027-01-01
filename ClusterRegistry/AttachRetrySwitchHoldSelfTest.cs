@@ -33,30 +33,28 @@ internal static partial class SelfTest
         NetPeer? nodePeer = null;
         var listener = new EventBasedNetListener();
         listener.ConnectionRequestEvent += request => nodePeer = request.Accept();
-        listener.NetworkReceiveEvent += (peer, reader, _, delivery) =>
-        {
-            NodeLinkPacket packet = DirectTransportCodec.DecodeNodeLink(
-                reader.GetRemainingBytes(),
-                delivery
-            );
-            if (
-                packet.ClientId != clientId
-                || packet.Kind is not (NodeLinkMessage.Attach or NodeLinkMessage.Detach)
-            )
-                return;
-            if (packet.Kind == NodeLinkMessage.Attach)
-                attaches.Enqueue(DateTimeOffset.UtcNow);
-            NodeLinkMessage kind =
-                packet.Kind == NodeLinkMessage.Attach
-                    ? NodeLinkMessage.AttachAck
-                    : NodeLinkMessage.DetachAck;
-            NodeLinkPacket ack = new(kind, clientId, 0, [], DeliveryMethod.ReliableOrdered);
-            peer.Send(
-                DirectTransportCodec.EncodeNodeLink(ack),
-                (byte)(clientId % 16),
-                ack.Delivery
-            );
-        };
+        listener.OnNodeLinkPacket(
+            (peer, packet) =>
+            {
+                if (
+                    packet.ClientId != clientId
+                    || packet.Kind is not (NodeLinkMessage.Attach or NodeLinkMessage.Detach)
+                )
+                    return;
+                if (packet.Kind == NodeLinkMessage.Attach)
+                    attaches.Enqueue(DateTimeOffset.UtcNow);
+                NodeLinkMessage kind =
+                    packet.Kind == NodeLinkMessage.Attach
+                        ? NodeLinkMessage.AttachAck
+                        : NodeLinkMessage.DetachAck;
+                NodeLinkPacket ack = new(kind, clientId, 0, [], DeliveryMethod.ReliableOrdered);
+                peer.Send(
+                    DirectTransportCodec.EncodeNodeLink(ack),
+                    (byte)(clientId % 16),
+                    ack.Delivery
+                );
+            }
+        );
         NetManager node = TestManager(listener);
         Assert(node.Start(IPAddress.Loopback, IPAddress.IPv6Any, nodePort));
         var options = new GatewayOptions(

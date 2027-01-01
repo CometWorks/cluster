@@ -8,11 +8,14 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.Weapons;
 using SpaceEngineers.Game.Entities.Blocks;
+using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Game.ObjectBuilders.ComponentSystem;
@@ -38,9 +41,29 @@ internal static class DeltaAppliers
         HashSet<string> enabled
     )
     {
-        bool pose = false,
-            components = false;
-        HashSet<long> blockComponents = new HashSet<long>();
+        Dictionary<MyEntity, uint> texts = BlockTexts.Before(entity, newBuilder);
+        try
+        {
+            ApplyPaths(entity, oldBuilder, newBuilder, paths, enabled);
+        }
+        finally
+        {
+            // SE-3107: the clients that have the ghost.
+            BlockTexts.SendChanged(texts);
+        }
+    }
+
+    private static void ApplyPaths(
+        MyEntity entity,
+        MyObjectBuilder_EntityBase oldBuilder,
+        MyObjectBuilder_EntityBase newBuilder,
+        List<string> paths,
+        HashSet<string> enabled
+    )
+    {
+        bool pose = false;
+        // The blocks with a component that differs, 0 for the entity itself.
+        HashSet<long> components = new HashSet<long>();
         List<string> scalars = new List<string>();
         foreach (string residual in paths)
         {
@@ -52,11 +75,7 @@ internal static class DeltaAppliers
                 case DeltaClassifier.Tier.Derived:
                     break;
                 case DeltaClassifier.Tier.Component:
-                    long block = BlockIdOf(residual);
-                    if (block == 0)
-                        components = true;
-                    else
-                        blockComponents.Add(block);
+                    components.Add(BlockIdOf(residual));
                     break;
                 case DeltaClassifier.Tier.Scalar:
                     scalars.Add(residual);
@@ -67,20 +86,36 @@ internal static class DeltaAppliers
         }
         if (pose)
             ApplyPose(entity, newBuilder);
-        if (components)
-            ApplyComponents(
-                (VRage.Game.Components.MyComponentContainer)entity.Components,
-                newBuilder.ComponentContainer,
-                "entity " + entity.EntityId
-            );
-        if (blockComponents.Count > 0)
+        // SE-3358: one that fails costs the others nothing, so that the log has all that keep the grid from staying.
+        List<string> failed = new List<string>();
+        void Try(Action apply)
         {
-            MyCubeGrid grid =
-                entity as MyCubeGrid
-                ?? throw new InvalidOperationException("block component on a non-grid");
-            MyObjectBuilder_CubeGrid gridBuilder = (MyObjectBuilder_CubeGrid)newBuilder;
-            foreach (long blockId in blockComponents)
+            try
             {
+                apply();
+            }
+            catch (InvalidOperationException exception)
+            {
+                failed.Add(exception.Message);
+            }
+        }
+        foreach (long blockId in components)
+            Try(() =>
+            {
+                if (blockId == 0)
+                {
+                    ApplyComponents(
+                        (VRage.Game.Components.MyComponentContainer)entity.Components,
+                        oldBuilder.ComponentContainer,
+                        newBuilder.ComponentContainer,
+                        "entity " + entity.EntityId
+                    );
+                    return;
+                }
+                MyCubeGrid grid =
+                    entity as MyCubeGrid
+                    ?? throw new InvalidOperationException("block component on a non-grid");
+                MyObjectBuilder_CubeGrid gridBuilder = (MyObjectBuilder_CubeGrid)newBuilder;
                 MyObjectBuilder_CubeBlock blockBuilder =
                     gridBuilder.CubeBlocks.FirstOrDefault(b => b.EntityId == blockId)
                     ?? throw new InvalidOperationException(
@@ -89,14 +124,89 @@ internal static class DeltaAppliers
                 MyCubeBlock block = FindBlock(grid, blockId);
                 ApplyComponents(
                     (VRage.Game.Components.MyComponentContainer)block.Components,
+                    ((MyObjectBuilder_CubeGrid)oldBuilder)
+                        .CubeBlocks.FirstOrDefault(b => b.EntityId == blockId)
+                        ?.ComponentContainer,
                     blockBuilder.ComponentContainer,
                     "block " + blockId
                 );
-            }
-        }
+            });
+        HashSet<(long Block, string Field)> applied = new HashSet<(long, string)>();
         foreach (string residual in scalars)
-            ApplyScalar(entity, newBuilder, residual);
+        {
+            int split = residual.IndexOf(": ", StringComparison.Ordinal);
+            string path = split < 0 ? residual : residual.Substring(0, split);
+            if (applied.Add((BlockIdOf(path), DeltaClassifier.Field(path))))
+                Try(() => ApplyScalar(entity, newBuilder, path));
+        }
+        if (failed.Count > 0)
+            throw new InvalidOperationException(string.Join(" + ", failed.Distinct()));
     }
+
+    /// <summary>SE-3358: a component of this kind has a case in <see cref="ApplyComponent"/>.</summary>
+    private static bool HasApplier(MyObjectBuilder_ComponentBase component) =>
+        component
+            is MyObjectBuilder_InventoryBase
+                or MyObjectBuilder_UseObjectsComponent
+                or MyObjectBuilder_ModStorageComponent
+                or MyObjectBuilder_MultiTextPanelComponent
+                or MyObjectBuilder_LcdSurfaceComponent
+                or MyObjectBuilder_TimerComponent
+                or MyObjectBuilder_MaintenancePanelComponent;
+
+    /// <summary>SE-3358: the components of a container that differ from <paramref name="old"/> and have no applier. A new text
+    /// on a block with a safe zone, for one, is no change of the zone. Any thread.</summary>
+    private static List<MyObjectBuilder_ComponentContainer.ComponentData> ChangedWithoutApplier(
+        MyObjectBuilder_ComponentContainer old,
+        MyObjectBuilder_ComponentContainer next
+    )
+    {
+        static MyObjectBuilder_CubeGrid Alone(
+            MyObjectBuilder_ComponentContainer.ComponentData data
+        ) =>
+            new()
+            {
+                ComponentContainer = new MyObjectBuilder_ComponentContainer
+                {
+                    Components = data == null ? [] : [data],
+                },
+            };
+
+        return (next?.Components ?? [])
+            .Where(data =>
+                data.Component != null
+                && !HasApplier(data.Component)
+                && ImportRoundTrip
+                    .DiffPaths(
+                        Alone(
+                            old?.Components?.FirstOrDefault(was =>
+                                was.TypeId == data.TypeId
+                                && was.Component?.GetType() == data.Component.GetType()
+                                && was.Component.SubtypeName == data.Component.SubtypeName
+                            )
+                        ),
+                        Alone(data)
+                    )
+                    .Count > 0
+            )
+            .ToList();
+    }
+
+    /// <summary>SE-3358: the kinds of components that differ between two states of a grid with the same blocks and have no
+    /// applier, any thread.</summary>
+    internal static IEnumerable<string> WithoutApplier(
+        MyObjectBuilder_CubeGrid old,
+        MyObjectBuilder_CubeGrid next
+    ) =>
+        old
+            .CubeBlocks.Zip(
+                next.CubeBlocks,
+                (was, now) => (was.ComponentContainer, now.ComponentContainer)
+            )
+            .Prepend((old.ComponentContainer, next.ComponentContainer))
+            .SelectMany(pair => ChangedWithoutApplier(pair.Item1, pair.Item2))
+            .Select(data => data.Component.TypeId.ToString())
+            .Distinct();
 
     /// <summary>
     /// Re-applies component state to the EXISTING component instances only. The engine's own
@@ -111,15 +221,22 @@ internal static class DeltaAppliers
     /// </summary>
     private static void ApplyComponents(
         VRage.Game.Components.MyComponentContainer container,
+        MyObjectBuilder_ComponentContainer old,
         MyObjectBuilder_ComponentContainer builder,
         string what
     )
     {
         if (builder?.Components == null)
             return;
+        List<MyObjectBuilder_ComponentContainer.ComponentData> without = ChangedWithoutApplier(
+            old,
+            builder
+        );
         foreach (MyObjectBuilder_ComponentContainer.ComponentData data in builder.Components)
         {
             if (data.Component == null)
+                continue;
+            if (!HasApplier(data.Component) && !without.Contains(data))
                 continue;
             Type instanceType = data.Component is MyObjectBuilder_ModCustomComponent custom
                 ? VRage.Game.Components.MyComponentTypeFactory.Static.GetType(custom.ComponentType)
@@ -213,6 +330,9 @@ internal static class DeltaAppliers
                         what + ": inventory builder is " + builder.GetType().Name
                     );
                 inventory.Init(inventoryBuilder);
+                // The game tells the block of every item, and so of none: a gas generator would go on with the ice it had.
+                if (inventory.ItemCount == 0 && !inventory.RemoveEntityOnEmpty)
+                    inventory.OnContentsChanged();
                 return;
             case Sandbox.Game.Components.MyUseObjectsComponent useObjects:
                 // Deserialize only stores the builder; the detectors are built in OnAddedToScene,
@@ -249,8 +369,33 @@ internal static class DeltaAppliers
                     );
                 for (int i = 0; i < screens; i++)
                 {
+                    TellScreen(panels.GetPanelComponent(i), panelsBuilder.TextPanelsContents[i]);
                     panels.GetPanelComponent(i)?.SelectedTexturesToDraw.Clear();
                     panels.SetPanelData(panelsBuilder.TextPanelsContents[i], i);
+                }
+                return;
+            case SpaceEngineers.Game.EntityComponents.Blocks.MyLcdSurfaceComponent lcd:
+                // SE-3168: the text panel block's own screen, as OnAddedToContainer fills it.
+                if (builder is not MyObjectBuilder_LcdSurfaceComponent lcdBuilder)
+                    throw new InvalidOperationException(
+                        what + ": text panel builder is " + builder.GetType().Name
+                    );
+                if ((lcdBuilder.SelectedRotationIndex ?? 0) != lcd.SelectedRotationIndex)
+                    throw new InvalidOperationException(what + ": another rotation of the screen");
+                if (lcdBuilder.TextPanelContent != null && lcd.m_activePanelComponent != null)
+                {
+                    TellScreen(lcd.m_activePanelComponent, lcdBuilder.TextPanelContent);
+                    lcd.m_activePanelComponent.SelectedTexturesToDraw.Clear();
+                    lcd.PopulateActivePanel(lcdBuilder.TextPanelContent);
+                    // The block has the text a second time: what scripts read and add to, and what the next edit is
+                    // compared with.
+                    if (lcd.Entity is MyTextPanel panel)
+                    {
+                        string text = lcd.m_activePanelComponent.Text;
+                        panel.m_publicDescription.Clear().Append(text);
+                        panel.m_publicDescriptionHelper.Clear().Append(text);
+                        panel.m_descriptionPublicDirty = false;
+                    }
                 }
                 return;
             case Sandbox.Game.Components.MyTimerComponent timer:
@@ -259,6 +404,16 @@ internal static class DeltaAppliers
                         what + ": timer builder is " + builder.GetType().Name
                     );
                 timer.Deserialize(builder);
+                return;
+            case SpaceEngineers.Game.EntityComponents.Blocks.MyMaintenancePanelComponent panel:
+                if (builder is not MyObjectBuilder_MaintenancePanelComponent panelBuilder)
+                    throw new InvalidOperationException(
+                        what + ": maintenance panel builder is " + builder.GetType().Name
+                    );
+                // Its first update would take the state it was built with, and a shadow hasn't had that one yet.
+                bool first = panel.m_builderToInitFrom != null;
+                panel.m_builderToInitFrom = null;
+                panel.SetOpen(panelBuilder.Open, instant: first);
                 return;
             default:
                 throw new InvalidOperationException(
@@ -335,12 +490,10 @@ internal static class DeltaAppliers
     private static void ApplyScalar(
         MyEntity entity,
         MyObjectBuilder_EntityBase newBuilder,
-        string residual
+        string path
     )
     {
-        int split = residual.IndexOf(": ", StringComparison.Ordinal);
-        string path = split < 0 ? residual : residual.Substring(0, split);
-        string leaf = DeltaClassifier.Leaf(path);
+        string leaf = DeltaClassifier.Field(path);
         long blockId = BlockIdOf(path);
         if (PilotRef.IsMatch(path))
             throw new InvalidOperationException("pilot scalar not appliable yet: " + leaf);
@@ -368,8 +521,16 @@ internal static class DeltaAppliers
             case (MyCharacter character, MyObjectBuilder_Character cb, "EnvironmentOxygenLevel"):
                 character.EnvironmentOxygenLevelSync.SetLocalValue(cb.EnvironmentOxygenLevel);
                 return;
+            // SE-3168: without the wake-up of the grid's own setter, a shadow's body stays off.
+            case (MyCubeGrid grid, MyObjectBuilder_CubeGrid saved, "DampenersEnabled"):
+                if (grid.EntityThrustComponent != null)
+                    grid.EntityThrustComponent.DampenersEnabled = saved.DampenersEnabled;
+                grid.m_dampenersEnabled.Value = saved.DampenersEnabled;
+                return;
             case (_, _, "DisplayName"):
-                entity.DisplayName = newBuilder.Name;
+                entity.DisplayName = newBuilder is MyObjectBuilder_CubeGrid named
+                    ? named.DisplayName
+                    : newBuilder.Name;
                 return;
             case (_, _, "Name"):
                 entity.Name = newBuilder.Name;
@@ -426,6 +587,220 @@ internal static class DeltaAppliers
         timer.NeedsUpdate = updates;
     }
 
+    private static void ApplyGun(Sandbox.Game.Weapons.MyGunBase gun, MyObjectBuilder_GunBase saved)
+    {
+        if (
+            gun == null
+            || saved == null
+            || gun.CurrentAmmoMagazineId.SubtypeName != saved.CurrentAmmoMagazineName
+        )
+            throw new InvalidOperationException("another ammo magazine");
+        gun.SelectedAmmoType = saved.SelectedAmmoType;
+        gun.SetCurrentAmmo(saved.RemainingAmmo, triggerStackSplit: false);
+        gun.CurrentMagazines = saved.RemainingMagazines;
+        gun.LastShootTime = new DateTime(saved.LastShootTime);
+    }
+
+    internal static void ApplyConnector(
+        MyShipConnector connector,
+        MyObjectBuilder_ShipConnector saved
+    )
+    {
+        connector.TimeOfConnection.SetLocalValue(saved.TimeOfConnection);
+        MyDeltaTransform? masterToSlave =
+            saved.Connected ? default(MyDeltaTransform)
+            : saved.MasterToSlaveTransform is { } transform ? (MyDeltaTransform)transform
+            : null;
+        bool master = saved.IsMaster ?? saved.ConnectedEntityId < connector.EntityId;
+        connector.IsMaster = master;
+        connector.m_connectionState.SetLocalValue(
+            new MyShipConnector.State
+            {
+                IsMaster = master,
+                OtherEntityId = saved.ConnectedEntityId,
+                MasterToSlave = masterToSlave,
+                MasterToSlaveGrid = saved.MasterToSlaveGrid,
+            }
+        );
+        connector.m_approaching.SetLocalValue(saved.IsApproaching);
+        connector.m_connecting.SetLocalValue(saved.IsConnecting);
+    }
+
+    /// <summary>SE-3168: a sound block as Init takes it from the builder. The clients of this node hear the start and the
+    /// stop.</summary>
+    private static void ApplySound(MySoundBlock sound, MyObjectBuilder_SoundBlock saved)
+    {
+        sound.Volume = saved.Volume;
+        sound.Range = saved.Range;
+        sound.LoopPeriod = saved.LoopPeriod;
+        sound.m_cueIdString.Value = saved.CueName ?? "";
+        // A jukebox has its own events.
+        if (saved.IsPlaying != sound.m_isPlaying && sound is not MyJukebox)
+            if (saved.IsPlaying)
+                MyMultiplayer.RaiseEvent(sound, x => x.PlaySound);
+            else
+                MyMultiplayer.RaiseEvent(sound, x => x.StopSound);
+        sound.m_isPlaying = saved.IsPlaying;
+        sound.m_isLooping = saved.IsLoopableSound;
+        if (!saved.IsPlaying)
+            return;
+        sound.m_playingSoundName = saved.CueName;
+        sound.m_soundStartTime =
+            Stopwatch.GetTimestamp() - (long)(saved.ElapsedSoundSeconds * Stopwatch.Frequency);
+    }
+
+    // A screen's text and images reach the clients that have the block by the game's own events only.
+    private static void TellScreen(
+        MyTextPanelComponent screen,
+        VRage.Game.ObjectBuilders.MySerializedTextPanelData saved
+    )
+    {
+        if (screen == null)
+            return;
+        string text = saved.Text ?? "";
+        if (screen.Text != text)
+            screen.m_changeTextRequest?.Invoke(screen, text);
+        List<string> before = screen
+            .SelectedTexturesToDraw.Select(image => image.Id.SubtypeName)
+            .ToList();
+        List<string> now = saved.SelectedImages ?? new List<string>();
+        if (before.SequenceEqual(now))
+            return;
+        int[] Places(List<string> images) =>
+            images
+                .Select(image => screen.Definitions.FindIndex(each => each.Id.SubtypeName == image))
+                .Where(index => index >= 0)
+                .ToArray();
+        screen.RemoveImagesFromSelectionRequest?.Invoke(screen, Places(before));
+        screen.AddImagesToSelectionRequest?.Invoke(screen, Places(now));
+    }
+
+    /// <summary>More entries than this of an assembler's old queue stay on a client that keeps its copy.</summary>
+    private const int MaxQueue = 20;
+
+    /// <summary>Game thread: a client keeps its copy of the block, and of these values the game tells the changes only: a
+    /// tank's level and an assembler's queue.</summary>
+    internal static void TellUnsynced(ulong client, MyCubeBlock block)
+    {
+        if (block is MyGasTank tank)
+            GridBlocks.Only(
+                client,
+                () => MyMultiplayer.RaiseEvent(tank, x => x.OnFilledRatioCallback, tank.FilledRatio)
+            );
+        else if (block is MyAssembler assembler)
+        {
+            // An event only takes the type that declares it.
+            MyProductionBlock production = assembler;
+            List<MyProductionBlock.QueueItem> now = assembler.m_queue.ToList();
+            MyProductionBlock.QueueItem? current = assembler.m_currentQueueItem;
+            // The removal runs here as well: with the queue empty it does nothing.
+            assembler.m_queue.Clear();
+            GridBlocks.Only(
+                client,
+                () =>
+                {
+                    for (int i = 0; i < MaxQueue; i++)
+                        MyMultiplayer.RaiseEvent(
+                            production,
+                            x => x.OnRemoveQueueItem,
+                            0,
+                            MyFixedPoint.MaxValue,
+                            assembler.CurrentProgress
+                        );
+                    AddToQueue(production, now);
+                }
+            );
+            assembler.m_queue.AddRange(now);
+            assembler.m_currentQueueItem = current;
+        }
+    }
+
+    private static void AddToQueue(
+        MyProductionBlock production,
+        List<MyProductionBlock.QueueItem> items
+    )
+    {
+        for (int index = 0; index < items.Count; index++)
+            MyMultiplayer.RaiseEvent(
+                production,
+                x => x.OnAddQueueItemSuccess,
+                index,
+                (SerializableDefinitionId)items[index].Blueprint.Id,
+                items[index].Amount
+            );
+    }
+
+    // The game's own steps, so that the clients that have the block get them too.
+    private static void ApplyQueue(
+        MyProductionBlock production,
+        MyObjectBuilder_ProductionBlock saved
+    )
+    {
+        List<MyProductionBlock.QueueItem> now = new List<MyProductionBlock.QueueItem>();
+        production.m_nextItemId = saved.NextItemId;
+        foreach (
+            MyObjectBuilder_ProductionBlock.QueueItem item in saved.Queue
+                ?? Array.Empty<MyObjectBuilder_ProductionBlock.QueueItem>()
+        )
+        {
+            MyProductionBlock.QueueItem queued = production.DeserializeQueueItem(item);
+            if (queued.Blueprint != null)
+                now.Add(queued);
+        }
+        List<MyProductionBlock.QueueItem> before = production.m_queue.ToList();
+        production.m_queue.Clear();
+        // The one an earlier simulation here was at.
+        production.m_currentQueueItem = null;
+        if (
+            !before
+                .Select(item => (item.Blueprint, item.Amount))
+                .SequenceEqual(now.Select(item => (item.Blueprint, item.Amount)))
+        )
+        {
+            // Raised with the queue empty: this one runs here as well, and only the clients are to do something.
+            float progress = (production as MyAssembler)?.CurrentProgress ?? 0;
+            for (int index = before.Count - 1; index >= 0; index--)
+                MyMultiplayer.RaiseEvent(
+                    production,
+                    x => x.OnRemoveQueueItem,
+                    index,
+                    before[index].Amount,
+                    progress
+                );
+            AddToQueue(production, now);
+        }
+        production.m_queue.AddRange(now);
+    }
+
+    /// <summary>SE-3358: the radius as Init takes it, a tenth of the largest one when none is saved.</summary>
+    private static float Radius(float saved, float largest) =>
+        MathHelper.Clamp(saved > 0f ? saved : largest / 10f, 1f, largest);
+
+    private static readonly HarmonyLib.AccessTools.FieldRef<
+        VRage.Sync.SyncBase,
+        Action<VRage.Sync.SyncBase>
+    > OnSyncChanged = HarmonyLib.AccessTools.FieldRefAccess<
+        VRage.Sync.SyncBase,
+        Action<VRage.Sync.SyncBase>
+    >("ValueChanged");
+
+    /// <summary>SE-3358: the clients get the value, and the sensor's toolbar isn't used: the node that simulates the grid has
+    /// done that.</summary>
+    private static void ApplySensor(MySensorBlock sensor, bool active)
+    {
+        ref Action<VRage.Sync.SyncBase> handlers = ref OnSyncChanged(sensor.m_active);
+        Action<VRage.Sync.SyncBase> own = handlers;
+        handlers = null;
+        try
+        {
+            sensor.m_active.SetLocalValue(active);
+        }
+        finally
+        {
+            handlers = own;
+        }
+    }
+
     private static void ApplyBlockScalar(
         MyCubeBlock block,
         MyObjectBuilder_CubeBlock builder,
@@ -436,12 +811,42 @@ internal static class DeltaAppliers
         {
             case (MyGasTank tank, MyObjectBuilder_GasTank gb, "FilledRatio"):
                 ((Sandbox.ModAPI.IMyGasTank)tank).ChangeFilledRatio(gb.FilledRatio, false);
+                // The game tells the clients of a change by gas only.
+                MyMultiplayer.RaiseEvent(
+                    tank,
+                    x => x.OnFilledRatioCallback,
+                    (double)gb.FilledRatio
+                );
                 return;
             case (MyBatteryBlock battery, MyObjectBuilder_BatteryBlock bb, "CurrentStoredPower"):
                 battery.CurrentStoredPower = bb.CurrentStoredPower;
+                // The game sends it with a change by power only.
+                battery.m_storedPower.Value = battery.CurrentStoredPower;
+                // From an earlier simulation here: a battery set to recharge would never charge again.
+                battery.m_isFull.Value = false;
+                return;
+            case (
+                MyFueledPowerProducer producer,
+                MyObjectBuilder_FueledPowerProducer fp,
+                "Capacity"
+            ):
+                producer.Capacity = MathHelper.Clamp(fp.Capacity, 0f, producer.GetMaxCapacity());
+                // Its tank was full or got nothing in an earlier simulation here: it would ask for no fuel.
+                (producer as MyGasFueledPowerProducer)?.MarkForUpdate();
                 return;
             case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "CustomName"):
                 terminal.SetCustomName(tb.CustomName ?? string.Empty);
+                return;
+            // The clients of this node have the block already.
+            case ({ IDModule: not null }, _, "Owner" or "ShareMode"):
+                block.ChangeOwner(builder.Owner, builder.ShareMode);
+                MyMultiplayer.RaiseEvent(
+                    block.CubeGrid,
+                    x => x.OnChangeOwner,
+                    block.EntityId,
+                    builder.Owner,
+                    builder.ShareMode
+                );
                 return;
             case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "ShowOnHUD"):
                 terminal.ShowOnHUD = tb.ShowOnHUD;
@@ -458,6 +863,14 @@ internal static class DeltaAppliers
                 return;
             case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "ShowInInventory"):
                 terminal.ShowInInventory = tb.ShowInInventory;
+                return;
+            // SE-3369: set once, when an NPC's block becomes a player's.
+            case (
+                MyTerminalBlock terminal,
+                MyObjectBuilder_TerminalBlock tb,
+                "IsSurvivalModeForced"
+            ):
+                terminal.m_isSurvivalModeForced.Value = tb.IsSurvivalModeForced;
                 return;
             case (MyFunctionalBlock functional, MyObjectBuilder_FunctionalBlock fb, "Enabled"):
                 functional.Enabled = fb.Enabled;
@@ -492,6 +905,215 @@ internal static class DeltaAppliers
                 return;
             case (MyTimerBlock timer, MyObjectBuilder_TimerBlock saved, "IsCountingDown"):
                 timer.IsCountingDown = saved.IsCountingDown;
+                return;
+            // SE-3168: a seat in use.
+            case (MyCockpit seat, MyObjectBuilder_Cockpit saved, "OxygenLevel"):
+                seat.m_oxygenFillLevel.SetLocalValue(saved.OxygenLevel);
+                return;
+            case (MyCockpit seat, MyObjectBuilder_Cockpit saved, "TargetData"):
+                seat.TargetData.TargetId = saved.TargetData.TargetId;
+                seat.TargetData.IsTargetLocked = saved.TargetData.IsTargetLocked;
+                seat.TargetData.LockingProgress = saved.TargetData.LockingProgress;
+                return;
+            case (MyShipController seat, MyObjectBuilder_ShipController saved, "OccupiedAt"):
+                seat.m_occupiedAt.SetLocalValue(saved.OccupiedAt);
+                return;
+            // SE-3168: a turret that turns, a hinge or a piston that moves, a door, a drive that charges.
+            case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "Rotation"):
+                turret.Rotation = saved.Rotation;
+                turret.SyncRotationAndOrientation();
+                return;
+            case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "Elevation"):
+                turret.Elevation = saved.Elevation;
+                turret.SyncRotationAndOrientation();
+                return;
+            // SE-3358: a searchlight that follows a target or turns while idle.
+            case (MySearchlight light, MyObjectBuilder_Searchlight saved, "Rotation"):
+                light.Rotation = saved.Rotation;
+                light.SyncRotationAndOrientation();
+                return;
+            case (MySearchlight light, MyObjectBuilder_Searchlight saved, "Elevation"):
+                light.Elevation = saved.Elevation;
+                light.SyncRotationAndOrientation();
+                return;
+            // The value the terminal sets too: with an older one there, setting that again would do nothing.
+            case (MyRadioAntenna antenna, MyObjectBuilder_RadioAntenna saved, "BroadcastRadius"):
+                antenna.m_radius.Value = Radius(
+                    saved.BroadcastRadius,
+                    (
+                        (Sandbox.Definitions.MyRadioAntennaDefinition)antenna.BlockDefinition
+                    ).MaxBroadcastRadius
+                );
+                if (antenna.RadioBroadcaster.BroadcastRadius != antenna.m_radius.Value)
+                    antenna.ChangeRadius();
+                return;
+            case (MyBeacon beacon, MyObjectBuilder_Beacon saved, "BroadcastRadius"):
+                beacon.m_radius.Value = Radius(
+                    saved.BroadcastRadius,
+                    beacon.Definition.MaxBroadcastRadius
+                );
+                if (beacon.RadioBroadcaster.BroadcastRadius != beacon.m_radius.Value)
+                    beacon.ChangeRadius();
+                return;
+            case (MyGasTank tank, MyObjectBuilder_GasTank saved, "IsStockpiling"):
+                tank.SetStockpilingState(saved.IsStockpiling);
+                MyMultiplayer.RaiseEvent(tank, x => x.OnStockpileModeCallback, saved.IsStockpiling);
+                return;
+            case (MySensorBlock sensor, MyObjectBuilder_SensorBlock saved, "IsActive"):
+                ApplySensor(sensor, saved.IsActive);
+                return;
+            // Who looks through a camera is the client's own; a camera that is built drops it.
+            case (MyCameraBlock, _, "IsActive"):
+                return;
+            case (MyLargeTurretBase turret, MyObjectBuilder_TurretBase saved, "GunBase"):
+                ApplyGun(turret.m_gunBase, saved.GunBase);
+                return;
+            case (MyUserControllableGun gun, MyObjectBuilder_UserControllableGun, "GunBase"):
+                ApplyGun(
+                    gun.GunBase,
+                    HarmonyLib.AccessTools.Field(builder.GetType(), "GunBase")?.GetValue(builder)
+                        as MyObjectBuilder_GunBase
+                );
+                return;
+            case (MyMotorStator rotor, MyObjectBuilder_MotorStator saved, "CurrentAngle"):
+                rotor.CurrentAngle = saved.CurrentAngle;
+                return;
+            case (MyPistonBase piston, MyObjectBuilder_PistonBase saved, "CurrentPosition"):
+                piston.m_currentPos = MathHelper.Clamp(
+                    saved.CurrentPosition,
+                    piston.BlockDefinition.Minimum,
+                    piston.BlockDefinition.Maximum
+                );
+                return;
+            case (
+                MyAirtightDoorGeneric door,
+                MyObjectBuilder_AirtightDoorGeneric saved,
+                "CurrOpening"
+            ):
+                door.m_currOpening = MathHelper.Clamp(saved.CurrOpening, 0f, 1f);
+                return;
+            case (MyDoor door, MyObjectBuilder_Door { Opening: >= 0 } saved, "Opening"):
+                door.m_currOpening = MathHelper.Clamp(saved.Opening, 0f, door.MaxOpen);
+                return;
+            case (MyJumpDrive drive, MyObjectBuilder_JumpDrive saved, "StoredPower"):
+                drive.m_storedPower.Value = Math.Min(
+                    saved.StoredPower,
+                    drive.BlockDefinition.PowerNeededForJump
+                );
+                return;
+            case (
+                MyProductionBlock production,
+                MyObjectBuilder_ProductionBlock saved,
+                "Queue"
+                    or "NextItemId"
+            ):
+                ApplyQueue(production, saved);
+                return;
+            case (MyAssembler assembler, MyObjectBuilder_Assembler saved, "OtherQueue"):
+                assembler.m_otherQueue.Clear();
+                foreach (
+                    MyObjectBuilder_ProductionBlock.QueueItem item in saved.OtherQueue
+                        ?? Array.Empty<MyObjectBuilder_ProductionBlock.QueueItem>()
+                )
+                    if (
+                        Sandbox.Definitions.MyDefinitionManager.Static.TryGetBlueprintDefinitionByResultId(
+                            item.Id
+                        ) is
+                        { } blueprint
+                    )
+                        assembler.m_otherQueue.Add(
+                            new MyProductionBlock.QueueItem
+                            {
+                                Blueprint = blueprint,
+                                Amount = item.Amount,
+                            }
+                        );
+                return;
+            case (MyAssembler assembler, MyObjectBuilder_Assembler saved, "CurrentProgress"):
+                assembler.CurrentProgress = saved.CurrentProgress;
+                return;
+            // SE-3168: a connector's lock, as Init takes it from the builder. The shadow has no constraint.
+            case (
+                MyShipConnector connector,
+                MyObjectBuilder_ShipConnector saved,
+                "ConnectedEntityId"
+                    or "IsMaster"
+                    or "TimeOfConnection"
+                    or "IsApproaching"
+                    or "IsConnecting"
+                    or "MasterToSlaveGrid"
+            ):
+                ApplyConnector(connector, saved);
+                return;
+            // SE-3168: what scripts and pilots switch in flight, as Init takes it from the builder.
+            case (MyBatteryBlock battery, MyObjectBuilder_BatteryBlock saved, "ChargeMode"):
+                battery.ChargeMode = (Sandbox.ModAPI.Ingame.ChargeMode)saved.ChargeMode;
+                return;
+            case (MyBatteryBlock battery, MyObjectBuilder_BatteryBlock saved, "ProducerEnabled"):
+                battery.SourceComp.SetProductionEnabledByType(
+                    Sandbox.Game.EntityComponents.MyResourceDistributorComponent.ElectricityId,
+                    saved.ProducerEnabled
+                );
+                return;
+            case (MyThrust thrust, MyObjectBuilder_Thrust saved, "ThrustOverride"):
+                float force = thrust.BlockDefinition.ForceMagnitude;
+                thrust.m_thrustOverride.Value =
+                    MathHelper.Clamp(saved.ThrustOverride, 0f, force) * 100f / force;
+                return;
+            case (MyGyro gyro, MyObjectBuilder_Gyro saved, "GyroPower"):
+                gyro.GyroPower = MathHelper.Clamp(saved.GyroPower, 0f, 1f);
+                return;
+            case (MyGyro gyro, MyObjectBuilder_Gyro saved, "GyroOverride"):
+                gyro.GyroOverride = saved.GyroOverride;
+                return;
+            case (MyGyro gyro, MyObjectBuilder_Gyro saved, "TargetAngularVelocity"):
+                gyro.SetGyroTorque(saved.TargetAngularVelocity);
+                return;
+            case (MyMotorStator rotor, MyObjectBuilder_MotorStator saved, "TargetVelocity"):
+                rotor.TargetVelocity.Value =
+                    MathHelper.Clamp(saved.TargetVelocity, -1f, 1f) * rotor.MaxRotorAngularVelocity;
+                return;
+            case (
+                MyLightingBlock light,
+                MyObjectBuilder_LightingBlock saved,
+                "ColorRed"
+                    or "ColorGreen"
+                    or "ColorBlue"
+                    or "ColorAlpha"
+            ):
+                light.LightColorSync.Value = new Color(
+                    saved.ColorRed,
+                    saved.ColorGreen,
+                    saved.ColorBlue,
+                    saved.ColorAlpha
+                );
+                return;
+            case (
+                MyJukebox box,
+                MyObjectBuilder_Jukebox saved,
+                "IsJukeboxPlaying"
+                    or "CurrentSound"
+                    or "SelectedSounds"
+            ):
+                box.m_selectedSounds = saved.SelectedSounds?.ToList() ?? new List<string>();
+                box.m_currentSound.Value = saved.CurrentSound;
+                if (saved.IsJukeboxPlaying && !box.IsJukeboxPlaying)
+                    MyMultiplayer.RaiseEvent(box, x => x.PlayJukeboxSound, false);
+                else if (!saved.IsJukeboxPlaying && box.IsJukeboxPlaying)
+                    MyMultiplayer.RaiseEvent(box, x => x.StopJukeboxSound);
+                box.m_isJukeboxPlaying.SetLocalValue(saved.IsJukeboxPlaying);
+                return;
+            case (
+                MySoundBlock sound,
+                MyObjectBuilder_SoundBlock saved,
+                "CueName"
+                    or "IsPlaying"
+                    or "IsLoopableSound"
+                    or "Volume"
+                    or "Range"
+                    or "LoopPeriod"
+            ):
+                ApplySound(sound, saved);
                 return;
         }
         throw new InvalidOperationException(

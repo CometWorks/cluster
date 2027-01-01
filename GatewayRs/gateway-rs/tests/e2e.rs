@@ -207,7 +207,12 @@ fn a_direct_client_joins_attaches_relays_and_leaves() {
     let attach = wait_event(&mut node, &mut [&mut client], "attach frame", |e| matches!(e, Event::Receive { .. }));
     let Event::Receive { channel, packet, .. } = attach else { unreachable!() };
     assert_eq!(channel, (1234 % 16) as u8);
-    assert_eq!(nodelink::decode(packet.data()).unwrap(), Envelope::Attach { client_id: 1234, body: b"{}" });
+    let frames: Vec<_> = nodelink::envelopes(packet.data()).map(Result::unwrap).collect();
+    assert!(
+        matches!(frames[0], Envelope::Relay { client_id: 1234, channel: nodelink::READY_LOG_CHANNEL, payload } if payload.len() == 12 && payload[8..] == [0; 4]),
+        "{frames:?}"
+    );
+    assert_eq!(frames[1..], [Envelope::Attach { client_id: 1234, body: b"{}" }]);
 
     // The node acknowledges; the registry marks the link attached and the backlog drains.
     let ack = nodelink::encode(&Envelope::AttachAck { client_id: 1234 }).unwrap();
@@ -231,7 +236,7 @@ fn a_direct_client_joins_attaches_relays_and_leaves() {
     assert_eq!(packet.data(), [&[2u8][..], &reply].concat());
     let credit = wait_event(&mut node, &mut [&mut client], "credit", |e| matches!(e, Event::Receive { .. }));
     let Event::Receive { packet, .. } = credit else { unreachable!() };
-    assert_eq!(nodelink::decode(packet.data()).unwrap(), Envelope::Credit { client_id: 1234, credit: reply.len() as i32 + 10 });
+    assert_eq!(nodelink::decode(packet.data()).unwrap(), Envelope::Credit { client_id: 1234, credit: reply.len() as i32 + relay::CREDIT_OVERHEAD as i32 });
 
     // Global frames tunnel to the registry with their delivery and source.
     let global = nodelink::encode(&Envelope::Global { payload: b"{\"g\":1}" }).unwrap();
@@ -696,8 +701,10 @@ fn run_link(test: &str, gateway_stabilizer: bool, client_plugin: bool, impair: I
         node.pump().unwrap();
         while let Some(event) = node.next_event() {
             if let Event::Receive { packet, .. } = event {
-                if let Ok(Envelope::Relay { payload, .. }) = nodelink::decode(packet.data()) {
-                    at_node.extend(counted(payload));
+                for envelope in nodelink::envelopes(packet.data()) {
+                    if let Ok(Envelope::Relay { payload, .. }) = envelope {
+                        at_node.extend(counted(payload));
+                    }
                 }
                 node.recycle(packet);
             }

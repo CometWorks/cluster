@@ -7,7 +7,7 @@ Every cluster process is the stock `DedicatedServer64` started through the Magne
 |---|---|---|---|---|
 | `cluster-node` | `ClusterNode.xml` | `ClusterNodePlugin`, `Shared` | regular node | compiled, `plugins/ClusterNode/` of the release package (Magnetar **local** plugin) |
 | `cluster-wa` | `WorldAuthority.xml` | `WorldAuthorityPlugin`, `Shared` | World Authority | compiled, `plugins/WorldAuthority/` (local plugin) |
-| `direct-transport` | `DirectTransportServer.xml` (CometWorks/direct-transport) | `ServerPlugin`, `Shared` | UDP transport the Gateway attaches to | the MagnetarHub pin (`<GitHub>` entry), T-0157; `DIRECT_TRANSPORT_SOURCE=<checkout>` registers a dev folder instead |
+| `direct-transport` | `DirectTransportServer.xml` (CometWorks/direct-transport) | `ServerPlugin`, `Shared` | UDP transport the Gateway attaches to | the Magnetar Hub pin (`<GitHub>` entry), T-0157; `DIRECT_TRANSPORT_SOURCE=<checkout>` registers a dev folder instead |
 
 For a pinned, precompiled transport, use `DIRECT_TRANSPORT_BINARIES` in the CLI or
 `--direct-transport-binaries` in `Deploy/magnetar-register.py`. The input is a
@@ -39,7 +39,7 @@ profile's `<Local>` list). During development Magnetar compiles them from this c
 `Deploy/magnetar-register.py` writes the registration into a Magnetar config dir (default
 `~/.config/Magnetar/Magnetar`, the `Magnetar` folder next to the launcher):
 
-* `Sources/sources.xml` — the MagnetarHub remote hub Direct Transport and the compatibility
+* `Sources/sources.xml` — the Magnetar Hub remote hub Direct Transport and the compatibility
   plugins come from; in dev-folder mode also the `LocalPlugin` entries (this repository twice,
   once per manifest, and `--direct-transport` when a checkout is given).
 * `Local/ClusterNode/`, `Local/WorldAuthority/` — with `--binaries <archive>/plugins`, the

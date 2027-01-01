@@ -87,14 +87,17 @@ resolve yet stays with the zone and its builder, and joins the list when the fac
 
 `SafeZoneLedgerService` lists every safe zone block whose zone is on, for a plugin that caps them per player or
 faction (Octahedron, SE-2477). A zone is on while its block has one (`SafeZoneEntityId`), activating or waiting for
-power included; admin zones are left out. Each regular node reports its zones once a second, `{i, o, b}` = block,
-owner and builder. The World Authority adds the zones the offline units had on when they parked (their ledgers, see
+power included; admin zones are left out. Each regular node reports its zones once a second, `{i, o, b, x, y, z}` =
+block, owner, builder and the zone's center rounded to a meter. The World Authority adds the zones the offline units had on when they parked (their ledgers, see
 [GhostGrids.md, "Units in the cluster services"](GhostGrids.md#units-in-the-cluster-services)) under the origin
 `offline:partitions` (the name stays for older nodes), and replicates the merge like the PCU ledger.
 
-A plugin reads it by reflection: `Remote()` gives the zones at the other nodes and offline, once per block, and
+A plugin reads it by reflection: `Remote()` gives the zones at the other nodes and offline, once per block,
+`RemoteCenters()` the same with each zone's center (SE-3048), and
 `Known` is false on a node that has no merge yet. It counts its own node's zones live. A zone two nodes report
-during a flip, or a node and an offline unit's ledger while the unit loads, counts once. The merge can be a report
+during a flip, or a node and an offline unit's ledger while the unit loads, counts once. The ledger of a unit that
+went offline under a build without centers gets the center of the unit's largest grid until the unit loads again; a
+center is null where that is missing too. The merge can be a report
 cycle late, so a zone switched on at another node in the last second or two may be missing.
 
 ## Log lines
@@ -108,6 +111,10 @@ All are written by the node that holds the block, to its game log and its consol
 | `safe zone waits for factions zone= block= factions=` | The zone lists faction ids this node does not know. They are kept and resolved later. |
 | `safe zone restored block= zone= enabled=` | The zone was created from the block's builder after a flip, a unit load or a restart. |
 | `safe zone not restored block= zone=: …` | That creation failed. The block keeps its entry. |
+| `safe zone went off block= zone= grid= owner= paidS= reason=` | The block took its zone away. `paidS` is the paid zone time left in seconds. The owner gets the reason in chat. An unknown reason has the call stack. |
+| `safe zone stays off …`, `safe zone is still off …` | A zone that came with the block was not switched on again, or has waited for power for 10 seconds. |
+| `safe zone was not switched on …`, `safe zone is not starting …` | A player's switch came to nothing, or made a zone that doesn't start. The player gets the reason in chat. |
+| `safe zone switched on …`, `safe zone switched off …` | A player's switch worked. |
 
 A `drift` line means something other than a player changed the zone: a cluster or game defect, or a mod that
 updates zones directly. `factionObjects: stale` in `fields` means the faction list holds objects the faction

@@ -170,12 +170,17 @@ internal static class UnitService
         );
 
     /// <summary>A stopped source or a shadow without an end marker asks the Registry who owns the unit. False when it
-    /// asks already.</summary>
+    /// asks already, and in any other role (SE-3444): the heartbeat thread makes a stopped source the owner again before
+    /// the game thread drops its stopped copy. A question asked in between stayed set, and ended the next grant.</summary>
     internal static bool SetQuery(long unit)
     {
         lock (Lock)
         {
-            if (!States.TryGetValue(unit, out UnitNodeState state) || state.Query)
+            if (
+                !States.TryGetValue(unit, out UnitNodeState state)
+                || state.Query
+                || state.Role is not (UnitNodeState.Stopped or UnitNodeState.Shadow)
+            )
                 return false;
             state.Query = true;
             GhostGrids.Log("unit " + unit + " asks the Registry who owns it (" + state.Role + ")");
@@ -235,6 +240,14 @@ internal static class UnitService
         if (!States.TryGetValue(unit, out UnitNodeState state))
             States[unit] = state = new UnitNodeState(unit);
         return state;
+    }
+
+    internal static bool MayShadow(long unit, long grant)
+    {
+        lock (Lock)
+            return !States.TryGetValue(unit, out UnitNodeState state)
+                || state.Role is UnitNodeState.Ghost or UnitNodeState.Shadow
+                    && state.MayShadow(grant);
     }
 
     /// <summary>Game thread: a shadow state of <paramref name="grant"/> arrived; true when this node may hold it.</summary>
@@ -329,6 +342,8 @@ internal static class UnitService
                                     place.Static,
                                     place.BlockedBy,
                                     place.StayHome,
+                                    place.BagsTold,
+                                    place.Keep,
                                     ViewGrids = GridIdsOf(state.Unit),
                                 }
                                 : null,
@@ -386,6 +401,8 @@ internal static class UnitService
         IEnumerable<(long Unit, string Type, long Epoch, string Node, long Number)> messages
     )
     {
+        // SE-3377: the Registry repeats a probe until it is answered.
+        messages = messages.Where(m => m.Type != "probe" || !GhostGrids.WorksOn(m.Unit)).ToList();
         lock (Lock)
         {
             HashSet<long> heard = new();

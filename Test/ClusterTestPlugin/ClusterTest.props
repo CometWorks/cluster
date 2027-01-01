@@ -25,6 +25,8 @@
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)Source/**/*.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../KeepViewProbe/Source/NearBodies.cs" Link="NearBodies.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../KeepViewProbe/Source/Texts.cs" Link="Texts.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../KeepViewProbe/Source/GridView.cs" Link="GridView.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -59,7 +61,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Lib.Harmony" Version="2.4.2" ExcludeAssets="runtime" />
+    <PackageReference Include="Lib.Harmony" Version="3.0.0-rc.11" ExcludeAssets="runtime" />
     <PackageReference Include="Krafs.Publicizer" Version="2.3.0">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
@@ -78,5 +80,6 @@
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityAdd"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityDelete"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityRemove"/>
+    <DoNotPublicize Include="Sandbox.Game:Sandbox.Engine.Networking.MyNetworkMonitor.OnTick"/>
   </ItemGroup>
 </Project>

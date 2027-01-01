@@ -374,3 +374,64 @@ internal static class GhostProjectionPatch
 {
     private static bool Prefix(MyCubeGrid __instance) => !GhostMoney.IsCopy(__instance);
 }
+
+/// <summary>
+/// A change of owner or sharing at a copy: the blocks of a copy leave the request, the others are changed. The next
+/// state from the owning node says nothing about a change made here only.
+/// </summary>
+[HarmonyPatch]
+internal static class GhostOwnerPatch
+{
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return GhostMoney.Method(typeof(MyCubeGrid), "AddChangeOwnersRequestServerside", 2);
+        yield return GhostMoney.Method(typeof(MyCubeGrid), "OnChangeShareRequest", 2);
+    }
+
+    private static void Prefix(
+        List<MyCubeGrid.MySingleOwnershipRequest> requests,
+        MethodBase __originalMethod
+    )
+    {
+        MyEntity copy = null;
+        requests?.RemoveAll(request =>
+        {
+            if (!GhostMoney.IsCopy(request.BlockId))
+                return false;
+            copy = MyEntities.GetEntityById(request.BlockId);
+            return true;
+        });
+        if (copy != null)
+            GhostMoney.Refused(copy, __originalMethod.Name);
+    }
+}
+
+/// <summary>The answer to an offered block whose grid is a copy by now. The offer stays, for the way back.</summary>
+[HarmonyPatch(typeof(MyCubeGrid), nameof(MyCubeGrid.OnChangeOwnersRequestConfirmation))]
+internal static class GhostOwnerConfirmPatch
+{
+    private static bool Prefix(long gridId, bool confirmation) =>
+        !confirmation
+        || !GhostMoney.IsCopy(gridId)
+        || GhostMoney.Refused(
+            MyEntities.GetEntityById(gridId),
+            "OnChangeOwnersRequestConfirmation"
+        );
+}
+
+/// <summary>An offered block can change hands while the offer waits: only what is still the sender's is handed over.</summary>
+[HarmonyPatch(typeof(MyCubeGrid), nameof(MyCubeGrid.OnChangeOwnersRequestConfirmation))]
+internal static class StaleOwnerOfferPatch
+{
+    private static void Prefix(Guid requestBatchGuid, long gridId) =>
+        MySession.Static.OwnershipChangeRequests.RemoveAll(offer =>
+            offer.BatchGuid == requestBatchGuid
+            && offer.GridId == gridId
+            && MyEntities.GetEntityById(offer.BlockId) is MyCubeBlock block
+            && block.OwnerId != 0
+            && block.OwnerId != MySession.Static.Players.TryGetIdentityId(offer.Sender)
+            && !MySession
+                .Static.GetUserAllowedAdminSettings(offer.Sender)
+                .HasFlag(AdminSettingsEnum.UseTerminals)
+        );
+}

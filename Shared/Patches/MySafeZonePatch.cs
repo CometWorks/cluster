@@ -128,8 +128,32 @@ public static class MySafeZonePatch
     [HarmonyPatch(typeof(MySafeZoneComponent), nameof(MySafeZoneComponent.OnSafezoneCreateRemove))]
     private static class SwitchedByPlayer
     {
+        [HarmonyPrefix]
+        [HarmonyPriority(Priority.First)]
+        private static void Prefix(MySafeZoneComponent __instance, out long __state) =>
+            __state = __instance.SafeZoneEntityId;
+
         [HarmonyPostfix]
-        private static void Postfix(MySafeZoneComponent __instance) =>
+        private static void Postfix(
+            MySafeZoneComponent __instance,
+            bool turnOnSafeZone,
+            long __state,
+            bool __runOriginal
+        )
+        {
             BlockSafeZones.Created(__instance);
+            // A plugin or the ghost check that refused the switch has given its own reason.
+            if (__runOriginal)
+                BlockSafeZones.Switched(__instance, turnOnSafeZone, __state);
+        }
+    }
+
+    /// <summary>SE-3319: the game takes a zone away without a word.</summary>
+    [HarmonyPatch(typeof(MySafeZoneComponent), nameof(MySafeZoneComponent.SafeZoneRemove_Server))]
+    private static class Remove
+    {
+        [HarmonyPrefix]
+        private static void Prefix(MySafeZoneComponent __instance) =>
+            BlockSafeZones.Removing(__instance);
     }
 }

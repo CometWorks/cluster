@@ -16,6 +16,9 @@ Cases, in this order, each ending with a ``CASE <name>: PASS|FAIL`` line:
 
 - ``region``: both clients join through the far relay. Client 1's ship loads on a home node for the join; the region
   tier moves the ship with client 1 aboard, and client 2's body alone, to far nodes.
+- ``keep`` (SE-3262, only when named in ``SE2943_CASES``, after ``region``): client 1 owns two drones far from everyone,
+  one in each region. Both run on with nobody near. A limit of 0 unloads them, and without it each loads again in the
+  region it was in, its script running.
 - ``rotate``: the ship, client 2's body and two stations end on one far node, which is recycled. The ship with
   client 1 and the stations are granted to the drain's receiver, a far node, client 2's body is sent there
   (``character_send``), and the recycled node closes.
@@ -26,6 +29,10 @@ Cases, in this order, each ending with a ``CASE <name>: PASS|FAIL`` line:
 - ``linkcut``: the region link is cut for less than the hold window: no far unit changes owner. Then it is cut past
   the window: the far nodes are declared Dead and their units go to the home node. After the return no unit is
   simulated twice, and client 1 joins again through the main relay.
+
+``SE2943_IDLE_SHIPS=N`` (SE-3231, default 0) gives ``rotate`` N ships with a refinery and an assembler on the recycled
+node, 20 km from the players, all nodes switched to survival first: they go to a far node by a grant, the node closes within a minute, and
+the ships unload there once they are idle.
 
 Knobs: ``SE2943_CASES`` (default ``region,rotate,nodekill,linkcut``), ``SE2943_SHORT_CUT_S`` (default 30),
 ``SE2943_NODEKILL_SPARE`` (default 1; 0 runs the node kill without a spare).
@@ -48,6 +55,7 @@ from rigconfig import load
 
 CASES = [c for c in os.environ.get("SE2943_CASES", "region,rotate,nodekill,linkcut").split(",") if c]
 SHORT_CUT_S = int(os.environ.get("SE2943_SHORT_CUT_S", "30"))
+IDLE_SHIPS = int(os.environ.get("SE2943_IDLE_SHIPS", "0"))
 SHIP_CLIENT, ALONE_CLIENT = 1, 2
 CONFIG = {
     "unit.lifecycle": "true",
@@ -331,6 +339,46 @@ def case_region(run: Run) -> None:
                             "bodyTo": alone, "bodyRegionMove": bool(sent), "timings": run.timings})
 
 
+def case_keep(run: Run) -> None:
+    bench = run.bench
+    owner = run.row(SHIP_CLIENT)["Identity"]
+    drones = {}
+    for i, region in enumerate((multiregion.MAIN_REGION, multiregion.REMOTE_REGION)):
+        path = f"/shadow-test-spawn?x={i * 100000}&y=300000&z=0&owner={owner}&static=0&name=drone-{region}"
+        drones[region] = bench.cluster.node(run.active(region)[0], path, "POST")["grid"]
+
+    def places() -> dict:
+        return {region: run.region(run.owner(drone)) for region, drone in drones.items()}
+
+    def runs() -> dict:
+        states = {region: _try(bench.cluster.node, run.owner(drone), f"/shadow-test-state?grid={drone}") or {}
+                  for region, drone in drones.items()}
+        return {region: int((state.get("runs") or "n=0").rpartition("=")[2]) for region, state in states.items()}
+
+    def own_region() -> bool:
+        return all(region == at for region, at in places().items())
+
+    def check_running(label: str) -> None:
+        before = runs()
+        time.sleep(5)
+        after = runs()
+        bench.check(f"keep: {label}, each in its region, their scripts running",
+                    own_region() and all(after[r] > before[r] for r in drones),
+                    json.dumps({"at": places(), "runs": [before, after]}))
+
+    wait_until(own_region, 90, "the drones are units")
+    bench.cluster.handover_config({"unit.idleSeconds": "15", "unit.keepWindowSeconds": "20", "unit.keepStepSeconds": "5"})
+    time.sleep(60)
+    check_running("both drones run on with nobody near")
+    bench.cluster.handover_config({"unit.keepPerPlayer": "0"})
+    gone = _try(wait_until, lambda: all(run.owner(d) is None for d in drones.values()), 330, "the drones to unload")
+    bench.check("keep: a limit of 0 unloads both", bool(gone), json.dumps(places()))
+    bench.cluster.handover_config({"unit.keepPerPlayer": "9999"})
+    _try(wait_until, own_region, 120, "the drones to load again")
+    check_running("both load again")
+    bench.cluster.handover_config({"unit.idleSeconds": CONFIG["unit.idleSeconds"]})
+
+
 def case_rotate(run: Run) -> None:
     bench = run.bench
     node = run.node_of_body(ALONE_CLIENT)
@@ -344,6 +392,14 @@ def case_rotate(run: Run) -> None:
                                   "POST")["grid"]
         run.stations.append(grid)
     wait_until(lambda: all(run.owner(s) == node for s in run.stations), 60, f"the stations are units of {node}")
+    if IDLE_SHIPS:
+        # The offline profile of a creative world's unit is complete at once.
+        for name in run.active(multiregion.MAIN_REGION) + run.active(multiregion.REMOTE_REGION):
+            bench.cluster.node(name, "/hand-drill-test-survival", "POST")
+    idle = [bench.cluster.node(node, f"/changes-ship?x={at[0] + 500 * i}&y={at[1] + 20000}&z={at[2]}&armor=100",
+                               "POST")["grid"] for i in range(IDLE_SHIPS)]
+    wait_until(lambda: (rows := run.units()) and all(s in rows and rows[s]["Owner"]["Node"] == node for s in idle),
+               90, f"the idle ships are units of {node}")
     time.sleep(8)  # their first saves
     run.snapshot("rotate-before")
     asked = time.time()
@@ -384,6 +440,30 @@ def case_rotate(run: Run) -> None:
     bench.check("rotate: client 1 is still seated", (bench.living_character(SHIP_CLIENT) or {}).get("state") == "sitting")
     bench.check("rotate: client 2 is still in the game", bench.living_character(ALONE_CLIENT) is not None)
     bench.check(f"rotate: {node} closed", bool(closed), f"state {closed} after {run.timings['rotate.closedS']} s")
+    if idle:
+        idle_ships_drained(run, node, idle)
+
+
+def idle_ships_drained(run: Run, node: str, idle: list[int]) -> None:
+    """SE-3231: the recycled node's idle ships went to a node of its region and unload there."""
+    bench = run.bench
+    rows = run.units()
+    owners = {rows[s]["Owner"]["Node"] or "offline" for s in idle}
+    unloaded = [s for s in idle if _lines(bench, "gateway", rf"unit {s} unloaded")]
+    bench.check("rotate: every idle ship went to a far node, none was asked to unload",
+                all(run.region(o) == multiregion.REMOTE_REGION for o in owners) and not unloaded,
+                f"{len(unloaded)} of {len(idle)} unloaded, now on {sorted(owners)}")
+    bench.check(f"rotate: {node} closed within a minute", run.timings["rotate.closedS"] < 60,
+                f"{run.timings['rotate.closedS']} s, the players' units and bodies left after "
+                f"{run.timings['rotate.drainedS']} s")
+    bench.cluster.handover_config({"unit.idleSeconds": "5"})
+    asked = time.time()
+    offline = _try(wait_until, lambda: (now := run.units()) and all(now[s]["Offline"] for s in idle), 330,
+                   "the idle ships to unload")
+    run.timings["rotate.idleOfflineS"] = round(time.time() - asked, 1)
+    bench.cluster.handover_config({"unit.idleSeconds": CONFIG["unit.idleSeconds"]})
+    bench.check("rotate: the idle ships unload on their new node", bool(offline),
+                f"{run.timings['rotate.idleOfflineS']} s")
 
 
 def case_nodekill(run: Run) -> None:

@@ -21,6 +21,7 @@ public class Plugin : IPlugin
     {
         TestRoutes.RegisterAll();
         SlowLoadHarness.Install(); // SE-2511 a world load longer than the stall kill
+        PluginStopHarness.Install(); // SE-3353 handlers of ServerControl.Terminating
         ClusterControlServer.AddRouteExtension(TestRoutes.Dispatch);
         // The mod-side harness has to register where a mod would: at session init, not here - it needs
         // MyAPIUtilities.Static, which does not exist yet. ClusterRuntime raises this seam at the end
@@ -44,9 +45,13 @@ public class Plugin : IPlugin
         GhostBenchRoutes.Update(); // SE-2849 ghost cost bench
         PenetrationProbeRoutes.Update(); // SE-2906
         TrashArrivalWatch.Update(); // SE-2961
+        DroneHubRoutes.Update(); // SE-3363
         VoxelFlipWatch.Update(); // SE-2849 the rock at a flip
         KeepViewRoutes.Update(); // SE-3007 a ship that docks as it arrives
         FlightTestRoutes.Update(); // SE-3050 where a flying ship is
+        ChangesRoutes.Update(); // SE-3168
+        BuildPhaseRoutes.Update(); // SE-2848
+        DockWatchRoutes.Update(); // SE-3407
     }
 
     public void Dispose() { }

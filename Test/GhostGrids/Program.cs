@@ -847,6 +847,15 @@ foreach (
             && R(lone, 5000) == UnitRegroupPlanner.LooseRide.Never,
         ""
     );
+    Check(
+        "the voxel reset needs the place of every bag outside the unit's sphere, not of loose ore (SE-3227)",
+        UnitRegroupPlanner.IsRider(bag, 11, 10)
+            && UnitRegroupPlanner.IsRider(bag, 50_000, 10)
+            && !UnitRegroupPlanner.IsRider(bag, 9, 10)
+            && !UnitRegroupPlanner.IsRider(floating, 11, 10)
+            && !UnitRegroupPlanner.IsRider(carried, 11, 10),
+        ""
+    );
     double[][] far = UnitRegroupPlanner.FarRiders([(5000.04, 0, 1), (-3000, 10.06, 2.5)]);
     Check(
         "far riders are reported rounded and sorted",
@@ -1134,6 +1143,24 @@ foreach (
     Check(
         "build budget: 200 builds that cost nothing run in one frame",
         frames.SequenceEqual([200])
+    );
+    // SE-3335: a large pad is made over several frames. The small ships behind it wait, whatever budget is left.
+    var held = new UnitBuildQueue(() => now);
+    order = new();
+    held.Add(1, 100, false, () => order.Add(1));
+    held.Add(2, 5000, true, () => held.Held = true);
+    Check(
+        "build queue: nothing is built behind a unit that is still being made",
+        held.RunFrame(100).SequenceEqual([2L])
+            && held.RunFrame(100).Count == 0
+            && held.RunFrame(0).Count == 0
+            && order.Count == 0
+            && held.Count == 1
+    );
+    held.Held = false;
+    Check(
+        "build queue: and it goes on after that",
+        held.RunFrame(100).SequenceEqual([1L]) && order.SequenceEqual([1L]) && held.Count == 0
     );
     // A build that throws still leaves the queue: the count comes down.
     var broken = new UnitBuildQueue(() => now);

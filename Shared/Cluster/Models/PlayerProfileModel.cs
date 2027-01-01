@@ -71,13 +71,49 @@ public static class PlayerProfileCodec
     /// </summary>
     public const int MaxCameras = 256;
     public const int ColorSlotCount = 14;
+    private const int MaxArmorSkinLength = 256;
 
     /// <summary>Every bit vanilla's <c>AdminSettingsEnum</c> defines; a report carrying anything else is junk.</summary>
     public const int AdminSettingsMask = 0x7F;
 
     public static string WriteReport(PlayerProfileReport report) =>
-        JsonSerializer.Serialize(report);
+        JsonSerializer.Serialize(
+            report with
+            {
+                Entries = report.Entries.Select(Sanitize).Where(Valid).ToArray(),
+            }
+        );
 
+    /// <summary>
+    /// The profile without the parts the record can't hold. A dropped toolbar, palette or skin is null, which
+    /// <see cref="Merge"/> takes as "not reported" and keeps the stored one.
+    /// </summary>
+    public static PlayerProfile Sanitize(PlayerProfile profile) =>
+        profile == null
+            ? null
+            : profile with
+            {
+                ToolbarXml =
+                    profile.ToolbarXml?.Length <= MaxToolbarBytes ? profile.ToolbarXml : null,
+                Colors = ValidColors(profile.Colors) ? profile.Colors : null,
+                ArmorSkin =
+                    profile.ArmorSkin?.Length <= MaxArmorSkinLength ? profile.ArmorSkin : null,
+                AdminSettings = profile.AdminSettings & AdminSettingsMask,
+                Cameras = profile.Cameras?.Where(ValidCamera).Take(MaxCameras).ToArray(),
+            };
+
+    private static bool ValidColors(float[] colors) =>
+        colors == null || (colors.Length == ColorSlotCount * 3 && colors.All(float.IsFinite));
+
+    private static bool ValidCamera(PlayerCameraSetting camera) =>
+        camera != null
+        && double.IsFinite(camera.Distance)
+        && float.IsFinite(camera.HeadX)
+        && float.IsFinite(camera.HeadY);
+
+    /// <summary>
+    /// One bad profile costs only itself: the other players of the node keep their updates.
+    /// </summary>
     public static PlayerProfileReport ReadReport(string payload)
     {
         PlayerProfileReport report =
@@ -88,10 +124,9 @@ public static class PlayerProfileCodec
             || report.Origin.Length > 128
             || report.Entries == null
             || report.Entries.Length > MaxEntries
-            || report.Entries.Any(entry => !Valid(entry))
         )
             throw new InvalidOperationException("Invalid player profile report");
-        return report;
+        return report with { Entries = report.Entries.Select(Sanitize).Where(Valid).ToArray() };
     }
 
     public static string WriteSnapshot(IEnumerable<PlayerProfile> profiles) =>
@@ -165,13 +200,16 @@ public static class PlayerProfileCodec
         && profile.SerialId >= 0
         && profile.IdentityId > 0
         && (profile.ToolbarXml == null || profile.ToolbarXml.Length <= MaxToolbarBytes)
-        && (profile.Colors == null || profile.Colors.Length == ColorSlotCount * 3)
-        && (profile.ArmorSkin == null || profile.ArmorSkin.Length <= 256)
+        && ValidColors(profile.Colors)
+        && (profile.ArmorSkin == null || profile.ArmorSkin.Length <= MaxArmorSkinLength)
         && (profile.AdminSettings & ~AdminSettingsMask) == 0
-        && (profile.Cameras == null || profile.Cameras.Length <= MaxCameras);
+        && (
+            profile.Cameras == null
+            || (profile.Cameras.Length <= MaxCameras && profile.Cameras.All(ValidCamera))
+        );
 
     /// <summary>
-    /// Fold node reports into the record. Three rules, and every one of them is a defect that was reasoned
+    /// Fold node reports into the record. Four rules, and every one of them is a defect that was reasoned
     /// about rather than a preference:
     ///
     /// * <b>Sticky.</b> A player nobody reports keeps their record - that is the whole point, a player
@@ -179,6 +217,7 @@ public static class PlayerProfileCodec
     /// * <b>Freshest report wins.</b> Reports arrive per node and must be folded OLDEST FIRST. A node that
     ///   has just lost a player to a handover keeps listing them until its next report, and folding in name
     ///   order would let that stale copy overwrite the new host's.
+    /// * <b>Missing is not empty.</b> A toolbar, palette or skin the report leaves out (null) keeps the stored one.
     /// * <b>Cameras union.</b> They are per entity, a node holds a fraction of the cluster's entities, and
     ///   vanilla's <c>SaveCameraCollection</c> deletes the settings whose entity is not local - so a report
     ///   is an update to the camera set, never its replacement.
@@ -214,6 +253,10 @@ public static class PlayerProfileCodec
             record.TryGetValue(key, out PlayerProfile stored);
             record[key] = profile with
             {
+                // Null: the node could not write it, or it was invalid. That is no reason to lose the stored one.
+                ToolbarXml = profile.ToolbarXml ?? stored?.ToolbarXml,
+                Colors = profile.Colors ?? stored?.Colors,
+                ArmorSkin = profile.ArmorSkin ?? stored?.ArmorSkin,
                 Cameras = PruneCameras(
                     UnionCameras(
                         stored?.Cameras,

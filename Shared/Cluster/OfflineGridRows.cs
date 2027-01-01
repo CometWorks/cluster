@@ -11,6 +11,7 @@ using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Game.ObjectBuilders;
 using VRage.ObjectBuilders;
 
 namespace ClusterPlugin;
@@ -105,6 +106,19 @@ internal static class OfflineGridRows
             ),
             _ => block is Sandbox.ModAPI.Ingame.IMyPowerProducer,
         };
+
+    /// <summary>SE-3227, any thread: the positions of a save's inventory bags, for the voxel reset.</summary>
+    public static double[][] Bags(IEnumerable<MyObjectBuilder_EntityBase> entities) =>
+        UnitRegroupPlanner.FarRiders(
+            entities
+                .OfType<MyObjectBuilder_InventoryBagEntity>()
+                .Where(bag => bag.PositionAndOrientation.HasValue)
+                .Select(bag =>
+                {
+                    VRageMath.Vector3D at = bag.PositionAndOrientation.Value.Position;
+                    return (at.X, at.Y, at.Z);
+                })
+        );
 
     /// <summary>Any thread: what a save can tell, for a row that went offline before the offer carried them. The rest stays unknown.</summary>
     public static object[] Rows(IEnumerable<MyObjectBuilder_EntityBase> entities) =>

@@ -182,17 +182,34 @@ internal static partial class SelfTest
         using var release = new ManualResetEventSlim();
         using var bed = new UnitsOnlyGatewayBed();
         NodeRegistration two = bed.Registry.Nodes().Single(x => x.Node == "two");
-        string? Ask(NodeRegistration node) =>
-            ((Task<string?>)bed.Call("LateRoom", node, 501UL)!).GetAwaiter().GetResult();
+        string? Ask(NodeRegistration node)
+        {
+            try
+            {
+                (string? room, string? respawn) = (
+                    (Task<(string?, string?)>)bed.Call("LateRoom", node, 501UL)!
+                )
+                    .GetAwaiter()
+                    .GetResult();
+                return respawn == null ? room : room + "+" + respawn;
+            }
+            catch (Exception)
+            {
+                return "no answer";
+            }
+        }
         bed.Answer = route =>
             route == "two/character-late-room?client=501" ? (200, "{\"preview\":\"room\"}") : null;
         Check(Ask(two) == "room", "the room selected late");
+        bed.Answer = _ => (200, "{\"preview\":\"room\",\"respawn\":\"press\"}");
+        Check(Ask(two) == "room+press", "a respawn pressed late");
         bed.Answer = _ => (200, "{\"preview\":null}");
         Check(Ask(two) == null, "none was selected");
         bed.Answer = null;
-        Check(Ask(two) == null, "an older node has no such route");
+        Check(Ask(two) == "no answer", "an older node has no such route");
         Check(
-            Ask(two with { ControlEndpoint = $"http://127.0.0.1:{FreeTcpPort()}/two" }) == null,
+            Ask(two with { ControlEndpoint = $"http://127.0.0.1:{FreeTcpPort()}/two" })
+                == "no answer",
             "the node is gone"
         );
         bed.Answer = _ =>
@@ -201,12 +218,58 @@ internal static partial class SelfTest
             return (200, "{\"preview\":\"room\"}");
         };
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        Check(Ask(two) == null, "the node hangs");
+        Check(Ask(two) == "no answer", "the node hangs");
         Check(
             watch.Elapsed.TotalSeconds < 4,
             $"a hanging node took {watch.Elapsed.TotalSeconds:f1} s"
         );
         release.Set();
+        TestAskedRoom(Check);
+    }
+
+    /// <summary>SE-3104: the Gateway reads the room requests on their way to the node.</summary>
+    private static void TestAskedRoom(Action<bool, string> check)
+    {
+        static byte[] Frame(long entity, bool add, long medical, long used)
+        {
+            var bits = new System.Collections.Generic.List<bool>();
+            void Write(ulong value, int count)
+            {
+                for (int i = 0; i < count; i++)
+                    bits.Add((value >> i & 1) != 0);
+            }
+            Write((ulong)entity, 64);
+            Write(add ? 1UL : 0, 1);
+            Write(medical != 0 ? 1UL : 0, 1);
+            Write(used != 0 ? 1UL : 0, 1);
+            if (add)
+                Write(3, 8);
+            if (medical != 0)
+                Write((ulong)medical, 64);
+            if (used != 0)
+                Write((ulong)used, 64);
+            byte[] frame = new byte[10 + (bits.Count + 7) / 8];
+            for (int i = 0; i < bits.Count; i++)
+                if (bits[i])
+                    frame[10 + i / 8] |= (byte)(1 << i % 8);
+            return frame;
+        }
+        const long grid = 0x7123_4567_89AB_CDEF,
+            room = -0x0123_4567_89AB_CDEF;
+        check(
+            ReplicationRequest.TryRead(Frame(grid, true, room, 0), out var asked)
+                && asked == new ReplicationRequest(grid, true, room, 3),
+            $"a room's request: {asked}"
+        );
+        check(
+            ReplicationRequest.TryRead(Frame(grid, false, 0, grid), out asked)
+                && asked == new ReplicationRequest(grid, false, 0, 0),
+            $"a request taken back: {asked}"
+        );
+        check(
+            !ReplicationRequest.TryRead(Frame(grid, true, room, 0)[..^3], out _),
+            "a request that is cut off"
+        );
     }
 
     /// <summary>A dead player whose switch off the retiring node was refused, because it had respawned there, is switched
@@ -293,6 +356,60 @@ internal static partial class SelfTest
         {
             DirectGateway.BodylessSwitchRetry = retry;
         }
+    }
+
+    /// <summary>SE-3139: a target that stands still is known to take over views, and the client keeps its own. One that has
+    /// never answered, or not since it started again, isn't.</summary>
+    private static void TestKeepsViews()
+    {
+        using var bed = new UnitsOnlyGatewayBed();
+        void Check(bool wanted, string what)
+        {
+            var answer =
+                (Task<(bool Keeps, string? Why)>)bed.Call("KeepsViews", bed.Registry, "two")!;
+            if (answer.Result.Keeps != wanted || answer.Result.Why == null != wanted)
+                throw new InvalidOperationException("keeps-views: " + what);
+        }
+        void Learn() => ((Task)bed.Call("LearnWhoKeepsViews")!).Wait();
+        (int, string)? yes = (200, "{\"keeps\":true}"),
+            starting = (500, "{}");
+        Check(false, "a node from before the question takes nothing over");
+        bed.KeepView = () => yes;
+        Check(true, "a node says yes now and said no before");
+        bed.KeepView = () => null;
+        Check(true, "a node that stands still does what it said");
+        NodeRegistration two = bed.Registry.Nodes().Single(x => x.Node == "two");
+        bed.Registry.RegisterNode(
+            Join("two", two.Endpoint, Guid.NewGuid()) with
+            {
+                ControlEndpoint = two.ControlEndpoint,
+            }
+        );
+        TimeSpan patience = DirectGateway.KeepsViewsPatience;
+        DirectGateway.KeepsViewsPatience = TimeSpan.Zero;
+        try
+        {
+            Check(false, "a node that started again hasn't said anything yet");
+        }
+        finally
+        {
+            DirectGateway.KeepsViewsPatience = patience;
+        }
+        int asked = 0;
+        bed.KeepView = () => ++asked < 3 ? starting : yes;
+        Check(true, "a node that has never answered is asked until it does");
+        bed.Registry.RegisterNode(
+            Join("two", two.Endpoint, Guid.NewGuid()) with
+            {
+                ControlEndpoint = two.ControlEndpoint,
+            }
+        );
+        bed.KeepView = () => starting;
+        Learn();
+        bed.KeepView = () => yes;
+        Learn();
+        bed.KeepView = () => null;
+        Check(true, "it was asked before anyone went there, until it answered");
     }
 
     /// <summary>A flip's follow failed and the source still marks the body as sent (Models/CharacterUnits SentSettles):
@@ -505,6 +622,87 @@ internal static partial class SelfTest
             );
     }
 
+    /// <summary>SE-3167: the client left while its follow ran and is back already. The follow of the old session neither
+    /// switches nor ends the new one, and the body still arrives.</summary>
+    private static void TestFollowEndsWithSession()
+    {
+        const BindingFlags flags =
+            BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance;
+        string Follow(bool released, bool leftBefore, out object? reason)
+        {
+            using var bed = new UnitsOnlyGatewayBed();
+            var clients = (System.Collections.IDictionary)bed.Field("_clients")!;
+            object old = clients[501UL]!;
+            object next = Activator.CreateInstance(
+                old.GetType(),
+                flags,
+                null,
+                [501UL, IPEndPoint.Parse(bed.Registry.Nodes().First().Endpoint), null],
+                null
+            )!;
+            Type channel = typeof(DirectGateway)
+                .Assembly.GetTypes()
+                .First(x => !x.IsAbstract && x.IsSubclassOf(typeof(ClientChannel)));
+            old.GetType()
+                .GetField("Client", flags)!
+                .SetValue(
+                    old,
+                    System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(channel)
+                );
+            var asked = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            bed.KeepView = () =>
+            {
+                if (leftBefore)
+                    clients.Remove(501UL);
+                return (200, "{\"keeps\":true}");
+            };
+            bed.Answer = route =>
+            {
+                asked.Enqueue(route.Split('?')[0]);
+                if (!route.StartsWith("two/character-release"))
+                    return (200, "{}");
+                if (route.Contains("online=true") == leftBefore)
+                    return (500, "{}");
+                clients[501UL] = next;
+                return released
+                    ? (200, "{\"state\":\"view\",\"body\":\"Ym9keQ==\",\"death\":null}")
+                    : (500, "{}");
+            };
+            bed.Registry.CreateUnit(7, "one");
+            object follow = Activator.CreateInstance(
+                typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
+                501UL,
+                "two",
+                "one",
+                7L,
+                0L,
+                DateTime.UtcNow,
+                false
+            )!;
+            ((Task)bed.Call("FollowBody", follow)!).Wait(10_000);
+            reason = next.GetType().GetField("DisconnectReason", flags)!.GetValue(next);
+            return string.Join(",", asked);
+        }
+        string all = Follow(released: true, leftBefore: false, out object? reason);
+        if (
+            all != "two/character-release,one/character-arrive,two/character-drop"
+            || reason != null
+        )
+            throw new InvalidOperationException(
+                $"follow-ends-with-session: only the body moves, not {all}, new session: {reason}"
+            );
+        all = Follow(released: false, leftBefore: false, out reason);
+        if (all != "two/character-release" || reason != null)
+            throw new InvalidOperationException(
+                $"follow-ends-with-session: a failure leaves the new session alone: {all}, {reason}"
+            );
+        all = Follow(released: true, leftBefore: true, out reason);
+        if (all != "two/character-release,one/character-arrive,two/character-drop")
+            throw new InvalidOperationException(
+                $"follow-ends-with-session: gone before the target answered, the body goes as an offline one: {all}"
+            );
+    }
+
     /// <summary>An offline player's body alone leaves a retiring node as the node's live body. The Registry's save, up to
     /// unit.saveMaxSeconds old, is loaded elsewhere only when no node holds the body (Models/CharacterUnits OfflineSend).
     /// Neither starts while a maintenance pause holds, and a body that died offline stays dead.</summary>
@@ -607,6 +805,82 @@ internal static partial class SelfTest
         Check(registry.CharacterUnitOf(502) is { Dead: true }, "the offline death is on the row");
         Drain();
         Check(asked.IsEmpty, "a body that died offline does not come back: " + Asked());
+    }
+
+    /// <summary>SE-3431: a node that still builds the ship answers a body's arrival later than any other call may take, and
+    /// the Gateway waits for it. The other calls keep their limit.</summary>
+    private static void TestLateArrival()
+    {
+        using var bed = new UnitsOnlyGatewayBed();
+        bed.Answer = _ =>
+        {
+            Thread.Sleep(900);
+            return (200, "{\"state\":\"view\"}");
+        };
+        ((HttpClient)bed.Field("_http")!).Timeout = TimeSpan.FromMilliseconds(300);
+        NodeRegistration one = bed.Registry.Nodes().Single(x => x.Node == "one");
+        foreach (
+            (string route, string body, bool waits) in new[]
+            {
+                ("character-arrive?client=501", "body", true),
+                ("character-arrive?client=501&saved=1", "body", true),
+                ("character-bind?client=501", "view", true),
+                ("character-bind?client=501", "", false),
+                ("character-drop?client=501", "", false),
+                ("adopt-ready?client=501", "view", false),
+            }
+        )
+        {
+            bool answered = true;
+            try
+            {
+                ((Task)bed.Call("PostNode", one, route, body)!).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                answered = false;
+            }
+            if (answered != waits)
+                throw new InvalidOperationException(
+                    $"late-arrival: {route} with \"{body}\" {(answered ? "waited for" : "gave up on")} a late answer"
+                );
+        }
+        // A node that fell silent, or whose epoch is over, isn't waited for.
+        foreach (string end in new[] { "silent", "closed" })
+        {
+            using var other = new UnitsOnlyGatewayBed(TimeSpan.FromSeconds(1));
+            other.Answer = _ =>
+            {
+                Thread.Sleep(5000);
+                return (200, "{}");
+            };
+            ((HttpClient)other.Field("_http")!).Timeout = TimeSpan.FromMilliseconds(300);
+            NodeRegistration gone = other.Registry.Nodes().Single(x => x.Node == "one");
+            other.Registry.Heartbeat(gone.Node, gone.Epoch, serving: true);
+            var call = (Task)other.Call("PostNode", gone, "character-arrive?client=501", "body")!;
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            // While it is heard from, it is waited for.
+            while (!call.IsCompleted && waited.ElapsedMilliseconds < 2000)
+            {
+                other.Registry.Heartbeat(gone.Node, gone.Epoch, serving: true);
+                Thread.Sleep(100);
+            }
+            bool early = call.IsCompleted;
+            if (end == "closed")
+                other.Registry.CloseNode(gone.Node, gone.Epoch);
+            int limit = end == "closed" ? 800 : 2000;
+            if (early || !SpinWait.SpinUntil(() => call.IsCompleted, limit))
+                throw new InvalidOperationException(
+                    $"late-arrival: {(early ? "gave up on a node that was heard from" : $"still waits for a {end} node")}"
+                );
+            if (call.Exception?.InnerException is not TimeoutException)
+                throw new InvalidOperationException($"late-arrival, {end}: {call.Exception}");
+        }
+        // The node holds an arrival for 20 s.
+        if (DirectGateway.ArrivalTimeout < TimeSpan.FromSeconds(25))
+            throw new InvalidOperationException(
+                $"late-arrival: the Gateway gives up after {DirectGateway.ArrivalTimeout}"
+            );
     }
 
     /// <summary>SE-3032: an online body's target is woken before the source lets go of anything, and a target that

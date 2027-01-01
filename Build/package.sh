@@ -7,7 +7,7 @@
 #
 # Usage: Build/package.sh [output-dir]
 # Direct Transport is NOT staged: nodes and clients both take it from their hubs
-# (CometWorks/magnetar-hub serves the ServerPlugin, StarCpt/PluginHub the ClientPlugin), and the
+# (CometWorks/magnetar-hub serves the ServerPlugin, CometWorks/se1-pulsar-hub the ClientPlugin), and the
 # manifest records the commit that pin resolves to. Staging a checkout's sources was the old
 # arrangement and it let the two sides run different transport builds (Viktor 2026-09-20).
 #
@@ -146,12 +146,12 @@ python3 -m py_compile "$STAGING/cli/cluster.py" "$STAGING/cli/gateway_supervisor
 
 echo "== Manifest"
 SERVER_PIN="$(hub_pin https://raw.githubusercontent.com/CometWorks/magnetar-hub/main/Plugins/DirectTransport.xml)"
-CLIENT_PIN="$(hub_pin https://raw.githubusercontent.com/StarCpt/PluginHub/main/Plugins/DirectTransport.xml)"
+CLIENT_PIN="$(hub_pin https://raw.githubusercontent.com/CometWorks/se1-pulsar-hub/main/Plugins/DirectTransport.xml)"
 if [[ "$SERVER_PIN" != "$CLIENT_PIN" ]]; then
     echo "REFUSING: the two direct-transport hub pins disagree, so nodes and clients would run" >&2
     echo "  different transport builds and the archive would name neither:" >&2
     echo "    CometWorks/magnetar-hub (ServerPlugin, nodes+WA): $SERVER_PIN" >&2
-    echo "    StarCpt/PluginHub       (ClientPlugin, clients):  $CLIENT_PIN" >&2
+    echo "    CometWorks/se1-pulsar-hub       (ClientPlugin, clients):  $CLIENT_PIN" >&2
     exit 1
 fi
 echo "   direct-transport from the hub pin: $SERVER_PIN (both hubs agree)"

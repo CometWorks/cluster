@@ -376,8 +376,11 @@ internal static partial class SelfTest
                     registry.RegionLinkHosts = new Dictionary<string, double> { ["eu1"] = 300 };
                     void Frame(NodeRegistration node, long frame) =>
                         registry.Heartbeat(node.Node, node.Epoch, simulationFrame: frame);
-                    Frame(r1, 1);
-                    Frame(r2, 1);
+                    for (int frame = 0; frame < 2; frame++) // started: the 90 s limit holds (SE-3181)
+                    {
+                        Frame(r1, frame);
+                        Frame(r2, frame);
+                    }
                     for (int i = 0; i < 19; i++)
                     {
                         advance(5);

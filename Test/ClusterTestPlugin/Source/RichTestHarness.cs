@@ -410,6 +410,13 @@ public static class RichTestHarness
                     pilot = cockpit.Pilot?.EntityId ?? 0,
                 };
             }
+            case "lose-seat":
+            {
+                // As when it is shot off: the pilot is thrown out alive.
+                MyCubeBlock cockpit = Fat<MyCockpit>(grid);
+                grid.RazeBlock(cockpit.Position);
+                return new { grid = gridId, action };
+            }
             case "gear-lock":
             case "gear-unlock":
             {

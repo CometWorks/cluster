@@ -237,6 +237,86 @@ var record4 = new Dictionary<(ulong SteamId, int SerialId), PlayerProfile>
 PlayerProfileCodec.Merge(record4, [], now + 10 * Week, Week, MaxCameras);
 Check(record4[(9, 0)].Cameras.Length == 1, "a camera of unknown age is kept");
 
+// SE-3302: one invalid profile costs only itself, and a part that is missing from a report keeps the stored one.
+PlayerProfile good = Profile(20);
+PlayerProfile Received(string what, PlayerProfile bad)
+{
+    try
+    {
+        PlayerProfile[] entries = PlayerProfileCodec
+            .ReadReport(JsonSerializer.Serialize(new PlayerProfileReport("node-1", [bad, good])))
+            .Entries;
+        Check(
+            entries.Any(entry => entry.SteamId == 20 && entry.ToolbarXml == good.ToolbarXml),
+            $"{what}: the other player of the report is kept"
+        );
+        return entries.FirstOrDefault(entry => entry.SteamId != 20);
+    }
+    catch (Exception error)
+    {
+        Check(false, $"{what}: the report is accepted ({error.Message})");
+        return null;
+    }
+}
+
+PlayerProfile large = Received(
+    "a toolbar over the limit",
+    Profile(21, PlayerProfileCodec.MaxToolbarBytes)
+);
+Check(
+    large != null && large.ToolbarXml == null && large.Colors != null,
+    "...and only the toolbar is dropped"
+);
+PlayerProfile palette = Received("an incomplete palette", Profile(21) with { Colors = [1, 2, 3] });
+Check(
+    palette != null && palette.Colors == null && palette.ToolbarXml != null,
+    "...and only the palette is dropped"
+);
+Check(
+    Received("a profile without an identity", Profile(21) with { IdentityId = 0 }) == null,
+    "...and that profile is dropped"
+);
+
+var record7 = new Dictionary<(ulong SteamId, int SerialId), PlayerProfile>();
+PlayerProfileCodec.Merge(
+    record7,
+    [
+        [good with { ArmorSkin = "Clean_Armor" }],
+    ],
+    now,
+    Week,
+    MaxCameras
+);
+PlayerProfileCodec.Merge(
+    record7,
+    [
+        [good with { ToolbarXml = null, Colors = null, ArmorSkin = null, SelectedColor = 3 }],
+    ],
+    now,
+    Week,
+    MaxCameras
+);
+PlayerProfile kept7 = record7[(20, 0)];
+Check(
+    kept7.ToolbarXml == good.ToolbarXml,
+    "a toolbar that could not be written keeps the stored one"
+);
+Check(
+    kept7.Colors != null && kept7.ArmorSkin == "Clean_Armor",
+    "...and so do a missing palette and skin"
+);
+Check(kept7.SelectedColor == 3, "...while the rest of the report is taken");
+PlayerProfileCodec.Merge(
+    record7,
+    [
+        [good with { ArmorSkin = "" }],
+    ],
+    now,
+    Week,
+    MaxCameras
+);
+Check(record7[(20, 0)].ArmorSkin == "", "an empty skin is a choice, not a missing one");
+
 Console.WriteLine(failures == 0 ? "PASS" : $"FAIL ({failures})");
 return failures == 0 ? 0 : 1;
 

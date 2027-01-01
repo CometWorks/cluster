@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using Sandbox.Engine.Networking;
 
 namespace ClusterTestPlugin;
 
@@ -16,6 +17,7 @@ internal static class GameThreadLoadRoutes
     private static int m_hitchMs;
     private static int m_workerMs;
     private static int m_workerItems;
+    private static int m_networkMs;
 
     public static void Register()
     {
@@ -48,6 +50,29 @@ internal static class GameThreadLoadRoutes
                 TestRoutes.Json(context, 200, new { perFrameMs = ms });
             }
         );
+        // POST /test-network-load?ms= (SE-2947) - sleep `ms` in every round of the network thread from now on, as on a node
+        // whose rounds are long: packets queued after one round wait that long for the next. 0 stops it.
+        MyNetworkMonitor.OnTick += () =>
+        {
+            if (Volatile.Read(ref m_networkMs) is > 0 and int ms)
+                Thread.Sleep(ms);
+        };
+        TestRoutes.Add(
+            "POST",
+            "/test-network-load",
+            context =>
+            {
+                int ms = int.Parse(
+                    TestRoutes.Query(context, "ms"),
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
+                if (ms is < 0 or > 400)
+                    throw new ArgumentOutOfRangeException("ms");
+                Interlocked.Exchange(ref m_networkMs, ms);
+                Plugin.Log($"network-load ms={ms} per round (SE-2947)");
+                TestRoutes.Json(context, 200, new { networkMs = ms });
+            }
+        );
         // POST /test-worker-load?ms=&items= - every frame runs `items` work items of `ms` each on the worker pool and
         // waits for them; items 0 stops it.
         TestRoutes.Add(
@@ -78,7 +103,7 @@ internal static class GameThreadLoadRoutes
             context =>
             {
                 long ms = TestRoutes.Long(context, "ms");
-                if (ms is <= 0 or > 10000)
+                if (ms is <= 0 or > 20000)
                     throw new ArgumentOutOfRangeException("ms");
                 Interlocked.Exchange(ref m_hitchMs, (int)ms);
                 Plugin.Log($"game-thread-hitch armed ms={ms} (SE-1134)");

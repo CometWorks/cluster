@@ -36,6 +36,12 @@ public static class ClusterSeams
     public static volatile Func<bool> HoldAdoptReady;
 
     /// <summary>
+    /// SE-3074 test seam: what this node does with a view that another node sends it: "refuse" it, or "lose" it after it
+    /// said that it has it. Null in production.
+    /// </summary>
+    public static volatile string FailViewHold;
+
+    /// <summary>
     /// SE-2849 test seam: while true, the check once a second that lets go of bodies whose unit came back is skipped, so
     /// a test sees what the Gateway's drop does when it comes first. Null or false in production.
     /// </summary>

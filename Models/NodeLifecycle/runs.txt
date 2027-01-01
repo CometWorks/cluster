@@ -10,5 +10,8 @@ UnitsStallKill.cfg      NodeLifecycle.tla pass                         ci
 UnitsStall.cfg          NodeLifecycle.tla pass                         ci
 UnitsStallTtl4.cfg      NodeLifecycle.tla pass                         ci
 UnitsFixedLive.cfg      NodeLifecycle.tla pass                         ci
+UnitsLostEmptyBefore.cfg NodeLifecycle.tla violates:DeadProcessEnds     ci
+UnitsLostEmpty.cfg      NodeLifecycle.tla pass                         ci
+UnitsLostEmptySafe.cfg  NodeLifecycle.tla pass                         ci
 UnitsStallLive.cfg      NodeLifecycle.tla pass                         manual
 UnitsFixedLarge.cfg     NodeLifecycle.tla pass                         manual

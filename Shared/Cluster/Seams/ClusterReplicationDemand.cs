@@ -12,5 +12,8 @@ public static class ClusterReplicationDemand
     public static Action<Endpoint, long, bool, long, long, byte> Request;
 
     /// <summary>A medical room (entity, room, flags) that a client asks for, whether or not it still has a view here.</summary>
-    public static Action<Endpoint, long, long, byte> LateRoom;
+    public static Action<Endpoint, long, long, byte> Room;
+
+    /// <summary>A client's respawn screen names the grid of the medical room selected on it (user, grid).</summary>
+    public static Action<ulong, long> Vicinity;
 }

@@ -59,6 +59,12 @@ Set `network.regionLink.rttMs` in the hosts file to the round trip of the VPN pa
 - The relay IPC between a region relay and the Registry is declared dead after
   `max(10, 3 + 4 × rttMs / 1000)` seconds of silence (10 s at 250 ms).
 
+The Gateway measures the round trip of each region relay's link with a heartbeat per second and reports
+p50 and p99 of the last 2 minutes as `links[].rttP50Ms` and `rttP99Ms` in `/admin/v1/regions`. The
+heartbeats share the connection with the control messages and client data, so waits behind bulk
+data show up in p99 ([SE-2273](https://tasks.cometworks.se/tasks/SE-2273)). Quasar raises `rtt_high` when p99 stays over twice `rttMs` for 5
+minutes; with `rttMs` 0 it never does. The timeouts do not use this measurement.
+
 The cluster was tested at 220 ± 20 ms, and Quasar's management paths also at 500 ms.
 
 ### What a flip costs across the link
@@ -89,6 +95,11 @@ datagrams at `mtu - 48` bytes ([SE-2220](https://tasks.cometworks.se/tasks/SE-22
 as Quasar writes it, means no cap. The handover and link-loss scenarios of the partition build passed at 1380; at
 576 its control and handover checks (P1-CTL, P1-HND-03) passed, and link loss was not run.
 Check that the VPN does not drop UDP datagrams of the size it reports before going live.
+
+The game's state packets are cut to what fits into one unreliable node-link packet (`StateSyncSizePatch`). A larger one
+would go as a reliable packet in two parts, and only 32 of those fit into a round trip.
+A client has at most 200 of them unanswered (`StateSyncWindowPatch`), because the game numbers them with one byte. The game
+sends up to 420 a second, so a round trip above about 480 ms makes that slower.
 
 ### Bandwidth
 
@@ -322,9 +333,6 @@ node, which drops its sim speed far below 1 at 220 ms.
 
 ## Known limits and follow-ups
 
-- The relay IPC round trip (p50, p99) is not measured; `links[].rttP50Ms` and `rttP99Ms` in
-  `/admin/v1/regions` are null, so Quasar's RTT alert cannot fire. Timeouts use `rttMs` and the
-  node links' own measurements ([SE-2273](https://tasks.cometworks.se/tasks/SE-2273)).
 - The World Authority outbox settles about 4 commands per second at 220 ms, in order. Normal play
   (about 0.2 store trades per second on the live cluster) is far below that
   ([SE-2204](https://tasks.cometworks.se/tasks/SE-2204)).

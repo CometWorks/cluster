@@ -21,6 +21,7 @@ LateTransit.cfg          FollowCleanup.tla violates:RouteSettles ci
 ReturnedPilot.cfg        ReturnedPilot.tla pass                  ci
 LateDrop.cfg             ReturnedPilot.tla violates:PilotLives  ci
 BrokenUnit.cfg           ReturnedPilot.tla violates:PilotLives  ci
+LeftSeat.cfg             ReturnedPilot.tla violates:PilotLives  ci
 LateHit.cfg              ReturnedPilot.tla violates:PilotLives  ci
 SentAskedAgain.cfg       SentSettles.tla  pass                    ci
 SentForgotten.cfg        SentSettles.tla  violates:SourceLetsGo   ci

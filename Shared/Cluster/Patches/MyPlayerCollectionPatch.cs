@@ -221,6 +221,15 @@ public static class MyPlayerCollectionPatch
             || ClusterRuntime.IsWorldAuthority
         )
             return true;
+        // The World Authority refuses a request without a usable name, model or color
+        if (string.IsNullOrWhiteSpace(name))
+            name = "Player";
+        else if (name.Length > IdentityAuthorityCodec.MaxNameLength)
+            name = name.Substring(0, IdentityAuthorityCodec.MaxNameLength);
+        if (model?.Length > IdentityAuthorityCodec.MaxNameLength)
+            model = null;
+        if (colorMask is { } mask && !((Vector3D)mask).IsValid())
+            colorMask = null;
         var request = new IdentityAuthorityRequest(
             "Player",
             name,

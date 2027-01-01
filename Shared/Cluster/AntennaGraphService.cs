@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
@@ -11,6 +12,7 @@ using Sandbox.Game.SessionComponents;
 using Sandbox.Game.World;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Network;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -74,6 +76,7 @@ public static class AntennaGraphService
     private const double ReportCutoffMilliseconds = 30000;
     private const double PublishMilliseconds = 5000;
     private static double m_nextPublish;
+    private static double m_nextLeftOutLog;
 
     // Observability for /cluster/antenna-graph: how the protocol is doing, as counters, so a
     // mismatch storm or a delta that never shrinks is a reading and not a guess.
@@ -223,6 +226,7 @@ public static class AntennaGraphService
             return;
         double now = ClusterRuntime.LocalMilliseconds;
         m_nextReport = now + (ClusterRuntime.IsWorldAuthority ? 1000 : ReportMilliseconds);
+        ResendRegrouped();
         AntennaGraphEntry[] local = CaptureLocal();
         if (ClusterRuntime.IsWorldAuthority)
         {
@@ -380,6 +384,41 @@ public static class AntennaGraphService
         }
     }
 
+    /// <summary>The grid each local antenna stood for at the last capture: the biggest of what is docked together.</summary>
+    private static Dictionary<long, long> m_listedAs = new Dictionary<long, long>();
+
+    /// <summary>
+    /// SE-3292: a client keeps the grid id its far-broadcaster replicable was created with, and vanilla has no message
+    /// for a later change. Drones that were docked together at that time shared one row of the remote access list from then
+    /// on, each under its own name in turn. An antenna whose grid has docked or undocked is sent again.
+    /// </summary>
+    private static void ResendRegrouped()
+    {
+        MyDataBroadcaster[] broadcasters;
+        lock (Sync)
+            broadcasters = Local.Values.ToArray();
+        var listedAs = new Dictionary<long, long>(broadcasters.Length);
+        foreach (MyDataBroadcaster broadcaster in broadcasters)
+        {
+            if (broadcaster.Entity is not MyCubeBlock { MarkedForClose: false, CubeGrid: not null })
+                continue;
+            long grid = broadcaster.Info.EntityId;
+            listedAs[broadcaster.AntennaEntityId] = grid;
+            if (
+                m_listedAs.TryGetValue(broadcaster.AntennaEntityId, out long was)
+                && was != grid
+                && MyMultiplayer.Static?.ReplicationLayer is MyReplicationServer server
+                && MyExternalReplicable.FindByObject(broadcaster) is IMyReplicable replicable
+            )
+                server.RemoveForClients(
+                    replicable,
+                    client => client.HasReplicable(replicable),
+                    true
+                );
+        }
+        m_listedAs = listedAs;
+    }
+
     private static AntennaGraphEntry[] CaptureLocal()
     {
         MyDataBroadcaster[] broadcasters;
@@ -438,6 +477,8 @@ public static class AntennaGraphService
             )
             {
                 ClusterLaserLink.PeerInfo snapshot = laser.ClusterLaserSnapshot;
+                if (!snapshot.HeadPos.IsValid())
+                    continue;
                 entry = entry with
                 {
                     IsLaser = true,
@@ -612,15 +653,32 @@ public static class AntennaGraphService
                     .SelectMany(x => x.Value.Antennas.Values)
             )
                 next[entry.AntennaEntityId] = entry;
-            Diff(
-                m_entries.ToDictionary(x => x.AntennaEntityId),
+            int leftOut = AntennaGraphCodec.Fit(
                 next,
-                out List<AntennaGraphEntry> upserts,
-                out List<long> removed
+                Reports.Values.SelectMany(x => x.Antennas.Keys).ToHashSet()
             );
+            if (leftOut != 0 && now >= m_nextLeftOutLog)
+            {
+                m_nextLeftOutLog = now + 60000;
+                Console.WriteLine(
+                    "[ClusterPlugin] antenna_graph full=true sent="
+                        + next.Count
+                        + " leftOut="
+                        + leftOut
+                );
+            }
+            var previous = m_entries.ToDictionary(x => x.AntennaEntityId);
+            Diff(previous, next, out List<AntennaGraphEntry> upserts, out List<long> removed);
             if (upserts.Count == 0 && removed.Count == 0)
                 return;
-            merged = next.Values.OrderBy(x => x.AntennaEntityId).ToArray();
+            // An unchanged antenna keeps its entry, and with it the digest computed before.
+            HashSet<long> changed = upserts.Select(x => x.AntennaEntityId).ToHashSet();
+            merged = next
+                .Values.Select(x =>
+                    changed.Contains(x.AntennaEntityId) ? x : previous[x.AntennaEntityId]
+                )
+                .OrderBy(x => x.AntennaEntityId)
+                .ToArray();
             long revision = m_revision + 1;
             // A delta that rewrites most of the set is not smaller than the set.
             full = upserts.Count + removed.Count >= Math.Max(8, merged.Length / 2);
@@ -971,6 +1029,10 @@ public static class AntennaGraphService
         if (builder.IsLaser || proxy.IsCharacter != builder.IsCharacter)
             return false;
         if (proxy.Broadcaster is not MyRadioBroadcaster radio)
+            return false;
+        // SE-3262, SE-3292: a client keeps the grid name and id its far-broadcaster replicable was created with, and
+        // vanilla has no message for a later change. A renamed, paused, resumed, docked or undocked grid needs a new one.
+        if (proxy.Info.Name != builder.InfoName || proxy.Info.EntityId != builder.InfoEntityId)
             return false;
         proxy.PositionComp.SetPosition(builder.Position);
         radio.BroadcastRadius = builder.BroadcastRadius;

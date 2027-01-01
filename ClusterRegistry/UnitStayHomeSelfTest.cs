@@ -400,6 +400,29 @@ internal static partial class SelfTest
                             )
                     ),
                     ("a base in the US as a player of the EU", false, eu, "two", _ => { }),
+                    // SE-3377: someone else is there.
+                    (
+                        "a base in the US with a player aboard as a player of the EU",
+                        goes,
+                        eu,
+                        "two",
+                        bed =>
+                        {
+                            bed.Bodies[us] = (ship, 0, "", false);
+                            bed.Pass();
+                        }
+                    ),
+                    (
+                        "a base in the US with a dead player aboard as a player of the EU",
+                        false,
+                        eu,
+                        "two",
+                        bed =>
+                        {
+                            bed.Bodies[us] = (ship, 0, "", true);
+                            bed.Pass();
+                        }
+                    ),
                 }
             )
                 using (StayHomeBed bed = Bed("a dead player in the EU selects " + what))

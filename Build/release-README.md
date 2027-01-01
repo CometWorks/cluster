@@ -18,11 +18,11 @@ behaviour comes from two plugins, `cluster-node` (a regular node) and `cluster-w
 Authority), plus `direct-transport` for the Gateway's UDP transport. The two cluster plugins
 ship **precompiled** in `plugins/` and are installed by the CLI as Magnetar *local* plugins
 into every node's config directory, so they are always the same build as the Gateway, tools
-and CLI of this package (they are not published to the MagnetarHub). Direct Transport is
-taken from the MagnetarHub pin (T-0157; the hub caught up on 2026-09-18, and the game clients get
-the matching `ClientPlugin` half from StarCpt/PluginHub at the same commit,
+and CLI of this package (they are not published to the Magnetar Hub). Direct Transport is
+taken from the Magnetar Hub pin (T-0157; the hub caught up on 2026-09-18, and the game clients get
+the matching `ClientPlugin` half from CometWorks/se1-pulsar-hub at the same commit,
 `DIRECT_TRANSPORT_SOURCE=hub` selects it once it is updated). Magnetar's compatibility plugins
-(dotnet-compat, linux-compat) are fetched from the MagnetarHub on first start, so the host needs
+(dotnet-compat, linux-compat) are fetched from the Magnetar Hub on first start, so the host needs
 network access to GitHub once per node config directory.
 
 Alternatively, set `DIRECT_TRANSPORT_BINARIES` to a prebuilt `DirectTransport/` bundle
@@ -129,7 +129,7 @@ layout. The underlying knobs (`docs/EnvVars.md` has the Gateway and node variabl
 | `MAGNETAR_HOME` | Magnetar install tree holding `MagnetarInterim.bin` |
 | `CLUSTER_PLUGIN_BINARIES` | compiled cluster plugins, a folder holding `ClusterNode/` and `WorldAuthority/` (default: the package's `plugins/`) |
 | `CLUSTER_PLUGIN_SOURCE` | developer override: a cluster checkout (`ClusterNode.xml`, `WorldAuthority.xml`) Magnetar compiles as dev folders instead of the binaries |
-| `DIRECT_TRANSPORT_SOURCE` | unset (the default) takes Direct Transport from the MagnetarHub pin; a path registers that checkout (`DirectTransportServer.xml`) as a dev folder instead — the dev override |
+| `DIRECT_TRANSPORT_SOURCE` | unset (the default) takes Direct Transport from the Magnetar Hub pin; a path registers that checkout (`DirectTransportServer.xml`) as a dev folder instead — the dev override |
 | `DIRECT_TRANSPORT_BINARIES` | prebuilt, pinned `DirectTransport/` bundle; mutually exclusive with `DIRECT_TRANSPORT_SOURCE`, including `hub` |
 | `CLUSTER_COMMON_PLUGINS` | verified common/compatibility bundles and native assets; enables frozen profiles with no hub/dev sources |
 | `MAGNETAR_GATEWAY_DLL` | the Gateway dll (default: the package's `registry/ClusterRegistry.dll`) |

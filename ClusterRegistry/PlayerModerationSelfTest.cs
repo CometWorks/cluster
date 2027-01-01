@@ -78,98 +78,101 @@ internal static partial class SelfTest
         var ids = new List<Guid>();
         var nodeListener = new EventBasedNetListener();
         nodeListener.ConnectionRequestEvent += request => request.Accept();
-        nodeListener.NetworkReceiveEvent += (peer, reader, _, delivery) =>
-        {
-            var packet = DirectTransportCodec.DecodeNodeLink(reader.GetRemainingBytes(), delivery);
-            if (packet.Kind != NodeLinkMessage.Global)
-                return;
-            using var document = JsonDocument.Parse(packet.Payload);
-            var envelope = document.RootElement;
-            string subsystem = envelope.GetProperty("Subsystem").GetString()!;
-            Guid id = envelope.GetProperty("OperationId").GetGuid();
-            Assert(
-                envelope.GetProperty("Origin").GetString() == "$gateway"
-                    && envelope.GetProperty("Generation").GetInt64() == generation
-            );
-            string result;
-            if (subsystem == "promotion-query")
-                result = JsonSerializer.Serialize(
+        nodeListener.OnNodeLinkPacket(
+            (peer, packet) =>
+            {
+                if (packet.Kind != NodeLinkMessage.Global)
+                    return;
+                using var document = JsonDocument.Parse(packet.Payload);
+                var envelope = document.RootElement;
+                string subsystem = envelope.GetProperty("Subsystem").GetString()!;
+                Guid id = envelope.GetProperty("OperationId").GetGuid();
+                Assert(
+                    envelope.GetProperty("Origin").GetString() == "$gateway"
+                        && envelope.GetProperty("Generation").GetInt64() == generation
+                );
+                string result;
+                if (subsystem == "promotion-query")
+                    result = JsonSerializer.Serialize(
+                        new
+                        {
+                            Entries = levels
+                                .Select(entry => new
+                                {
+                                    SteamId = entry.Key,
+                                    Level = entry.Value.Level,
+                                    Revision = entry.Value.Revision,
+                                })
+                                .ToArray(),
+                        }
+                    );
+                else if (notReady)
+                    result = string.Empty;
+                else if (subsystem == "promotion-access")
+                    result = "{}";
+                else
+                {
+                    Interlocked.Increment(ref commands);
+                    ids.Add(id);
+                    Assert(subsystem == "promotion-set");
+                    if (!ledger.TryGetValue(id, out result!))
+                    {
+                        using var payload = JsonDocument.Parse(
+                            envelope.GetProperty("Payload").GetString()!
+                        );
+                        ulong user = payload.RootElement.GetProperty("SteamId").GetUInt64();
+                        int level = payload.RootElement.GetProperty("Level").GetInt32();
+                        Assert(user == 7 && level is >= 0 and <= 4);
+                        long expected = payload
+                            .RootElement.GetProperty("ExpectedRevision")
+                            .GetInt64();
+                        Assert(expected == levels.GetValueOrDefault(user).Revision);
+                        levels[user] = (level, expected + 1);
+                        Interlocked.Increment(ref effects);
+                        ledger[id] = result = JsonSerializer.Serialize(
+                            new
+                            {
+                                SteamId = user,
+                                Level = level,
+                                Revision = expected + 1,
+                            }
+                        );
+                    }
+                }
+                if (corrupt && subsystem == "promotion-set")
+                    result = "{\"SteamId\":999,\"Level\":4}";
+                byte[] reply = JsonSerializer.SerializeToUtf8Bytes(
                     new
                     {
-                        Entries = levels
-                            .Select(entry => new
+                        Kind = "Response",
+                        Generation = generation,
+                        Subsystem = subsystem,
+                        Sequence = envelope.GetProperty("Sequence").GetInt64(),
+                        Origin = wa.Node,
+                        Target = "$gateway",
+                        Payload = JsonSerializer.Serialize(
+                            new
                             {
-                                SteamId = entry.Key,
-                                Level = entry.Value.Level,
-                                Revision = entry.Value.Revision,
-                            })
-                            .ToArray(),
+                                Success = !reject && !notReady,
+                                Payload = result,
+                                Error = notReady ? "promotion_not_ready"
+                                : reject ? "No handler on old WA"
+                                : "",
+                            }
+                        ),
+                        OperationId = id,
                     }
                 );
-            else if (notReady)
-                result = string.Empty;
-            else if (subsystem == "promotion-access")
-                result = "{}";
-            else
-            {
-                Interlocked.Increment(ref commands);
-                ids.Add(id);
-                Assert(subsystem == "promotion-set");
-                if (!ledger.TryGetValue(id, out result!))
-                {
-                    using var payload = JsonDocument.Parse(
-                        envelope.GetProperty("Payload").GetString()!
-                    );
-                    ulong user = payload.RootElement.GetProperty("SteamId").GetUInt64();
-                    int level = payload.RootElement.GetProperty("Level").GetInt32();
-                    Assert(user == 7 && level is >= 0 and <= 4);
-                    long expected = payload.RootElement.GetProperty("ExpectedRevision").GetInt64();
-                    Assert(expected == levels.GetValueOrDefault(user).Revision);
-                    levels[user] = (level, expected + 1);
-                    Interlocked.Increment(ref effects);
-                    ledger[id] = result = JsonSerializer.Serialize(
-                        new
-                        {
-                            SteamId = user,
-                            Level = level,
-                            Revision = expected + 1,
-                        }
-                    );
-                }
+                var response = new NodeLinkPacket(
+                    NodeLinkMessage.Global,
+                    0,
+                    0,
+                    reply,
+                    DeliveryMethod.ReliableUnordered
+                );
+                peer.Send(DirectTransportCodec.EncodeNodeLink(response), 0, response.Delivery);
             }
-            if (corrupt && subsystem == "promotion-set")
-                result = "{\"SteamId\":999,\"Level\":4}";
-            byte[] reply = JsonSerializer.SerializeToUtf8Bytes(
-                new
-                {
-                    Kind = "Response",
-                    Generation = generation,
-                    Subsystem = subsystem,
-                    Sequence = envelope.GetProperty("Sequence").GetInt64(),
-                    Origin = wa.Node,
-                    Target = "$gateway",
-                    Payload = JsonSerializer.Serialize(
-                        new
-                        {
-                            Success = !reject && !notReady,
-                            Payload = result,
-                            Error = notReady ? "promotion_not_ready"
-                            : reject ? "No handler on old WA"
-                            : "",
-                        }
-                    ),
-                    OperationId = id,
-                }
-            );
-            var response = new NodeLinkPacket(
-                NodeLinkMessage.Global,
-                0,
-                0,
-                reply,
-                DeliveryMethod.ReliableUnordered
-            );
-            peer.Send(DirectTransportCodec.EncodeNodeLink(response), 0, response.Delivery);
-        };
+        );
         NetManager node = TestManager(nodeListener);
         Assert(node.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, nodePort));
         Assert(backend.Start());
@@ -474,6 +477,62 @@ internal static partial class SelfTest
                     && effects == beforeRetry
                     && ids[^1] == ids[^2]
             );
+            // SE-3449: in a swap's freeze a role change is refused at once and leaves no record. The same key applies it
+            // once after the thaw. A finished change is still answered from its record.
+            const string frozenBody = "{\"level\":\"None\",\"expectedRevision\":6}";
+            int beforeFreeze = commands;
+            int effectsBeforeFreeze = effects;
+            var frozenFor = System.Diagnostics.Stopwatch.StartNew();
+            typeof(DirectGateway).GetMethod("Freeze", flags)!.Invoke(gateway, [generation]);
+            foreach (
+                var (path, method, body) in new[]
+                {
+                    ("/players/7/promotion", "PUT", frozenBody),
+                    ("/players/7", "DELETE", "{}"),
+                }
+            )
+            {
+                var refused = Request(path, method: method, key: "frozen-" + method, body: body);
+                Assert(
+                    refused.Status == 503
+                        && refused.Body.GetProperty("error").GetProperty("code").GetString()
+                            == "global_commands_frozen"
+                );
+                Assert(registry.AdminOperationByKey("frozen-" + method) == null);
+            }
+            Assert(
+                Request(
+                    "/players/7/promotion",
+                    method: "PUT",
+                    key: "uncertain",
+                    body: "{\"level\":\"None\",\"expectedRevision\":5}"
+                )
+                    .Body.GetProperty("data")
+                    .GetProperty("state")
+                    .GetString() == "Succeeded"
+            );
+            var frozenRead = Request("/players/moderation", "query").Body.GetProperty("data");
+            Assert(
+                frozenRead.GetProperty("promotions").ValueKind == JsonValueKind.Null
+                    && frozenRead.GetProperty("promotionError").GetString()!.Contains("frozen")
+            );
+            Assert(frozenFor.Elapsed < TimeSpan.FromSeconds(5) && commands == beforeFreeze);
+            typeof(DirectGateway)
+                .GetMethod("Thaw", flags)!
+                .Invoke(gateway, [new Dictionary<string, string>()]);
+            for (int attempt = 0; attempt < 2; attempt++)
+                Assert(
+                    Request(
+                        "/players/7/promotion",
+                        method: "PUT",
+                        key: "frozen-PUT",
+                        body: frozenBody
+                    )
+                        .Body.GetProperty("data")
+                        .GetProperty("state")
+                        .GetString() == "Succeeded"
+                );
+            Assert(effects == effectsBeforeFreeze + 1 && commands == beforeFreeze + 1);
             Assert(
                 Request("/admission/bans", method: "POST", key: "ban-seven", body: "{\"userId\":7}")
                     .Body.GetProperty("data")
@@ -515,7 +574,7 @@ internal static partial class SelfTest
                     "/players/7/promotion",
                     method: "PUT",
                     key: "old-wa",
-                    body: "{\"level\":\"Admin\",\"expectedRevision\":6}"
+                    body: "{\"level\":\"Admin\",\"expectedRevision\":7}"
                 )
                     .Body.GetProperty("data")
                     .GetProperty("state")

@@ -66,6 +66,12 @@ internal static partial class GhostGrids
         public long FedMs = Environment.TickCount64;
         public long AskedMs;
         public Detail Built;
+
+        /// <summary>SE-3161: when (ms) a player of this node was last in the full range, or when the ghost was made.</summary>
+        public long PlayerMs = Environment.TickCount64;
+
+        /// <summary>SE-3161: a shell of it has nearly as many blocks.</summary>
+        public bool ShellSavesLittle;
         public MyCubeGrid Entity;
         public int Blocks;
         public int SnapshotBytes;
@@ -74,6 +80,10 @@ internal static partial class GhostGrids
         public float MaxSpeed;
         public bool Placed;
         public bool Rebuilding;
+
+        /// <summary>SE-3336: how often in a row its source didn't give a snapshot, and when (ms) it last didn't.</summary>
+        public int Refusals;
+        public long RefusedMs;
 
         /// <summary>SE-3116: its block count is still to be compared with the owner's, until this time with a
         /// subscription every half second; 0 when that is done.</summary>
@@ -84,6 +94,13 @@ internal static partial class GhostGrids
         public int Refreshes;
         public long RefreshAfterMs;
         public (int Here, int There, int Revision) Differed;
+
+        /// <summary>SE-2848: the entity was simulated here before it became a ghost.</summary>
+        public bool Ran;
+
+        /// <summary>SE-2848: the grant whose shadow it was built for. Once each: a block that changes all the time must not
+        /// hold the flip.</summary>
+        public long BuiltFor;
 
         /// <summary>It has more blocks than its grid.</summary>
         public bool TooMany;
@@ -113,6 +130,10 @@ internal static partial class GhostGrids
         /// <summary>SE-2916: the builder the full ghost of a unit shows (header and blocks, as the source wrote it), or
         /// null when unknown. The first state of a shadow is applied to the ghost as a delta on it.</summary>
         public GridState State;
+
+        /// <summary>SE-3168: why this shadow shows less than the unit's state, null when it shows all of it. It shows
+        /// <see cref="State"/> then, or something nobody knows.</summary>
+        public string Stale;
 
         /// <summary>SE-3007: the cells the source's damage changed here lately, and when (ms).</summary>
         public readonly List<(long At, Vector3I Cell)> Damaged = new();
@@ -209,7 +230,7 @@ internal static partial class GhostGrids
 
     private static HttpClient PeerClient()
     {
-        HttpClient client = ClusterHttp.Client(TimeSpan.FromSeconds(10));
+        HttpClient client = ClusterHttp.Client(TimeSpan.FromMilliseconds(PeerTimeoutMs));
         ClusterRuntime.AuthorizeRegistryClient(client);
         return client;
     }
@@ -273,6 +294,8 @@ internal static partial class GhostGrids
     /// <summary>Every game frame on a regular node (ClusterRuntime.Tick).</summary>
     internal static void Tick()
     {
+        PowerOnce.Tick();
+        TickSeats();
         // SE-2939: hooked before the early out, which holds while the node has no unit and no new grid: the first new
         // grid is what ends it.
         HookLifecycle();
@@ -283,8 +306,10 @@ internal static partial class GhostGrids
             && Incoming.IsEmpty
             && Streams.IsEmpty
             && Pending.IsEmpty
+            && SlicedBuilds.Count == 0
             && !UnitService.HasUnits
             && !GhostCharacters.HitsPending
+            && Awaited.IsEmpty
         )
             return;
         long started = Stopwatch.GetTimestamp();
@@ -292,21 +317,26 @@ internal static partial class GhostGrids
         m_frame++;
         if (Ghosts.Count > 0 || !Incoming.IsEmpty)
         {
-            TickReceiver(started, wall);
-            Subscribe(); // renews the leases every 3 s, off the game thread
+            long now = started;
+            Step("ghost poses", () => TickReceiver(now, wall));
+            Step("subscriptions", Subscribe); // renews the leases every 3 s, off the game thread
             long split = Stopwatch.GetTimestamp();
             Interlocked.Add(ref m_receiverTicks, split - started);
             started = split;
         }
         if (!Subscribers.IsEmpty)
         {
-            TickSource(started, wall);
+            long now = started;
+            Step("pose feed", () => TickSource(now, wall));
             Interlocked.Add(ref m_sourceTicks, Stopwatch.GetTimestamp() - started);
         }
-        TickShadows();
-        TickDamage();
-        TickMissiles();
-        FetchNearby(Environment.TickCount64);
+        Step("units", TickShadows);
+        Step("ghost builds", TickSlicedBuilds);
+        long feed = Stopwatch.GetTimestamp();
+        Step("damage", TickDamage);
+        AddCost(ref m_feedTicks, ref m_feedMaxTicks, feed);
+        Step("missiles", TickMissiles);
+        Step("nearby grids", () => FetchNearby(Environment.TickCount64));
     }
 
     internal static bool NearZone(BoundingSphereD zone)
@@ -411,48 +441,61 @@ internal static partial class GhostGrids
         long sampled = m_sampled;
         foreach (Ghost ghost in Ghosts.Values)
         {
-            if (ghost.Entity == null || ghost.Entity.MarkedForClose)
-                continue;
-            if (evaluate && ghost.Auto && !ghost.Rebuilding && ghost.Unit == 0)
-                Reconsider(ghost);
-            if (!ghost.HasPose || ghost.Placed)
-                continue;
-            bool rest = ghost.Pose.AtRest;
-            // The clients see the predicted pose of every snapshot (GhostSnapshotPatch); the entity on this node only
-            // has to be near it for what happens here, so it moves every few frames.
-            if (
-                !rest
-                && (m_frame + ghost.Phase)
-                    % (ghost.Built == Detail.Full ? m_poseFrames : m_shellEvery)
-                    != 0
-            )
-                continue;
-            double seconds = (wall - ghost.Pose.WallTicks) / (double)TimeSpan.TicksPerSecond;
-            bool stale = seconds > m_maxAge;
-            MatrixD matrix = ghost.Pose.Predict(
-                Math.Min(seconds, m_maxAge),
-                ghost.MaxSpeed,
-                out _,
-                out _
-            );
-            // The blocks that keep their own world matrix (thrusters, lights, ...) are most of a move's cost: they follow
-            // every childrenEvery-th move.
-            ghost.Moves++;
-            ghost.PlacedTicks = wall;
-            ghost.Entity.PositionComp.SetWorldMatrix(
-                ref matrix,
-                updateChildren: rest || stale || ghost.Moves % m_childrenEvery == 0
-            );
-            m_placements++;
-            ghost.Placed = rest || stale;
-            if (stale)
+            try
             {
-                if (ghost.Motion.Moving)
-                    NoteStale(ghost, seconds);
-                SetMotion(ghost, false);
+                if (ghost.Entity == null || ghost.Entity.MarkedForClose)
+                    continue;
+                // SE-3437: the grid's own update does this, which a ghost never gets. The turrets' target scan runs on a
+                // worker thread, where BigOwners can't do it either: it took the ghost for an unowned, so neutral, grid.
+                if (ghost.Entity.m_ownershipManager is { NeedRecalculateOwners: true } owners)
+                    owners.RecalculateOwnersThreadSafe();
+                if (evaluate && ghost.Unit != 0)
+                    ghost.PlayerMs = Environment.TickCount64;
+                else if (evaluate && ghost.Auto && !ghost.Rebuilding)
+                    Reconsider(ghost);
+                if (!ghost.HasPose || ghost.Placed)
+                    continue;
+                bool rest = ghost.Pose.AtRest;
+                // The clients see the predicted pose of every snapshot (GhostSnapshotPatch); the entity on this node only
+                // has to be near it for what happens here, so it moves every few frames.
+                if (
+                    !rest
+                    && (m_frame + ghost.Phase)
+                        % (ghost.Built == Detail.Full ? m_poseFrames : m_shellEvery)
+                        != 0
+                )
+                    continue;
+                double seconds = (wall - ghost.Pose.WallTicks) / (double)TimeSpan.TicksPerSecond;
+                bool stale = seconds > m_maxAge;
+                MatrixD matrix = ghost.Pose.Predict(
+                    Math.Min(seconds, m_maxAge),
+                    ghost.MaxSpeed,
+                    out _,
+                    out _
+                );
+                // The blocks that keep their own world matrix (thrusters, lights, ...) are most of a move's cost: they follow
+                // every childrenEvery-th move.
+                ghost.Moves++;
+                ghost.PlacedTicks = wall;
+                ghost.Entity.PositionComp.SetWorldMatrix(
+                    ref matrix,
+                    updateChildren: rest || stale || ghost.Moves % m_childrenEvery == 0
+                );
+                m_placements++;
+                ghost.Placed = rest || stale;
+                if (stale)
+                {
+                    if (ghost.Motion.Moving)
+                        NoteStale(ghost, seconds);
+                    SetMotion(ghost, false);
+                }
+                if (ghost.SourceGrid == sampled)
+                    Sample(GhostSamples, wall, matrix.Translation);
             }
-            if (ghost.SourceGrid == sampled)
-                Sample(GhostSamples, wall, matrix.Translation);
+            catch (Exception exception)
+            {
+                Failed("ghost pose of grid", ghost.SourceGrid, exception);
+            }
         }
     }
 
@@ -554,8 +597,15 @@ internal static partial class GhostGrids
                 server.AddToDirtyGroups(group);
     }
 
+    /// <summary>
+    /// The full grid as soon as a player of this node is near, a shell only <c>ghost.shellAfterSeconds</c> after the last one
+    /// was (SE-3161). A build holds up the game thread for 0.1 to 0.2 ms per block, and without that wait each ghost was
+    /// built twice for nothing at a change of node: thinned when the player left, 10 s before the end of its lease, and
+    /// thinned and filled again when he came, as his ship is here before him. The last build took the grid from his screen.
+    /// </summary>
     private static void Reconsider(Ghost ghost)
     {
+        long now = Environment.TickCount64;
         Detail wanted =
             NearestPlayer(
                 ghost.Entity.PositionComp.WorldAABB,
@@ -565,10 +615,49 @@ internal static partial class GhostGrids
             && meters < m_fullRange * (ghost.Built == Detail.Full ? 1.1 : 0.9)
                 ? Detail.Full
                 : Detail.Shell;
-        if (wanted == ghost.Built || Occupied(ghost.Entity))
+        if (wanted == Detail.Full)
+            ghost.PlayerMs = now;
+        if (wanted == ghost.Built || Pauses(ghost, wanted, now) || Occupied(ghost.Entity))
+            return;
+        if (
+            wanted == Detail.Shell
+            && (
+                ghost.ShellSavesLittle
+                || now - ghost.PlayerMs < ClusterConfig.GetInt("ghost.shellAfterSeconds") * 1000L
+            )
+        )
             return;
         (ghost.Refreshes, ghost.RefreshAfterMs, ghost.Differed) = (0, 0, default);
         Rebuild(ghost, wanted);
+    }
+
+    /// <summary>SE-3336: after a refused snapshot the source is asked again after 3 s, then after twice as long each time, up
+    /// to 48 s. The full grid is for a player who is near and sees only the shell: every 3 s.</summary>
+    private static bool Pauses(Ghost ghost, Detail wanted, long now) =>
+        ghost.Refusals != 0
+        && now - ghost.RefusedMs
+            < 3000L << (wanted == Detail.Full ? 0 : Math.Min(ghost.Refusals - 1, 4));
+
+    /// <summary>Self-test <c>ghost-rebuild-pause</c>.</summary>
+    internal static void RebuildPauseRules()
+    {
+        var ghost = new Ghost { SourceGrid = 1 };
+        long Pause(Detail wanted) =>
+            Enumerable.Range(0, 100).First(s => !Pauses(ghost, wanted, 1000L * s));
+        void Check(string what, params long[] pauses)
+        {
+            long[] now = [Pause(Detail.Shell), Pause(Detail.Full)];
+            if (!now.SequenceEqual(pauses))
+                throw new InvalidOperationException(
+                    "ghost-rebuild-pause: " + what + ": " + string.Join(", ", now)
+                );
+        }
+        Check("no refusal", 0, 0);
+        foreach (long shell in new long[] { 3, 6, 12, 24, 48, 48 })
+        {
+            ghost.Refusals++;
+            Check("refusal " + ghost.Refusals, shell, 3);
+        }
     }
 
     /// <summary>Game thread: the ghost is fetched and built again.</summary>
@@ -582,27 +671,69 @@ internal static partial class GhostGrids
             try
             {
                 byte[] snapshot = FetchSnapshot(source, grid, wanted);
+                MyObjectBuilder_CubeGrid builder = ReadSnapshot(grid, snapshot);
+                // SE-3116: with a player in it, it is compared or looked at again.
+                bool Still() =>
+                    Ghosts.TryGetValue(grid, out Ghost current)
+                    && current == ghost
+                    && ghost.Unit == 0
+                    && ghost.Source == source
+                    && ghost.Auto
+                    && !Occupied(ghost.Entity);
                 MySandboxGameInvoke(() =>
                 {
-                    if (!Ghosts.TryGetValue(grid, out Ghost current) || current != ghost)
+                    ghost.Refusals = 0;
+                    if (!Still())
+                    {
+                        ghost.Rebuilding = false;
                         return;
-                    ghost.Rebuilding = false;
-                    // SE-3116: with a player in it, it is compared or looked at again.
+                    }
                     if (
-                        ghost.Unit != 0
-                        || ghost.Source != source
-                        || !ghost.Auto
-                        || Occupied(ghost.Entity)
+                        wanted == Detail.Shell
+                        && ghost.Built == Detail.Full
+                        && builder.CubeBlocks.Count > 0.7 * ghost.Blocks
                     )
+                    {
+                        ghost.Rebuilding = false;
+                        ghost.ShellSavesLittle = true;
                         return;
-                    Install(source, grid, ghost.Auto, wanted, snapshot);
-                    Interlocked.Increment(ref m_rebuilds);
+                    }
+                    BuildSliced(
+                        builder,
+                        wanted,
+                        ghost.KeepIds,
+                        sliced =>
+                        {
+                            ghost.Rebuilding = false;
+                            if (sliced?.Item1.Abandoned == true || !Still())
+                                return false;
+                            Install(
+                                source,
+                                grid,
+                                true,
+                                wanted,
+                                builder,
+                                snapshot.Length,
+                                sliced: sliced
+                            );
+                            Interlocked.Increment(ref m_rebuilds);
+                            return true;
+                        }
+                    );
                 });
             }
             catch (Exception exception)
             {
                 Log("rebuild of ghost " + grid + " failed: " + exception.Message);
-                MySandboxGameInvoke(() => ghost.Rebuilding = false);
+                MySandboxGameInvoke(() =>
+                {
+                    if (ghost.Source == source)
+                    {
+                        ghost.Refusals++;
+                        ghost.RefusedMs = Environment.TickCount64;
+                    }
+                    ghost.Rebuilding = false;
+                });
             }
         });
     }
@@ -649,8 +780,9 @@ internal static partial class GhostGrids
         bool auto = string.IsNullOrEmpty(detail) || detail == "auto";
         Detail first = detail == "full" ? Detail.Full : Detail.Shell;
         byte[] snapshot = FetchSnapshot(source, grid, first);
+        MyObjectBuilder_CubeGrid builder = ReadSnapshot(grid, snapshot);
         object installed = MySandboxGameInvoke(() =>
-            Install(source, grid, auto, first, snapshot, keepIds)
+            Install(source, grid, auto, first, builder, snapshot.Length, keepIds: keepIds)
         );
         Watched[grid] = source;
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
@@ -737,26 +869,10 @@ internal static partial class GhostGrids
         return body;
     }
 
-    /// <summary>Game thread: build the ghost from the source's builder, and replace the one it had, if any.</summary>
-    private static object Install(
-        string source,
-        long grid,
-        bool auto,
-        Detail detail,
-        byte[] snapshot,
-        bool keepIds = false
-    ) =>
-        Install(
-            source,
-            grid,
-            auto,
-            detail,
-            PartitionSaveFile.DeserializeEntities(Unzip(snapshot), 1)[0] as MyObjectBuilder_CubeGrid
-                ?? throw new InvalidDataException("The snapshot of " + grid + " holds no grid"),
-            snapshot.Length,
-            0,
-            keepIds
-        );
+    /// <summary>Off the game thread, as it takes a while for a large grid.</summary>
+    private static MyObjectBuilder_CubeGrid ReadSnapshot(long grid, byte[] snapshot) =>
+        PartitionSaveFile.DeserializeEntities(Unzip(snapshot), 1)[0] as MyObjectBuilder_CubeGrid
+        ?? throw new InvalidDataException("The snapshot of " + grid + " holds no grid");
 
     /// <summary>Game thread: build the ghost from <paramref name="builder"/> and replace the one it had, if any. A
     /// <paramref name="unit"/> other than 0 builds a shadow: the source's entity ids and names stay. So do they for
@@ -768,10 +884,12 @@ internal static partial class GhostGrids
         Detail detail,
         MyObjectBuilder_CubeGrid builder,
         int snapshotBytes,
-        long unit,
-        bool keepIds = false
+        long unit = 0,
+        bool keepIds = false,
+        (SlicedBuild Build, GridState State)? sliced = null
     )
     {
+        long started = Stopwatch.GetTimestamp();
         if (!Ghosts.TryGetValue(grid, out Ghost ghost))
             ghost = Ghosts[grid] = new Ghost
             {
@@ -796,9 +914,13 @@ internal static partial class GhostGrids
         bool keep = unit != 0 || keepIds || ghost.KeepIds;
         // SE-2916: a full ghost of a unit remembers what it shows, for its upgrade to a shadow in place.
         ghost.State =
-            keep && unit == 0 && detail == Detail.Full && KeepEntity ? Encode(builder) : null;
+            sliced != null ? sliced.Value.State
+            : keep && unit == 0 && detail == Detail.Full && KeepEntity ? Encode(builder)
+            : null;
+        ghost.Stale = null;
         ghost.Revision++;
-        Prepare(builder, keepIds: keep);
+        if (sliced == null)
+            Prepare(builder, keepIds: keep);
         // SE-3033: a ghost that moves is built where its feed puts it now, not where the snapshot was taken: a client's
         // new copy stands at the pose it is built with until its movement snapshots arrive.
         if (ghost.HasPose && !ghost.Pose.AtRest)
@@ -811,9 +933,7 @@ internal static partial class GhostGrids
             // Closed now, not at the end of the frame: until the close its ids are taken.
             if (ByEntity.TryRemove(old.EntityId, out _))
                 Interlocked.Decrement(ref m_count);
-            // SE-3116: a client that keeps a copy with blocks that are in other grids by now would refuse them there.
-            if (!ghost.TooMany)
-                KeptView.Hold(old, ghost.Unit == 0 && ghost.Built == Detail.Full);
+            KeptView.Hold(old, ghost.Unit == 0 && ghost.Built == Detail.Full, ghost.TooMany);
             ghost.TooMany = false;
             ClusterCloseScope.Run(() =>
             {
@@ -826,9 +946,15 @@ internal static partial class GhostGrids
         }
         if (keep)
             FreeIds("ghost of grid " + grid, Ids(builder), [grid], unit == 0 ? Yields : MakesWay);
-        MyCubeGrid entity =
+        long ready = Stopwatch.GetTimestamp();
+        MyCubeGrid entity = sliced?.Build.Register();
+        // It took a while: a ghost that moves is somewhere else by now.
+        if (entity != null && ghost.HasPose && !ghost.Pose.AtRest)
+            entity.WorldMatrix = builder.PositionAndOrientation.Value.GetMatrix();
+        entity ??=
             MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) as MyCubeGrid
             ?? throw new InvalidOperationException("Could not build the ghost of " + grid);
+        long created = Stopwatch.GetTimestamp();
         // Out of the Havok world before the Add: the Add activates nothing, and nothing has to be torn down.
         List<MyEntity> bodies = new List<MyEntity> { entity };
         HashSet<VRage.ModAPI.IMyEntity> children = new HashSet<VRage.ModAPI.IMyEntity>();
@@ -850,9 +976,12 @@ internal static partial class GhostGrids
         MyEntities.Add(entity);
         ghost.Entity = entity;
         ghost.CompareMs = Environment.TickCount64 + 5000;
+        BuiltAnew[grid] = 0;
         ghost.Lacking = entity.BlocksCount < builder.CubeBlocks.Count;
         ghost.Left = 0;
+        ghost.Ran = false;
         ghost.Built = detail;
+        ghost.ShellSavesLittle = false;
         ghost.Unit = unit;
         ghost.KeepIds = keep;
         ghost.Disabled = disabled;
@@ -867,7 +996,19 @@ internal static partial class GhostGrids
             SetMotion(ghost, !ghost.Pose.AtRest);
         // The clients that had the old entity build this one anew (SE-3033).
         Boost(entity.EntityId);
+        long added = Stopwatch.GetTimestamp();
         Drop(old);
+        // SE-3161: what holds up the game thread, and in which part.
+        if (
+            Stopwatch.GetElapsedTime(started).TotalMilliseconds is var ms
+            && (ms >= 50 || sliced?.Build.LongestMs >= 50)
+        )
+            Log(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"built grid={grid} blocks={entity.BlocksCount} detail={detail} unit={unit} ms={ms:0} prepareMs={Stopwatch.GetElapsedTime(started, ready).TotalMilliseconds:0} createMs={Stopwatch.GetElapsedTime(ready, created).TotalMilliseconds:0} addMs={Stopwatch.GetElapsedTime(created, added).TotalMilliseconds:0} dropMs={Stopwatch.GetElapsedTime(added).TotalMilliseconds:0} slices={sliced?.Build.Slices} slicedMs={sliced?.Build.TotalMs:0} longestSliceMs={sliced?.Build.LongestMs:0}"
+                )
+            );
         return new
         {
             grid,
@@ -988,18 +1129,26 @@ internal static partial class GhostGrids
                 foreach (KeyValuePair<string, long[]> pair in bySource)
                 {
                     string control = SpawnDirectorService.ResolveNodeControl(pair.Key).Control;
+                    long[] anew = pair.Value.Where(BuiltAnew.ContainsKey).ToArray();
                     using HttpResponseMessage response = Http.PostAsync(
                             control.TrimEnd('/')
                                 + "/cluster/ghost-subscribe?node="
-                                + Uri.EscapeDataString(NodeId),
+                                + Uri.EscapeDataString(NodeId)
+                                + (anew.Length == 0 ? "" : "&anew=" + string.Join(",", anew)),
                             new StringContent(string.Join(",", pair.Value))
                         )
                         .GetAwaiter()
                         .GetResult();
                     if (!response.IsSuccessStatusCode)
                         Log("subscribe to " + pair.Key + " answered " + (int)response.StatusCode);
-                    else if (ReadCounts(response) is { } counts)
-                        Post(() => CompareCounts(pair.Key, counts));
+                    else
+                    {
+                        foreach (long grid in anew)
+                            BuiltAnew.TryRemove(grid, out _);
+                        if (ReadCounts(response) is { } counts)
+                            // What a new ghost missed is on its way: asked again before it is compared.
+                            Post(() => CompareCounts(pair.Key, anew.Length > 0 ? new() : counts));
+                    }
                 }
                 m_lastSources = bySource
                     .Where(pair => pair.Value.Length > 0)
@@ -1031,6 +1180,7 @@ internal static partial class GhostGrids
                 ?? throw new InvalidOperationException("No grid " + grid + " on this node");
             if (IsGhost(entity))
                 throw new InvalidOperationException("Grid " + grid + " is a ghost here");
+            Await(grid);
             entity.BeforeSave();
             MyObjectBuilder_CubeGrid builder = (MyObjectBuilder_CubeGrid)entity.GetObjectBuilder();
             if (!full)
@@ -1058,11 +1208,14 @@ internal static partial class GhostGrids
 
     /// <summary>Handler thread: POST /cluster/ghost-subscribe?node= with the grid ids, comma separated: the set this node
     /// feeds to that node from now on, for <c>ghost.leaseSeconds</c>. An empty set ends the subscription.</summary>
-    internal static object OnSubscribe(string node, string body)
+    /// <param name="anew">Those whose ghost that node built since it last asked (<see cref="NewGhosts"/>).</param>
+    internal static object OnSubscribe(string node, string body, string anew = null)
     {
-        long[] grids = body.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(id => long.Parse(id.Trim(), CultureInfo.InvariantCulture))
-            .ToArray();
+        static long[] Ids(string list) =>
+            list.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(id => long.Parse(id.Trim(), CultureInfo.InvariantCulture))
+                .ToArray();
+        long[] grids = Ids(body);
         if (grids.Length == 0)
         {
             Subscribers.TryRemove(node, out _);
@@ -1072,6 +1225,8 @@ internal static partial class GhostGrids
         subscriber.Grids = grids;
         subscriber.ExpiresMs =
             Environment.TickCount64 + ClusterConfig.GetInt("ghost.leaseSeconds") * 1000L;
+        foreach (long grid in Ids(anew ?? ""))
+            NewGhosts.Enqueue(grid);
         return new
         {
             node,
@@ -1114,55 +1269,64 @@ internal static partial class GhostGrids
             bool queued = false;
             foreach (long grid in subscriber.Grids)
             {
-                if (!measured.TryGetValue(grid, out GhostPose? current))
+                try
                 {
-                    current = measured[grid] = Measure(grid, now, wall);
-                    if (current is GhostPose measuredPose)
-                        RecordPose(
-                            grid,
-                            wall,
-                            measuredPose.Predict(0, float.MaxValue, out _, out _)
+                    if (!measured.TryGetValue(grid, out GhostPose? current))
+                    {
+                        current = measured[grid] = PassedOn(grid, nowMs)
+                            ? null
+                            : Measure(grid, now, wall);
+                        if (current is GhostPose measuredPose)
+                            RecordPose(
+                                grid,
+                                wall,
+                                measuredPose.Predict(0, float.MaxValue, out _, out _)
+                            );
+                        if (grid == sampled && current is GhostPose truth)
+                            Sample(
+                                TruthSamples,
+                                wall,
+                                truth.Predict(0, float.MaxValue, out _, out _).Translation
+                            );
+                    }
+                    if (current is not GhostPose pose)
+                        continue;
+                    bool due;
+                    if (!subscriber.Sent.TryGetValue(grid, out (GhostPose Pose, long Ts) sent))
+                        due = true;
+                    else if (now - sent.Ts >= maxTicks)
+                        due = true;
+                    else if (now - sent.Ts < minTicks)
+                        due = false;
+                    else
+                    {
+                        MatrixD predicted = sent.Pose.Predict(
+                            (wall - sent.Pose.WallTicks) / (double)TimeSpan.TicksPerSecond,
+                            float.MaxValue,
+                            out _,
+                            out _
                         );
-                    if (grid == sampled && current is GhostPose truth)
-                        Sample(
-                            TruthSamples,
-                            wall,
-                            truth.Predict(0, float.MaxValue, out _, out _).Translation
-                        );
+                        MatrixD actual = pose.Predict(0, float.MaxValue, out _, out _);
+                        (double meters, double radians) = GhostPose.Difference(predicted, actual);
+                        due =
+                            meters > errorMeters
+                            || radians > errorRadians
+                            || (pose.LinearAcceleration - sent.Pose.LinearAcceleration).Length()
+                                > accelDelta
+                            || (pose.AngularAcceleration - sent.Pose.AngularAcceleration).Length()
+                                > accelDelta / 10
+                            || pose.AtRest != sent.Pose.AtRest;
+                    }
+                    if (!due)
+                        continue;
+                    subscriber.Sent[grid] = (pose, now);
+                    subscriber.Out.Enqueue(pose);
+                    queued = true;
                 }
-                if (current is not GhostPose pose)
-                    continue;
-                bool due;
-                if (!subscriber.Sent.TryGetValue(grid, out (GhostPose Pose, long Ts) sent))
-                    due = true;
-                else if (now - sent.Ts >= maxTicks)
-                    due = true;
-                else if (now - sent.Ts < minTicks)
-                    due = false;
-                else
+                catch (Exception exception)
                 {
-                    MatrixD predicted = sent.Pose.Predict(
-                        (wall - sent.Pose.WallTicks) / (double)TimeSpan.TicksPerSecond,
-                        float.MaxValue,
-                        out _,
-                        out _
-                    );
-                    MatrixD actual = pose.Predict(0, float.MaxValue, out _, out _);
-                    (double meters, double radians) = GhostPose.Difference(predicted, actual);
-                    due =
-                        meters > errorMeters
-                        || radians > errorRadians
-                        || (pose.LinearAcceleration - sent.Pose.LinearAcceleration).Length()
-                            > accelDelta
-                        || (pose.AngularAcceleration - sent.Pose.AngularAcceleration).Length()
-                            > accelDelta / 10
-                        || pose.AtRest != sent.Pose.AtRest;
+                    Failed("pose feed of grid", grid, exception);
                 }
-                if (!due)
-                    continue;
-                subscriber.Sent[grid] = (pose, now);
-                subscriber.Out.Enqueue(pose);
-                queued = true;
             }
             if (queued && Interlocked.Exchange(ref subscriber.Sending, 1) == 0)
                 Task.Run(() => Send(subscriber));
@@ -1170,6 +1334,12 @@ internal static partial class GhostGrids
         foreach (long gone in Rates.Keys.Where(grid => !measured.ContainsKey(grid)).ToArray())
             Rates.Remove(gone);
     }
+
+    /// <summary>Game thread (SE-3336): the grid is another node's by now, and only a ghost here. Its last poses bridge the
+    /// time until a viewer hears of the new owner. A feed for longer than that would hide from the viewer that it asks the
+    /// wrong node: it would never count as silent (<see cref="AskSilent"/>).</summary>
+    private static bool PassedOn(long grid, long nowMs) =>
+        Ghosts.TryGetValue(grid, out Ghost ghost) && ghost.Unit == 0 && nowMs - ghost.LeftMs > 5000;
 
     /// <summary>SE-3004, game thread: the simulated grids <see cref="Measure"/> found out of the Havok world.</summary>
     private static readonly HashSet<long> OutOfWorld = new();

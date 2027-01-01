@@ -88,9 +88,15 @@ CAUSES = [
     ("rig: node id reuse", r"node_id_retired|node_not_planned"),
     ("rig: node restart", r"was not started by this bench"),
     ("rig: setup", r"^SETUP:"),
-    ("rig: layout", r"fixture layout|reports no \w+ partition it owns|expected on node-\d"),
+    (
+        "rig: layout",
+        r"fixture layout|reports no \w+ partition it owns|expected on node-\d",
+    ),
     ("start", r"multi-host start not settled|did not start on|staging the world"),
-    ("timeout", r"[Tt]imed? ?out|did not .* within|not settled within|TimeoutExpired|deadline"),
+    (
+        "timeout",
+        r"[Tt]imed? ?out|did not .* within|not settled within|TimeoutExpired|deadline",
+    ),
     ("lease", r"[Ll]ease"),
     ("handover", r"[Hh]andover|HandoverBlocked|transfer"),
     ("hitch", r"[Hh]itch|frame|sim speed|sim ratio"),
@@ -100,8 +106,19 @@ CAUSES = [
 
 def available_gb(side_login: str | None) -> float:
     script = "awk '/MemAvailable/ {print $2}' /proc/meminfo"
-    argv = ["bash", "-c", script] if side_login is None else [*netem.SSH_BASE, side_login, script]
-    return int(subprocess.run(argv, capture_output=True, text=True, timeout=30).stdout.strip()) / 1048576
+    argv = (
+        ["bash", "-c", script]
+        if side_login is None
+        else [*netem.SSH_BASE, side_login, script]
+    )
+    return (
+        int(
+            subprocess.run(
+                argv, capture_output=True, text=True, timeout=30
+            ).stdout.strip()
+        )
+        / 1048576
+    )
 
 
 def classify(entry: dict) -> tuple[str, str]:
@@ -110,7 +127,9 @@ def classify(entry: dict) -> tuple[str, str]:
     text = entry.get("error") or ""
     if failed:
         first = failed[0]
-        text = f"{first['label']}: {first.get('detail', '')}" + (f" | {text}" if text else "")
+        text = f"{first['label']}: {first.get('detail', '')}" + (
+            f" | {text}" if text else ""
+        )
     for cause, pattern in CAUSES:
         if re.search(pattern, text):
             return cause, text
@@ -123,7 +142,9 @@ def summarize(results: Path) -> dict:
     else:
         # A stopped suite writes no results.json: take each finished scenario's own result.json, in run order.
         files = sorted(results.glob("*/result.json"), key=lambda f: f.stat().st_mtime)
-        data = [{**json.loads(f.read_text()), "directory": f.parent.name} for f in files]
+        data = [
+            {**json.loads(f.read_text()), "directory": f.parent.name} for f in files
+        ]
     rows = []
     for entry in data:
         checks = entry.get("checks", [])
@@ -136,15 +157,26 @@ def summarize(results: Path) -> dict:
         if not entry["passed"]:
             row["cause"], row["failure"] = classify(entry)
         rows.append(row)
-    return {"results": str(results), "rows": rows, "passed": sum(r["passed"] for r in rows), "total": len(rows)}
+    return {
+        "results": str(results),
+        "rows": rows,
+        "passed": sum(r["passed"] for r in rows),
+        "total": len(rows),
+    }
 
 
 def print_summary(summary: dict, out=sys.stdout) -> None:
-    print(f"\nScenario summary ({summary['passed']}/{summary['total']} passed) - {summary['results']}", file=out)
+    print(
+        f"\nScenario summary ({summary['passed']}/{summary['total']} passed) - {summary['results']}",
+        file=out,
+    )
     for row in summary["rows"]:
         verdict = "PASS" if row["passed"] else "FAIL"
         extra = "" if row["passed"] else f"  [{row['cause']}] {row['failure'][:160]}"
-        print(f"  {verdict}  {row['scenario']:24} {row['checks']:>7} {row['seconds']:>5}s{extra}", file=out)
+        print(
+            f"  {verdict}  {row['scenario']:24} {row['checks']:>7} {row['seconds']:>5}s{extra}",
+            file=out,
+        )
 
 
 def markdown(summary: dict, delay: bool, config, before: dict, after: dict) -> str:
@@ -169,7 +201,11 @@ def markdown(summary: dict, delay: bool, config, before: dict, after: dict) -> s
         for direction, values in data.items():
             if direction == "expected":
                 continue
-            ping, port, ssh = values["ping"], values["tcp-cluster-port"], values["tcp-ssh"]
+            ping, port, ssh = (
+                values["ping"],
+                values["tcp-cluster-port"],
+                values["tcp-ssh"],
+            )
             lines.append(
                 f"| {label} | {direction} | {ping.get('avg')} ({ping.get('min')}-{ping.get('max')}) | "
                 f"{port.get('avg')} | {ssh.get('avg')} |"
@@ -196,17 +232,27 @@ def compare(without: str, with_delay: str) -> str:
     wins over an earlier one."""
     rows = {}
     for key, folders in (("off", without), ("on", with_delay)):
-        for folder in sorted(folders.split(","), key=lambda f: Path(f).expanduser().name):
+        for folder in sorted(
+            folders.split(","), key=lambda f: Path(f).expanduser().name
+        ):
             for row in summarize(Path(folder).expanduser())["rows"]:
                 rows.setdefault(row["scenario"], {})[key] = row
 
     def verdict(row):
-        return "-" if row is None else ("PASS" if row["passed"] else f"FAIL ({row['cause']})")
+        return (
+            "-"
+            if row is None
+            else ("PASS" if row["passed"] else f"FAIL ({row['cause']})")
+        )
 
     def order(item):
         off, on = item[1].get("off"), item[1].get("on")
         delay_only = bool(off and on and off["passed"] and not on["passed"])
-        return (not delay_only, bool(off and on and off["passed"] == on["passed"]), item[0])
+        return (
+            not delay_only,
+            bool(off and on and off["passed"] == on["passed"]),
+            item[0],
+        )
 
     lines = [
         f"Without delay: `{without}`  ",
@@ -217,8 +263,14 @@ def compare(without: str, with_delay: str) -> str:
     ]
     for name, pair in sorted(rows.items(), key=order):
         on = pair.get("on")
-        failure = "" if on is None or on["passed"] else on["failure"].replace("|", "/").replace("\n", " ")[:240]
-        lines.append(f"| `{name}` | {verdict(pair.get('off'))} | {verdict(on)} | {failure} |")
+        failure = (
+            ""
+            if on is None or on["passed"]
+            else on["failure"].replace("|", "/").replace("\n", " ")[:240]
+        )
+        lines.append(
+            f"| `{name}` | {verdict(pair.get('off'))} | {verdict(on)} | {failure} |"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -239,7 +291,9 @@ class Lease(threading.Thread):
                 netem.touch_lease(self.config)
             try:
                 gone = netem.lost(self.config)
-            except Exception as error:  # noqa: BLE001 - a failed check is not a lost delay
+            except (
+                Exception
+            ) as error:  # noqa: BLE001 - a failed check is not a lost delay
                 print(f"[rig] netem check failed: {error}")
                 continue
             if gone and not self.stopped.is_set():
@@ -250,7 +304,8 @@ class Lease(threading.Thread):
 
 class Impairer(threading.Thread):
     """CLUSTER_MR_IMPAIR=spikes: 500 ms on top of the delay for 2 s every 30 s, and a 2 s stall (100 % loss) every
-    minute, half a minute after the spikes. Each change is logged with its UTC time to impairments.log."""
+    minute, half a minute after the spikes. Each change is logged with its UTC time to impairments.log.
+    """
 
     def __init__(self, config, log: Path):
         super().__init__(daemon=True, name="netem-impair")
@@ -261,7 +316,9 @@ class Impairer(threading.Thread):
             return
         netem.impair(self.config, **change)
         with open(self.log, "a") as out:
-            out.write(f"{datetime.now(timezone.utc).strftime('%H:%M:%S.%f')[:-3]} {what}\n")
+            out.write(
+                f"{datetime.now(timezone.utc).strftime('%H:%M:%S.%f')[:-3]} {what}\n"
+            )
 
     def run(self):
         tick = 0
@@ -278,20 +335,38 @@ class Impairer(threading.Thread):
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("scenarios", nargs="*", help="scenario ids (default: --set)")
-    parser.add_argument("--delay", choices=("on", "off", "real"),
-                        help="apply the netem delay for the run; real: a real long link, no netem, latency measured only "
-                        "(with CLUSTER_MR_REAL_CUT=1 a 0 ms netem tree, which the cut scenarios need)")
-    parser.add_argument("--set", choices=("core", "all"), default="core", help="scenario set without ids (core)")
+    parser.add_argument(
+        "--delay",
+        choices=("on", "off", "real"),
+        help="apply the netem delay for the run; real: a real long link, no netem, latency measured only "
+        "(with CLUSTER_MR_REAL_CUT=1 a 0 ms netem tree, which the cut scenarios need)",
+    )
+    parser.add_argument(
+        "--set",
+        choices=("core", "all"),
+        default="core",
+        help="scenario set without ids (core)",
+    )
     parser.add_argument(
         "--bed",
         choices=("hosts", "netns"),
         default="hosts",
         help="hosts: the two hosts of host.env; netns: both on this host in namespaces (no sudo)",
     )
-    parser.add_argument("--compare", nargs=2, metavar=("OFF", "ON"), help="side by side table of two runs")
-    parser.add_argument("--summary", help="print the summary of a finished run's results directory and exit")
+    parser.add_argument(
+        "--compare",
+        nargs=2,
+        metavar=("OFF", "ON"),
+        help="side by side table of two runs",
+    )
+    parser.add_argument(
+        "--summary",
+        help="print the summary of a finished run's results directory and exit",
+    )
     args = parser.parse_args(argv)
     if args.compare:
         print(compare(args.compare[0], args.compare[1]), end="")
@@ -307,20 +382,27 @@ def main(argv: list[str]) -> int:
         # Every node start asks GitHub for its hub pins' hashes. Anonymous, that is 60 requests an
         # hour per public address, which a few parallel beds use up in minutes, after which nodes
         # fail "Failed to load core plugin". Hosts keep the token in .bashrc (docs/test-hosts.md).
-        token = os.environ.get("GITHUB_TOKEN") or subprocess.run(
-            ["bash", "-ic", 'printf %s "${PULSAR_GITHUB_TOKEN:-$GITHUB_TOKEN}"'],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-        ).stdout.strip()
+        token = (
+            os.environ.get("GITHUB_TOKEN")
+            or subprocess.run(
+                ["bash", "-ic", 'printf %s "${PULSAR_GITHUB_TOKEN:-$GITHUB_TOKEN}"'],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+            ).stdout.strip()
+        )
         if token:
             os.environ["PULSAR_GITHUB_TOKEN"] = token
         else:
-            print("[rig] warning: no PULSAR_GITHUB_TOKEN; parallel beds will hit GitHub's anonymous rate limit")
+            print(
+                "[rig] warning: no PULSAR_GITHUB_TOKEN; parallel beds will hit GitHub's anonymous rate limit"
+            )
     if args.bed == "netns" and os.environ.get("CLUSTER_MR_BED") != "netns":
         state = hostenv.HOST.test_root.parent / "netns-bed"
         bed = Path(__file__).resolve().parent / "netns-bed.sh"
-        os.environ.setdefault("CLUSTER_MR_PYTHON", sys.executable)  # the venv's, with pyroute2 for the tunnel
+        os.environ.setdefault(
+            "CLUSTER_MR_PYTHON", sys.executable
+        )  # the venv's, with pyroute2 for the tunnel
         os.execvp(
             "bash",
             [
@@ -338,23 +420,56 @@ def main(argv: list[str]) -> int:
     # P2-REGION-LINK-HOLD. The suite's own netem calls load the config again: the zeros go through the environment.
     realcut = real and os.environ.get("CLUSTER_MR_REAL_CUT") == "1"
     if realcut:
-        for name in ("DELAY_MS", "JITTER_MS", "REMOTE_PAIR_DELAY_MS", "REMOTE_PAIR_JITTER_MS"):
+        for name in (
+            "DELAY_MS",
+            "JITTER_MS",
+            "REMOTE_PAIR_DELAY_MS",
+            "REMOTE_PAIR_JITTER_MS",
+        ):
             os.environ["CLUSTER_MR_" + name] = "0"
     config = load()
     netns = os.environ.get("CLUSTER_MR_BED") == "netns"
     selection = args.scenarios or (CORE if args.set == "core" else [])
 
+    runner = [str(TEST_DIR / "run_suite.py")]
+    if any(name.startswith("MIX-") for name in selection):
+        if (
+            not all(name.startswith("MIX-") for name in selection)
+            or os.environ.get("CLUSTER_MR_REGIONS") != "1"
+        ):
+            parser.error(
+                "run the MIX- scenarios without others, with CLUSTER_MR_REGIONS=1"
+            )
+        # The builds: CLUSTER_PACKAGE is the old one, CLUSTER_MR_NEW_PACKAGE the new one (default: the same).
+        if hostenv.HOST.package is None:
+            parser.error("the MIX- scenarios need an unpacked CLUSTER_PACKAGE")
+        old = str(hostenv.HOST.package)
+        runner = [
+            str(TEST_DIR / "mixed_bench.py"),
+            "--old",
+            old,
+            "--new",
+            os.environ.get("CLUSTER_MR_NEW_PACKAGE") or old,
+        ]
+
     main_gb = available_gb(None)
     # In the netns bed every remote side shares this machine: each one gets what the sides before it left.
     remote_gb = {
-        host.side.name: available_gb(host.ssh) if not netns else main_gb - NEED_MAIN_GB - index * NEED_REMOTE_GB
+        host.side.name: (
+            available_gb(host.ssh)
+            if not netns
+            else main_gb - NEED_MAIN_GB - index * NEED_REMOTE_GB
+        )
         for index, host in enumerate(config.remotes)
     }
     print(
         f"[rig] available RAM: {config.main.name} {main_gb:.1f} GB, "
         + ", ".join(f"{name} {gb:.1f} GB" for name, gb in remote_gb.items())
     )
-    if main_gb - NEED_MAIN_GB < FLOOR_MAIN_GB or min(remote_gb.values()) - NEED_REMOTE_GB < FLOOR_REMOTE_GB:
+    if (
+        main_gb - NEED_MAIN_GB < FLOOR_MAIN_GB
+        or min(remote_gb.values()) - NEED_REMOTE_GB < FLOOR_REMOTE_GB
+    ):
         print(
             f"[rig] not enough free RAM (need {NEED_MAIN_GB}+{FLOOR_MAIN_GB:.0f} / {NEED_REMOTE_GB}+{FLOOR_REMOTE_GB:.0f} GB)"
         )
@@ -363,9 +478,14 @@ def main(argv: list[str]) -> int:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
     impair = os.environ.get("CLUSTER_MR_IMPAIR", "")
     if os.environ.get("CLUSTER_MR_TUNNEL"):
-        impair = f"{os.environ['CLUSTER_MR_TUNNEL']}{os.environ.get('CLUSTER_MR_TUNNEL_MTU', '1420')}" + (
-            f"-{impair}" if impair else "")
-    results = hostenv.HOST.results / f"mr-{args.bed if not netns else 'netns'}-{args.delay}{'-' + impair if impair else ''}-{stamp}"
+        impair = (
+            f"{os.environ['CLUSTER_MR_TUNNEL']}{os.environ.get('CLUSTER_MR_TUNNEL_MTU', '1420')}"
+            + (f"-{impair}" if impair else "")
+        )
+    results = (
+        hostenv.HOST.results
+        / f"mr-{args.bed if not netns else 'netns'}-{args.delay}{'-' + impair if impair else ''}-{stamp}"
+    )
     results.mkdir(parents=True, exist_ok=True)
     lease = Lease(config)
 
@@ -378,7 +498,9 @@ def main(argv: list[str]) -> int:
     suite = None
     code = 1
     try:
-        if not real or realcut:  # no qdisc on a real link without the cut tree, and none to clear
+        if (
+            not real or realcut
+        ):  # no qdisc on a real link without the cut tree, and none to clear
             netem.clear(config)
         if delay or realcut:
             netem.apply(config)
@@ -397,10 +519,15 @@ def main(argv: list[str]) -> int:
         if not ok:
             print("[rig] the measured latency is not what the run needs; stopping")
             return 5
-        env = {**os.environ, "CLUSTER_MR": "1", "CLUSTER_MR_DELAYED": "1" if delay or real else "0", "PYTHONUNBUFFERED": "1"}
+        env = {
+            **os.environ,
+            "CLUSTER_MR": "1",
+            "CLUSTER_MR_DELAYED": "1" if delay or real else "0",
+            "PYTHONUNBUFFERED": "1",
+        }
         with open(results / "suite.log", "w") as log:
             suite = subprocess.Popen(
-                [sys.executable, str(TEST_DIR / "run_suite.py"), "--results", str(results), *selection],
+                [sys.executable, *runner, "--results", str(results), *selection],
                 cwd=TEST_DIR,
                 env=env,
                 stdout=log,
@@ -408,7 +535,11 @@ def main(argv: list[str]) -> int:
                 start_new_session=True,
             )
             print(f"[rig] suite running (pid {suite.pid}), log {results / 'suite.log'}")
-            impairer = Impairer(config, results / "impairments.log") if delay and netem.profile() == "spikes" else None
+            impairer = (
+                Impairer(config, results / "impairments.log")
+                if delay and netem.profile() == "spikes"
+                else None
+            )
             if impairer:
                 impairer.start()
             code = suite.wait()
@@ -419,7 +550,9 @@ def main(argv: list[str]) -> int:
         suite = None
         if lease.losses:
             (results / "netem-lost.json").write_text(json.dumps(lease.losses, indent=1))
-            print(f"[rig] the delay was lost during the run ({lease.losses[0]['at']} first); the run does not count")
+            print(
+                f"[rig] the delay was lost during the run ({lease.losses[0]['at']} first); the run does not count"
+            )
             code = code or 6
         ok, after = netem.verify(config, delayed=delay, real=real)
         (results / "netem-after.json").write_text(json.dumps(after, indent=1))
@@ -436,13 +569,19 @@ def main(argv: list[str]) -> int:
     finally:
         lease.stopped.set()
         if (not real or realcut) and not netem.clear(config):
-            print("[rig] WARNING: the delay is still set on a host; run `multiregion/netem.py clear`")
+            print(
+                "[rig] WARNING: the delay is still set on a host; run `multiregion/netem.py clear`"
+            )
     summary = summarize(results)
     (results / "multiregion-summary.json").write_text(json.dumps(summary, indent=1))
     before_data = (
-        json.loads((results / "netem-before.json").read_text()) if (results / "netem-before.json").is_file() else {}
+        json.loads((results / "netem-before.json").read_text())
+        if (results / "netem-before.json").is_file()
+        else {}
     )
-    (results / "Summary-multiregion.md").write_text(markdown(summary, delay, config, before_data, after or {}))
+    (results / "Summary-multiregion.md").write_text(
+        markdown(summary, delay, config, before_data, after or {})
+    )
     print_summary(summary)
     print(f"[rig] suite exit {code}; {results / 'Summary-multiregion.md'}")
     return code

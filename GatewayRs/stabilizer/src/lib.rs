@@ -203,6 +203,18 @@ impl Engine {
         }
     }
 
+    /// Takes out a link that has carried at most one packet of the peer: a peer that logs in again has just offered it. For
+    /// [`Self::put_back`].
+    pub fn take_new(&mut self, peer: u64) -> Option<Session> {
+        let stats = self.sessions.get(&peer)?.stats();
+        let new = stats.data_received == 0 && stats.reliable_delivered <= 1;
+        new.then(|| self.sessions.remove(&peer)).flatten()
+    }
+
+    pub fn put_back(&mut self, link: Session) {
+        self.sessions.insert(link.peer, link);
+    }
+
     pub fn tick(&mut self, now: f64, tx: &mut dyn Transport) {
         let mut closing = Vec::new();
         for session in self.sessions.values_mut() {
