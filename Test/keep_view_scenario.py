@@ -202,6 +202,12 @@ ON_REQUEST = (
 )
 # A value that a plugin keeps on a grid and reads there each time (Octahedron's cleanup rules).
 PLUGIN_KEY = "6b2e8f14-3c7a-4d95-b1e0-7f4a2c9d5e31"
+# More client plugins, by the XML in their checkouts: /path/BugfixesClient.xml,...
+CLIENT_PLUGINS = tuple(
+    Path(each)
+    for each in os.environ.get("CLUSTER_TEST_KEEP_CLIENT_PLUGINS", "").split(",")
+    if each
+)
 # What a check leaves out, with its ticket.
 EARLY_ANSWER = "SE-3226, the answer to an older packet of the same number counts for this change, which got lost"
 
@@ -4882,16 +4888,15 @@ class Rig:
             and (_character(api) or {}).get("state") == "sitting",
             json.dumps({"before": before, "after": after, "left": left})[:400],
         )
-        # Its client may still show the other grid's controls. The player leaves them with the use key.
-        shown = take()
-        if shown:
-            api.key("F")
+        # SE-3187: by itself. The use key is for the legs after this one.
         freed = _poll(lambda: not take(), 20)
-        bench.record("remote-left", {"shown": shown, "freed": bool(freed)})
+        if not freed:
+            api.key("F")
+        bench.record("remote-left", {"freed": bool(freed), "now": answer})
         bench.check(
-            "remote: A gets back to its own controls",
+            "remote: A gets its own controls back by itself",
             freed and (_character(api) or {}).get("state") == "sitting",
-            json.dumps({"shown": shown, "now": answer}),
+            json.dumps({"now": answer}),
         )
         self.pin(ship, N1)
         self.follow(A, N1)
@@ -5503,7 +5508,7 @@ def run(bench, keep: str, legs: list[str]) -> None:
     if {"crew", "frames_crew"} & set(legs):
         rig.clients += [C, D]
     for number, client in enumerate(rig.clients):
-        bench.launch_client(client, 24158 + number, dev_plugins=(PROBE,))
+        bench.launch_client(client, 24158 + number, dev_plugins=(PROBE, *CLIENT_PLUGINS))
     for client in rig.clients:
         bench.attach_api(client)
         bench.wait_spawned(client)

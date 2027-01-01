@@ -663,6 +663,18 @@ internal static partial class CharacterUnits
             .OfType<Rider>()
             .ToList();
 
+    /// <summary>Game thread, before the client leaves this node (SE-3187): a player who flies another grid by remote
+    /// control gets its own controls back. The next node starts it in its own seat or body, and only this release tells
+    /// its client so: without it the client goes on showing the other grid's controls, and steering does nothing.</summary>
+    private static void ReleaseRemote(ulong client)
+    {
+        if (
+            MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(client, 0)) is
+            { Controller.ControlledEntity: MyRemoteControl remote }
+        )
+            remote.ForceReleaseControl();
+    }
+
     /// <summary>
     /// Game thread, at T, before the unit's grids turn into ghosts (<see cref="GhostGrids"/> StopUnitNow): every body
     /// aboard goes with the final state. A pilot is in its seat's builder; a standing body of an online player stays here
@@ -747,7 +759,10 @@ internal static partial class CharacterUnits
                 Try("control release", remote, remote.ForceReleaseControl);
 
         foreach (Rider pilot in pilots)
+        {
+            Try("remote control release", pilot.Body, () => ReleaseRemote(pilot.Client));
             Take(pilot, seated: true);
+        }
         List<BoundingBoxD> boxes = grids
             .Select(grid => grid.PositionComp.WorldAABB.GetInflated(StandMeters))
             .ToList();
@@ -772,7 +787,10 @@ internal static partial class CharacterUnits
                         && (FloorOf(standing, live) is var floor && (floor == 0 || floor == unit))
                         && RiderOf(standing) is Rider rider
                     )
+                    {
+                        ReleaseRemote(rider.Client);
                         Take(rider, seated: false);
+                    }
                 }
             );
         foreach (SentBody body in sent)
@@ -1281,6 +1299,7 @@ internal static partial class CharacterUnits
                         || body.Parent != null
                     )
                         return false;
+                    ReleaseRemote(client);
                     Sent[client] = new SentBody
                     {
                         Client = client,
