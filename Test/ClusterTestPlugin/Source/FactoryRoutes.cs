@@ -42,7 +42,7 @@ internal static class FactoryRoutes
                 TestRoutes.Json(context, 200, new { frames = m_shift });
             }
         );
-        // POST /factory-spawn?x=&y=&z= -> {grid, blocks}
+        // POST /factory-spawn?x=&y=&z=&stock= -> {grid, blocks}; stock multiplies ore, iron, uranium and queues
         TestRoutes.Add(
             "POST",
             "/factory-spawn",
@@ -53,7 +53,8 @@ internal static class FactoryRoutes
                     TestRoutes.Double(context, "y"),
                     TestRoutes.Double(context, "z")
                 );
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(at)));
+                int stock = (int)TestRoutes.Long(context, "stock");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(at, stock)));
             }
         );
         // GET /factory-state?grid=: what it holds
@@ -68,7 +69,7 @@ internal static class FactoryRoutes
         );
     }
 
-    private static object Spawn(Vector3D at)
+    private static object Spawn(Vector3D at, int stock)
     {
         const int side = 60;
         long owner = MySession.Static.Players.GetAllIdentities().Min(one => one.IdentityId);
@@ -108,11 +109,11 @@ internal static class FactoryRoutes
                 refinery.InputInventory,
                 new MyObjectBuilder_Ore(),
                 n++ % 2 == 0 ? "Cobalt" : "Silver",
-                10000
+                10000 * stock
             );
         foreach (MyAssembler assembler in grid.GetFatBlocks<MyAssembler>())
         {
-            Add(assembler.InputInventory, new MyObjectBuilder_Ingot(), "Iron", 5000);
+            Add(assembler.InputInventory, new MyObjectBuilder_Ingot(), "Iron", 5000 * stock);
             // The second one lacks what it needs.
             foreach (string name in new[] { "SteelPlate", "ComputerComponent" })
                 assembler.InsertQueueItemRequest(
@@ -120,11 +121,11 @@ internal static class FactoryRoutes
                     MyDefinitionManager.Static.GetBlueprintDefinition(
                         MyDefinitionId.Parse("MyObjectBuilder_BlueprintDefinition/" + name)
                     ),
-                    5000
+                    5000 * stock
                 );
         }
         foreach (MyReactor reactor in grid.GetFatBlocks<MyReactor>())
-            Add(reactor.GetInventory(), new MyObjectBuilder_Ingot(), "Uranium", 20);
+            Add(reactor.GetInventory(), new MyObjectBuilder_Ingot(), "Uranium", 20 * stock);
         foreach (MyCargoContainer cargo in grid.GetFatBlocks<MyCargoContainer>())
             Add(cargo.GetInventory(), new MyObjectBuilder_Ingot(), "Nickel", 100);
         return new { grid = grid.EntityId, blocks = grid.BlocksCount };
