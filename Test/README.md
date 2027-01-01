@@ -200,6 +200,12 @@ have to go on. With `--off` (`flip.scriptMemory`, `flip.autopilotState` and `fli
 script-flown ships fly off with their overrides on, as on every build before it. No client. Five flights run at a time,
 about 3 minutes each time. The script memory codec has a check without a game (a second):
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ScriptMemory`.
+`python Test/inventory_view_scenario.py [--legs NAME,...] [--rounds 5] [--rtt 250] [--loss 1] [--single]` (P2-INVENTORY-VIEW,
+SE-3481) compares inventories on the client with those on its node, item by item, over a delayed link that loses packets.
+Its `station` leg has the player's base change its node while the client still loads a station with 151 containers whose
+items change all the time. `late` and `station_late` give the client an inventory later than its grid. `--single` runs the
+legs on one server without the cluster, as a control. `P2-INVENTORY-VIEW-REGION` is the `station` and `late` legs on the
+two-region rig.
 `python Test/script_memory_scenario.py [--cases far,offline,handover,stop]` (P2-SCRIPT-MEMORY, SE-3232) has one client own
 a parked ship with a script, a ship flown by a script and one on an AI patrol. The owner goes 6 km away, logs off, comes
 back, the ships change nodes, and the cluster stops cleanly and starts again. Each time the script's fields, its

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The server's half as a compiled plugin; a client compiles the same source from InventoryProbe.xml. -->
+  <PropertyGroup><AssemblyName>InventoryProbe</AssemblyName><ClusterAssembly>ClusterNode</ClusterAssembly></PropertyGroup>
+  <Import Project="../ClusterTestPlugin/ClusterTest.props" />
+  <ItemGroup>
+    <Compile Remove="$(MSBuildThisFileDirectory)../**/*.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Source/**/*.cs" />
+    <!-- Only the game's own types: the same dll runs on a single server without the cluster. -->
+    <Publicize Remove="@(Publicize)" />
+  </ItemGroup>
+</Project>
