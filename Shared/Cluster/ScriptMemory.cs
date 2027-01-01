@@ -48,6 +48,10 @@ internal static class ScriptMemory
     /// <summary>All scripts of one unit, compressed. They ride in the end marker, which the unit waits for.</summary>
     private const int MaxUnitBytes = 1024 * 1024;
 
+    /// <summary>The terminal texts of one unit's stopped scripts. They have a limit of their own, so that they never
+    /// take the room of a running script's memory.</summary>
+    private const int MaxUnitStoppedBytes = 256 * 1024;
+
     private static bool Enabled => ClusterConfig.GetBool("flip.scriptMemory");
 
     /// <summary>Game thread: memory that arrived for blocks whose script is not made yet. A block that is off keeps it
@@ -94,6 +98,7 @@ internal static class ScriptMemory
     {
         Dictionary<string, Dictionary<string, byte[]>> states = null;
         int total = 0;
+        int stopped = 0;
         foreach (MyCubeGrid grid in grids)
         foreach (MyProgrammableBlock block in grid.GetFatBlocks<MyProgrammableBlock>())
         {
@@ -102,10 +107,10 @@ internal static class ScriptMemory
                 // Memory that still waited here for the script is of no use any more.
                 Recompiled(block);
                 byte[] stop = PackStop(block);
-                // Over the unit's limit it stays stopped all the same, only without the text.
-                if (total + stop.Length > MaxUnitBytes)
+                // Over the limit it stays stopped all the same, only without the text.
+                if (stopped + stop.Length > MaxUnitStoppedBytes)
                     stop = stop[..1];
-                total += stop.Length;
+                stopped += stop.Length;
                 Add(grid, StoppedKey + block.EntityId, stop);
                 continue;
             }
