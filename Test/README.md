@@ -51,8 +51,8 @@ checks, against scratch plugin folders, that a plain build deploys nothing.
 
 A node's copy of the unit index (SE-3073): `dotnet run -c Release --project Test/UnitIndexDownload`
 copies a 32 MB index from a local HTTP server into a file five times and checks the file, how much the copies
-allocated and how much stays on the heap, then a cut-off and a stalled body. With `-- old` it copies the way
-nodes did before, through a string and a JSON document, and the two memory checks fail. A few seconds, no game files.
+allocated and how much stays on the heap, then a gzipped index (SE-3081) and a cut-off and a stalled body. With
+`-- old` it copies the way nodes did before, through a string and a JSON document, and the two memory checks fail. A few seconds, no game files.
 
 The antenna graph of a large world (SE-3306): `dotnet run -c Release --project Test/AntennaGraphWire` checks that
 snapshots and deltas past 4096 antennas are accepted, and that the World Authority leaves out what its receivers

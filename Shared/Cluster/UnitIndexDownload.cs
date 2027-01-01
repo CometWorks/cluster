@@ -20,7 +20,8 @@ internal static class UnitIndexDownload
     private const int HeadBytes = 256;
 
     /// <summary>Writes the body of <paramref name="url"/> to <paramref name="partial"/>, plain also when it came gzipped
-    /// (SE-3081), and returns the index's revision and the bytes that came over the link. The client's timeout covers the whole body, as it does for a buffered read.</summary>
+    /// (SE-3081), and returns the index's revision and the bytes that came over the link. The client's timeout covers the
+    /// whole body, as it does for a buffered read.</summary>
     internal static (long Revision, long Bytes) ToFile(
         HttpClient client,
         string url,
