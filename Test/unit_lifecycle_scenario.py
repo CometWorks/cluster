@@ -12,7 +12,8 @@ in that unit on node-1.
   pasted        a three-block grid pasted (MyCubeGrid.TryPasteGrid_Implementation, locally invoked)
   welded        a rotor base built on a unit's grid the way a projector's weld builds it (BuildBlockRequestInternal,
                 isProjection): its top part is a new grid and joins the unit
-  split         armor-reactor-armor-armor, the reactor removed: the split-off part is a new unit, the rest keeps its own
+  split         armor-reactor-armor-armor, the reactor removed: the split-off part is a new unit, the rest keeps its own.
+                One floating bar and five static ones, with a unit pass every 100 ms (SE-3101)
   npc           a cargo ship prefab spawned by the node (POST /cluster/spawn-execute, MyPrefabManager)
   encounter     a global encounter prefab (GE_Ambush), the same path
   drop          a drop container prefab (Container_MK-1), the same path

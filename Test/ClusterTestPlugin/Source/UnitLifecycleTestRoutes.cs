@@ -28,7 +28,7 @@ namespace ClusterTestPlugin;
 /// creation). <c>POST /lifecycle-test-paste</c> pastes a grid the way a client's paste does
 /// (<c>MyCubeGrid.TryPasteGrid_Implementation</c>). <c>POST /lifecycle-test-weld</c> builds a rotor base on a grid the
 /// way a projector's weld does (<c>BuildBlockRequestInternal</c> with <c>isProjection</c>), whose top part comes as a new
-/// grid. <c>POST /lifecycle-test-bar</c> spawns armor - reactor - armor - armor, whose reactor
+/// grid. <c>POST /lifecycle-test-bar?[static=0]</c> spawns armor - reactor - armor - armor, whose reactor
 /// <c>/test-remove-block</c> takes out (a split). <c>POST /lifecycle-test-pair</c> spawns a station and a ship with
 /// connectors 0.3 m apart (<c>seat=true</c>: the ship has a passenger seat), <c>POST /lifecycle-test-connect</c> locks
 /// them. <c>POST /lifecycle-test-close?grid=</c> closes a grid. <c>POST /lifecycle-test-body</c> stands a
