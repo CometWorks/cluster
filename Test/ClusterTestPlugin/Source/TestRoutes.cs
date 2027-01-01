@@ -155,6 +155,7 @@ internal static class TestRoutes
         ModsRoutes.Register(); // SE-3168 what the mods of the live world keep of a ship
         DockWatchRoutes.Register(); // SE-3407 a docked ship in the first frames after a start
         FirstBuildRoutes.Register(); // SE-3335 a large base that loads and changes nodes
+        FactionViewRoutes.Register(); // SE-3297 what clients know of faction changes
         AntennaShipRoutes.Register(); // SE-3398 a large ship that took seconds to build
         BuildPhaseRoutes.Register(); // SE-2848
         ProjectorBaseRoutes.Register(); // SE-3377 a base with large blueprints that changes nodes

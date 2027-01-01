@@ -7,6 +7,8 @@ node-1 (``_join``):
 * ``P2-WA-04``  - remote-control arbitration: a cross-unit take through the antenna chain,
   the on-demand unit pull after
   the station moves to node-2, the far-broadcaster HUD signal and the remote terminal across nodes;
+* ``P2-WA-FACTION-VIEW`` - the client's faction members and reputations follow the World Authority's snapshots and stay
+  right after a new login (SE-3297);
 * ``P2-RESPAWN-LATE`` - respawn requests that arrive when the player already controls its new body are ignored, and the
   client keeps its controls (SE-3034);
 * ``P2-WA-06b`` - pod respawn with least-loaded placement on a Survival world: a fresh partition on
@@ -2514,6 +2516,82 @@ def p2_store_burst(bench) -> None:
     bench.exercised(quiet=quiet, busy=busy, paid=paid)
 
 
+# -- P2-WA-FACTION-VIEW what a client knows of its node's factions (SE-3297) -----------------------------------------
+
+
+def p2_wa_faction_view(bench) -> None:
+    """SE-3297: a client knows of every faction change its node gets with a full snapshot, and a player in an NPC faction
+    sees the others in the right color after a login. The nodes told their clients of new and removed factions only, so a
+    client kept the old members, relations and reputations until its next login, and an enemy could stay green. Here the
+    World Authority moves the client's player into an NPC faction, and the reputation of another player with that faction
+    is set on the client's node and on the other one. Then the relation of that player's faction with the NPC faction changes.
+    Last the client joins again."""
+    client = _join(bench)
+    identity = _client_identity(bench)
+
+    def rep(api=None, node: str = "node-1") -> dict:
+        if api:
+            row = _try(api._get, f"/v1/economy/reputation?identityId={other}&factionId={faction}") or {}
+        else:
+            row = bench.cluster.node(node, f"/faction-test-status?tag={NPC_TAG}&identityId={other}")
+        return {"reputation": row.get("reputation"), "relation": row.get("relation")}
+
+    def shown(api, value: int, relation: str) -> bool:
+        return bool(_poll(lambda: (lambda r: r == {"reputation": value, "relation": relation} or None)(rep(api)), 15))
+
+    people = bench.cluster.node("wa-1", "/faction-view-people")
+    other = next((row["identity"] for row in people if row["identity"] != identity), None)
+    _require(bench, "the world has another player", other is not None, json.dumps(people))
+    faction = bench.cluster.node("node-1", f"/faction-test-status?tag={NPC_TAG}")["factionId"]
+
+    bench.cluster.node("wa-1", f"/faction-view-move?identityId={identity}&tag={NPC_TAG}", "POST")
+    mine = _poll(lambda: (lambda row: row if row.get("tag") == NPC_TAG else None)(client._get("/v1/character/faction")), 15)
+    bench.check("the client knows that its player is in the faction", bool(mine), str((mine or {}).get("tag")))
+
+    for node_id, value, relation in (("node-2", 1400, "Friends"), ("node-2", -1400, "Enemies"),
+                                     ("node-1", 1300, "Friends"), ("node-1", 200, "Neutral")):
+        bench.cluster.node(
+            node_id, f"/faction-test-reputation?identityId={other}&factionId={faction}&reputation={value}", "POST")
+        ok = shown(client, value, relation)
+        bench.check(f"set to {value} on {node_id}: the client shows {relation}", ok,
+                    json.dumps({"client": rep(client), "node-1": rep(), "node-2": rep(node="node-2")}))
+
+    # A client that hears of a changed relation also sets the members' own reputations to the relation's default, so it needs theirs again.
+    bench.record("founded", bench.cluster.node("node-1", f"/faction-test-create?founderId={other}&tag=VIW&name=View", "POST"))
+    _require(bench, "the World Authority knows the other player's new faction", bool(_poll(
+        lambda: (_try(bench.cluster.node, "wa-1", "/faction-test-status?tag=VIW") or {}).get("factionId") or None, 15)))
+    _require(bench, "node-1 has the founder's reputation as the game resets it",
+             bool(_poll(lambda: rep()["reputation"] == 0 or None, 15)), json.dumps(rep()))
+    bench.cluster.node("node-1", f"/faction-test-reputation?identityId={other}&factionId={faction}&reputation=200", "POST")
+    bench.check("the client shows the founder's reputation", shown(client, 200, "Neutral"), json.dumps(rep(client)))
+
+    def told_clients() -> int:
+        log = (bench.cluster.config.root / "node-1.log").read_text(errors="replace")
+        return len(re.findall(r"clients_changed=[2-9]", log))
+
+    for value, relation in ((1500, "Friends"), (-1500, "Enemies")):
+        sent = told_clients()
+        now = bench.cluster.node("wa-1", f"/faction-view-relation?tag={NPC_TAG}&with=VIW&reputation={value}", "POST")
+        told = _poll(lambda: told_clients() > sent or None, 15)
+        bench.check(f"relation set to {relation}: node-1 tells its clients", bool(told), json.dumps(now))
+        time.sleep(2)
+        # The game runs its relation event on the server too, which must not touch the servers' reputations.
+        servers = {name: rep(node=name)["reputation"] for name in ("wa-1", "node-1", "node-2")}
+        bench.check(f"relation set to {relation}: the servers keep the player's own reputation", set(servers.values()) == {200},
+                    json.dumps(servers))
+        bench.check(f"relation set to {relation}: the client still shows the player's own reputation", shown(client, 200, "Neutral"),
+                    json.dumps({"client": rep(client), "node-1": rep()}))
+
+    bench.kill_client(CLIENT_ID)
+    client = bench.start_client(CLIENT_ID)
+    bench.wait_spawned(CLIENT_ID)
+    bench.check("after a new login the client shows Neutral", shown(client, 200, "Neutral"), json.dumps(rep(client)))
+    bench.exercised(identity=identity, other=other, faction=NPC_TAG)
+
+
+NPC_TAG = "GCSL"  # an NPC trader faction of Cluster-Simple
+
+
 # -- P2-STORE-SETTLE-RESTART a node killed in the middle of settling its trades (SE-1525) ----------------------------
 
 
@@ -2554,6 +2632,7 @@ SCENARIOS_WA_OPS = {
     "P2-WA-04-BACK": (p2_wa_04_back, "SE-2964: a take and a terminal change on a stopped station are refused, and work after the flip is given back", "3"),
     "P2-WA-04-PAUSED": (p2_wa_04_paused, "SE-3262: the list of remote grids names an unloaded one as paused", "3"),
     "P2-WA-04": (p2_wa_04, "antenna relay chain, remote terminal, on-demand pull", "3"),
+    "P2-WA-FACTION-VIEW": (p2_wa_faction_view, "SE-3297: a client knows of each faction change its node gets", "3"),
     "P2-RESPAWN-LATE": (p2_respawn_late, "SE-3034: a second respawn request of a living player costs no control", "3"),
     "P2-WA-RC-HOME": (p2_wa_rc_home, "DIS-0205: a remote-controlling client stays with its body", "3"),
     "P2-WA-06b": (p2_wa_06b, "cross-node pod respawn with least-loaded placement", "3"),
