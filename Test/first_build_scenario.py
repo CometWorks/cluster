@@ -308,6 +308,8 @@ class Base:
             return (
                 now["Owner"]["Node"] == target
                 and units(self.bench, target, self.grid)["role"] == "sim"
+                # The role changes before the grids are built.
+                and any("simulated here from" in line for line in self.log(target, size))
             )
 
         wait_until(done, 60, f"{label}: {target} simulates the base")
@@ -436,6 +438,8 @@ class Base:
             return (
                 now["Owner"]["Node"] == target
                 and units(self.bench, target, self.grid)["role"] == "sim"
+                # The role changes before the grids are built.
+                and any("simulated here from" in line for line in self.log(target, size))
             )
 
         wait_until(done, 60, f"{label}: {target} simulates the base")
