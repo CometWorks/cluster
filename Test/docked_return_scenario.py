@@ -1,6 +1,6 @@
 """SE-3458: what is docked stays docked when its unit comes back to a node that had it before.
 
-    python Test/docked_return_scenario.py [--cases round,chain,undocked,stale]   (Test/'s virtualenv, host.env done)
+    python Test/docked_return_scenario.py [--cases round,chain,undocked,stale,jump,fast]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2, no client. In space, a base with a ship docked to its connector, and a ship on a landing gear and
 one on a magnetic plate locked to it: one unit. Three times, each time with another grid as the unit's root: the base, the
@@ -18,6 +18,9 @@ docked ship and the ship on the gear. The root starts first, when the grid it ho
   stale  a lock whose grids are apart must not throw them: a pair is built docked from a save with the two 5, 67 and 450 km
          apart and its base turns. Then a docked ship loses its link and is pushed, and 6 s later its base gets into a
          physics world anew or is converted to a station
+  jump   the base jumps with its docked ship, with one that lost its link 20 or 300 m before, and with one that was loaded
+         far apart: no grid is thrown
+  fast   the unit flies at 100 m/s, changes nodes four times and is loaded from a save: it stays docked
 
 P2-DOCKED-RETURN-REGION runs "chain" between two regions, so that the unit crosses the region border each time:
 
@@ -228,6 +231,10 @@ class Run:
         broken = self.node(N1, f"/dock-break-test?grid={ship}&meters=0", "POST")
         self.check("lost: the link is out", broken["broken"] == 1, broken)
         self.settle("lost: the link is back", N1)
+        if self.first == "base":
+            broken = self.node(N1, f"/dock-break-test?grid={geared}&meters=0", "POST")
+            self.check("lost: the gear's link is out", broken["broken"] == 1, broken)
+            self.settle("lost: the gear's link is back", N1)
         self.leave(geared, "the gear ship")
         if self.first == "geared":
             self.leave(ship, "the docked ship")
@@ -295,8 +302,82 @@ class Run:
         )
         self.check(label, max(t[0] for t in top.values()) < 55, top)
 
+    def jump(self, meters: int) -> None:
+        """A jump takes the bodies out of the physics world and puts them back, with every link on their lists."""
+        ship, label = self.grids["docked"], "the link is there"
+        if meters:
+            self.node(N1, f"/dock-break-test?grid={ship}&meters=0", "POST")
+            path = f"/fast-test-velocity?entity={ship}&vx=0&vy=50&vz=0"
+            self.node(N1, path, "POST")
+            time.sleep(meters / 50)
+            label = f"the ship lost its link {meters} m ago"
+        self.node(N1, f"/dock-jump-test?grid={self.base}&meters=20000", "POST")
+        top = self.speeds([ship, self.base])
+        fastest = max(t[0] for t in top.values())
+        self.check(f"jump: {label}, nothing is thrown", fastest < 55, top)
+        if not meters:
+            self.settle("jump: all locked and held after it", N1)
 
-CASES = ("round", "chain", "undocked", "stale")
+    def jump_far(self, meters: int) -> None:
+        path = (
+            f"/dock-far-test?ship={self.grids['docked']}&base={self.base}"
+            f"&meters={meters}"
+        )
+        built = self.node(N1, path, "POST")
+        time.sleep(3)
+        self.node(N1, f"/dock-jump-test?grid={built['base']}&meters=20000", "POST")
+        top = self.speeds([built["base"], built["ship"]])
+        label = f"jump: loaded {meters / 1000:g} km apart, nothing is thrown"
+        self.check(label, max(t[0] for t in top.values()) < 2, top)
+
+    def near(self) -> None:
+        ship = self.grids["docked"]
+        self.node(N1, f"/dock-break-test?grid={ship}&meters=20", "POST")
+        time.sleep(3)
+        state = self.state(N1)[str(ship)]["connectors"]
+        other = [c["other"] for c in state]
+        self.check(
+            "near: a pair 20 m apart without a link undocks", other == [0], state
+        )
+        self.two_units("near: it is two units", [self.base, ship])
+
+    def fast(self) -> None:
+        """A docked pair at 100 m/s stays docked when it changes nodes and when it comes from a save."""
+        unit = wait_until(self.unit, 60, "the grids are one unit")
+        wait_until(lambda: self.rows().get(unit) == N1, 60, "node-1 owns it")
+        ids = ",".join(map(str, self.ids))
+        self.node(N1, f"/dock-speed-test?grids={ids}&speed=100", "POST")
+        # The loose ships beside the base were in its unit and stay behind: the unit changes, and a grant would be lost.
+        time.sleep(8)
+        for i, (source, target) in enumerate(((N1, N2), (N2, N1)) * 2):
+            path = f"/registry/units/grant?unit={unit}&target={target}"
+            self.bench.cluster.post(path)
+            time.sleep(3)
+            self.node(source, f"/unit-flip?unit={unit}", "POST")
+            wait_until(lambda t=target: self.rows().get(unit) == t, 30, f"flip {i + 1}")
+            time.sleep(1)
+            self.settle(f"fast: flip {i + 1}: all locked and held on {target}", target)
+            speed = self.state(target)[str(self.base)]["speed"]
+            self.check(f"fast: flip {i + 1}: it flies on", speed > 90, speed)
+        ship = self.grids["docked"]
+        built = self.node(
+            N1, f"/dock-far-test?ship={ship}&base={self.base}&meters=0", "POST"
+        )
+        time.sleep(3)
+        ids = f"{built['ship']},{built['base']}"
+        state = self.node(
+            N1, f"/dock-handover-test-state?grids={ids}&base={built['base']}"
+        )["grids"]
+        found = [
+            (c["status"], c["held"], grid["speed"] > 90)
+            for grid in state.values()
+            for c in grid["connectors"]
+        ]
+        docked = found == [("Connected", True, True)] * 2
+        self.check("fast: loaded from a save it is docked and flies on", docked, found)
+
+
+CASES = ("round", "chain", "undocked", "stale", "jump", "fast")
 
 
 def scenario(bench, cases=CASES) -> None:
@@ -309,6 +390,10 @@ def scenario(bench, cases=CASES) -> None:
         run.lost()
         if first != "geared":
             run.far()
+    if "round" in cases:
+        run = Run(bench, "base", (100000.0, 15000.0, 30000.0))
+        run.setup()
+        run.near()
     chains = (
         ("base", "kept"),
         ("docked", "kept"),
@@ -324,16 +409,28 @@ def scenario(bench, cases=CASES) -> None:
             run = Run(bench, first, (-150000.0, 5000.0 * i, -90000.0))
             run.setup()
             run.undocked_there()
-    if "stale" not in cases:
-        return
-    for i, meters in enumerate((5000, 67000, 450000)):
-        run = Run(bench, "base", (-200000.0, 60000.0 * i, 30000.0))
+    if "stale" in cases:
+        for i, meters in enumerate((5000, 67000, 450000)):
+            run = Run(bench, "base", (-200000.0, 60000.0 * i, 30000.0))
+            run.setup()
+            run.stale_load(meters)
+        for i, change in enumerate(("reenter", "convert")):
+            run = Run(bench, "base", (-200000.0, -60000.0 * (i + 1), 30000.0))
+            run.setup()
+            run.stale_link(change)
+    if "jump" in cases:
+        for i, meters in enumerate((0, 300, 20)):
+            run = Run(bench, "base", (-400000.0, 60000.0 * i, -200000.0))
+            run.setup()
+            run.jump(meters)
+        for i, meters in enumerate((5000, 67000, 450000)):
+            run = Run(bench, "base", (-400000.0, -60000.0 * (i + 1), -200000.0))
+            run.setup()
+            run.jump_far(meters)
+    if "fast" in cases:
+        run = Run(bench, "base", (400000.0, 0.0, -400000.0))
         run.setup()
-        run.stale_load(meters)
-    for i, change in enumerate(("reenter", "convert")):
-        run = Run(bench, "base", (-200000.0, -60000.0 * (i + 1), 30000.0))
-        run.setup()
-        run.stale_link(change)
+        run.fast()
 
 
 def p2_docked_return_region(bench) -> None:

@@ -193,6 +193,63 @@ internal static class DockHandoverRoutes
                 );
             }
         );
+        // POST /dock-jump-test?grid=&meters= - SE-3458: the end of a jump, 10 s of charging left out: the grid and all that
+        // is docked to it go that far along Z.
+        TestRoutes.Add(
+            "POST",
+            "/dock-jump-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                double meters = TestRoutes.Double(context, "meters");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        MatrixD to = grid.WorldMatrix;
+                        to.Translation += new Vector3D(0, 0, meters);
+                        grid.Teleport(to);
+                        return new { position = V(grid.WorldMatrix.Translation) };
+                    })
+                );
+            }
+        );
+        // POST /dock-speed-test?grids=a,b,..&speed= - SE-3458: all of them fly down from one frame on, away from the
+        // loose ships on the base, and no gear comes off.
+        TestRoutes.Add(
+            "POST",
+            "/dock-speed-test",
+            context =>
+            {
+                string[] ids = TestRoutes.Query(context, "grids").Split(',');
+                var speed = new Vector3(0, -(float)TestRoutes.Double(context, "speed"), 0);
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        foreach (string id in ids)
+                            ((MyCubeGrid)MyEntities.GetEntityById(long.Parse(id)))
+                                .Physics
+                                .LinearVelocity = speed;
+                        return new { grids = ids.Length };
+                    })
+                );
+            }
+        );
+        // POST /dock-check-cost-test?rounds= - SE-3458: what the unit pass' check of all locks costs on this node, in
+        // microseconds.
+        TestRoutes.Add(
+            "POST",
+            "/dock-check-cost-test",
+            context =>
+            {
+                int rounds = (int)TestRoutes.Long(context, "rounds");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => CheckCost(rounds)));
+            }
+        );
         // POST /dock-outdated-test?grid= - SE-3458: the kept ghost of the grid counts as outdated, so the start of its unit
         // builds it again between the others.
         TestRoutes.Add(
@@ -433,6 +490,47 @@ internal static class DockHandoverRoutes
                 grid.PositionComp.GetPosition() + new Vector3D(meters, 0, 0)
             );
         return new { broken = links.Count };
+    }
+
+    private static object CheckCost(int rounds)
+    {
+        List<MyCubeGrid> grids = MyEntities
+            .GetEntities()
+            .OfType<MyCubeGrid>()
+            .Where(grid => !grid.MarkedForClose && !ClusterPlugin.GhostGrids.IsGhost(grid))
+            .ToList();
+        // By name: the tests also run on packages from before the check.
+        var check =
+            HarmonyLib
+                .AccessTools.Method(typeof(ClusterPlugin.GhostGrids), "CheckLocks")
+                ?.CreateDelegate<Action<List<MyCubeGrid>>>()
+            ?? throw new InvalidOperationException("This package has no CheckLocks");
+        var times = new List<double>(rounds);
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        int collections = GC.CollectionCount(0);
+        for (int i = 0; i < rounds; i++)
+        {
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            check(grids);
+            times.Add(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMicroseconds);
+        }
+        bytes = (GC.GetAllocatedBytesForCurrentThread() - bytes) / rounds;
+        collections = GC.CollectionCount(0) - collections;
+        double first = times[0];
+        times.Sort();
+        return new
+        {
+            grids = grids.Count,
+            locks = grids.Sum(grid =>
+                MyCubeGridGroups.Static.Physical.GetNode(grid)?.ChildLinks.Count ?? 0
+            ),
+            first,
+            median = times[rounds / 2],
+            second = times[^2],
+            longest = times[^1],
+            bytes,
+            collections,
+        };
     }
 
     private static object Apart(long[] ids, double meters)

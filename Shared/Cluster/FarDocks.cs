@@ -19,8 +19,15 @@ internal static class FarDocks
     /// fly.</summary>
     private const double MaxMeters = 50;
 
-    internal static bool Apart(MyShipConnector block, MyShipConnector other) =>
-        Vector3D.DistanceSquared(Face(block), Face(other)) > MaxMeters * MaxMeters;
+    /// <summary>For two grids that are in the world and lost their link: a new one holds them at the distance they have, so
+    /// a pair that drifted further than this undocks.</summary>
+    internal const double RelinkMeters = 5;
+
+    internal static bool Apart(
+        MyShipConnector block,
+        MyShipConnector other,
+        double meters = MaxMeters
+    ) => Vector3D.DistanceSquared(Face(block), Face(other)) > meters * meters;
 
     internal static bool Apart(MyLandingGear gear, MyCubeGrid linked) =>
         linked.PositionComp.WorldAABB.DistanceSquared(gear.PositionComp.GetPosition())
@@ -65,6 +72,9 @@ internal static class FarDocks
                 out MyShipConnector other,
                 false
             )
+            // A ghost shows where its grid was a moment ago, and the unit's start has the say about its locks.
+            || GhostGrids.IsGhost(__instance)
+            || GhostGrids.IsGhost(other)
             || !Apart(__instance, other)
         )
             return true;
