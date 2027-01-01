@@ -138,6 +138,10 @@ REBUILDS = (
     "Filter,AssemblerMode,Projection,Image,Watched,Tools,Countdown"
 )
 
+# Left out during a move as well. A new owner or sharing right after the ghost was built makes it forget the state it
+# shows, and after the stop the start may then build the ship again. The round after each move makes both.
+LOOKS = "NewOwner,Share"
+
 # The number of stacks in a container.
 STACKS = re.compile(r"/Component/Items: \w+ != \w+ child elements$")
 
@@ -526,7 +530,7 @@ class Views(Rig):
         size = log.stat().st_size
         self.node(
             source,
-            f"/changes-run?grid={main}&mode=calm&every=10&seed={number}&skip={REBUILDS}",
+            f"/changes-run?grid={main}&mode=calm&every=10&seed={number}&skip={REBUILDS},{LOOKS}",
             "POST",
         )
         for name, unit in units.items():
