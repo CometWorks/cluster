@@ -69,6 +69,10 @@ internal static partial class ClusterSelfTest
         Check(SaveRetryPolicy.RegistryNoAnswer(closing), "it counts as no answer");
         Check(WeaponRelay.NotTaken(closing), "nobody took the request");
         Check(
+            !ClusterModChannelService.OutcomeUnknown(closing),
+            "a mod message to a closing node goes to the next one"
+        );
+        Check(
             ClusterRuntime.IsDefinitiveRejection(Failure("/registry/fenced")),
             "a fenced node still ends"
         );
@@ -109,6 +113,10 @@ internal static partial class ClusterSelfTest
         Check(cut != null && SaveRetryPolicy.RegistryNoAnswer(cut), "the empty 200 is no answer");
         Check(!ClusterRuntime.IsDefinitiveRejection(cut), "it does not end the node");
         Check(!WeaponRelay.NotTaken(cut), "the request may have been taken");
+        Check(
+            ClusterModChannelService.OutcomeUnknown(cut),
+            "a mod message it may have taken is not delivered twice"
+        );
 
         bool Stored(string answer)
         {
