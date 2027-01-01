@@ -151,15 +151,16 @@ internal static class OfflineCompensation
         return (groups, occluders);
     }
 
-    internal static void Apply(
+    /// <summary>Credits the offline interval; returns how many groups got it. The log names the others and why.</summary>
+    internal static int Apply(
         IDictionary<long, MyObjectBuilder_EntityBase> entities,
         IEnumerable<(byte[] Profiles, HashSet<long> Members)> sections
     )
     {
         if (!ClusterConfig.GetBool("offline.compensate"))
-            return;
+            return 0;
         var entries = sections.ToArray();
-        Call(
+        return (int)Call(
             "Apply",
             entities,
             entries.Select(e => e.Profiles).ToArray(),
@@ -175,19 +176,16 @@ internal static class OfflineCompensation
 
     internal static bool WakeReady(object wake) => (bool)Call("WakeReady", wake);
 
-    internal static void Apply(
+    internal static int Apply(
         IDictionary<long, MyObjectBuilder_EntityBase> entities,
         IEnumerable<(byte[] Profiles, HashSet<long> Members)> sections,
         object wake
     )
     {
         if (wake == null)
-        {
-            Apply(entities, sections);
-            return;
-        }
+            return Apply(entities, sections);
         var entries = sections.ToArray();
-        Call(
+        return (int)Call(
             "ApplyWake",
             entities,
             entries.Select(e => e.Profiles).ToArray(),

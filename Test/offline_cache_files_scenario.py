@@ -14,6 +14,9 @@ loads units. A station refines iron ore, and its use of ore is measured against 
            compared.
   once     node-2 parks the station again and node-1 loads it: skipped, so the exception didn't outlive that one load.
 
+The station is the first unit its node loads after each start, so the credit also needs the hash of the mod files in
+time (SE-3156).
+
 Prints a line per check and PASS or FAIL.
 """
 
@@ -109,7 +112,7 @@ def park(bench, unit: int, grid: int, name: str) -> dict:
 
 
 def load(bench, label: str, unit: int, grid: int, name: str, before: dict, rate: float, expect: bool) -> list[str]:
-    """Loads the parked station on a node that has hashed its mods, and checks its credit. Returns the log's new lines."""
+    """Loads the parked station as the first unit of a node that just started, and checks its credit. Returns the log's new lines."""
     time.sleep(PARKED_SECONDS)
     said = len(_lines(bench, name, "offline compensation"))
     bench.cluster.post(f"/registry/units/load?unit={unit}&node={name}")
@@ -122,20 +125,13 @@ def load(bench, label: str, unit: int, grid: int, name: str, before: dict, rate:
         f"{used:.1f} ore, {share:.0%} of the live rate",
     )
     lines = _lines(bench, name, "offline compensation")[said:]
+    told = _lines(bench, name, rf"unit {unit} simulated here from the auto-save")[-1]
+    bench.check(
+        f"{label}: the node's log says what was credited",
+        ("offline interval credited, 1 groups" if expect else "no offline credit") in told,
+        told[-160:].strip(),
+    )
     return [line.split("offline compensation", 1)[1].strip()[:200] for line in lines]
-
-
-def warm_up(bench, name: str) -> None:
-    """The first unit a node loads only starts the hash of the mod files (SE-3156): a station of its own takes that."""
-    grid = node(bench, name, "/shadow-test-spawn?x=200000&y=0&z=0&owner=0&pb=0&static=1&name=warm-up", "POST")["grid"]
-    wait_until(lambda: state(bench, [grid], name)[grid]["unit"] in rows(bench), 60, "the warm-up station is a unit")
-    park_any(bench, state(bench, [grid], name)[grid]["unit"])
-    time.sleep(5)
-
-
-def park_any(bench, unit: int) -> None:
-    bench.cluster.post(f"/registry/units/unload?unit={unit}")
-    wait_until(lambda: rows(bench)[unit].get("Offline"), 120, f"unit {unit} is parked")
 
 
 def age_hash(bench, unit: int) -> int:
@@ -178,13 +174,11 @@ def run(bench) -> None:
     rate = (start["ore"] - end["ore"]) / (end["frame"] - start["frame"])
     if not bench.check("the station refines ore", rate > 0, f"{rate:.5f} ore per clock frame"):
         return
-    warm_up(bench, N1)
 
     # copy
     before = park(bench, unit, grid, N1)
     (data_folder(bench, N2) / "Prefab.txtB5").write_text("the game's copy")
     restart(bench, N2)
-    warm_up(bench, N2)
     said = load(bench, "copy", unit, grid, N2, before, rate, True)
     bench.check("copy: no mismatch in the log", not any("mismatch" in line for line in said), str(said))
 
@@ -192,7 +186,6 @@ def run(bench) -> None:
     before = park(bench, unit, grid, N2)
     (data_folder(bench, N1) / "Prefab.txt").write_text("an update")
     restart(bench, N1)
-    warm_up(bench, N1)
     said = load(bench, "changed", unit, grid, N1, before, rate, False)
     bench.check(
         "changed: the log names the mod files", any("content mismatch (mod files)" in line for line in said), str(said)
@@ -205,8 +198,6 @@ def run(bench) -> None:
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
     bench.cluster.handover_config({"unit.placement": "false", "offline.observeSeconds": "5"})
-    warm_up(bench, N1)
-    warm_up(bench, N2)
     said = load(bench, "old", unit, grid, N2, before, rate, True)
     bench.check("old: the log says why", any("old format" in line for line in said), str(said))
 
