@@ -379,7 +379,7 @@ time fly back and forth. At each start the target compares every block's bytes, 
 field, with the state the owner stopped with. Two differences are allowed. The game puts a rotor's top that is more than 1 cm
 off its rotor back into place when it attaches it, after a load as well as after a flip. So the top alone may be as far off
 as the state has it off its rotor, or 2 cm, and turn up to 0.5 rad/s slower or faster. These flips are counted as "top
-aligned". A farm may be one update further when its ship was built again. `--yaw 179` turns the ships before each flip, which makes the state as wrong as it gets: the game sends an
+aligned". A farm may be one update further. `--yaw 179` turns the ships before each flip, which makes the state as wrong as it gets: the game sends an
 orientation as three parts of a quaternion, and the fourth that follows from them is off by up to 0.2 degrees there.
 
 Both rounds of changes also fail when a node refuses an end marker or a start throws: the source repeats the marker, so the

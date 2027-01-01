@@ -202,27 +202,52 @@ def rounded(result: dict) -> bool:
     )
 
 
+FARM = re.compile(
+    r"/(ItemProductionRemainingFrames|ItemsPerMinute|TimeRemainingUntilNextBatch|Progress): (\S+) != (\S+)$"
+)
+
+
 def grown(result: dict) -> bool:
-    """Only the farm is further, by one of its updates (every 100th frame) at most: it can come between the start of a ship
-    that was built again and the comparison (SE-3184)."""
+    """Only the farm is further, by exactly one of its updates (every 100th frame): that can come between a start and the
+    comparison (SE-3184)."""
+    found = [FARM.search(line) for line in result["differsFirst"]]
+    if not 0 < result["differs"] == len(found) or not all(found):
+        return False
+    values = {f[1]: (float(f[2]), float(f[3])) for f in found}
+    try:
+        before, after = values["ItemProductionRemainingFrames"]
+        output = after / (60 * values["TimeRemainingUntilNextBatch"][1])
+    except (KeyError, ZeroDivisionError):
+        return False
+    return abs(before - after - 100 * output) < 0.1
+
+
+def explained(result: dict, ship: int) -> list[str]:
+    """Which of the known differences a comparison has, or none when it has any other one."""
     lines = result["differsFirst"]
-    found = [
-        re.search(
-            r"/(ItemProductionRemainingFrames|ItemsPerMinute|TimeRemainingUntilNextBatch|Progress): (\S+) != (\S+)$",
-            line,
+    if result["differs"] != len(lines):
+        return []
+    parts = {"farm grown": [], "integrity rounded": [], "top aligned": []}
+    for line in lines:
+        name = (
+            "farm grown"
+            if FARM.search(line)
+            else (
+                "integrity rounded" if "/IntegrityPercent: " in line else "top aligned"
+            )
         )
-        for line in lines
-    ]
-    return (
-        result["rebuilt"] > 0
-        and 0 < result["differs"] == len(lines)
-        and all(found)
-        and all(
-            0 <= float(f[2]) - float(f[3]) <= 100
-            for f in found
-            if f[1] == "ItemProductionRemainingFrames"
-        )
-    )
+        parts[name].append(line)
+    checks = {
+        "farm grown": grown,
+        "integrity rounded": rounded,
+        "top aligned": lambda part: aligned(part, ship),
+    }
+    had = {
+        name: {**result, "differs": len(part), "differsFirst": part}
+        for name, part in parts.items()
+        if part
+    }
+    return list(had) if all(checks[name](part) for name, part in had.items()) else []
 
 
 def aligned(result: dict, ship: int) -> bool:
@@ -307,26 +332,20 @@ def scenario(
         ] += 1
         line = f"flip {index + 1} {ship.name} {mode} to {ship.owner}: {sum(made.values())} changes, {show(result)}"
         print("  " + line, flush=True)
-        moved, near = aligned(result, ship.grid), rounded(result)
-        farmed = grown(result)
-        patched["top aligned"] += moved
-        patched["integrity rounded"] += near
-        patched["farm grown"] += farmed
-        if (
-            result["wire"]
-            or result["differs"]
-            and not (moved or near or farmed)
-            or not ship.whole(result)
-        ):
+        known = explained(result, ship.grid)
+        patched.update(known)
+        if result["wire"] or result["differs"] and not known or not ship.whole(result):
             bad.append(line)
         if index % 6 == 5:
             result = ship.reload()
             line = f"load after flip {index + 1} on {ship.owner}: {show(result)}"
             print("  " + line, flush=True)
             loads.append(result)
+            # A load takes the integrity as the state has it: no rounding there.
+            known = explained(result, ship.grid)
             if (
                 result["differs"]
-                and not aligned(result, ship.grid)
+                and (not known or "integrity rounded" in known)
                 or not ship.whole(result)
             ):
                 bad.append(line)
