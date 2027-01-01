@@ -219,6 +219,7 @@ internal sealed partial class GatewayRegistry
                         Character = report.Character,
                         Body = report.Body,
                         At = report.At,
+                        Near = report.Carrier == 0 ? UnitBeside(report.X, report.Y, report.Z) : 0,
                     };
                     changed++;
                     commit = -1;
@@ -792,7 +793,14 @@ internal sealed partial class GatewayRegistry
                 row,
                 save,
                 BodyUnheard(client, UnresumedUnit(row), nowMs),
-                CharacterLoadNode(row.Node, client)
+                // SE-3439: a start may give the ship the body stood beside to another node than before.
+                CharacterLoadNode(
+                    _state.Units.GetValueOrDefault(save.Near) is { Offline: false } near
+                    && LiveUnitNode(near.Owner.Node) != null
+                        ? near.Owner.Node
+                        : row.Node,
+                    client
+                )
             );
         Console.WriteLine(
             $"Client {client} character on {node} was not reported for {lostHoldMs / 1000:F0} s and its node is gone; the join falls back to the default backend"
@@ -988,6 +996,28 @@ internal sealed partial class GatewayRegistry
         ulong,
         (long Unit, string Node, long Since, bool At)
     > _characterNear = new();
+
+    /// <summary>SE-3439: the nearest loaded unit within <c>unit.nearMeters</c> of the point on any node, or 0.</summary>
+    private long UnitBeside(double x, double y, double z)
+    {
+        double near = HandoverNumber("unit.nearMeters", 500);
+        return _unitPlaces
+            .Where(p => _state.Units.GetValueOrDefault(p.Key) is { Offline: false })
+            .Select(p =>
+                (
+                    Unit: p.Key,
+                    Gap: Math.Sqrt(
+                        Math.Pow(p.Value.Place.X - x, 2)
+                            + Math.Pow(p.Value.Place.Y - y, 2)
+                            + Math.Pow(p.Value.Place.Z - z, 2)
+                    ) - p.Value.Place.Radius
+                )
+            )
+            .Where(p => p.Gap <= near)
+            .OrderBy(p => p.Gap)
+            .FirstOrDefault()
+            .Unit;
+    }
 
     /// <summary>
     /// The online bodies alone to move to another node: near a unit (<c>NearUnit</c>) that node simulates
@@ -1534,6 +1564,9 @@ internal sealed class CharacterSave
 
     /// <summary>The node's wall time of the save, ms.</summary>
     public long At { get; set; }
+
+    /// <summary>SE-3439: the unit a body alone was beside, 0 for none.</summary>
+    public long Near { get; set; }
 }
 
 /// <summary>SE-2940: an online player as unit placement sees it.</summary>

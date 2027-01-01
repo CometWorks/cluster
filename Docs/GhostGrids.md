@@ -3005,6 +3005,19 @@ registration. After that the order above decides, so it can start on its region'
 the same time a join loads nothing on a hot spare and a dead player is not routed to one: the join is held. A unit that
 starts on a spare after the deadline stays there until a rotation promotes the spare; nothing moves it off earlier.
 
+With `unit.startSplit` the units of a region are divided over its regular nodes (SE-3439). The first node to register
+used to get all of them, and ran slow for minutes while the others had nothing to do. Now they wait until every regular
+node of the region that the node plan or node control wants has registered, or until `unit.startWaitSeconds` is over.
+This costs little, because a node registers long before it serves and loads grids. Then `StartSplit.Plan` gives
+each node an even share of the load and of the bytes of the saves. The load is what the node carries from then on, and
+the bytes stand for the work of loading the units. Each unit's last measured load and place are stored with its save.
+Units within `unit.nearMeters` of each other start on one node, and so does any chain of them. Docked grids are one
+unit anyway. A group goes back to the node it was on while that node has room. A body alone is loaded on the node of
+the unit it stood beside (`CharacterSave.Near`); a body aboard a unit goes with the unit. Saves written before this
+change have no place and no load: on the first start after the update the units of each old node stay together and are
+weighed by size. A restart of the Gateway alone divides nothing, because the region's nodes keep their units. The log
+says what each node got: `Unit start: 21 units loaded at the stop go to node-1 (8 units, ...`.
+
 While a region's link is down its nodes keep their leases for the hold window (`LinkLossHeld`), and `ReconcileUnits`
 leaves their units alone. The Registry refuses grants into or out of a held node and loads onto one, and placement
 leaves its units be. Once the window runs out the node is Dead, and its units are reassigned from their saves as above.
@@ -3087,6 +3100,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
 | `unit.startWaitSeconds` | 60 | after the first node registered at a start, a unit that was loaded at the stop waits this long for a regular node of its region before it falls back to a hot spare or another region, and a join loads nothing on a hot spare (SE-3008) |
+| `unit.startSplit` | true | a start divides the units that were loaded at the stop over the regular nodes of their region, by load and size, once those nodes have registered (SE-3439); false: the first one that registers gets all of them |
 | `unit.joinHoldSeconds` | 300 | placement holds a unit with the living body of a joining or reconnecting player aboard at most this long after the body's last report |
 | `character.buildWaitSeconds` | 900 | a join waits at most this long for the owner of the unit its body is aboard to build that unit, and the owner's reports of the player without a body are no death until then |
 | `character.joinBuildSeconds` | 60 | the same wait for a join whose body has no save of its own (SE-2849), counted from its first ask at the unit's owner; `0` = it doesn't wait and the player can get the respawn screen before the ship is there. The time until the unit has an owner comes on top, and `CLUSTER_JOIN_HOLD` (120 s) refuses the join after both |
