@@ -122,10 +122,10 @@ internal static class RoomCopyRoutes
 
     private static Vector3I NextOnArm(MyCubeGrid grid)
     {
-        foreach (int z in new[] { 1, -1 })
+        foreach (Vector3I side in Base6Directions.IntDirections)
             for (int x = 20; x < Arms.X; x++)
-                if (!grid.CubeExists(new Vector3I(x, 0, z)))
-                    return new Vector3I(x, 0, z);
+                if (side.X == 0 && !grid.CubeExists(new Vector3I(x, 0, 0) + side))
+                    return new Vector3I(x, 0, 0) + side;
         throw new InvalidOperationException("the arm is full");
     }
 

@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 import bench as bench_module
 from cluster import wait_until
 from flip_scenario import CONFIG, N1, N2, node, row
+from scenarios_planet import _try
 
 
 def settled(bench, grid: int, name: str) -> dict:
@@ -36,9 +37,9 @@ def settled(bench, grid: int, name: str) -> dict:
 
 def scenario(bench, flips: int) -> None:
     bench.start_cluster()
-    bench.record("config", bench.cluster.handover_config({**CONFIG, "npc.sweepSeconds": "0"}))
+    bench.record("config", bench.cluster.handover_config({**CONFIG, "npc.sweepSeconds": "0", "unit.placement": "true"}))
     grid = node(bench, N1, "/room-copy-spawn?x=0&y=60000&z=0", "POST")["grid"]
-    wait_until(lambda: row(bench, grid), 60, "a unit")
+    wait_until(lambda: _try(lambda: row(bench, grid)), 60, "a unit")
     settled(bench, grid, N1)
     before = node(bench, N1, f"/room-copy-fill?grid={grid}&part=0.5", "POST")
     print(f"  before: {json.dumps(before)}", flush=True)
