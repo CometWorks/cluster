@@ -243,7 +243,6 @@ internal static partial class GhostGrids
         return client;
     }
 
-    private static int m_subscribing;
     private static long m_nextSubscribeMs;
 
     // ------------------------------------------------------------------ counters (any thread)
@@ -1114,51 +1113,68 @@ internal static partial class GhostGrids
         return count;
     }
 
-    /// <summary>Renews the subscription of every watched grid with its source, at most every 3 s, off the game thread.</summary>
+    /// <summary>Renews the subscription of every watched grid with its source, at most every 3 s, off the game thread. Each
+    /// source is asked on its own: one that doesn't answer for 10 s would cost the others their subscription.</summary>
     private static void Subscribe()
     {
         long now = Environment.TickCount64;
-        if (
-            now < Interlocked.Read(ref m_nextSubscribeMs)
-            || Interlocked.Exchange(ref m_subscribing, 1) == 1
-        )
+        if (now < Interlocked.Read(ref m_nextSubscribeMs))
             return;
         Interlocked.Exchange(ref m_nextSubscribeMs, now + 3000);
         Task.Run(() =>
         {
+            Dictionary<string, long[]> bySource = Watched
+                .GroupBy(pair => pair.Value)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.Select(pair => pair.Key).ToArray()
+                );
+            foreach (string source in Subscribed.Keys)
+                bySource.TryAdd(source, []);
+            foreach ((string source, long[] grids) in bySource)
+                AskInTurn(
+                    source,
+                    () =>
+                    {
+                        AskAnew(grids, anew => Ask(source, grids, anew));
+                        // One without grids is told once.
+                        if (grids.Length > 0)
+                            Subscribed[source] = 0;
+                        else
+                            Subscribed.TryRemove(source, out _);
+                    }
+                );
+        });
+    }
+
+    /// <summary>One request at a time to each source, and none waits for another's. One that comes meanwhile is made
+    /// as soon as the source has answered, with what is new.</summary>
+    internal static void AskInTurn(string source, Action ask)
+    {
+        if (!Asking.TryAdd(source, false))
+        {
+            Asking.TryUpdate(source, true, false);
+            return;
+        }
+        Task.Run(() =>
+        {
             try
             {
-                Dictionary<string, long[]> bySource = Watched
-                    .GroupBy(pair => pair.Value)
-                    .ToDictionary(
-                        group => group.Key,
-                        group => group.Select(pair => pair.Key).ToArray()
-                    );
-                foreach (string source in m_lastSources.ToArray())
-                    if (!bySource.ContainsKey(source))
-                        bySource[source] = Array.Empty<long>();
-                foreach (KeyValuePair<string, long[]> pair in bySource)
-                {
-                    // One that doesn't answer takes nothing from the others.
-                    AskAnew(pair.Value, anew => Ask(pair.Key, pair.Value, anew));
-                }
-                m_lastSources = bySource
-                    .Where(pair => pair.Value.Length > 0)
-                    .Select(pair => pair.Key)
-                    .ToArray();
-            }
-            catch (Exception exception)
-            {
-                Log("subscribe failed: " + exception.Message);
+                ask();
             }
             finally
             {
-                Interlocked.Exchange(ref m_subscribing, 0);
+                if (Asking.TryRemove(source, out bool again) && again)
+                    Interlocked.Exchange(ref m_nextSubscribeMs, 0);
             }
         });
     }
 
-    private static string[] m_lastSources = Array.Empty<string>();
+    /// <summary>The sources that feed this node.</summary>
+    private static readonly ConcurrentDictionary<string, byte> Subscribed = new();
+
+    /// <summary>Those that haven't answered yet. True: there was more to ask meanwhile.</summary>
+    private static readonly ConcurrentDictionary<string, bool> Asking = new();
 
     /// <summary>Those of the grids whose ghosts missed something (SE-3228). They are taken off before the source is asked:
     /// a ghost that misses something before the answer is asked for again. Without an answer they are put back.</summary>

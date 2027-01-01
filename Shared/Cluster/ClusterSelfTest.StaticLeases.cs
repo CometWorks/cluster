@@ -37,6 +37,16 @@ internal static partial class ClusterSelfTest
             Over(Away(5, blocks: 5000), Away(30, blocks: 1000)) == "--",
             "what a player was near just now doesn't count"
         );
-        Assert(Over(Away(20, blocks: 1001)) == "x", "one that is larger than the limit goes");
+        Assert(
+            Over(Away(20, blocks: 1001), Away(60), Away(90)) == "x--",
+            "one that is larger than the limit goes, and the others stay"
+        );
+
+        // A player arrives somewhere on the node.
+        Assert(
+            GhostGrids.LeaseRenewed(Now - 9_000, Now, 10_000) == Now
+                && GhostGrids.LeaseRenewed(Now - 60_000, Now, 10_000) == Now - 60_000,
+            "an arrival renews the short lease, and not what waits for a player"
+        );
     }
 }

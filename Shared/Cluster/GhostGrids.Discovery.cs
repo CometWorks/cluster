@@ -189,7 +189,7 @@ internal static partial class GhostGrids
     /// it again for the next one, 3,900 blocks every few minutes. So the ghost of a static grid stays longer, as long as
     /// its source answers for it: a ghost whose source is dead or silent or no longer has the grid gets no changes any
     /// more. All of those have <paramref name="maxBlocks"/> together, and the ones nobody was near for the longest time
-    /// go first.
+    /// go first. One that doesn't fit makes no room for itself: the smaller ones stay.
     /// </summary>
     internal static bool[] LeaseOver(
         long now,
@@ -210,7 +210,9 @@ internal static partial class GhostGrids
                 !one.Still
                 || now - one.LastNear >= staticMs
                 || now - one.OwnedMs >= leaseMs
-                || (blocks += one.Blocks) > maxBlocks;
+                || blocks + one.Blocks > maxBlocks;
+            if (!over[i])
+                blocks += one.Blocks;
         }
         return over;
     }
@@ -263,13 +265,17 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread (SE-3007): a client arrived. While it was on its way nobody was near the ghosts here for the
-    /// Registry, so their leases may run out before its next view names them again.</summary>
+    /// Registry, so their leases may run out before its next view names them again. Not those that wait for a player
+    /// (SE-3252): with someone arriving all the time they would never go.</summary>
     internal static void RenewLeases()
     {
         long now = Environment.TickCount64;
         foreach (Ghost ghost in Ghosts.Values)
-            ghost.LastNear = now;
+            ghost.LastNear = LeaseRenewed(ghost.LastNear, now, LeaseMs);
     }
+
+    internal static long LeaseRenewed(long lastNear, long now, long leaseMs) =>
+        now - lastNear < leaseMs ? now : lastNear;
 
     private static long[] m_silent;
     private static long m_silentAsked;
