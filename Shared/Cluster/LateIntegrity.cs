@@ -27,6 +27,10 @@ namespace ClusterPlugin;
 /// (<see cref="Unsure"/>).
 /// </para>
 /// <para>
+/// A client that stands still for a moment gets what came meanwhile in one frame as well, at any time (SE-3175). Its node
+/// sees that by the client's silence (<see cref="Heard"/>).
+/// </para>
+/// <para>
 /// The paint goes with it: a client that got a new block from the node it leaves ignores the painted one of its new node.
 /// </para>
 /// </summary>
@@ -40,6 +44,9 @@ internal static class LateIntegrity
     /// <summary>Per grid that a client leaves with. Well below <see cref="GridBlocks.MaxPatches"/>, above which the grid
     /// would be streamed again.</summary>
     internal const int MaxUnsure = 300;
+
+    /// <summary>A client sends something every frame. One that was silent for so long gets what waited for it at once.</summary>
+    internal const long SilentMs = 250;
 
     private const int TickEvery = 10;
 
@@ -113,6 +120,7 @@ internal static class LateIntegrity
     }
 
     private static readonly Dictionary<ulong, Dictionary<long, Watch>> Watches = new();
+    private static readonly Dictionary<ulong, long> LastHeard = new();
     private static int m_updates;
 
     /// <summary>Any thread: a block's integrity changed here.</summary>
@@ -159,6 +167,24 @@ internal static class LateIntegrity
     /// <summary>Game thread, SE-3250: this node starts to simulate the ghost in place. A ghost is indestructible, for its
     /// clients too, and they ignore a hit that arrives before the synced setting that ends this.</summary>
     internal static void Started(MyCubeGrid grid) => WatchAll(grid);
+
+    /// <summary>Game thread: the client's update came. After a silence, all grids it has that changed lately are
+    /// watched.</summary>
+    internal static void Heard(MyClient client, long now)
+    {
+        ulong id = client.State.EndpointId.Id.Value;
+        bool silent = LastHeard.TryGetValue(id, out long last) && now - last >= SilentMs;
+        LastHeard[id] = now;
+        if (!silent)
+            return;
+        foreach (long grid in Recent.Keys)
+            if (
+                MyEntities.TryGetEntityById(grid, out MyEntity entity)
+                && MyExternalReplicable.FindByObject(entity) is IMyReplicable root
+                && client.Replicables.ContainsKey(root)
+            )
+                Got(id, (MyCubeGrid)entity);
+    }
 
     private static void WatchAll(MyCubeGrid grid)
     {
@@ -237,6 +263,9 @@ internal static class LateIntegrity
                 if (grids.Count == 0)
                     Watches.Remove(id);
             }
+        foreach ((ulong id, long last) in LastHeard)
+            if (now - last > LongestMs)
+                LastHeard.Remove(id);
         if (New.Count > 0)
             foreach (var old in New.Where(x => now - x.Value > 3 * LongestMs).ToArray())
                 New.Remove(old.Key);
@@ -293,6 +322,17 @@ internal static class LateIntegrityChangedPatch
 {
     [HarmonyPostfix]
     private static void Postfix(MySlimBlock __instance) => LateIntegrity.Changed(__instance);
+}
+
+[HarmonyPatch(typeof(MyClient), nameof(MyClient.OnClientUpdate))]
+internal static class LateIntegrityHeardPatch
+{
+    [HarmonyPrefix]
+    private static void Prefix(MyClient __instance)
+    {
+        if (KeptView.Enabled)
+            LateIntegrity.Heard(__instance, Environment.TickCount64);
+    }
 }
 
 [HarmonyPatch(typeof(MyReplicationServer), "AddClientReplicable")]
