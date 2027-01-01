@@ -46,11 +46,9 @@ pub struct Config {
 pub struct SendLimits {
     pub packets: usize,
     pub unreliable_age: Duration,
-    /// The peer is given up when the oldest reliable packet of a channel is this old and not acknowledged.
+    /// The peer is given up when the oldest reliable packet of a channel was first transmitted this long ago and isn't
+    /// acknowledged. A long queue that keeps moving is no reason to give it up.
     pub reliable_age: Duration,
-    /// Count that age from the packet's first transmission instead of from `send`: a long queue that keeps moving is
-    /// then no reason to give the peer up.
-    pub reliable_age_from_transmit: bool,
     pub disconnect_on_overflow: bool,
 }
 

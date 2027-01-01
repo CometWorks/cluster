@@ -27,8 +27,8 @@ pub struct LinkOptions {
 
 pub fn limits(kind: &str) -> SendLimits {
     match kind {
-        "client" => SendLimits { packets: TRANSPORT_PACKETS, unreliable_age: STATE_AGE, reliable_age: RELIABLE_AGE, reliable_age_from_transmit: false, disconnect_on_overflow: true },
-        "node" => SendLimits { packets: NODE_LINK_PACKETS, unreliable_age: STATE_AGE, reliable_age: RELIABLE_AGE, reliable_age_from_transmit: true, disconnect_on_overflow: true },
+        "client" => SendLimits { packets: TRANSPORT_PACKETS, unreliable_age: STATE_AGE, reliable_age: RELIABLE_AGE, disconnect_on_overflow: true },
+        "node" => SendLimits { packets: NODE_LINK_PACKETS, unreliable_age: STATE_AGE, reliable_age: RELIABLE_AGE, disconnect_on_overflow: true },
         _ => panic!("limits: client or node"),
     }
 }

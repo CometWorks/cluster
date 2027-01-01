@@ -19,10 +19,11 @@ pub const HELD_CLIENT_PACKETS: usize = 32_768;
 /// that much behind is reconnected, and what it gets then comes under credit again.
 pub const SERVER_PACKETS: usize = 65_536;
 pub const STATE_AGE: Duration = Duration::from_millis(500);
+/// A link counts it from a packet's first transmission: a long queue that moves is a slow load or a slow line, not a
+/// stalled peer (SE-3103, SE-3309).
 pub const RELIABLE_AGE: Duration = Duration::from_secs(10);
 /// Per channel of a node link, which all clients of the node share. A large grid means tens of thousands of small
-/// reliable messages, and on a far node they drain at 64 per round trip: a long queue there is a slow load, not a
-/// stalled client, so a node link counts [`RELIABLE_AGE`] from a packet's first transmission (SE-3103).
+/// reliable messages, and on a far node they drain at 64 per round trip.
 pub const NODE_LINK_PACKETS: usize = 65_536;
 
 #[derive(Debug)]
