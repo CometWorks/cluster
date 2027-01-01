@@ -3579,6 +3579,11 @@ class Rig:
                     lambda: waiting()["blocks"] >= extra, 90, "the ghost waits alone"
                 )
                 row["kept"] = window(seconds)
+                route = f"/keep-view-settings?grid={kept}"
+                self.node(N1, f"{route}&what=lights", "POST")
+                time.sleep(20)
+                self.node(N1, f"{route}&what=blink&ms=60000", "POST")
+                row["blinking"] = window(60)
                 drop()
                 row["dropped"] = window(60)
                 blocks = max(1, row["kept"]["waiting"]["blocks"])
@@ -3595,6 +3600,7 @@ class Rig:
                 self.bench.check(
                     f"kept cost {number}: the ghost waited the whole time",
                     row["kept"]["waiting"]["blocks"] >= extra
+                    and row["blinking"]["waiting"]["blocks"] >= extra
                     and not row["dropped"]["waiting"]["blocks"],
                     json.dumps(row)[:600],
                 )
