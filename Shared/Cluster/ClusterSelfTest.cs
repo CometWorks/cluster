@@ -98,6 +98,7 @@ internal static partial class ClusterSelfTest
         ("network-id-clash", NetworkIdClash), // SE-3199
         ("leftover-components", LeftoverComponents), // SE-3137
         ("sliced-build", SlicedBuildRules), // SE-3161
+        ("static-leases", StaticLeaseRules), // SE-3252
         ("event-controllers", EventControllerRules), // SE-3256
         ("ghost-settings", () => OnGameThread(GhostSettingsRules)), // SE-3228
         ("grid-place-wire", GridPlaceWire),

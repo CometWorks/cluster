@@ -60,6 +60,10 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              (DIS-202, ask for it)
   behind     node-1 builds its ghost of a station again, which got 400 and then 1,200 blocks meanwhile that nobody told
              node-1 of. The players there see them, and the station stays on the screen (SE-3202, ask for it)
+  returns    B leaves node-2 and comes back a minute later: node-2 kept its ghost of the station meanwhile, but not that of
+             a station that was deleted, nor that of the ship (SE-3252, ask for it)
+  kept_cost  what node-2's ghost of a station with CLUSTER_TEST_KEEP_EXTRA blocks (10,000) costs in memory and frame time
+             while it waits CLUSTER_TEST_KEEP_WAIT s (300) for the next player (SE-3252, ask for it; it only counts)
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
   outdated   A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks, there and back with nothing changed, with a value
              that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
@@ -203,6 +207,8 @@ ON_REQUEST = (
     "settings",
     "usable",
     "behind",
+    "returns",
+    "kept_cost",
     "many_texts",
     "streamed",
     "outdated",
@@ -3416,6 +3422,197 @@ class Rig:
                 not any(gone.values()),
                 json.dumps(row),
             )
+
+    def returns(self) -> None:
+        """SE-3252: who is a ghost on node-2 while no player is there."""
+        station, ship, rest = (
+            made["grid"] for made in (self.station, self.ship, self.rest)
+        )
+        self.sit()
+        for grid in (station, ship):
+            if self.owner(grid) != N1:
+                self.pin(grid, N1)
+        self.pin(rest, N2)
+        self.follow(B, N2)
+        x, y, z = self.ship["at"]
+        doomed = self.node(
+            N1,
+            f"/keep-view-spawn?x={x}&y={y + 90}&z={z}&name=doomed&static=true",
+            "POST",
+        )["grid"]
+
+        def ghosts() -> set[int]:
+            return {row["grid"] for row in self.node(N2, "/ghosts")["ghosts"]}
+
+        wait_until(
+            lambda: {station, ship, doomed} <= ghosts(), 60, "node-2 has the ghosts"
+        )
+        time.sleep(5)
+        start = self.node(N2, "/ghosts")
+        self.pin(rest, N1)
+        self.follow(B, N1)
+        left, last, waiting = time.time(), {}, {}
+        while (away := time.time() - left) < 60:
+            now = ghosts()
+            for name, grid in (
+                ("station", station),
+                ("ship", ship),
+                ("doomed", doomed),
+            ):
+                if grid in now:
+                    last[name] = round(away)
+            if away > 25 and not waiting:
+                waiting = self.node(N2, "/ghosts").get("waiting") or {"ghosts": 0}
+                self.node(N1, f"/test-close-entity?entity={doomed}", "POST")
+            time.sleep(1)
+        self.pin(rest, N2)
+        self.follow(B, N2)
+        time.sleep(10)
+        end = self.node(N2, "/ghosts")
+        off = self.alike(station)
+        row = {
+            "lastSeconds": last,
+            "waiting": waiting,
+            "built": end.get("nearbyBuilt", 0) - start.get("nearbyBuilt", 0),
+            "snapshotBytes": end["snapshotBytesIn"] - start["snapshotBytesIn"],
+            "off": off,
+        }
+        print("RETURNS " + json.dumps(row), flush=True)
+        self.bench.record("returns", row)
+        check = self.bench.check
+        check(
+            "returns: node-2 kept the station's ghost for the minute",
+            last.get("station", 0) >= 57,
+            json.dumps(row),
+        )
+        check(
+            "returns: the ship's ghost is gone after the short lease",
+            last.get("ship", 0) <= 20,
+            json.dumps(row),
+        )
+        check(
+            "returns: that of a deleted station goes soon",
+            25 <= last.get("doomed", 0) <= 45,
+            json.dumps(row),
+        )
+        check("returns: B sees the station as it is", not off, json.dumps(row)[:600])
+
+    def kept_cost(self) -> None:
+        """SE-3252: what a ghost costs node-2 while it waits for the next player, in memory and per frame. Two rounds, as
+        the first one also fills the game's caches. Only counts; for ghost.staticLeaseBlocks.
+        """
+        extra = int(os.environ.get("CLUSTER_TEST_KEEP_EXTRA", "10000"))
+        seconds = int(os.environ.get("CLUSTER_TEST_KEEP_WAIT", "300"))
+        rest, feed = self.rest["grid"], self.bench.cluster.handover_config
+        self.sit()
+        made = {self.station["grid"], self.ship["grid"]}
+        for grid in made:
+            if self.owner(grid) != N1:
+                self.pin(grid, N1)
+        x, y, z = self.ship["at"]
+
+        def away() -> None:
+            self.pin(rest, N1)
+            self.follow(B, N1)
+
+        def waiting() -> dict:
+            return self.node(N2, "/ghosts")["waiting"]
+
+        def drop() -> None:
+            feed({"ghost.staticLeaseSeconds": "10"})
+            # A grid that node-2 owned before, like the rest, stays there as a ghost without a lease.
+            wait_until(
+                lambda: not {
+                    g["grid"] for g in self.node(N2, "/ghosts")["ghosts"]
+                }.intersection(made),
+                90,
+                "the ghosts of the station, the ship and the kept grid are gone",
+            )
+            feed({"ghost.staticLeaseSeconds": "3600"})
+
+        def window(length: int) -> dict:
+            self.node(N2, "/ghost-bench-sample?reset=true")
+            for node in (N1, N2):
+                self.node(node, "/ghosts?reset=true")
+                self.node(node, "/ghost-missiles?reset=true")
+            time.sleep(length)
+            sample = self.node(N2, "/ghost-bench-sample")
+            frames = max(1, sample["frames"])
+            row = {"waiting": waiting(), "frames": frames}
+            row["busyUs"] = round(sample["busyUs"] / frames, 1)
+            for node in (N1, N2):
+                ghosts = self.node(node, "/ghosts")
+                row[node] = {
+                    "receiverUs": round(ghosts["receiverUs"] / frames, 2),
+                    "sourceUs": round(ghosts["sourceUs"] / frames, 2),
+                    "bytesIn": ghosts["feedBytesIn"],
+                    "bytesOut": ghosts["feedBytesOut"],
+                    "feed": {
+                        key: value
+                        for key, value in self.node(node, "/ghost-missiles")[
+                            "counters"
+                        ].items()
+                        if key.startswith(("settings", "feed"))
+                    },
+                }
+            memory = self.node(N2, "/ghost-bench-sample?gc=true")
+            for key in ("heapBytes", "privateBytes", "workingSetBytes"):
+                row[key] = memory[key]
+            return row
+
+        away()
+        try:
+            for number in (1, 2):
+                drop()
+                row = {"round": number, "empty": window(60)}
+                kept = self.node(
+                    N1,
+                    f"/keep-view-spawn?x={x}&y={y + 150}&z={z}&name=kept&static=true&extra={extra}",
+                    "POST",
+                )["grid"]
+                made.add(kept)
+                self.pin(kept, N1)
+                self.pin(rest, N2)
+                self.follow(B, N2)
+                wait_until(
+                    lambda: kept
+                    in {g["grid"] for g in self.node(N2, "/ghosts")["ghosts"]},
+                    90,
+                    "node-2 has the ghost",
+                )
+                time.sleep(20)
+                away()
+                wait_until(
+                    lambda: waiting()["blocks"] >= extra, 90, "the ghost waits alone"
+                )
+                row["kept"] = window(seconds)
+                route = f"/keep-view-settings?grid={kept}"
+                self.node(N1, f"{route}&what=lights", "POST")
+                time.sleep(20)
+                self.node(N1, f"{route}&what=blink&ms=60000", "POST")
+                row["blinking"] = window(60)
+                drop()
+                row["dropped"] = window(60)
+                blocks = max(1, row["kept"]["waiting"]["blocks"])
+                row["bytesPerBlock"] = {
+                    f"{when} {key}": round(
+                        (row[when][key] - row["empty"][key]) / blocks
+                    )
+                    for when in ("kept", "dropped")
+                    for key in ("heapBytes", "privateBytes")
+                }
+                self.node(N1, f"/test-close-entity?entity={kept}", "POST")
+                print("KEPT-COST " + json.dumps(row), flush=True)
+                self.bench.record(f"kept-cost-{number}", row)
+                self.bench.check(
+                    f"kept cost {number}: the ghost waited the whole time",
+                    row["kept"]["waiting"]["blocks"] >= extra
+                    and row["blinking"]["waiting"]["blocks"] >= extra
+                    and not row["dropped"]["waiting"]["blocks"],
+                    json.dumps(row)[:600],
+                )
+        finally:
+            feed({"ghost.staticLeaseSeconds": "300"})
 
     def shrunk(self) -> None:
         """SE-3201: both players are on node-1 and see a station of node-2. node-1 fetches its ghost anew, and the station

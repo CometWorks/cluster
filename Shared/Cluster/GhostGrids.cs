@@ -65,6 +65,9 @@ internal static partial class GhostGrids
         /// <summary>SE-2849: this node's clock (ms) at the last feed record, or when the ghost was made.</summary>
         public long FedMs = Environment.TickCount64;
         public long AskedMs;
+
+        /// <summary>SE-3252: when (ms) its source last said that it simulates the grid, or when the ghost was made.</summary>
+        public long OwnedMs = Environment.TickCount64;
         public Detail Built;
 
         /// <summary>SE-3161: when (ms) a player of this node was last in the full range, or when the ghost was made.</summary>
@@ -240,7 +243,6 @@ internal static partial class GhostGrids
         return client;
     }
 
-    private static int m_subscribing;
     private static long m_nextSubscribeMs;
 
     // ------------------------------------------------------------------ counters (any thread)
@@ -628,6 +630,8 @@ internal static partial class GhostGrids
             wanted == Detail.Shell
             && (
                 ghost.ShellSavesLittle
+                // SE-3252: it only waits for the next player, and the shell would be fetched as well.
+                || ghost.Discovered && now - ghost.LastNear >= LeaseMs
                 || now - ghost.PlayerMs < ClusterConfig.GetInt("ghost.shellAfterSeconds") * 1000L
             )
         )
@@ -1109,51 +1113,68 @@ internal static partial class GhostGrids
         return count;
     }
 
-    /// <summary>Renews the subscription of every watched grid with its source, at most every 3 s, off the game thread.</summary>
+    /// <summary>Renews the subscription of every watched grid with its source, at most every 3 s, off the game thread. Each
+    /// source is asked on its own: one that doesn't answer for 10 s would cost the others their subscription.</summary>
     private static void Subscribe()
     {
         long now = Environment.TickCount64;
-        if (
-            now < Interlocked.Read(ref m_nextSubscribeMs)
-            || Interlocked.Exchange(ref m_subscribing, 1) == 1
-        )
+        if (now < Interlocked.Read(ref m_nextSubscribeMs))
             return;
         Interlocked.Exchange(ref m_nextSubscribeMs, now + 3000);
         Task.Run(() =>
         {
+            Dictionary<string, long[]> bySource = Watched
+                .GroupBy(pair => pair.Value)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.Select(pair => pair.Key).ToArray()
+                );
+            foreach (string source in Subscribed.Keys)
+                bySource.TryAdd(source, []);
+            foreach ((string source, long[] grids) in bySource)
+                AskInTurn(
+                    source,
+                    () =>
+                    {
+                        AskAnew(grids, anew => Ask(source, grids, anew));
+                        // One without grids is told once.
+                        if (grids.Length > 0)
+                            Subscribed[source] = 0;
+                        else
+                            Subscribed.TryRemove(source, out _);
+                    }
+                );
+        });
+    }
+
+    /// <summary>One request at a time to each source, and none waits for another's. One that comes meanwhile is made
+    /// as soon as the source has answered, with what is new.</summary>
+    internal static void AskInTurn(string source, Action ask)
+    {
+        if (!Asking.TryAdd(source, false))
+        {
+            Asking.TryUpdate(source, true, false);
+            return;
+        }
+        Task.Run(() =>
+        {
             try
             {
-                Dictionary<string, long[]> bySource = Watched
-                    .GroupBy(pair => pair.Value)
-                    .ToDictionary(
-                        group => group.Key,
-                        group => group.Select(pair => pair.Key).ToArray()
-                    );
-                foreach (string source in m_lastSources.ToArray())
-                    if (!bySource.ContainsKey(source))
-                        bySource[source] = Array.Empty<long>();
-                foreach (KeyValuePair<string, long[]> pair in bySource)
-                {
-                    // One that doesn't answer takes nothing from the others.
-                    AskAnew(pair.Value, anew => Ask(pair.Key, pair.Value, anew));
-                }
-                m_lastSources = bySource
-                    .Where(pair => pair.Value.Length > 0)
-                    .Select(pair => pair.Key)
-                    .ToArray();
-            }
-            catch (Exception exception)
-            {
-                Log("subscribe failed: " + exception.Message);
+                ask();
             }
             finally
             {
-                Interlocked.Exchange(ref m_subscribing, 0);
+                if (Asking.TryRemove(source, out bool again) && again)
+                    Interlocked.Exchange(ref m_nextSubscribeMs, 0);
             }
         });
     }
 
-    private static string[] m_lastSources = Array.Empty<string>();
+    /// <summary>The sources that feed this node.</summary>
+    private static readonly ConcurrentDictionary<string, byte> Subscribed = new();
+
+    /// <summary>Those that haven't answered yet. True: there was more to ask meanwhile.</summary>
+    private static readonly ConcurrentDictionary<string, bool> Asking = new();
 
     /// <summary>Those of the grids whose ghosts missed something (SE-3228). They are taken off before the source is asked:
     /// a ghost that misses something before the answer is asked for again. Without an answer they are put back.</summary>
@@ -1186,7 +1207,11 @@ internal static partial class GhostGrids
             }
             if (ReadCounts(response) is { } counts)
                 // What a new ghost missed is on its way: asked again before it is compared.
-                Post(() => CompareCounts(source, anew.Length > 0 ? new() : counts));
+                Post(() =>
+                {
+                    NoteOwned(source, counts.Keys);
+                    CompareCounts(source, anew.Length > 0 ? new() : counts);
+                });
             return true;
         }
         catch (Exception exception)
@@ -1531,6 +1556,13 @@ internal static partial class GhostGrids
             seconds = Math.Round(seconds, 3),
             // SE-2849: ghosts without a feed the Registry was asked about, since the node started.
             silentAsked = Interlocked.Read(ref m_silentAsked),
+            // SE-3252: built because a player came near, since the node started, and those that wait for the next one.
+            nearbyBuilt = Interlocked.Read(ref m_nearbyBuilt),
+            waiting = new
+            {
+                ghosts = Volatile.Read(ref m_waitingGhosts),
+                blocks = Volatile.Read(ref m_waitingBlocks),
+            },
             ghosts,
             subscribers = Subscribers
                 .Values.Select(sub => new { node = sub.Node, grids = sub.Grids.Length })
