@@ -7,7 +7,7 @@ a busy game thread. From the first shadow state until T the owner makes a change
 
   values  what a shadow follows in place: names, custom data, texts, lights, items moved, added and removed, production,
           ore, toolbars, owners with ids near each other, sharing, battery and tank levels, gyros, rotors, a beacon,
-          a searchlight, a tank that stockpiles, a sensor, a maintenance panel (SE-3358)
+          a searchlight, a tank that stockpiles, a sensor, a maintenance panel (SE-3358), a farm (SE-3184)
   once    two changes of blocks first, which leave the shadow outdated, then values: the states after it must not get lost
   all     any of these, blocks added, removed, ground down, damaged and painted among them
   calm    values without toolbars and custom data, which need the ship built again: it starts in place, unless an
@@ -202,6 +202,54 @@ def rounded(result: dict) -> bool:
     )
 
 
+FARM = re.compile(
+    r"/(ItemProductionRemainingFrames|ItemsPerMinute|TimeRemainingUntilNextBatch|Progress): (\S+) != (\S+)$"
+)
+
+
+def grown(result: dict) -> bool:
+    """Only the farm is further, by exactly one of its updates (every 100th frame): that can come between a start and the
+    comparison (SE-3184)."""
+    found = [FARM.search(line) for line in result["differsFirst"]]
+    if not 0 < result["differs"] == len(found) or not all(found):
+        return False
+    values = {f[1]: (float(f[2]), float(f[3])) for f in found}
+    try:
+        before, after = values["ItemProductionRemainingFrames"]
+        output = after / (60 * values["TimeRemainingUntilNextBatch"][1])
+    except (KeyError, ZeroDivisionError):
+        return False
+    return abs(before - after - 100 * output) < 0.1
+
+
+def explained(result: dict, ship: int) -> list[str]:
+    """Which of the known differences a comparison has, or none when it has any other one."""
+    lines = result["differsFirst"]
+    if result["differs"] != len(lines):
+        return []
+    parts = {"farm grown": [], "integrity rounded": [], "top aligned": []}
+    for line in lines:
+        name = (
+            "farm grown"
+            if FARM.search(line)
+            else (
+                "integrity rounded" if "/IntegrityPercent: " in line else "top aligned"
+            )
+        )
+        parts[name].append(line)
+    checks = {
+        "farm grown": grown,
+        "integrity rounded": rounded,
+        "top aligned": lambda part: aligned(part, ship),
+    }
+    had = {
+        name: {**result, "differs": len(part), "differsFirst": part}
+        for name, part in parts.items()
+        if part
+    }
+    return list(had) if all(checks[name](part) for name, part in had.items()) else []
+
+
 def aligned(result: dict, ship: int) -> bool:
     """Only the rotor's top is elsewhere, by as much as the state itself has it off its rotor. The game puts a top that is
     more than 1 cm off back into place when it attaches it (MyMotorStator.AlignGridsForAttach), after a load as well as here,
@@ -284,24 +332,20 @@ def scenario(
         ] += 1
         line = f"flip {index + 1} {ship.name} {mode} to {ship.owner}: {sum(made.values())} changes, {show(result)}"
         print("  " + line, flush=True)
-        moved, near = aligned(result, ship.grid), rounded(result)
-        patched["top aligned"] += moved
-        patched["integrity rounded"] += near
-        if (
-            result["wire"]
-            or result["differs"]
-            and not (moved or near)
-            or not ship.whole(result)
-        ):
+        known = explained(result, ship.grid)
+        patched.update(known)
+        if result["wire"] or result["differs"] and not known or not ship.whole(result):
             bad.append(line)
         if index % 6 == 5:
             result = ship.reload()
             line = f"load after flip {index + 1} on {ship.owner}: {show(result)}"
             print("  " + line, flush=True)
             loads.append(result)
+            # A load takes the integrity as the state has it: no rounding there.
+            known = explained(result, ship.grid)
             if (
                 result["differs"]
-                and not aligned(result, ship.grid)
+                and (not known or "integrity rounded" in known)
                 or not ship.whole(result)
             ):
                 bad.append(line)
@@ -315,8 +359,14 @@ def scenario(
     bench.check(
         "calm: only known causes had the ship built again",
         parts == "false"
+        # The one lost block is added again, in whichever mode the next end marker with changes is.
         or set(again["calm"])
-        <= {"outdated, armor block", "outdated, IsSurvivalModeForced"}
+        <= {
+            "outdated, armor block",
+            "outdated, IsSurvivalModeForced",
+            "outdated, block added",
+        }
+        and again["calm"].count("outdated, block added") <= 1
         and len(again["calm"]) < max(modes["calm"], 1),
         json.dumps({mode: dict(Counter(causes)) for mode, causes in again.items()})[
             :3000
@@ -324,7 +374,7 @@ def scenario(
     )
     bench.check(
         "every kind of change was made",
-        len(kinds) == 30 or order != list(MODES) or bool(skip),
+        len(kinds) == 31 or order != list(MODES) or bool(skip),
         json.dumps(dict(kinds)),
     )
     bench.check(

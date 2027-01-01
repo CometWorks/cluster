@@ -133,6 +133,10 @@ REBUILDS = (
     "Filter,AssemblerMode,Projection,Image,Watched,Tools,Countdown"
 )
 
+# Left out during a move as well. A new owner or sharing right after the ghost was built makes it forget the state it
+# shows, and after the stop the start may then build the ship again. The round after each move makes both.
+LOOKS = "NewOwner,Share"
+
 # The number of stacks in a container.
 STACKS = re.compile(r"/Component/Items: \w+ != \w+ child elements$")
 
@@ -415,7 +419,8 @@ class Views(Rig):
                 values, fields, known = self.left(client)
                 if not (values or fields) or time.time() - begun > 15:
                     break
-                time.sleep(1)
+                # Not in step with a farm, which grows every 100 frames: each try would fall on an update (SE-3184).
+                time.sleep(1.3)
             self.compared += 1
             print(
                 f"  {label}: {NAMES[client]}, {self.total} differences, left {json.dumps(fields)}",
@@ -504,7 +509,7 @@ class Views(Rig):
         made = self.node(owner, f"/changes-stop?grid={main}", "POST")
         self.bench.check(
             f"round {seed}: every kind of change was made",
-            len(made) == (39 - len(skip.split(",")) * (not hurt)),
+            len(made) == (40 - len(skip.split(",")) * (not hurt)),
             str(made),
         )
 
@@ -517,7 +522,7 @@ class Views(Rig):
         size = log.stat().st_size
         self.node(
             source,
-            f"/changes-run?grid={main}&mode=calm&every=10&seed={number}&skip={REBUILDS}",
+            f"/changes-run?grid={main}&mode=calm&every=10&seed={number}&skip={REBUILDS},{LOOKS}",
             "POST",
         )
         for name, unit in units.items():
