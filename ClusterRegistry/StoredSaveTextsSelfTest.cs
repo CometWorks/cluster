@@ -256,6 +256,31 @@ internal static partial class SelfTest
                 UnitAssert(bed.Registry.UnitOwner(TestUnit) != null, "the registry starts again");
                 bed.Registry.CreateUnit(ended, "two");
             }
+
+            // A damaged row at the start: the error names it, and without the row the registry starts.
+            bed.Registry.Flush();
+            void Sql(string text)
+            {
+                using var db = new SqliteConnection($"Data Source={bed.StorePath};Pooling=False");
+                db.Open();
+                using SqliteCommand command = db.CreateCommand();
+                command.CommandText = text;
+                UnitAssert(command.ExecuteNonQuery() == 1, text);
+            }
+            Sql($"UPDATE UnitSaves SET v = CAST('{{' AS BLOB) WHERE k = '{TestUnit}'");
+            string named = "";
+            try
+            {
+                bed.Reopen();
+            }
+            catch (System.Text.Json.JsonException error)
+            {
+                named = error.Message;
+            }
+            UnitAssert(named.Contains($"UnitSaves[{TestUnit}]"), "the start names the damaged row");
+            Sql($"DELETE FROM UnitSaves WHERE k = '{TestUnit}'");
+            bed.Reopen();
+            UnitAssert(bed.Registry.UnitSaveOf(TestUnit) == null, "the unit has no save");
         }
         finally
         {

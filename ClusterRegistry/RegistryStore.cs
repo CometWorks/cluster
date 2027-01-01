@@ -667,9 +667,20 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
             while (reader.Read())
             {
                 object key = collection.ParseKey(reader.GetString(0));
-                object? row = set
-                    ? null
-                    : JsonSerializer.Deserialize((byte[])reader.GetValue(1), rowType);
+                object? row;
+                try
+                {
+                    row = set
+                        ? null
+                        : JsonSerializer.Deserialize((byte[])reader.GetValue(1), rowType);
+                }
+                catch (JsonException error)
+                {
+                    throw new JsonException(
+                        $"registry.db: row {table}[{reader.GetString(0)}] is damaged: {error.Message}",
+                        error
+                    );
+                }
                 collection.LoadRow(key, row);
                 if (remember && Written != null)
                     ((row as UnitSaveKept)?.Save ?? row as UnitSave)?.LeaveTexts(

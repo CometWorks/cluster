@@ -311,6 +311,11 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
   - Texts that are only on disk (SE-3427) can't be compared or repaired: the audit covers the rest of
     their row. A row it can't read back is logged and the registry goes on. The same holds for a write: such a row keeps
     what the store has, and every other row is committed. A load of that unit and a restore of it are refused.
+  - A row with broken JSON stops the next start: `registry.db: row UnitSaves[<unit>] is damaged`. With the cluster
+    stopped, copy the registry directory aside, then `sqlite3 registry.db "DELETE FROM UnitSaves WHERE k = '<unit>'"` (or
+    `UnitSavesKept`, whose unit has ended and is then gone for good). Before the start, `--import-unit-copies` with the
+    hosts' copy folders (below) gives the unit its newest copied save. Without that the Registry starts too, and the unit
+    is offline with no save to load.
   - `/registry/status` reports `storeAudited` and `storeAuditRepairs`.
 - **Migration** happens once, at the first start of this build over a legacy registry: the old
   snapshot and WAL are replayed as before, written to `registry.db` in one transaction, and the file
