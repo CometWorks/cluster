@@ -88,6 +88,7 @@ internal static partial class ClusterSelfTest
         ("respawn-registry", RespawnRegistryRules),
         ("antenna-fastpath", AntennaFastPath),
         ("close-attached-children", CloseAttachedChildren),
+        ("grid-close-handlers", GridCloseHandlers), // SE-3440
         ("network-id-prefetch", NetworkIdPrefetch),
         ("network-id-lockfree", NetworkIdLockFree),
         ("lcd-texture-list", LcdTextureList), // SE-3182
@@ -2805,6 +2806,68 @@ internal static partial class ClusterSelfTest
         Assert(
             !PartitionPersistence.ClosesWithItsGrid(new VRage.Game.Entity.MyEntity()),
             "any other child (a seated pilot) is closed with the sweep"
+        );
+    }
+
+    /// <summary>A closing grid drops the event handlers of its children at once and keeps those of others.</summary>
+    private static void GridCloseHandlers()
+    {
+        VRage.Game.Entity.MyEntity parent = new VRage.Game.Entity.MyEntity();
+        VRage.Game.Entity.MyEntity[] children = Enumerable
+            .Range(0, 3)
+            .Select(_ => new VRage.Game.Entity.MyEntity())
+            .ToArray();
+        parent.Components.ComponentAdded += (_, _) => { };
+        int before = Shared.Patches.GridCloseHandlersPatch.Handlers(parent.Components);
+        foreach (VRage.Game.Entity.MyEntity child in children)
+            child.Hierarchy.Parent = parent.Hierarchy;
+        Assert(
+            Shared.Patches.GridCloseHandlersPatch.Handlers(parent.Components)
+                == before + 2 * children.Length,
+            "every child listens to the components of its parent"
+        );
+        Shared.Patches.GridCloseHandlersPatch.DropChildren(parent.Components);
+        Assert(
+            Shared.Patches.GridCloseHandlersPatch.Handlers(parent.Components) == before,
+            "the handlers of the children must go, all others must stay"
+        );
+        Assert(
+            children.All(child => child.Hierarchy.Parent == parent.Hierarchy),
+            "the children still have their parent: their close needs it"
+        );
+        foreach (VRage.Game.Entity.MyEntity child in children)
+            child.Hierarchy.Parent = null;
+        Assert(
+            Shared.Patches.GridCloseHandlersPatch.Handlers(parent.Components) == before,
+            "a removal after that must find nothing"
+        );
+        Assert(
+            Shared.Patches.GridCloseHandlersPatch.Without<Action>(null, _ => true) == null,
+            "an event without handlers stays empty"
+        );
+
+        foreach (VRage.Game.Entity.MyEntity child in children)
+            parent.Hierarchy.AddChild(child);
+        parent.Hierarchy.RemoveByJN(children[1].Hierarchy);
+        parent.Hierarchy.RemoveByJN(children[1].Hierarchy);
+        Assert(
+            parent.Hierarchy.Children.Count == 2
+                && parent.Hierarchy.Children[0] == children[0].Hierarchy
+                && parent.Hierarchy.Children[1] == children[2].Hierarchy,
+            "a deleted child leaves its parent's list, the others stay in order"
+        );
+
+        Sandbox.Game.EntityComponents.MyResourceSinkComponent sink =
+            new Sandbox.Game.EntityComponents.MyResourceSinkComponent();
+        children[0].Components.Add(sink);
+        children[2].Components.Add(new Sandbox.Game.EntityComponents.MyResourceSinkComponent());
+        Assert(
+            Shared.Patches.SinkSourcePairPatch.SinkOf(children[0].Components, sink) == sink,
+            "a battery's source finds the consumer in the same block"
+        );
+        Assert(
+            Shared.Patches.SinkSourcePairPatch.SinkOf(children[2].Components, sink) == null,
+            "a source in another block has another consumer"
         );
     }
 
