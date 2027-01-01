@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Threading;
 
 namespace ClusterPlugin;
 
@@ -48,5 +49,26 @@ internal static partial class ClusterSelfTest
                 && GhostGrids.LeaseRenewed(Now - 60_000, Now, 10_000) == Now - 60_000,
             "an arrival renews the short lease, and not what waits for a player"
         );
+
+        // A source hangs: the others are asked all the same, and it isn't asked twice at once.
+        using ManualResetEventSlim hangs = new(),
+            other = new();
+        int asked = 0;
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 2; i++)
+            GhostGrids.AskInTurn(
+                "self-test-hangs",
+                () =>
+                {
+                    Interlocked.Increment(ref asked);
+                    hangs.Wait(10_000);
+                }
+            );
+        GhostGrids.AskInTurn("self-test-other", other.Set);
+        bool reached = other.Wait(5_000) && waited.ElapsedMilliseconds < 5_000;
+        int atOnce = Volatile.Read(ref asked);
+        hangs.Set();
+        Assert(reached, "a silent source holds up the others");
+        Assert(atOnce <= 1, "a silent source is asked twice at once");
     }
 }
