@@ -68,7 +68,8 @@ heartbeat loses nothing.
 - A grant is a permission for one handover. The owner takes it once and gives it back after its announcements went
   unanswered; the target's report of simulating at the grant's epoch commits it.
 - While a grant is pending and a node asks who owns the unit, the Registry probes the target, and its answer binds it:
-  started commits the grant, not started is a promise never to start at it and the owner resumes at a new epoch.
+  started commits the grant, not started is a promise never to start at it and the owner resumes at a new epoch. The
+  question of a shadow whose grant is older than the pending one doesn't count (SE-3446).
 - A lost owner's unit goes to the owner before the last flip, which still holds or has saved the final state, else to
   the live node with the fewest units. A grant target takes a lost owner's unit only if it holds a shadow.
 - `Shared/Cluster/UnitNodeState.cs` is the node's side: it ignores a decision that is not newer than one it acted on,
@@ -250,7 +251,8 @@ marker for that long (after an acked T, or since the last state that came for it
 unit. A state answered with "building" counts too (SE-3407): the owner is still there, however long the target needs to
 build a grid again. While the grant is pending the Registry probes the target, and the answer binds it. "Started"
 commits the grant. "Not started" is a promise never to start at that grant, after which the owner resumes at a new epoch
-and a late end marker is dropped. A node that can't reach the Registry keeps the unit frozen.
+and a late end marker is dropped. A question counts only for the grant it is about: a shadow that asked about an older
+grant doesn't end the pending one (SE-3446). A node that can't reach the Registry keeps the unit frozen.
 
 **A failure in the tick.** Each unit's flip, stop, resume, shadow stream and save, and each step of the ghost
 grid tick, catches its own exceptions (SE-3379, `GhostGrids.Guard.cs`), so one unit that fails can't hold up the
