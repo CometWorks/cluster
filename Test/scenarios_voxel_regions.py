@@ -388,7 +388,18 @@ def _die_and_respawn(bench, room: str, place: tuple[float, float, float]) -> dic
     """The player dies and takes ``room``, which is at ``place``, on the respawn screen, as a player does it."""
     api = bench.apis[CLIENT_ID]
     died_on = _client_node(bench, CLIENT_ID)
-    _node(bench, died_on, f"/respawn-test-kill?userId={CLIENT_ID}", "POST")
+
+    def lost() -> int:
+        return bench.clients[CLIENT_ID].log.read_bytes().count(b"position lost")
+
+    lost_before = lost()
+    kill = _node(bench, died_on, f"/respawn-test-kill?userId={CLIENT_ID}", "POST")
+    _require(
+        bench,
+        f"{room}: the player was killed",
+        kill.get("killed") is True,
+        json.dumps(kill),
+    )
     died = time.monotonic()
     # Past the death countdown, and the respawn times seen on the live servers are 5 to 43 s
     time.sleep(12)
@@ -418,6 +429,12 @@ def _die_and_respawn(bench, room: str, place: tuple[float, float, float]) -> dic
         bench,
         f"{room}: the player is alive",
         _poll(respawned, 120, 2),
+    )
+    # What the lane is about (VoxelViewProbe logs it): without it a pass would prove nothing
+    _require(
+        bench,
+        f"{room}: the dead player's position read 0,0,0 on the client",
+        lost() > lost_before,
     )
     at = api.get_character()["position"]
     away = math.dist(at, place)
@@ -453,7 +470,8 @@ def _run_respawn(bench) -> None:
     )
     x, y, z = site["surface"]
     rooms = {}
-    # Up is +Y at the site. The far room is out of the regions' range and starts on the other node.
+    # Up is +Y at the site. The far room is out of the regions' range. It starts on node-2, but
+    # the respawn brings it to the player's node: only the handover leg changes the player's node.
     for name, node, place in (
         ("near", "node-1", (x + 80, y + 40, z)),
         ("far", "node-2", (x + 80, y + 5000, z)),
