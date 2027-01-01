@@ -69,6 +69,23 @@ def scenario(bench, limit: float | None, longest: float) -> None:
     c.wait_ready(nodes=[N1, N2, "wa-1"])
     c.handover_config(CONFIG)
     time.sleep(45)  # a node that has just started credits nothing (SE-3156)
+    for seed in range(1, 13):
+        small = seed % 2 == 1
+        mix = node(
+            bench,
+            N1,
+            f"/conveyor-mix?x={2000 * seed}&y=-300000&z=0&seed={seed}&size={1 if small else 2}",
+            "POST",
+        )
+        time.sleep(6)  # power, and the game's own conveyor update
+        same = node(bench, N1, f"/conveyor-compare?grid={mix['grid']}&seed={seed}&count=20000")
+        bench.check(
+            f"random {'small' if small else 'large'} grid {seed}: the same answers as the game's search",
+            same["wrong"] == same["circuitsWrong"] == 0
+            and min(same[k] for k in ("yes", "oneWay", "byItem", "byOwner")) > 0
+            and (not small or same["smallLines"] > 0),
+            json.dumps(same),
+        )
     made = node(bench, N1, "/conveyor-spawn?x=0&y=300000&z=0", "POST")
     print("  base", json.dumps({k: v for k, v in made.items() if k != "grid"}), flush=True)
     unit = made["grid"]

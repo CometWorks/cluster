@@ -7,6 +7,7 @@ using Sandbox.Definitions;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.GameSystems;
 using Sandbox.Game.GameSystems.Conveyors;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
@@ -70,6 +71,33 @@ internal static class FactoryRoutes
                     TestRoutes.Double(context, "z")
                 );
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => SpawnConveyors(at)));
+            }
+        );
+        // POST /conveyor-mix?x=&y=&z=&seed=&size= (1 small, 2 large) -> {grid}; GET /conveyor-compare?grid=&seed=&count= (SE-3435)
+        TestRoutes.Add(
+            "POST",
+            "/conveyor-mix",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                int seed = (int)TestRoutes.Long(context, "seed");
+                bool small = TestRoutes.Long(context, "size") == 1;
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Mix(at, seed, small)));
+            }
+        );
+        TestRoutes.Add(
+            "GET",
+            "/conveyor-compare",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                int seed = (int)TestRoutes.Long(context, "seed"),
+                    count = (int)TestRoutes.Long(context, "count");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Compare(id, seed, count)));
             }
         );
         // GET /factory-state?grid=: what it holds
@@ -156,6 +184,188 @@ internal static class FactoryRoutes
             blocks = grid.BlocksCount,
             conveyors = blocks.OfType<IMyConveyorEndpointBlock>().Count(),
             gas = blocks.OfType<MyAirVent>().Count(),
+        };
+    }
+
+    private static readonly MyDefinitionId[] Items = new[]
+    {
+        "Ore/Iron",
+        "Ingot/Uranium",
+        "Component/SteelPlate",
+        "Component/Computer",
+        "Component/LargeTube",
+    }
+        .Select(name => MyDefinitionId.Parse("MyObjectBuilder_" + name))
+        .ToArray();
+
+    /// <summary>A random mix of conveyors, containers, sorters with filters and walls, a part of it owned by someone else.
+    /// The small grid has small and large lines.</summary>
+    private static object Mix(Vector3D at, int seed, bool small)
+    {
+        var random = new Random(seed);
+        long owner = MySession.Static.Players.GetAllIdentities().Min(one => one.IdentityId);
+        long other = MySession.Static.Players.CreateNewIdentity("other " + seed).IdentityId;
+        var base_ = new RichTestHarness.GridBuilder("mix", at, owner) { IsStatic = true };
+        base_.Builder.IsUnsupportedStation = true;
+        if (small)
+            base_.Builder.GridSizeEnum = MyCubeSize.Small;
+        int side = small ? 4 : 7;
+        for (int x = 0; x < side; x++)
+        for (int y = 0; y < side; y++)
+        for (int z = 0; z < side; z++)
+            if (!small)
+                Cell(x, y, z);
+            else if (random.Next(10) is var kind && kind < 4)
+                base_.Add<MyObjectBuilder_Conveyor>("SmallShipConveyorHub", x * 3, y * 3, z * 3);
+            else if (kind < 6)
+                base_.Add<MyObjectBuilder_CargoContainer>(
+                    "SmallBlockMediumContainer",
+                    x * 3,
+                    y * 3,
+                    z * 3
+                );
+            else
+                for (int i = 0; i < 27; i++)
+                    Cell(x * 3 + i % 3, y * 3 + i / 3 % 3, z * 3 + i / 9);
+        void Cell(int x, int y, int z)
+        {
+            string size = small ? "SmallBlock" : "LargeBlock";
+            int kind = random.Next(20);
+            var turned = (Base6Directions.Direction)random.Next(6);
+            if (kind < 3)
+                base_.Armor(x, y, z, size + "ArmorBlock");
+            else if (kind < 6)
+                base_.Add<MyObjectBuilder_ConveyorSorter>(
+                    size + "ConveyorSorter",
+                    x,
+                    y,
+                    z,
+                    new SerializableBlockOrientation(
+                        turned,
+                        Base6Directions.GetPerpendicular(turned)
+                    )
+                );
+            else if (kind < 8)
+                base_.Add<MyObjectBuilder_CargoContainer>(size + "SmallContainer", x, y, z);
+            else if (kind < 9)
+                base_
+                    .Add<MyObjectBuilder_BatteryBlock>(
+                        small ? "SmallBlockSmallBatteryBlock" : "LargeBlockBatteryBlock",
+                        x,
+                        y,
+                        z
+                    )
+                    .CurrentStoredPower = 0.05f;
+            else
+                base_.Add<MyObjectBuilder_Conveyor>(size + "Conveyor", x, y, z);
+        }
+        foreach (var block in base_.Builder.CubeBlocks)
+        {
+            if (block is MyObjectBuilder_FunctionalBlock functional)
+                functional.Enabled = random.Next(12) > 0 || block is MyObjectBuilder_BatteryBlock;
+            if (random.Next(8) > 0)
+                continue;
+            block.Owner = other;
+            block.ShareMode = random.Next(3) == 0 ? MyOwnershipShareModeEnum.All : MyOwnershipShareModeEnum.None;
+        }
+        var grid = (MyCubeGrid)base_.Build();
+        foreach (Sandbox.ModAPI.Ingame.IMyConveyorSorter sorter in grid.GetFatBlocks<MyConveyorSorter>())
+            sorter.SetFilter(
+                random.Next(3) == 0
+                    ? Sandbox.ModAPI.Ingame.MyConveyorSorterMode.Whitelist
+                    : Sandbox.ModAPI.Ingame.MyConveyorSorterMode.Blacklist,
+                Items
+                    .Where(_ => random.Next(3) == 0)
+                    .Select(item => new Sandbox.ModAPI.Ingame.MyInventoryItemFilter(item))
+                    .ToList()
+            );
+        return new { grid = grid.EntityId, blocks = grid.BlocksCount };
+    }
+
+    /// <summary>Concealment's answers about random pairs of blocks against the game's. The game's search can go wrong while
+    /// its conveyor update turns the lines around on another thread, so a difference has to stay.</summary>
+    private static object Compare(long id, int seed, int count)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        MyCubeBlock[] blocks = grid.GetFatBlocks().OrderBy(one => one.EntityId).ToArray();
+        var ends = blocks.OfType<IMyConveyorEndpointBlock>().ToArray();
+        Type type = AppDomain
+            .CurrentDomain.GetAssemblies()
+            .Select(one => one.GetType("Concealment.Accounting.ConveyorAccess", false))
+            .Single(one => one != null);
+        object access = AccessTools
+            .FirstConstructor(type, _ => true)
+            .Invoke(new object[] { blocks, (Action)(() => { }) });
+        var can = AccessTools
+            .Method(type, "CanTransfer")
+            .CreateDelegate<Func<IMyConveyorEndpointBlock, IMyConveyorEndpointBlock, MyDefinitionId, bool, bool>>(access);
+        var circuit = AccessTools.Method(type, "GasCircuit").CreateDelegate<Func<MyCubeBlock, long>>(access);
+        var random = new Random(seed);
+        int yes = 0,
+            unstable = 0,
+            wrong = 0,
+            oneWay = 0,
+            byItem = 0,
+            byOwner = 0,
+            circuitsWrong = 0;
+        bool Differs(Func<bool> differs)
+        {
+            if (!differs())
+                return false;
+            unstable++;
+            return Enumerable.Range(0, 5).All(_ => differs());
+        }
+        for (int i = 0; i < count; i++)
+        {
+            var one = ends[random.Next(ends.Length)];
+            var two = ends[random.Next(ends.Length)];
+            bool push = random.Next(2) == 0;
+            MyDefinitionId item = Items[random.Next(Items.Length)];
+            var (from, to) = push ? (one, two) : (two, one);
+            bool mine = can(one, two, item, push);
+            if (mine)
+                yes++;
+            if (Differs(() => MyGridConveyorSystem.ComputeCanTransfer(from, to, item) != mine))
+                wrong++;
+            if (mine != can(two, one, item, push))
+                oneWay++;
+            if (Items.Any(other => can(one, two, other, push) != mine))
+                byItem++;
+            if (mine && from.ConveyorEndpoint.CubeBlock.OwnerId != to.ConveyorEndpoint.CubeBlock.OwnerId)
+                byOwner++;
+        }
+        foreach (var end in ends)
+        {
+            long mine = circuit((MyCubeBlock)end);
+            if (
+                Differs(() =>
+                    ends.Where(other =>
+                            MyGridConveyorSystem.Reachable(end.ConveyorEndpoint, other.ConveyorEndpoint)
+                        )
+                        .Min(other => other.ConveyorEndpoint.CubeBlock.EntityId) != mine
+                )
+            )
+                circuitsWrong++;
+        }
+        return new
+        {
+            conveyors = ends.Length,
+            circuits = ends.Select(end => circuit((MyCubeBlock)end)).Distinct().Count(),
+            circuitsWrong,
+            compared = count,
+            yes,
+            wrong,
+            unstable,
+            oneWay,
+            byItem,
+            byOwner,
+            largeItems = Items.Count(MyGridConveyorSystem.NeedsLargeTube),
+            smallLines = ends.SelectMany(end =>
+                    Enumerable
+                        .Range(0, end.ConveyorEndpoint.GetLineCount())
+                        .Select(end.ConveyorEndpoint.GetConveyorLine)
+                )
+                .Count(line => line?.Type == MyObjectBuilder_ConveyorLine.LineType.SMALL_LINE),
         };
     }
 
