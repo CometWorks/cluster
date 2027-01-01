@@ -194,9 +194,10 @@ public static class ClusterConfig
         ["flip.keepParts"] = "true",
         // SE-3074: mod storage keys (GUIDs, a comma list) whose plugins read the value from the grid or block each time and
         // keep no copy of it. A change of one goes to a shadow in place; any other key's builds the grid again at the start.
-        // Octahedron's cleanup rules of a grid and its wreck timer.
+        // Octahedron's cleanup rules of a grid and its wreck timer, how long a ship is docked at a station, and when an
+        // abandoned ship was powered down (SE-3184).
         ["flip.liveStorageKeys"] =
-            "6b2e8f14-3c7a-4d95-b1e0-7f4a2c9d5e31,8c1f4e27-5b3a-4d60-9e7f-2a6b0c9d1e58",
+            "6b2e8f14-3c7a-4d95-b1e0-7f4a2c9d5e31,8c1f4e27-5b3a-4d60-9e7f-2a6b0c9d1e58,3e7b5d21-9c4a-4f86-b1d2-6a0c8e5f7b13,3d6a9c51-7e24-4b8f-a0d3-5c17e9b2f846",
         // SE-3029: a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated
         // (GhostGrids.ResumeInPlace; one grid, ghost.keepEntity on). false: it is built again from its final state.
         ["flip.resumeInPlace"] = "true",

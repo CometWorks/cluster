@@ -1009,6 +1009,12 @@ internal static class ChangesRoutes
         ship.Add<MyObjectBuilder_EventControllerBlock>("EventControllerLarge", -2, 1, 5);
         ship.Add<MyObjectBuilder_TurretControlBlock>("LargeTurretControlBlock", -2, 1, 7);
         ship.Add<MyObjectBuilder_Warhead>("LargeWarhead", -2, 1, 9).CountdownMs = 3600000;
+        // SE-3184: behind them, a farm and a door that swings.
+        for (int z = 11; z <= 15; z++)
+        for (int x = -4; x <= -1; x++)
+            ship.Armor(x, 0, z);
+        ship.Add<MyObjectBuilder_FunctionalBlock>("LargeBlockAlgaeFarm", -4, 1, 12);
+        ship.Add<MyObjectBuilder_Door>("", -2, 1, 14);
         var grid = (MyCubeGrid)ship.Build();
         // A shadow that used the toolbar of its sensor would switch its light, which the owner has done.
         First<MySensorBlock>(grid)
@@ -1289,12 +1295,14 @@ internal static class ChangesRoutes
         Stockpile,
         Sensor,
         Panel,
+        Door,
+        SwingDoor,
+        Farm,
     ];
 
     /// <summary>What a shadow doesn't follow in place, made after a start only.</summary>
     private static readonly Action<MyCubeGrid, Random>[] Others =
     [
-        Door,
         Group,
         Filter,
         AssemblerMode,
@@ -1380,6 +1388,21 @@ internal static class ChangesRoutes
     {
         MyAirtightDoorGeneric door = First<MyAirtightDoorGeneric>(grid);
         door.Open = !door.Open;
+    }
+
+    private static void SwingDoor(MyCubeGrid grid, Random random)
+    {
+        MyDoor door = First<MyDoor>(grid);
+        door.Open = !door.Open;
+    }
+
+    private static void Farm(MyCubeGrid grid, Random random)
+    {
+        MySolarFoodGenerator farm = grid.GetFatBlocks()
+            .Select(block => block.Components.TryGet(out MySolarFoodGenerator one) ? one : null)
+            .First(one => one != null);
+        farm.m_itemProductionRemainingFrames = 1000 + random.Next(5000);
+        farm.m_progress.Value = (float)random.NextDouble();
     }
 
     private static void Group(MyCubeGrid grid, Random random)

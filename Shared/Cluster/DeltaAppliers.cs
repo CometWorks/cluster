@@ -152,7 +152,8 @@ internal static class DeltaAppliers
                 or MyObjectBuilder_MultiTextPanelComponent
                 or MyObjectBuilder_LcdSurfaceComponent
                 or MyObjectBuilder_TimerComponent
-                or MyObjectBuilder_MaintenancePanelComponent;
+                or MyObjectBuilder_MaintenancePanelComponent
+                or MyObjectBuilder_SolarFoodGenerator;
 
     /// <summary>SE-3358: the components of a container that differ from <paramref name="old"/> and have no applier. A new text
     /// on a block with a safe zone, for one, is no change of the zone. Any thread.</summary>
@@ -414,6 +415,20 @@ internal static class DeltaAppliers
                 bool first = panel.m_builderToInitFrom != null;
                 panel.m_builderToInitFrom = null;
                 panel.SetOpen(panelBuilder.Open, instant: first);
+                return;
+            case SpaceEngineers.Game.EntityComponents.Blocks.MySolarFoodGenerator farm:
+                // SE-3184: a farm that grows, as OnAddedToContainer takes it.
+                if (builder is not MyObjectBuilder_SolarFoodGenerator farmBuilder)
+                    throw new InvalidOperationException(
+                        what + ": food generator builder is " + builder.GetType().Name
+                    );
+                farm.m_itemProductionRemainingFrames = Math.Max(
+                    farmBuilder.ItemProductionRemainingFrames,
+                    0f
+                );
+                farm.m_itemsPerMinute.Value = farmBuilder.ItemsPerMinute;
+                farm.m_timeRemainingUntilNextBatch.Value = farmBuilder.TimeRemainingUntilNextBatch;
+                farm.m_progress.Value = farmBuilder.Progress;
                 return;
             default:
                 throw new InvalidOperationException(
@@ -984,6 +999,19 @@ internal static class DeltaAppliers
                     piston.BlockDefinition.Minimum,
                     piston.BlockDefinition.Maximum
                 );
+                return;
+            // SE-3184: as the switch does it, so the clients get it too, and then how far the door is: the switch moves it
+            // by the time since its last update.
+            case (MyAirtightDoorGeneric door, MyObjectBuilder_AirtightDoorGeneric saved, "Open"):
+                door.m_open.Value = saved.Open;
+                door.m_currOpening = MathHelper.Clamp(saved.CurrOpening, 0f, 1f);
+                return;
+            case (MyAdvancedDoor door, MyObjectBuilder_AdvancedDoor saved, "Open"):
+                door.m_open.Value = saved.Open;
+                return;
+            case (MyDoor door, MyObjectBuilder_Door { Opening: >= 0 } saved, "State"):
+                door.m_open.Value = saved.State;
+                door.m_currOpening = MathHelper.Clamp(saved.Opening, 0f, door.MaxOpen);
                 return;
             case (
                 MyAirtightDoorGeneric door,
