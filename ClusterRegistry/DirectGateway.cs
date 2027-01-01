@@ -4042,6 +4042,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.Characters,
                     request.CharactersAsOf
                 );
+                // SE-3189: the player can't move until the hop is done, so it doesn't wait for the unit loop's pass.
+                if (request.Characters?.Any(body => body.FloorNode != null) == true)
+                    StartHops();
                 WriteJson(
                     context,
                     200,

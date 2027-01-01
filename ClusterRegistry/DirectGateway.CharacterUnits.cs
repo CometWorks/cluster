@@ -1262,25 +1262,7 @@ internal sealed partial class DirectGateway
         {
             foreach (CharacterLoad load in _registry.CharacterLoadsDue())
                 _ = LoadSavedBody(load);
-            foreach (
-                (
-                    ulong client,
-                    string source,
-                    string target,
-                    long unit
-                ) in _registry.CharacterHopsDue()
-            )
-            {
-                if (
-                    _hopRefused.TryGetValue(client, out DateTime refused)
-                    && DateTime.UtcNow - refused < HopRetry
-                )
-                    continue;
-                // A hop is a follow without a flip: grant -1.
-                var hop = new CharacterFollow(client, source, target, unit, -1, DateTime.UtcNow);
-                if (_characterFollows.TryAdd(client, hop))
-                    _ = Task.Run(() => FollowBody(hop));
-            }
+            StartHops();
         }
         DateTimeOffset now = DateTimeOffset.UtcNow;
         foreach (ClientSession session in _clients.Values)
@@ -1316,6 +1298,28 @@ internal sealed partial class DirectGateway
                 session,
                 $"session on {sessionNode} but its character unit is on {bodyNode} for {(now - since).TotalSeconds:F0}s"
             );
+        }
+    }
+
+    /// <summary>Starts the hops that are due: each pass of the unit loop, and at once for a body held on the floor of
+    /// another node's ship (SE-3189).</summary>
+    private void StartHops()
+    {
+        if (_registry!.MaintenanceId != null)
+            return;
+        foreach (
+            (ulong client, string source, string target, long unit) in _registry.CharacterHopsDue()
+        )
+        {
+            if (
+                _hopRefused.TryGetValue(client, out DateTime refused)
+                && DateTime.UtcNow - refused < HopRetry
+            )
+                continue;
+            // A hop is a follow without a flip: grant -1.
+            var hop = new CharacterFollow(client, source, target, unit, -1, DateTime.UtcNow);
+            if (_characterFollows.TryAdd(client, hop))
+                _ = Task.Run(() => FollowBody(hop));
         }
     }
 

@@ -34,7 +34,7 @@ public static class ClusterRuntime
     private static ClusterControlServer m_control;
     private static PartitionPersistence m_persistence;
     private static NodeLoad m_load;
-    private static readonly long[] NextTickError = new long[5];
+    private static readonly long[] NextTickError = new long[6];
     private static WorldAuthorityPersistence m_worldAuthorityPersistence;
     private static Timer m_updateTimer;
     private static bool m_storePaymentReconcileStarted;
@@ -1935,6 +1935,7 @@ public static class ClusterRuntime
         TickStep(2, "seated ghost characters", GhostCharacters.TickPilots);
         TickStep(3, "sent bodies", CharacterUnits.HoldSent);
         TickStep(4, "deaths", CharacterUnits.ApplyDeaths);
+        TickStep(5, "ghost floors", GhostFloors.Tick);
     }
 
     /// <summary>One part of <see cref="Tick"/>: when it fails, the parts after it still run.</summary>
