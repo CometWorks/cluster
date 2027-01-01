@@ -938,7 +938,8 @@ class Rig:
     def built_late(self) -> None:
         """SE-3416: the client's adoption waits for a ship that is built again after its stop, and follows its start at once,
         before the seat's first update has taken the pilot. CLUSTER_TEST_KEEP_LATE names where B is: `alone` on node-2,
-        `standing` on the ship, `subgrid` in the seat there; with `held` the seats never count as taken.
+        `standing` on the ship, `subgrid` in the seat there; with `held` the seats never count as taken. With `long` B stands
+        on a ship that counts as started only after 12 s, longer than a call of the Gateway may take otherwise (SE-3431).
         """
         self.sit()
         ship, bench = self.ship["grid"], self.bench
@@ -950,20 +951,24 @@ class Rig:
             config.update([pair.split("=")])
         # The stop doesn't wait for a build ahead of it.
         bench.cluster.handover_config(config | {"flip.readyWaitSeconds": "0"})
-        for kind in (kinds or "alone,standing,subgrid,held").split(","):
-            if kind == "standing":
+        for kind in (kinds or "alone,standing,long,subgrid,held").split(","):
+            if (
+                kind == "standing"
+                or kind == "long"
+                and "standing" not in (kinds or "standing")
+            ):
                 self.leg("built_late-fetch", ship, N2)
                 self.stand(B, ship, x=-1, z=2.5)
                 self.leg("built_late-return", ship, N1)
             if kind == "subgrid":
                 self.both_seated()
-            if kind == "held":
-                for node in (N1, N2):
-                    self.node(node, "/unit-fault?holdSeats=2000", "POST")
+            hold = {"held": 2000, "long": 12000}.get(kind, 0)
+            for node in (N1, N2):
+                self.node(node, f"/unit-fault?holdSeats={hold}", "POST")
             rounds = int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS") or 3)
             built = [
                 self.late(f"built_late {kind}, to {target}", ship, target, kind)
-                for target in (N2, N1) * (1 if kind == "held" else rounds)
+                for target in (N2, N1) * (1 if hold else rounds)
             ]
             # The stop can come between a build ahead of it and the next mark: that move keeps its grids.
             bench.check(
@@ -988,7 +993,7 @@ class Rig:
             -1
         ]
         blocks = int(re.search(r"built again with (\d+) blocks", start)[1])
-        aboard = 2 if kind in ("standing", "subgrid") else 1
+        aboard = 2 if kind in ("standing", "long", "subgrid") else 1
         bench.check(
             f"{name}: the sessions follow the ship",
             leg["travelers"] >= aboard
@@ -1001,7 +1006,7 @@ class Rig:
         warned = _lines(bench, target, gave_up)[known:]
         bench.check(
             f"{name}: the node waits for a seat only for a time",
-            bool(warned) == (kind == "held"),
+            bool(warned) == (kind in ("held", "long")),
             str(warned)[:400],
         )
         return blocks

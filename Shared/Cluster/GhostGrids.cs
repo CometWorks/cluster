@@ -701,7 +701,7 @@ internal static partial class GhostGrids
                         sliced =>
                         {
                             ghost.Rebuilding = false;
-                            if (!Still())
+                            if (sliced?.Item1.Abandoned == true || !Still())
                                 return false;
                             Install(
                                 source,
