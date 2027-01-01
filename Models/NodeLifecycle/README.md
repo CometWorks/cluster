@@ -44,6 +44,7 @@ U-F2). See [Findings](#findings).
 - `Shared/Cluster/LeaseSelfFence.cs` (`HoldDue`, `FenceAfter`, `Frame`), `Shared/Patches/MySessionPatch.cs`
   (`BeforeUpdate`): the self-fence of SE-2340
 - `Shared/Cluster/SaveRetryPolicy.cs`: `RegistryUnreachable`, `RegistryNoAnswer`, `RegistryHoldPolicy`
+- `Shared/Cluster/ClusterHttp.cs`: `FromClosedListener`
 - `Shared/Cluster/VoxelJournalService.cs` (`WaitForCatchUp`), `HttpListenerBodyRead.cs`
 - `ClusterRegistry/GatewaySwap.cs` and `Docs/Gateway/GatewaySwap.md`
 
@@ -124,6 +125,7 @@ the TTL, or the rest of a network window that holds the node's lease), and holds
 | `PBeat` | The ownership heartbeat and its answer: renews the node lease, releases the hold, tells the node that it is Closed, and names the unit's owner at the unit epoch. The owner starts the resume of a unit it does not hold, unless `held` is that epoch; another node closes its grids and drops its resume. A Closed node told Empty leaves (`EmptyHeard`). 409 for a stale epoch, a lapsed lease or a Dead node fences the process | §4.3, §4.5 | `RegistryLoop`, `Heartbeat`, `GhostGrids.Flip` `ReconcileUnit`, `Resume`, `TickFlips` (while `IsServing`, which a Closed node still is) |
 | `LBeat` | The registration heartbeat: renews the node lease only. The same 409 | §4.3 | `RegistrationHeartbeat`, `Heartbeat` with `liveness` |
 | `BeatTimeout` | A request got no answer: the node holds | §9.5 | `NoteRegistryReachable`, `NoteRegistryFailure` |
+| `ClosingAnswer` | With `ClosingFences`: the listener of a Gateway that exits answers a request with a 404 of its own and the node takes it for a refusal | | `ClusterHttp.FromClosedListener` ends this |
 | `Sweep` | Every node with a lapsed lease is Dead; at the end of the same pass a lost owner's unit (Dead, Empty, gone or at another epoch) goes to a candidate at the next unit epoch | §4.4, §4.5 | `ExpireLeases`, `ReconcileUnits`, `ReassignTarget`, `UnitNodeLost` |
 | `StallKill` | The Registry declares a node Dead that still heartbeats, and reassigns its unit in the same pass. Only while it has seen no frame move: the game thread is stalled, or ran on with no heartbeat answered since (`recheck`), or the ownership heartbeat that carries the frame is silent | §4.4, §9.2 | `ExpireLeases` (`SimulationStallKill`), `ReconcileUnits` |
 | `CloseNode` | Active to Closed | §6.5 | `CloseNode`, `Heartbeat` |
@@ -183,13 +185,14 @@ the epoch of each one and a renewal that arrives late only makes a lease longer.
 | `EmptyHolds` | proposed: a node that reported Empty holds its simulation until it exits | the node runs on until it exits or its lease self-fence holds it (as built) |
 | `EmptyWaitsResume` | the U-F1 fix as built: the final pass waits for a resume in progress, and the Registry refuses Empty (503, no fence) while the node owns the unit at the row's epoch without having held it there | Empty while a resume runs (before the fix) |
 
-Three more switches are definitions in the module that a configuration can override:
+Four more switches are definitions in the module that a configuration can override:
 
 | Switch | Default | Set to the other value |
 | --- | --- | --- |
 | `LoseAnswers` | FALSE | the answer to an Empty report can get lost (`MarkEmptyLost`) |
 | `ClosedUnplanned` | FALSE | the Registry closed the node by itself, so no kill of the Empty process is planned |
 | `EmptyHeard` | TRUE, the U-F3 fix as built: a Closed node that a heartbeat tells Empty exits | it acts on Closed only and stays (before the fix) |
+| `ClosingFences` | FALSE, the SE-3452 fix as built: the 404 of a closing listener is no answer | it ends the node (before the fix) |
 
 The fixes of F1, F3, F4 and F5 have no switch: they are what the model does (`SelfFenced` and
 `recheck`; `Accepted`; `HoldAfter`; `RegistryStallEnd`).
@@ -207,6 +210,7 @@ The fixes of F1, F3, F4 and F5 have no switch: they are what the model does (`Se
 | S7 | `OneSimulating` | At most one node simulates the unit |
 | S8 | (removed) | `NoClaimOverCopy`, the proposed fix of F2 |
 | S9 | `ReachableNotDead` | A node that keeps its link, never freezes or sticks and is not stall-killed is never declared Dead, whatever the Registry is busy with |
+| S10 | `OnlyRefusedFenced` | Only the Registry's own refusal ends a node, never a Gateway that is going away |
 | U4 | `GrantToServing` | No sweep assigns a unit to a retiring node |
 | U1 | `UnitHandedOver` | After every sweep and every death, the row names no lost owner while there is a candidate |
 | L1 | `SuspectResolves` | A node whose lease lapsed heartbeats again or is declared Dead |
@@ -248,6 +252,7 @@ bounded by their constants.
 | [SE-3181](https://tasks.cometworks.se/tasks/SE-3181) | A closing node that a heartbeat tells Empty exits as after the answer to its report | `MarkEmptyLost`, `EmptyHeard`, `ClosedUnplanned` (U-F3) |
 | SE-2943 | Unit mode: the unit row lives on its owner node's lease, `ReconcileUnits` in the sweep, the final pass and the Empty report of a drain | U-F1 and U-F2, the three switches |
 | [SE-2727](https://tasks.cometworks.se/tasks/SE-2727) | A managed bundle's ready deadline is the start budget plus the node's catch-up maximum | No transition changes: the deadline makes `Failed` happen only after the node's own bounded wait, and Serving is not a model state |
+| [SE-3452](https://tasks.cometworks.se/tasks/SE-3452) | The 404 of a Gateway that is closing its listener counts as no answer (`ClusterHttp`, for every request a node sends). Before, it ended the node like a refusal | `ClosingAnswer` before the fix (`ClosingFences`), `BeatTimeout` since; S10 |
 | PR 324, SE-2104 | Gateway swap: the Gateway exits on purpose and another build takes over the registry within seconds | `GatewayCrash` then `GatewayStart`. The new process holds lease expiry for one TTL like any restarted Gateway |
 | PR 303, SE-2330 | A control request whose body stops arriving is closed after 15 s (`HttpListenerBodyRead`), without changing the node lease. Before, the node answered no control request while it still heartbeat, and was declared dead after 180 s | One cause less of a node that is Dead while it heartbeats, which is what `StallKill` stands for |
 | PR 325, SE-2155; PR 316, [SE-2392](https://tasks.cometworks.se/tasks/SE-2392) | Warm standby World Authority managed by Quasar; the heap watch acts on the live heap | Not modeled (World Authority) |
@@ -293,6 +298,13 @@ results as before.
 | `UnitsLostEmptyBefore.cfg` (CI) | as `UnitsFixedLive` | `LoseAnswers`, `ClosedUnplanned`, not `EmptyHeard` | L3 | violated (U-F3) | 168,519, 45,249 | 5 s |
 | `UnitsLostEmpty.cfg` (CI) | as `UnitsFixedLive` | `LoseAnswers`, `ClosedUnplanned` | L1 to L5, U2, U3 | pass | 944,324, 199,324 | 81 s |
 | `UnitsLostEmptySafe.cfg` (CI) | as `UnitsFixed` | `LoseAnswers`, `ClosedUnplanned` | S2, S3, S4, S6, S7, U1 | pass | 8,578,884, 1,632,924 | 19 s |
+
+2027-01-01, a test host (Linux), SE-3452, 4 workers and 4 GB heap per run.
+
+| Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| `UnitsGatewaySwapBefore.cfg` (CI) | 3, 1; 1, 0, 0, 1, 1, 0, 1, 0; 4 | `ReassignActive`, `EmptyWaitsResume`, `ClosingFences` | S10 | violated (SE-3452) | 82, 65 | 1 s |
+| `UnitsGatewaySwap.cfg` (CI) | 3, 1; 1, 0, 0, 1, 1, 0, 1, 0; 4 | `ReassignActive`, `EmptyWaitsResume` | S2, S3, S4, S6, S7, S10, U1 | pass | 2,369,710, 512,892 | 6 s |
 
 The state counts of the runs that end in a violation vary a little between runs, and so do the
 length and the steps of their traces.

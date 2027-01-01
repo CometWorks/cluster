@@ -479,7 +479,8 @@ public static class ClusterRuntime
     /// <summary>
     /// Orchestration.md §4.2: the registry ANSWERED, with a no. Any 4xx-class answer is a definitive
     /// rejection of this incarnation and must be treated as terminal - retry-with-backoff is reserved
-    /// for unreachability (no answer at all: connection refused, timeout, 5xx).
+    /// for unreachability (no answer at all: connection refused, timeout, 5xx). The 404 of a Gateway that is
+    /// closing its listener never gets here: <see cref="ClusterHttp"/> turns it into a refused connection (SE-3452).
     /// </summary>
     internal static bool IsDefinitiveRejection(Exception exception) =>
         exception is System.Net.Http.HttpRequestException { StatusCode: { } status }

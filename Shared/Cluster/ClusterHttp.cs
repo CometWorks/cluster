@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Threading;
@@ -11,13 +12,14 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// T-0321: every HTTP client the node opens to the registry or to a peer node. One handler in front of all of
-/// them, so four rules hold for every route without touching each call site:
+/// them, so five rules hold for every route without touching each call site:
 /// <list type="bullet">
 /// <item>the node's identity headers (node, epoch, host, pid) ride along, so the other side can log who asked;</item>
 /// <item>a request to the registry without a credential of its own gets the join token (SE-3344);</item>
 /// <item>each call is counted under its CHANNELS.md id and path, local or lan (<see cref="TransportCounters"/>);</item>
 /// <item>an explicit credential rejection (<see cref="ClusterNet.RejectionCode"/>) is acted on: from the REGISTRY it
-/// fences and exits this node; from a PEER it is reported to the registry and the caller carries on.</item>
+/// fences and exits this node; from a PEER it is reported to the registry and the caller carries on;</item>
+/// <item>the 404 of a listener that is closing is no answer (<see cref="FromClosedListener"/>, SE-3452).</item>
 /// </list>
 /// Timeouts, connection errors and 5xx pass through untouched: they are never a rejection.
 /// </summary>
@@ -146,6 +148,15 @@ internal static class ClusterHttp
     private static bool MayBeRejection(HttpResponseMessage response) =>
         (int)response.StatusCode is 401 or 403;
 
+    /// <summary>
+    /// SE-3452: an HttpListener that is closing answers the requests on its open connections itself, with a 404 in
+    /// HTML. Nobody ran the request, so it must count like a refused connection: a Gateway swap ended nodes that took
+    /// it for a rejection. The Gateway's and the nodes' own 404s are JSON or plain text and pass.
+    /// </summary>
+    private static bool FromClosedListener(HttpResponseMessage response) =>
+        response.StatusCode == HttpStatusCode.NotFound
+        && response.Content?.Headers.ContentType?.MediaType == "text/html";
+
     private sealed class Handler : DelegatingHandler
     {
         private static long s_pools;
@@ -179,6 +190,14 @@ internal static class ClusterHttp
             await TestLinkDelay.Delay(request.RequestUri, m_pool).ConfigureAwait(false); // SE-2193, SE-2192
             HttpResponseMessage response = await base.SendAsync(request, cancellationToken)
                 .ConfigureAwait(false);
+            if (FromClosedListener(response))
+            {
+                response.Dispose();
+                throw new HttpRequestException(
+                    HttpRequestError.ConnectionError,
+                    "the listener at " + request.RequestUri?.Authority + " is closing"
+                );
+            }
             await TestLinkDelay
                 .AfterResponse(
                     request.RequestUri,
