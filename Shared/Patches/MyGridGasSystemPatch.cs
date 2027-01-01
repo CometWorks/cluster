@@ -8,6 +8,7 @@ using HarmonyLib;
 using Sandbox;
 using Sandbox.Engine.Utils;
 using Sandbox.Game;
+using Sandbox.Game.Entities;
 using Sandbox.Game.GameSystems;
 using VRage.Game;
 using VRage.Game.ModAPI;
@@ -27,7 +28,7 @@ namespace Shared.Patches;
 /// ShouldPressurize(). Prefix/postfix pair: vanilla still clears the flag; the postfix restores it.</item>
 /// <item>GetOxygenAmount: unapplied saved rooms are the freshest pressure and are returned as-is; a capture
 /// landing inside a room rebuild returns the rooms from just before it (SE-3460), and waits the pool task out
-/// (the engine's own OnGridClosing idiom) only if that rebuild changes a room with oxygen in it.</item>
+/// (the engine's own OnGridClosing idiom) only if that rebuild changes a room with oxygen in it or a vent fills one.</item>
 /// <item>Trace: one <c>[Airtight]</c> line per imported grid when its first pass completes (consumed by
 /// ~/ws/se/se1/cluster-regression/bin/airtight-*; keep the format).</item>
 /// </list>
@@ -60,7 +61,7 @@ public static class MyGridGasSystemPatch
         public int PassStartedAtMs = -1;
         public bool Traced;
 
-        // SE-3460: the rooms from just before the running rebuild, null if a capture has to wait for it.
+        // SE-3460: the rooms from just before the running rebuild. It is null or gives null if a capture has to wait.
         public Func<OxygenRoom[]> RoomsBefore;
     }
 
@@ -172,9 +173,9 @@ public static class MyGridGasSystemPatch
         // up to 1.25 s on a large small-grid ship being built (SE-3460).
         if (__instance.m_isProcessingData && !__instance.m_backgroundTask.IsComplete)
         {
-            if (TryGet(__instance, out var state) && state.RoomsBefore != null)
+            if (TryGet(__instance, out var state) && state.RoomsBefore?.Invoke() is { } before)
             {
-                __result = state.RoomsBefore();
+                __result = before;
                 return false;
             }
             long start = Stopwatch.GetTimestamp();
@@ -221,7 +222,8 @@ public static class MyGridGasSystemPatch
     /// position. So a room the rebuild may split, join, open or cover at that position must not be saved as it was.
     /// If it has just the outside air (none in space) it is left out, as the new node makes the same room itself.
     /// With other oxygen in it a capture waits for the rebuild. The rebuild leaves the other rooms alone, so a
-    /// capture reads their amounts live, with what vents and characters did since.
+    /// capture reads their amounts live, with what vents and characters did since. It also waits if a vent has filled
+    /// one of the rooms left out, or a room the rebuild has made.
     /// </summary>
     internal static void KeepRooms(MyGridGasSystem system, List<IMySlimBlock> changed)
     {
@@ -263,13 +265,42 @@ public static class MyGridGasSystemPatch
         foreach (var room in system.m_rooms)
             if (room == outside || !touched.Contains(room))
                 kept.Add((room, room.StartingPosition));
+        var untouched = new HashSet<MyOxygenRoom>(kept.Select(k => k.Room));
         state.RoomsBefore = () =>
-            kept.Select(k => new OxygenRoom
-                {
-                    OxygenAmount = k.Room.OxygenAmount,
-                    StartingPosition = k.Start,
-                })
-                .ToArray();
+            VentFilled(system, untouched)
+                ? null
+                : kept.Select(k => new OxygenRoom
+                    {
+                        OxygenAmount = k.Room.OxygenAmount,
+                        // The corner the new node starts the outside from. If the grid grew, its old corner can be
+                        // in a room now, which would get what the outside has from rooms opened earlier.
+                        StartingPosition = k.Room == outside ? system.GridMin() : k.Start,
+                    })
+                    .ToArray();
+    }
+
+    /// <summary>
+    /// Oxygen gets into a room only through vents. True if one is at a room that has more than the outside air and is
+    /// not among the given ones. A vent's room is at its opening, in the vent's own cells or next to them.
+    /// </summary>
+    private static bool VentFilled(MyGridGasSystem system, HashSet<MyOxygenRoom> untouched)
+    {
+        float size = system.m_context.GridSize;
+        foreach (var vent in system.m_gasBlocks)
+        {
+            var block = (vent as MyCubeBlock)?.SlimBlock;
+            Vector3I min = (block?.Min ?? vent.Position) - 1,
+                max = (block?.Max ?? vent.Position) + 1;
+            var cells = new Vector3I_RangeIterator(ref min, ref max);
+            for (Vector3I cell = min; cells.IsValid(); cells.GetNext(out cell))
+                if (
+                    system.GetOxygenRoomForCubeGridPosition(ref cell) is { IsAirtight: true } room
+                    && !untouched.Contains(room)
+                    && room.OxygenAmount > room.MaxOxygen(size) * room.EnvironmentOxygen * 1.001f
+                )
+                    return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -278,8 +309,13 @@ public static class MyGridGasSystemPatch
     /// </summary>
     private static void KeepSavedRooms(MyGridGasSystem system)
     {
-        var rooms = system.m_savedRooms ?? [new OxygenRoom { StartingPosition = system.GridMin() }];
-        Of(system).RoomsBefore = BringsOxygen(system) ? null : () => rooms;
+        var saved = system.m_savedRooms;
+        Of(system).RoomsBefore = BringsOxygen(system)
+            ? null
+            : () =>
+                VentFilled(system, [])
+                    ? null
+                    : saved ?? [new OxygenRoom { StartingPosition = system.GridMin() }];
     }
 
     // A vent that came from another grid with the oxygen of its room there

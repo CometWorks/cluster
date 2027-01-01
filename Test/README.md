@@ -79,7 +79,8 @@ The oxygen of a copy made while a grid's rooms are rebuilt (SE-3460):
 runs the game's own room code on 3,000 random layouts of rooms, in space and in thin air, and adds or removes walls.
 It copies during the rebuild, loads the copy as the grid's new node does, and compares every cell with a copy made
 after the rebuild. It prints PASS when no oxygen is lost or doubled and no copy waited on a grid without oxygen
-aboard. The rooms from before, unchecked, are the known positive. A few seconds, no game process.
+aboard. The rooms from before, unchecked, are the known positive. Four more cases cover a grid that grows around its
+old corner and a vent that goes on filling a room during the rebuild. A few seconds, no game process.
 
 The text of a definition id asked for by many threads at once (SE-3155):
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/DefinitionIdText/DefinitionIdTextChecks.csproj`

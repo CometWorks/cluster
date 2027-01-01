@@ -31,7 +31,7 @@ AppDomain.CurrentDomain.AssemblyResolve += (_, e) =>
 };
 return OxygenRoomsChecks.Run();
 
-/// <summary>An airtight 1x1x1 block.</summary>
+/// <summary>An airtight 1x1x1 block, or an air vent.</summary>
 public class FakeBlock : DispatchProxy
 {
     public Vector3I At;
@@ -43,6 +43,7 @@ public class FakeBlock : DispatchProxy
             "get_Min" or "get_Max" or "get_Position" => At,
             "get_BlockDefinition" => Definition,
             "get_BuildLevelRatio" => 1f,
+            "get_GenerateAirtightAfterMerge" => false,
             _ => null,
         };
 }
@@ -54,7 +55,7 @@ static class OxygenRoomsChecks
     /// <summary>Cells that are either open or a full block.</summary>
     class Cells(HashSet<Vector3I> walls, float outside = 0) : IMyGasGridContext
     {
-        public Vector3I Min => Vector3I.Zero;
+        public Vector3I Min { get; set; } = Vector3I.Zero;
         public Vector3I Max => new(12, 4, 8);
         public float GridSize => 2.5f;
         public int GameTimeMs => 1_000_000;
@@ -77,12 +78,20 @@ static class OxygenRoomsChecks
         }
     }
 
-    static readonly ManualResetEventSlim Gate = new(true);
+    // Holds the rebuild before its work, and after it while the system still counts as rebuilding
+    static readonly ManualResetEventSlim Gate = new(true),
+        Rebuilt = new(),
+        Done = new(true);
 
     /// <summary>GenerateAirtightData without a live grid: the rooms of the cells, then the saved amounts.</summary>
-    static MyGridGasSystem Load(HashSet<Vector3I> walls, OxygenRoom[] saved, float outside)
+    static MyGridGasSystem Load(
+        HashSet<Vector3I> walls,
+        OxygenRoom[] saved,
+        float outside,
+        Vector3I min = default
+    )
     {
-        var cells = new Cells(walls, outside);
+        var cells = new Cells(walls, outside) { Min = min };
         var system = new MyGridGasSystem(cells)
         {
             m_forcePressurize = true,
@@ -109,10 +118,11 @@ static class OxygenRoomsChecks
     static Dictionary<Vector3I, float> Air(
         HashSet<Vector3I> walls,
         OxygenRoom[] saved,
-        float outside
+        float outside,
+        Vector3I min = default
     )
     {
-        MyGridGasSystem system = Load(walls, saved, outside);
+        MyGridGasSystem system = Load(walls, saved, outside, min);
         return new Cells(walls)
             .Open()
             .ToDictionary(
@@ -144,11 +154,18 @@ static class OxygenRoomsChecks
     static bool RefreshWithoutEmptyRooms(MyGridGasSystem __instance)
     {
         Gate.Wait();
+        if (__instance.m_gridExpanded)
+        {
+            __instance.m_gridExpanded = false;
+            __instance.ExpandAirtightData();
+        }
         foreach (IMySlimBlock block in __instance.m_addedBlocksSwap)
             __instance.AddBlock(block);
         __instance.m_addedBlocksSwap.Clear();
         __instance.RefreshTopRoom();
         __instance.RefreshDirtyRooms();
+        Rebuilt.Set();
+        Done.Wait();
         return false;
     }
 
@@ -189,6 +206,117 @@ static class OxygenRoomsChecks
             ((FakeBlock)(object)block).Definition = definition;
             return block;
         }
+
+        bool casesPass = true;
+        void Case(string name, bool ok, string found)
+        {
+            casesPass &= ok;
+            Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {name}: {found}");
+        }
+
+        // One room, 11 x 3 x 7 cells
+        HashSet<Vector3I> Hull()
+        {
+            var walls = new HashSet<Vector3I>();
+            for (int x = 0; x <= 12; x++)
+            for (int y = 0; y <= 4; y++)
+            for (int z = 0; z <= 8; z++)
+                if (x % 12 == 0 || y % 4 == 0 || z % 8 == 0)
+                    walls.Add(new Vector3I(x, y, z));
+            return walls;
+        }
+
+        // The outside keeps the oxygen of a room opened earlier. Then the grid grows, and the same rebuild closes a
+        // one-cell room around its old corner, which must stay empty.
+        {
+            HashSet<Vector3I> walls = Hull();
+            MyGridGasSystem source = Load(walls, [], 0);
+            Vector3I inside = new(2, 2, 2),
+                hole = new(0, 2, 2),
+                corner = new(-1, -1, -1),
+                low = new(-2, -2, -2);
+            source.GetOxygenRoomForCubeGridPosition(ref inside).OxygenAmount = 1000;
+            walls.Remove(hole);
+            source.m_deletedBlocks.Add(Block(hole));
+            source.StartRemoveBlocks();
+            source.m_backgroundTask.WaitOrExecute();
+            source.m_isProcessingData = false;
+            for (int i = 0; i < 27; i++)
+            {
+                Vector3I at = low + new Vector3I(i % 3, i / 3 % 3, i / 9);
+                if (at != corner && walls.Add(at))
+                    source.m_addedBlocks.Add(Block(at));
+            }
+            ((Cells)source.m_context).Min = low;
+            source.m_gridExpanded = true;
+            Gate.Reset();
+            source.StartRefreshRoomData();
+            using var release = new Timer(_ => Gate.Set(), null, 2000, Timeout.Infinite);
+            OxygenRoom[] during = source.GetOxygenAmount();
+            bool waited = source.m_backgroundTask.IsComplete;
+            float before = during[0].OxygenAmount;
+            Finish(source);
+            float after = Air(walls, source.GetOxygenAmount(), 0, low)[corner],
+                copied = Air(walls, during, 0, low)[corner];
+            Case(
+                "the grid grows around its old corner",
+                !waited && before > 0 && after == 0 && copied == 0,
+                $"outside {before:0} L, the closed cell {copied:0.0} L, a copy after the rebuild {after:0.0} L"
+            );
+        }
+
+        // A vent goes on filling during the rebuild. late: after the rebuild has made its rooms, before it ends.
+        void Vent(string name, bool open, Vector3I changed, bool late)
+        {
+            HashSet<Vector3I> walls = Hull();
+            if (open)
+                walls.Remove(changed);
+            MyGridGasSystem source = Load(walls, [], 0);
+            Vector3I vent = new(10, 2, 2);
+            IMyGasBlock gas = DispatchProxy.Create<IMyGasBlock, FakeBlock>();
+            ((FakeBlock)(object)gas).At = vent;
+            source.m_gasBlocks.Add(gas);
+            var added = new List<Vector3I> { changed };
+            if (!open) // a bulkhead
+                for (int y = 1; y < 4; y++)
+                for (int z = 1; z < 8; z++)
+                    added.Add(new Vector3I(changed.X, y, z));
+            foreach (Vector3I at in added.Distinct().Where(walls.Add))
+                source.m_addedBlocks.Add(Block(at));
+            Gate.Reset();
+            Rebuilt.Reset();
+            Done.Reset();
+            source.StartRefreshRoomData();
+            if (late)
+            {
+                Gate.Set();
+                Rebuilt.Wait();
+            }
+            source.GetOxygenRoomForCubeGridPosition(ref vent).OxygenAmount += 500;
+            using var release = new Timer(
+                _ =>
+                {
+                    Gate.Set();
+                    Done.Set();
+                },
+                null,
+                50,
+                Timeout.Infinite
+            );
+            OxygenRoom[] during = source.GetOxygenAmount();
+            Done.Set();
+            Finish(source);
+            float after = Air(walls, source.GetOxygenAmount(), 0).Values.Sum(),
+                copied = Air(walls, during, 0).Values.Sum();
+            Case(
+                name,
+                after > 499 && Math.Abs(after - copied) < 1,
+                $"{copied:0} L in the copy, {after:0} L in one after the rebuild"
+            );
+        }
+        Vent("a vent fills the room before it is split", false, new Vector3I(6, 2, 2), false);
+        Vent("a vent fills the part split off", false, new Vector3I(6, 2, 2), true);
+        Vent("a vent fills a room just closed", true, new Vector3I(0, 2, 2), true);
 
         var random = new Random(3460);
         int direct = 0,
@@ -272,7 +400,12 @@ static class OxygenRoomsChecks
             $"wrong oxygen on the new node: {wrong} (rooms from before, unchecked: {uncheckedWrong})"
         );
         bool pass =
-            wrong == 0 && dryWaits == 0 && uncheckedWrong > 0 && waits > 0 && direct > waits;
+            casesPass
+            && wrong == 0
+            && dryWaits == 0
+            && uncheckedWrong > 0
+            && waits > 0
+            && direct > waits;
         Console.WriteLine(pass ? "PASS" : "FAIL");
         return pass ? 0 : 1;
     }
