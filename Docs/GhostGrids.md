@@ -2096,6 +2096,14 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
 - A fast player counts for none of these until it slows down (SE-2899): one moving at `unit.fastMps` (500 m/s) or
   more, on foot or riding (a seated or standing player moves with its ship). A ship in a trade lane so wakes no unit
   along its way and pulls none to its node.
+- A player who only passes takes no base along (SE-3055): one moving at `unit.passMps` (30 m/s) or more gets no unit
+  that is slower than that from another node, whether anyone else is near the unit or not. The player sees and can hit
+  its ghosts meanwhile. This covers stations, parked ships and ships at work near a base, whoever owns them. The player
+  still loads offline units and keeps loaded ones from unloading, and gets the unit once it slows down near it. A unit
+  that is as fast, like a drone beside the player's ship, goes with the player as before. A ship about to dock or hit
+  something comes to that unit's node by the contact course, and a retiring node's units leave it whoever is near. On
+  a live cluster, placement moved static bases 2,525 times in 7 hours, and 543 of these moves took a base back to a
+  node it had left less than a minute before. Self-test `unit-placement`, rig `Test/flyover_scenario.py`.
 
 Placement sends units away from an overloaded player's node (SE-2913, SE-2917, `unit.spread`). Only a unit the
 player may reach soon has to be on the player's node: one within the player's near range, `unit.nearMeters` or the
@@ -3133,6 +3141,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away; how long a node is over `unit.nodeLoadUs` before a group or a unit kept loaded with nobody near moves; how long such a unit is on a slow node before it is paused |
 | `unit.loadMoveQuietSeconds` | 300 | a unit that was loaded on a node or moved there isn't moved for load again for this long (SE-3358; Registry). One moved for load doesn't go back in that time for a player who is only nearer (SE-3364) |
 | `unit.fastMps` | 500 | a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit |
+| `unit.passMps` | 30 | a player at this speed (m/s) or more takes no slower unit away from its node; 0: every player does (Registry) |
 | `unit.nodeLoadUs` | 600000 | a player's node sends units away only while its measured sim load is over this, us/s |
 | `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |
 | `unit.moveHorizonSeconds` | 120 | a unit moves only when its load over this many seconds pays for the move |

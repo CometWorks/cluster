@@ -1315,7 +1315,8 @@ internal sealed partial class DirectGateway
                             gap,
                             seconds,
                             now
-                        )
+                        ),
+                HandoverSetting("unit.passMps", 30)
             );
         if (pinned == null)
             decision = GoHome(row, registry.UnitPlaceOf(row.Unit), decision);
@@ -1527,7 +1528,8 @@ internal sealed partial class DirectGateway
     /// answers. <paramref name="idleUnload"/>: the row's pending unload is one placement asked for idleness.
     /// <paramref name="drainRefused"/>: <paramref name="drainTo"/> can't take the unit over now, so without a player near
     /// it unloads. <paramref name="staysAway"/>: whether the unit stays where it is although this player, so many meters and
-    /// seconds away, is the nearest (<see cref="StaysAway"/>).
+    /// seconds away, is the nearest (<see cref="StaysAway"/>). <paramref name="passMps"/>: a player this fast takes no
+    /// slower unit away from its node (SE-3055); 0: none is too fast.
     /// </summary>
     internal static UnitDecision DecideUnit(
         UnitRow row,
@@ -1543,7 +1545,8 @@ internal sealed partial class DirectGateway
         string? drainTo = null,
         bool idleUnload = false,
         bool drainRefused = false,
-        Func<PlayerPlace, double, double, bool>? staysAway = null
+        Func<PlayerPlace, double, double, bool>? staysAway = null,
+        double passMps = 0
     )
     {
         if (row.Offline)
@@ -1676,6 +1679,27 @@ internal sealed partial class DirectGateway
             }
             if (nearestGap >= near)
                 return default;
+        }
+        // SE-3055: a player who flies past would take a whole base along and lose it again seconds later. Only a player
+        // who is slow enough to stay takes a unit that is slower than that; a ghost is enough for the others. Ships that
+        // come close enough to touch meet on one node by the contact course.
+        if (at.Speed < passMps)
+        {
+            (soonest, nearestGap, soonSeconds) = Soonest(
+                players,
+                at.X,
+                at.Y,
+                at.Z,
+                at.Radius,
+                p => p.Speed < passMps,
+                wake
+            );
+            if (
+                soonest is not { } stays
+                || spread is { } reach && nearestGap >= reach.NearOf(stays)
+            )
+                return default;
+            closest = stays;
         }
         if (closest.Node == row.Owner.Node || nearestGap >= wake)
             return default;
