@@ -307,6 +307,7 @@ internal static class FactoryRoutes
             oneWay = 0,
             byItem = 0,
             byOwner = 0,
+            circuitsCompared = 0,
             circuitsWrong = 0;
         bool Differs(Func<bool> differs)
         {
@@ -334,8 +335,10 @@ internal static class FactoryRoutes
             if (mine && from.ConveyorEndpoint.CubeBlock.OwnerId != to.ConveyorEndpoint.CubeBlock.OwnerId)
                 byOwner++;
         }
-        foreach (var end in ends)
+        // The game's answer takes a search for each pair: all blocks of a small grid can take half a minute.
+        foreach (var end in ends.Where(_ => random.Next(ends.Length) < 150))
         {
+            circuitsCompared++;
             long mine = circuit((MyCubeBlock)end);
             if (
                 Differs(() =>
@@ -351,6 +354,7 @@ internal static class FactoryRoutes
         {
             conveyors = ends.Length,
             circuits = ends.Select(end => circuit((MyCubeBlock)end)).Distinct().Count(),
+            circuitsCompared,
             circuitsWrong,
             compared = count,
             yes,
