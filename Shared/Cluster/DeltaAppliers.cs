@@ -23,6 +23,8 @@ using VRage.Game.ObjectBuilders.ComponentSystem;
 using VRage.ModAPI;
 using VRage.ObjectBuilders;
 using VRageMath;
+using DoorStatus = Sandbox.ModAPI.Ingame.DoorStatus;
+using IMyDoor = Sandbox.ModAPI.Ingame.IMyDoor;
 
 namespace ClusterPlugin;
 
@@ -804,19 +806,22 @@ internal static class DeltaAppliers
 
     /// <summary>SE-3414: a door goes on as in a grid that is built: from where it is in the new state, in the direction of its
     /// switch. Also when only its place changed: someone can open and close it between two states, and a door that had
-    /// stopped here would stay half open after the start.</summary>
+    /// stopped here would stay half open after the start. The clients move a door to the end its status names, so they get the
+    /// status as well: an older one would turn their door around.</summary>
     private static void ApplyDoor(MyDoorBase door, MyObjectBuilder_DoorBase saved)
     {
         switch (door, saved)
         {
             case (MyAirtightDoorGeneric airtight, MyObjectBuilder_AirtightDoorGeneric builder):
                 airtight.m_currOpening = MathHelper.Clamp(builder.CurrOpening, 0f, 1f);
-                // As after Init: what waits for an opened door isn't told a second time.
-                airtight.m_initUpdate = true;
                 if (airtight.m_open.Value == builder.Open)
                     airtight.OnOpenChanged(null);
                 else
                     airtight.m_open.Value = builder.Open;
+                DoorStatus status = ((IMyDoor)airtight).Status;
+                airtight.m_syncTargetStatus.Value = status;
+                // As after Init: what waits for an opened door isn't told a second time.
+                airtight.m_initUpdate = status is DoorStatus.Open or DoorStatus.Closed;
                 return;
             case (MyDoor sliding, MyObjectBuilder_Door { Opening: >= 0 } builder):
                 sliding.m_currOpening = MathHelper.Clamp(builder.Opening, 0f, sliding.MaxOpen);
@@ -827,6 +832,7 @@ internal static class DeltaAppliers
                     : -sliding.m_openingSpeed;
                 sliding.m_lastUpdateTime = MySandboxGame.TotalGamePlayTimeInMilliseconds;
                 sliding.NeedsUpdate |= MyEntityUpdateEnum.EACH_FRAME;
+                sliding.m_syncTargetStatus.Value = ((IMyDoor)sliding).Status;
                 return;
             case (MyAdvancedDoor gate, MyObjectBuilder_AdvancedDoor builder):
                 gate.m_open.Value = builder.Open;
