@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Sandbox.Game;
+using Sandbox.Game.Components;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
@@ -24,6 +25,13 @@ internal static class Settings
             string at = $"@{block.Position.X},{block.Position.Y},{block.Position.Z}";
             all["name" + at] = block.CustomName.ToString();
             all["data" + at] = block.CustomData;
+            // DIS-202: what it takes to use the block.
+            all["owner" + at] = $"{block.OwnerId}|{block.IDModule?.ShareMode}";
+            if (block.UseObjectsComponent is MyUseObjectsComponent use)
+                all["spots" + at] = string.Join(
+                    ',',
+                    use.DetectorInteractiveObjects.Values.Select(spot => spot.DetectorName).Order()
+                );
             for (int i = 0; i < block.InventoryCount; i++)
                 all[$"items{i}{at}"] = GridView.Items(MyEntityExtensions.GetInventory(block, i));
             if (block is MyTextPanel { PanelComponent: { } lcd })

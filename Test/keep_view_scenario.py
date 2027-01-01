@@ -56,6 +56,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              what A sees then (ask for it; it only counts)
   settings   blocks of node-1's station are switched and set: B, on node-2 all the time, sees it soon after, and nothing
              jumps back when A changes its node. Then 200 lights blink: what that costs (SE-3228, ask for it)
+  usable     the station and the ship change their nodes: both players have every block's owner and the spots to use it at
+             (DIS-202, ask for it)
   behind     node-1 builds its ghost of a station again, which got 400 and then 1,200 blocks meanwhile that nobody told
              node-1 of. The players there see them, and the station stays on the screen (SE-3202, ask for it)
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
@@ -199,6 +201,7 @@ ON_REQUEST = (
     "frames_crew",
     "own_edit",
     "settings",
+    "usable",
     "behind",
     "many_texts",
     "streamed",
@@ -3302,6 +3305,62 @@ class Rig:
             "settings: 200 blinking lights send less than 5 kB a second",
             0 < cost[N1].get("settingsBytes", 0) < 30 * 5000,
             str(cost),
+        )
+
+    def usable(self) -> None:
+        """DIS-202: doors, containers and panels that can't be opened until they are ground down and welded again. The
+        station and the ship change their nodes, together and alone: each time both players have every block's owner and
+        the spots to use it at, as the grid's node has them."""
+        grid, ship = self.station["grid"], self.ship["grid"]
+        self.sit()
+        self.node(
+            self.owner(grid), f"/keep-view-settings?grid={grid}&what=build", "POST"
+        )
+        time.sleep(5)
+        rows = []
+
+        def compare(how: str) -> None:
+            off: dict = {}
+            count = 0
+
+            def right() -> bool:
+                nonlocal count
+                off.clear()
+                for each in (grid, ship):
+                    path = f"/keep-view-settings?grid={each}"
+                    want = {
+                        k: v
+                        for k, v in self.node(self.owner(each), path).items()
+                        if k.startswith(("owner@", "spots@"))
+                    }
+                    count = max(count, sum(k.startswith("spots@") for k in want))
+                    for name, client in (("A", A), ("B", B)):
+                        has = self.shown(client, grid=each, what="settings")
+                        for k, v in want.items():
+                            if has.get(k) != v:
+                                off[f"{name} {each} {k}"] = [v, has.get(k)]
+                return not off
+
+            _poll(right, 15, interval=1)
+            rows.append({"how": how, "blocks": count, "off": dict(off)})
+            print("USABLE " + json.dumps(rows[-1]), flush=True)
+
+        compare("at first")
+        for number in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS", 3))):
+            for how, moves in (
+                ("station", (grid,)),
+                ("ship", (ship,)),
+                ("both", (grid, ship)),
+            ):
+                for each in moves:
+                    self.pin(each, N1 if self.owner(each) == N2 else N2)
+                self.follow(A, self.owner(ship))
+                time.sleep(3)
+                compare(f"{how} {number + 1}")
+        self.bench.check(
+            "usable: both players have the owner and the use spots of every block",
+            not any(row["off"] for row in rows) and rows[0]["blocks"] >= 4,
+            json.dumps([row for row in rows if row["off"]] or rows[0])[:900],
         )
 
     def behind(self) -> None:
