@@ -16,6 +16,7 @@ using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
 using SpaceEngineers.Game.Entities.Blocks;
 using SpaceEngineers.Game.Entities.Blocks.SafeZone;
+using SpaceEngineers.Game.ModAPI.Ingame;
 using VRage;
 using VRage.Game;
 using VRage.Game.Components;
@@ -445,6 +446,62 @@ internal static partial class GhostGrids
                 else
                     Try(block, block.RecreateConstraintInternal);
     }
+
+    /// <summary>SE-3458, game thread, every unit pass: what is locked is held, whatever broke it. Connectors that lost their
+    /// link are linked again. A connector or gear whose other grid is out of reach lets go, so that the pass makes two units
+    /// of them.</summary>
+    private static void CheckLocks(List<MyCubeGrid> grids)
+    {
+        var links = new List<(long Block, MyCubeGrid Other)>();
+        foreach (MyCubeGrid grid in grids)
+            if (MyCubeGridGroups.Static.Physical.GetNode(grid) is { } node)
+                foreach (var link in node.ChildLinks)
+                    if (link.Value.NodeData is { MarkedForClose: false } other && !IsGhost(other))
+                        links.Add((link.Key, other));
+        foreach ((long id, MyCubeGrid linked) in links)
+            switch (MyEntities.GetEntityById(id))
+            {
+                case MyShipConnector { Connected: true, m_other: { } other } half:
+                    (MyShipConnector block, other) = half.IsMaster ? (half, other) : (other, half);
+                    if (FarDocks.Apart(block, other))
+                        LetGoFar(block, other);
+                    else if (LostLink(block, other))
+                    {
+                        Try(block, block.RecreateConstraintInternal);
+                        if (block.m_constraint is { InWorld: true })
+                            Log(
+                                "connector "
+                                    + block.EntityId
+                                    + " of grid "
+                                    + block.CubeGrid.EntityId
+                                    + " had lost its link to grid "
+                                    + other.CubeGrid.EntityId
+                                    + ": linked again"
+                            );
+                    }
+                    break;
+                case MyLandingGear { LockMode: LandingGearMode.Locked } gear
+                    when FarDocks.Apart(gear, linked):
+                    gear.ResetLockConstraint(false);
+                    Log(
+                        "gear "
+                            + id
+                            + " of grid "
+                            + gear.CubeGrid.EntityId
+                            + " was locked to grid "
+                            + linked.EntityId
+                            + " out of its reach: unlocked"
+                    );
+                    break;
+            }
+    }
+
+    private static bool LostLink(MyShipConnector block, MyShipConnector other) =>
+        block.m_constraint is not { InWorld: true }
+        && !(block.CubeGrid.IsStatic && other.CubeGrid.IsStatic)
+        && block.CubeGrid.Physics is { Enabled: true, IsInWorld: true } body
+        && other.CubeGrid.Physics is { Enabled: true, IsInWorld: true } others
+        && body.HavokWorld == others.HavokWorld;
 
     private static void LetGoFar(MyShipConnector block, MyShipConnector other)
     {

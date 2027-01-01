@@ -133,6 +133,18 @@ internal static class DockHandoverRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Apart(ids, meters)));
             }
         );
+        // POST /dock-break-test?grid=&meters= - SE-3458: the links of the grid's docked connectors and locked gears leave
+        // the Havok world, as the fault left them, and the grid moves that far along X.
+        TestRoutes.Add(
+            "POST",
+            "/dock-break-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                double meters = TestRoutes.Double(context, "meters");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Break(id, meters)));
+            }
+        );
         // GET /dock-handover-test-state?grids=a,b,..&base= - each grid's pose, motion, connectors and gears, and its
         // pose in the base grid's frame.
         TestRoutes.Add(
@@ -289,6 +301,23 @@ internal static class DockHandoverRoutes
         if (block.IsMaster)
             block.TryConnect();
         return new { connected = block.Connected, master = block.IsMaster };
+    }
+
+    private static object Break(long id, double meters)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        var links = grid.GetFatBlocks<MyShipConnector>()
+            .Select(block => block.m_constraint)
+            .Concat(grid.GetFatBlocks<MyLandingGear>().Select(gear => gear.m_constraint))
+            .Where(link => link is { InWorld: true })
+            .ToList();
+        foreach (Havok.HkConstraint link in links)
+            grid.Physics.HavokWorld.RemoveConstraint(link);
+        if (meters != 0)
+            grid.PositionComp.SetPosition(
+                grid.PositionComp.GetPosition() + new Vector3D(meters, 0, 0)
+            );
+        return new { broken = links.Count };
     }
 
     private static object Apart(long[] ids, double meters)

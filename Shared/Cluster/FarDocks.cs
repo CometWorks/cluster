@@ -1,5 +1,7 @@
 using HarmonyLib;
+using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
+using SpaceEngineers.Game.Entities.Blocks;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -19,6 +21,10 @@ internal static class FarDocks
 
     internal static bool Apart(MyShipConnector block, MyShipConnector other) =>
         Vector3D.DistanceSquared(Face(block), Face(other)) > MaxMeters * MaxMeters;
+
+    internal static bool Apart(MyLandingGear gear, MyCubeGrid linked) =>
+        linked.PositionComp.WorldAABB.DistanceSquared(gear.PositionComp.GetPosition())
+        > MaxMeters * MaxMeters;
 
     private static Vector3D Face(MyShipConnector block) =>
         Vector3D.Transform(block.ConnectionPosition, block.CubeGrid.WorldMatrix);

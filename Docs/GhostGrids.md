@@ -624,7 +624,9 @@ target decides for each grid, and one that can't be kept is built again alone:
   their state, one unit with nothing that held it together (SE-3458). Once all bodies are back, `HoldKept` makes each
   link anew for the place the grids have then. Saves made before this fix can have docked grids far apart, and the game
   docks such a pair again at the distance it finds. `FarDocks` undocks connectors that are more than 50 m apart, here
-  and whenever the game is about to connect a loaded pair, so that they become two units.
+  and whenever the game is about to connect a loaded pair, so that they become two units. The unit pass checks all locks
+  too (`CheckLocks`): connectors that lost their link get it again, and a connector or gear whose other grid is out of
+  reach lets go.
 - **Pilots.** The bodies come from the unit's state and sit down in the seats that are there.
 - **Mods' logic.** The logic of a block or grid ends and starts anew from the unit's state, as a build does it, since its
   memory is that of a copy that did nothing. All of the unit's logic ends before any starts: a mod can keep a table of

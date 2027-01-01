@@ -463,8 +463,9 @@ antennas must keep its frames under `--limit` ms.
 
 `python Test/docked_return_scenario.py` (P2-DOCKED-RETURN, SE-3458) needs no client. A ship docked to a base, one locked to
 it by a gear and one by a magnetic plate go to the other node and back, twice, with each grid as the unit's root in turn.
-After every start all are locked and their links are in the physics world, and at the end they move with the base. A pair
-that a save has docked 5 km apart undocks and becomes two units.
+After every start all are locked and their links are in the physics world, and at the end they move with the base. A link
+that leaves the physics world comes back, and a ship 500 m from what it is locked to lets go. A pair that a save has
+docked 5 km apart undocks and becomes two units.
 
 `python Test/docked_names_scenario.py` (P2-DOCKED-NAMES, SE-3292) has one client. Three drones are docked to a platform
 on each node when the player logs in. Once undocked, each has to have a row of its own in the remote access list.

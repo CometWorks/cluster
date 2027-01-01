@@ -8,6 +8,8 @@ docked ship and the ship on the gear. The root starts first, when the grid it ho
 
   flips  the unit goes to node-2 and back, twice. After each start every connector and gear is locked and its link is in the
          physics world. At the end the base alone gets a speed of 10 m/s: the others move with it
+  lost   the docked ship's link is taken out of the physics world: the node's check puts it back. The gear ship's and, in
+         the last round, the docked ship's are taken out and the ship moved 500 m: they let go and are units of their own
   far    a docked pair is built from a save in which the two are 5 km apart: they undock and become two units
 
 Prints a line per check and PASS or FAIL.
@@ -133,6 +135,38 @@ class Run:
         self.check("the base moves", moved > 3, moved)
         self.check("all move with it", max(gaps.values()) < 0.5, gaps)
 
+    def two_units(self, label: str, grids: list[int]) -> None:
+        def apart() -> bool:
+            # The base may form a unit with the loose ships beside it.
+            ids = ",".join(map(str, grids))
+            seen = self.node(N1, f"/lifecycle-test-state?ids={ids}")
+            units = {entry["unit"] for entry in seen["entities"]}
+            return len(units) == 2 and 0 not in units
+
+        try:
+            ok = bool(wait_until(apart, 30, "two units"))
+        except Exception:  # noqa: BLE001 - the check reports it
+            ok = False
+        self.check(label, ok, grids)
+
+    def lost(self) -> None:
+        ship, geared = self.grids["docked"], self.grids["geared"]
+        broken = self.node(N1, f"/dock-break-test?grid={ship}&meters=0", "POST")
+        self.check("lost: the link is out", broken["broken"] == 1, broken)
+        self.settle("lost: the link is back", N1)
+        self.leave(geared, "the gear ship")
+        if self.first == "geared":
+            self.leave(ship, "the docked ship")
+
+    def leave(self, grid: int, name: str) -> None:
+        self.node(N1, f"/dock-break-test?grid={grid}&meters=500", "POST")
+        time.sleep(3)
+        state = self.state(N1)[str(grid)]
+        links = [c["other"] for c in state["connectors"]]
+        links += [g["attached"] for g in state["gears"]]
+        self.check(f"lost: {name} let go", links == [0], links)
+        self.two_units(f"lost: {name} is in another unit", [self.base, grid])
+
     def far(self) -> None:
         path = (
             f"/dock-far-test?ship={self.grids['docked']}&base={self.base}&meters=5000"
@@ -146,18 +180,7 @@ class Run:
         other = [[c["other"] for c in g["connectors"]] for g in state.values()]
         self.check("far: they undocked", other == [[0], [0]], state)
 
-        def apart() -> bool:
-            # The base may form a unit with the loose ships beside it.
-            ids = ",".join(map(str, self.ids))
-            seen = self.node(N1, f"/lifecycle-test-state?ids={ids}")
-            units = {entry["unit"] for entry in seen["entities"]}
-            return len(units) == 2 and 0 not in units
-
-        try:
-            ok = bool(wait_until(apart, 30, "two units"))
-        except Exception:  # noqa: BLE001 - the check reports it
-            ok = False
-        self.check("far: they are in two units", ok, self.ids)
+        self.two_units("far: they are in two units", self.ids)
 
 
 def scenario(bench) -> None:
@@ -167,7 +190,9 @@ def scenario(bench) -> None:
         run = Run(bench, first, (100000.0, 5000.0 * i, 30000.0))
         run.setup()
         run.flips()
-        run.far()
+        run.lost()
+        if first != "geared":
+            run.far()
 
 
 def main() -> int:
