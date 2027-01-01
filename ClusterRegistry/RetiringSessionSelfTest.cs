@@ -807,6 +807,115 @@ internal static partial class SelfTest
         Check(asked.IsEmpty, "a body that died offline does not come back: " + Asked());
     }
 
+    /// <summary>SE-3445: a body that waits for the grids around it keeps its receiver while another node comes to have the
+    /// fewest units, so it waits for flip.readyWaitSeconds once. A receiver that retires or serves no more is replaced.
+    /// </summary>
+    private static void TestRetiringBodyReceiver()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("retiring-body-receiver: " + what);
+        }
+        const BindingFlags flags =
+            BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance;
+        using var bed = new UnitsOnlyGatewayBed();
+        var asked = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        bed.Answer = route =>
+        {
+            asked.Enqueue(route.Split('?')[0]);
+            return (409, "{}");
+        };
+        GatewayRegistry registry = bed.Registry;
+        NodeRegistration one = registry.Nodes().Single(x => x.Node == "one");
+        NodeRegistration three = registry.RegisterNode(
+            Join("three", "127.0.0.1:28482", Guid.NewGuid()) with
+            {
+                ControlEndpoint = one.ControlEndpoint!.Replace("/one", "/three"),
+            }
+        );
+        registry.Heartbeat(three.Node, three.Epoch, serving: true);
+        bed.Gateway.TestNodeRegions = new[] { "one", "two", "three" }.ToDictionary(
+            x => x,
+            _ => GatewayOptions.HomeRegion
+        );
+        // Client 501 is connected and ready; its body stands alone on "two". Both receivers say what they lack, and no
+        // list was made for the body yet: it waits.
+        object session = ((System.Collections.IDictionary)bed.Field("_clients")!)[501UL]!;
+        FieldInfo channel = session.GetType().GetField("Client", flags)!;
+        channel.SetValue(
+            session,
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
+                typeof(DirectClientChannel)
+            )
+        );
+        session.GetType().GetField("WorldReady", flags)!.SetValue(session, true);
+        var lacked = (System.Collections.Concurrent.ConcurrentDictionary<
+            string,
+            (long, DirectGateway.LackedGrids)
+        >)
+            bed.Field("_lackedGrids")!;
+        foreach (NodeRegistration node in new[] { one, three })
+            lacked[node.Node] = (node.Epoch, new(0, []));
+        registry.BeginRetiring(["two"], "rotation");
+
+        MethodInfo drain = typeof(DirectGateway).GetMethod("DrainBodiesAlone", flags)!;
+        var follows = (System.Collections.ICollection)bed.Field("_characterFollows")!;
+        void Drain(string[] serving, params string[] retiring)
+        {
+            Array[] each = [.. serving.Select(bed.Served)];
+            Array reports = Array.CreateInstance(
+                each[0].GetType().GetElementType()!,
+                serving.Length
+            );
+            for (int i = 0; i < each.Length; i++)
+                reports.SetValue(each[i].GetValue(0), i);
+            drain.Invoke(bed.Gateway, [registry, reports, new HashSet<string>(retiring)]);
+            Check(SpinWait.SpinUntil(() => follows.Count == 0, 5000), "the move ends");
+        }
+        object Waiting() =>
+            ((System.Collections.IDictionary)bed.Field("_bodiesToCome")!)[501UL]
+            ?? throw new InvalidOperationException("retiring-body-receiver: the body waits");
+        string Receiver() =>
+            (string)Waiting().GetType().GetField("Receiver", flags)!.GetValue(Waiting())!;
+        FieldInfo since = typeof(DirectGateway)
+            .GetNestedType("BodyToCome", BindingFlags.NonPublic)!
+            .GetField("Since", flags)!;
+        void Age(int seconds) =>
+            since.SetValue(Waiting(), (long)since.GetValue(Waiting())! - seconds * 1000L);
+
+        string[] both = ["one", "three"];
+        registry.CreateUnit(9601, "three");
+        Drain(both, "two");
+        Check(Receiver() == "one", "the node with the fewest units is the receiver");
+        Age(20);
+        registry.CreateUnit(9602, "one");
+        registry.CreateUnit(9603, "one");
+        Drain(both, "two");
+        Check(Receiver() == "one", "it stays the receiver when another node has fewer units");
+        Check(asked.IsEmpty, "the body still waits: " + string.Join(",", asked));
+
+        Drain(both, "two", "one");
+        Check(Receiver() == "three", "a receiver that retires is replaced");
+        registry.CreateUnit(9604, "three");
+        registry.CreateUnit(9605, "three");
+        Drain(both, "two");
+        Check(Receiver() == "three", "and the new one stays");
+        Drain(["one"], "two");
+        Check(Receiver() == "one", "a receiver that serves no more is replaced");
+
+        Age(20);
+        registry.CreateUnit(9606, "one");
+        registry.CreateUnit(9607, "one");
+        Drain(both, "two");
+        Age(11);
+        Drain(both, "two");
+        Check(
+            asked.Any(x => x.StartsWith("one/")) && !asked.Any(x => x.StartsWith("three/")),
+            "31 s after the wait began the body is sent to its receiver: " + string.Join(",", asked)
+        );
+    }
+
     /// <summary>SE-3032: an online body's target is woken before the source lets go of anything, and a target that
     /// can't be woken still gets the body.</summary>
     private static void TestCharacterHopWakes()

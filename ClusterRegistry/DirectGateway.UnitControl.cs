@@ -341,7 +341,7 @@ internal sealed partial class DirectGateway
         var retired = retiring.ToHashSet();
         foreach (string node in retiring)
         {
-            if (DrainReceiver(registry, node, served, retired) is not { } receiver)
+            if (DrainReceiver(registry, node, served, retired) is not { } next)
                 continue;
             long epoch = registry.Nodes().FirstOrDefault(x => x.Node == node)?.Epoch ?? 0;
             foreach (ulong client in BodiesAloneOn(registry, node))
@@ -353,6 +353,7 @@ internal sealed partial class DirectGateway
                     && registry.LostBodySave(client, node, answered) == null
                 )
                     continue;
+                string receiver = ReceiverOfBody(client, served, retired) ?? next;
                 if (BodyWaitsForGrids(registry, client, receiver))
                     continue;
                 if (SendBodyAlone(client, node, receiver, $"its node {node} retires"))

@@ -1762,6 +1762,8 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   `flip.readyWaitSeconds`. A hot spare has none, and the grids the client kept stood still for 25 s until it had built
   them. The Registry lists them for the receiver as if the body were there already, and each heartbeat of a node says
   which grids of its last list it lacks (`Lacked`). A node of an older build doesn't say, so nothing waits for it.
+  The body keeps its receiver while that node serves and stays, also when another one comes to have fewer units
+  (SE-3445).
 - A clean stop closes the nodes as soon as the last player left, before that player's logoff save is sent. The
   Registry takes the reports of a Closed node's living bodies while their rows name the node, and the node goes Empty
   only after the Registry answered a report sampled after the final unit saves, with a new save of every body alone
@@ -3080,7 +3082,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
 | `flip.overlapShapes` | true | a pair at rest is decided by the shapes of the blocks that share cells, in the game's placement query (SE-3029); `false` = at rest only a full armor cube inside a full armor cube counts |
 | `flip.overlapWaitSeconds` | 30 | for this long after the target's first `overlap` answer such answers are not counted among `flip.attempts`, and the owner announces again at once; `0` = each one counts |
-| `flip.readyWaitSeconds` | 30 | how long a flip waits for a target that is not ready, while the owner simulates on: for the missing grids of its shadow, built over several frames, and for answers to its announcements, which don't count among `flip.attempts` that long; a shadow that is still being built then gets up to that long again, with more of each frame (SE-3398); also how long an online player's body alone waits on a retiring node for the grids around it; 0 or `flip.keepView` off = no wait |
+| `flip.readyWaitSeconds` | 30 | how long a flip waits for a target that is not ready, while the owner simulates on: for the missing grids of its shadow, built over several frames, and for answers to its announcements, which don't count among `flip.attempts` that long; a shadow that is still being built then gets up to that long again, with more of each frame (SE-3398); also how long an online player's body alone waits on a retiring node for the grids around it; 0 = no wait, and with `flip.keepView` off only that body waits |
 | `flip.keepView` | true | a client keeps its grids when its node changes (see "Keeping the client's view"); false: the target streams them again. Works at once, without a restart; switched on again, a node still streams what it registered while the key was off |
 | `flip.keepViewSeconds` | 10 | what the target doesn't have after this long is removed from the client, unless the Registry still lists it nearby (SE-3141) |
 | `flip.directView` | true | between two nodes of a region other than the Gateway's, the source sends the state of a player's view straight to the target (SE-3074); false: it goes through the Gateway. Works live, read by the source at each change |

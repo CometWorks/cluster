@@ -61,6 +61,19 @@ internal sealed partial class DirectGateway
         }
     }
 
+    /// <summary>SE-3445: the receiver a body waits for already, while that node serves and stays. Without a hot spare the
+    /// node with the fewest units changes during a drain, and each change started the wait over.</summary>
+    private string? ReceiverOfBody(
+        ulong client,
+        HashSet<string> served,
+        HashSet<string> retiring
+    ) =>
+        _bodiesToCome.TryGetValue(client, out BodyToCome? body)
+        && served.Contains(body.Receiver)
+        && !retiring.Contains(body.Receiver)
+            ? body.Receiver
+            : null;
+
     private bool BodyWaitsForGrids(GatewayRegistry registry, ulong client, string receiver)
     {
         // Nobody watches an offline player's surroundings, and without placement there are no lists.
