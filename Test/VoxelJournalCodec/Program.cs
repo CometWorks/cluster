@@ -196,3 +196,45 @@ VoxelJournalCoverage.KeepBothCuts(Vector3I.Zero, new Vector3I(2), cube, new byte
 if (cube[26] != 0 || cube.Count(value => value == 0) != 1)
     throw new Exception("The merge must index both boxes in x, y, z order");
 Console.WriteLine("PASS dirty capture keeps the local and the foreign cut");
+
+var directory = Directory.CreateTempSubdirectory();
+try
+{
+    var file = Path.Combine(directory.FullName, "rocks.json");
+    var manifest = EncounterManifest.Load(file);
+    var rock = new EncounterRock(1, "TorusWithManyTunnels_256x128x256", -3.25, 4, 5, 120);
+    var other = new EncounterRock(2, rock.Prefab, 5, 4, 5, 120);
+    if (!manifest.Apply(rock, 0) || manifest.Apply(rock, 0) || !manifest.Apply(other, 0))
+        throw new Exception("Repeated or concurrent spawn");
+    rock = rock with { GridId = 42 };
+    if (!manifest.Apply(rock, 0) || manifest.Apply(rock with { GridId = 43 }, 0))
+        throw new Exception("Lost or replaced the facility association");
+    manifest.Save(file, 0);
+    manifest = EncounterManifest.Load(file);
+    EncounterRock[] Active() =>
+        System.Text.Json.JsonSerializer.Deserialize<EncounterRock[]>(manifest.Snapshot());
+    var rows = Active();
+    if (rows.Length != 2 || !rows.Contains(rock) || !rows.Contains(other))
+        throw new Exception("Lost a prefab instance on restart");
+    if (!manifest.Apply(rock with { Prefab = null }, 1))
+        throw new Exception("Removal ignored");
+    manifest.Save(file, 1);
+    manifest = EncounterManifest.Load(file);
+    if (
+        manifest.Apply(rock, 2)
+        || manifest.Apply(rock with { GridId = 0 }, 2)
+        || Active().Single() != other
+    )
+        throw new Exception("Late spawn recreated removed rock");
+    manifest.Save(file, 122);
+    manifest = EncounterManifest.Load(file);
+    if (manifest.Apply(rock with { GridId = 0 }, 122) || Active().Single() != other)
+        throw new Exception("Expired request or permanent rock mishandled");
+    Console.WriteLine(
+        "PASS encounter retry, concurrent instances, retirement and authority restart"
+    );
+}
+finally
+{
+    directory.Delete(true);
+}
