@@ -1312,8 +1312,16 @@ snapshot until it was built again, also for a player who was on its node all the
 `settingsSent` and `settingsBytes` count the values and bytes on the owner's node, before they are sent to each node that
 shows the grid. `settingsShown` counts those that changed a ghost here.
 
-Not carried: the bending of armor, inventories, the texts on screens, the switches of the whole grid (power, dampeners,
-handbrake) and the recharge mode of a jump drive. A ghost gets those when it is built again.
+The switches of the whole grid (power, dampeners, handbrake) and the recharge mode of a jump drive go the same way
+(SE-3255). The dampeners are set on the thrusters first, or the game would wake the ghost's body.
+
+**Items and screens** (`GhostGrids.Contents.cs`, SE-3248, SE-3255) use the same messages and the same rules, with a
+queue and 20 kB a second of their own, so that a busy refinery doesn't delay a light. A block's inventories go whole, and
+so do the texts and pictures of its screens, every 2 s at most. The receiver sets the items on its ghost, and the game
+sends its clients the difference.
+
+Not carried: the bending of armor, the title of an LCD and what a script draws on a screen as sprites. A ghost gets those
+when it is built again.
 
 **What a hit looks like on the shooter's side.** On one node a client draws three things: its own copy of the missile
 with its trail, until the server tells it the missile ended; the hit effect and sound, which are the explosion the
@@ -3220,7 +3228,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `explosion.relayMeters` | 3000 | a node gets the copy when one of its grids, shown here as a ghost, is within this distance of the explosion |
 | `explosion.ghostShield` | true | a ghost's blocks shield what is behind them from a blast (see "Explosions"); `false`: a blast passes through ghosts |
 | `explosion.nearestGridFirst` | false | `true`: an explosion takes the grids in its sphere nearest first, on every node alike, which changes the stock game's results for a blast at more than one grid (see "Explosions", the order of the grids); `false`: the order of the node's pruning tree, as in the stock game, with which a grid taken before the one in front of it lowers that one's damage |
-| `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage, are gone, new, welded, painted or have another owner, and which settings changed (see "Damage on a ghost"); `false`: a ghost stays as it was built |
+| `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage, are gone, new, welded, painted or have another owner, and which settings, items and screens changed (see "Damage on a ghost"); `false`: a ghost stays as it was built |
 | `ghost.inertBlocks` | true | a ghost's blocks never explode, take no damage as entities and are not removed as destroyed on the node that only shows them (see "Explosions"); `false`: an armed ghost warhead inside any blast on that node explodes there as well |
 
 ## Routes

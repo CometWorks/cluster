@@ -86,10 +86,6 @@ TOOLBAR = "CubeGrid/CubeBlocks/CubeBlock/Toolbar/Slots/Slot: present on "
 UNSEEN = re.compile(r" sync (m_camera|m_rotationVelocitySync)|^grid speed$")
 
 
-GHOST_ITEMS = (
-    "SE-3248, a ghost's containers show the items they had when the ghost was built"
-)
-
 MINUS_ZERO = re.compile(r"(?<=:)-0(?![.\d])")
 
 
@@ -748,15 +744,11 @@ class Views(Rig):
                     json.dumps(row),
                 )
                 if there := row.get("A changed"):
-                    # Their node has the ghost only: they see what that has.
-                    old = sorted(row["ghost then"].split())
-                    now = sorted(there["node"].split())
-                    show = [sorted(there[name].split()) for name in "AB"]
-                    known = "" if right(there) else f" known: {GHOST_ITEMS}"
+                    # Their node has the ghost only, and that gets the items within seconds (SE-3248).
                     self.bench.check(
                         f"old ghost {number}, {kind}: A and B show the items while the grid is a ghost on their node",
-                        all(items in (now, old) for items in show),
-                        json.dumps(there | {"ghost": row["ghost then"]}) + known,
+                        right(there),
+                        json.dumps(there | {"ghost": row["ghost then"]}),
                     )
                 seen[made[kind]] = kind
             if number < rounds:
