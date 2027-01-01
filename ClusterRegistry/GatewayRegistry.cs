@@ -3633,9 +3633,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         lock (_lock)
         {
             created = false;
-            AdminOperationRecord? existing = _state.AdminOperations.Values.FirstOrDefault(x =>
-                x.IdempotencyKey == idempotencyKey
-            );
+            AdminOperationRecord? existing = AdminOperationByKey(idempotencyKey);
             if (existing != null)
             {
                 if (existing.Kind != kind || existing.Fingerprint != fingerprint)
@@ -3677,6 +3675,14 @@ internal sealed partial class GatewayRegistry : IDisposable
             Persist();
             return record;
         }
+    }
+
+    internal AdminOperationRecord? AdminOperationByKey(string idempotencyKey)
+    {
+        lock (_lock)
+            return _state.AdminOperations.Values.FirstOrDefault(x =>
+                x.IdempotencyKey == idempotencyKey
+            );
     }
 
     public AdminOperationRecord CompleteAdminOperation(

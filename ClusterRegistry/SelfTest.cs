@@ -71,6 +71,7 @@ internal static partial class SelfTest
         ("control-payload", TestControlPayload),
         ("control-body-stall", TestControlBodyStall),
         ("frozen-owner-lookups", TestFrozenOwnerLookups),
+        ("frozen-role-requests", TestFrozenRoleRequests),
         ("admin-auth", TestAdminAuth),
         ("admin-events", TestAdminEvents),
         ("admin-operations", TestAdminOperations),
