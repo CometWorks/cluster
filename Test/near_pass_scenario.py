@@ -6,7 +6,7 @@ The path runs along x at 80 m/s. A ship of four blocks is parked 150 m aside and
 the other node. Nothing of the base may change its node. LIMITS=30,30,0 passes once per speed limit (`unit.passMps`); at
 0, the rule before, the base has to move, or the pass shows nothing."""
 
-import json, os, sys, time
+import json, math, os, sys, time
 from datetime import datetime, timezone
 import bench as bench_module
 from cluster import wait_until
@@ -76,6 +76,14 @@ def scenario(bench):
         "the player is aboard",
     )
     flight = Flight(bench, ship)
+
+    def hold(seconds: float) -> None:
+        """The ship stays in place. A ship left alone may drift for kilometers, and the base is then out of range."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            flight.push(0)
+            time.sleep(0.25)
+
     for number, limit in enumerate(LIMITS):
         label = f"near pass {number + 1} limit {limit}"
         here = unit_owner(bench, ship)
@@ -97,21 +105,25 @@ def scenario(bench):
         for g in (station.grid, parked):
             bench.cluster.post(f"/registry/units/pin?unit={g}&node={there}")
         bench.cluster.handover_config({"unit.passMps": limit})
-        time.sleep(8)
+        hold(8)
         for g in (station.grid, parked):
             bench.cluster.post(f"/registry/units/pin?unit={g}&node=")
         pattern = "Unit placement: unit .*granted"
         since = len(_lines(bench, "gateway", pattern))
         track = []
+        aside = []
 
         def each():
+            at = flight.motion()["position"]
+            if abs(at[0] - base[0]) < 200:
+                aside.append(round(math.hypot(at[1] - y, at[2] - z)))
             now = {n: unit_owner(bench, g) for g, n in names.items()}
             if not track or track[-1][1] != now:
                 track.append((round(flight.motion()["position"][0] - base[0]), now))
 
         flight.fly(80, lambda at: at > base[0] + 3000, each)
         flight.push(0)
-        time.sleep(60)
+        hold(60)
         each()
         said = []
         for line in _lines(bench, "gateway", pattern)[since:]:
@@ -138,10 +150,16 @@ def scenario(bench):
                     "moved": moved,
                     "end": end,
                     "track": track,
+                    "aside": aside,
                     "log": said,
                 }
             ),
             flush=True,
+        )
+        bench.check(
+            f"{label}: the ship flew by the base on its path",
+            bool(aside) and max(aside) < 50,
+            f"meters off the path beside the base: {aside}",
         )
         bench.check(
             f"{label}: the parked ship was there all the time",
@@ -165,7 +183,7 @@ def scenario(bench):
             f"/test-position?entity={ship}&relativeTo={ship}&x=0&y=9000&z=0",
             "POST",
         )
-        time.sleep(8)
+        hold(8)
 
 
 if __name__ == "__main__":
