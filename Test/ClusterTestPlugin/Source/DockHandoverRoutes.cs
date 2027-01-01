@@ -138,7 +138,8 @@ internal static class DockHandoverRoutes
         );
         // POST /dock-break-test?grid=&meters= - SE-3458: the links of the grid's docked connectors and locked gears leave
         // the Havok world, as the fault left them, and the grid moves that far along X. Its grid's body still lists a lost
-        // link and adds it when it comes into a Havok world again.
+        // link and adds it when it comes into a Havok world again. The move can do that too, and the link would pull the
+        // grid back before the node's check sees the two apart, so a grid that is moved loses it from the list as well.
         TestRoutes.Add(
             "POST",
             "/dock-break-test",
@@ -484,7 +485,12 @@ internal static class DockHandoverRoutes
             .Where(link => link is { InWorld: true })
             .ToList();
         foreach (Havok.HkConstraint link in links)
+        {
             grid.Physics.HavokWorld.RemoveConstraint(link);
+            if (meters != 0)
+                foreach (Havok.HkRigidBody body in new[] { link.RigidBodyA, link.RigidBodyB })
+                    (body.UserObject as MyPhysicsBody)?.m_constraints.Remove(link);
+        }
         if (meters != 0)
             grid.PositionComp.SetPosition(
                 grid.PositionComp.GetPosition() + new Vector3D(meters, 0, 0)
