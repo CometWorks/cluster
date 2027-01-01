@@ -471,7 +471,7 @@ public static class ClusterConfig
         ["antenna.proxyScanFarBandSyncDistances"] = "100",
         // SE-2294: a remote antenna's proxy closes once it has been this long within SyncDistance of a partition this
         // node holds, where its grid should be co-located here but is not (co-location blocked), and comes back when it
-        // leaves. Without it the HUD marks a grid the client cannot see. 0 = off.
+        // leaves. Without it the HUD marks a grid the client cannot see. 0 = off. Never a laser antenna's (SE-3285).
         ["antenna.proxyColocationHideSeconds"] = "30",
         // T-0193 offline compensation: what an unloaded unit's grids produce and use while no node simulates them
         // (OfflineCompensation). SE-2946: the partitions' offline transition and its knobs are gone; units go offline

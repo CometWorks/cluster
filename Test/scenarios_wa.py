@@ -3883,16 +3883,22 @@ def _laser_gps_errors(bench, node_id: str) -> list[str]:
 
 def p2_mod_laser_gps(bench) -> None:
     """SE1-0226, SE1-0235 - a laser antenna linking by GPS to a laser on another node. Clientless: two
-    unowned laser stations 3 km apart, A on node-1 and B on node-2, each node holding the other's laser
+    unowned laser stations 1 km apart, A on node-1 and B on node-2, each node holding the other's laser
     as a proxy. Leg one: A searches for B's coordinates while B is idle - vanilla's GPS search read
     RealAntenna of every laser in the dictionary, null for a proxy, and threw every 100 frames; the
     search must find B through its proxy, and node-2 must point the idle B back so the link connects.
     Leg two: B is set idle while A still targets it, and stays idle. Leg three: B searches for A's
-    coordinates and the link connects again."""
+    coordinates and the link connects again.
+
+    SE-3285: a node drops the proxy of an antenna that stays near its own grids (antenna.proxyColocationHideSeconds).
+    Doing that to a laser broke its link after 30 s. The stations are inside that distance, and the grace is short here."""
     _wa_cluster(bench)
+    # No player is near the stations: without unit.placement=false they would go offline after unit.idleSeconds.
+    bench.cluster.handover_config({"antenna.proxyColocationHideSeconds": "4", "unit.placement": "false"})
     stations = {}
-    for node_id, name, z in (("node-1", "laser-gps-a", 0), ("node-2", "laser-gps-b", 3000)):
-        stations[node_id] = _post(bench, node_id, f"/igc-test-ensure-laser-at?{_q(name=name, x=870000, y=0, z=z)}")
+    for node_id, name, z in (("node-1", "laser-gps-a", 0), ("node-2", "laser-gps-b", 1000)):
+        stations[node_id] = _post(
+            bench, node_id, f"/igc-test-ensure-laser-at?{_q(name=name, x=870000, y=0, z=z, radio=100)}")
     bench.record("laser-gps-stations", stations)
     grid_a, laser_a = stations["node-1"].get("grid"), stations["node-1"].get("laser")
     grid_b, laser_b = stations["node-2"].get("grid"), stations["node-2"].get("laser")
@@ -3946,10 +3952,20 @@ def p2_mod_laser_gps(bench) -> None:
     connected = _poll(linked, HANDOVER_TIMEOUT)
     bench.record("laser-gps-two-sided", status)
     bench.check("two-sided: the cross-node GPS link connected again", connected, json.dumps(status))
+
+    # SE-3285: the radio antenna beside each laser shows that the nodes do drop near proxies in this run.
+    def hidden():
+        return {n: {e["AntennaEntityId"]: e["IsLaser"] for e in _node(bench, n, "/antenna-graph")["entries"]
+                    if e["colocationHidden"]} for n in ("node-1", "node-2")}
+    bench.check("near: each node dropped the proxy of the other station's radio antenna",
+                _poll(lambda: all(False in found.values() for found in hidden().values()), 60), json.dumps(hidden()))
+    broken = _poll(lambda: not linked(), 20)
+    bench.record("laser-gps-near", {"status": status, "hidden": hidden()})
+    bench.check("near: the laser link stays connected", linked() and not broken, json.dumps(status))
     errors = {n: _laser_gps_errors(bench, n)[before[n]:] for n in ("node-1", "node-2")}
     bench.check("no laser exception on either node", not any(errors.values()),
                 " | ".join(line for lines in errors.values() for line in lines[:2]))
-    bench.exercised(lasers={"node-1": laser_a, "node-2": laser_b}, legs="one-sided, idled, two-sided")
+    bench.exercised(lasers={"node-1": laser_a, "node-2": laser_b}, legs="one-sided, idled, two-sided, near")
 
 
 def _gps_table(bench, node_id: str, prefix: str | None = None) -> dict:
