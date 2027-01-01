@@ -94,7 +94,8 @@ internal static class UnitLifecycleTestRoutes
             context =>
             {
                 Vector3D at = Point(context);
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Bar(at)));
+                bool isStatic = TestRoutes.Query(context, "static", "1") == "1";
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Bar(at, isStatic)));
             }
         );
         TestRoutes.Add(
@@ -425,9 +426,9 @@ internal static class UnitLifecycleTestRoutes
     }
 
     /// <summary>armor - reactor - armor - armor: removing the reactor splits the grid in two.</summary>
-    private static object Bar(Vector3D at)
+    private static object Bar(Vector3D at, bool isStatic)
     {
-        var builder = new RichTestHarness.GridBuilder("se2939-bar", at, 0) { IsStatic = true };
+        var builder = new RichTestHarness.GridBuilder("se2939-bar", at, 0) { IsStatic = isStatic };
         builder.Armor(0, 0, 0);
         builder.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 1, 0, 0);
         builder.Armor(2, 0, 0);

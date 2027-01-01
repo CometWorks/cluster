@@ -313,8 +313,9 @@ back from a clean restart. After each start they are locked to the same body and
 was unlocked is still unlocked.
 `python Test/retiring_body_scenario.py --body aboard` (P2-RETIRING-BODY, SE-3095) logs a client off on the deck of its
 ship and recycles the ship's node. The node has to close once the ship and the body are gone from it, not after the
-drain's patience of 5 minutes. With `--removed --login 30` the body is removed while the player is away, and the login
-has to end on the respawn screen without a forced reconnect.
+drain's patience of 5 minutes. With `--removed --login 30` the body is removed while the player is away. The Registry has
+to drop its row and its save (SE-3100), and the login has to end on the respawn screen without a forced reconnect.
+`--body beside --removed` is the case with a save of the body alone.
 `python Test/body_alone_scenario.py` (P2-BODY-ALONE, SE-3398) floats a client between stations and a ship of 10,000 blocks
 with broadcast controllers and antennas, and recycles their node, so that the body goes alone to a hot spare that has none
 of them. No grid may stand still for over 3 s on the client's screen, and none is built in one frame. With `--late` the

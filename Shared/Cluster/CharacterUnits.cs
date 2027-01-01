@@ -239,6 +239,38 @@ internal static partial class CharacterUnits
         return true;
     }
 
+    /// <summary>Game thread: the living bodies of logged-off players in the last sample, by entity id.</summary>
+    private static readonly Dictionary<long, (ulong Client, long Identity)> OfflineBodies = new();
+
+    /// <summary>SE-3100, game thread: bodies of logged-off players that a plugin, an admin or the game removed here, by
+    /// client. Reported dead by entity id for <see cref="RemovedReportMs"/>, which ends the Registry's row and its save
+    /// of a body alone: a node that took over later would bring the body back from it. The Registry takes the report for
+    /// the body its row names only, so repeats and a new life of the player are safe.</summary>
+    private static readonly Dictionary<ulong, (long Identity, long Character, long At)> Removed =
+        new();
+
+    /// <summary>Longer than a Registry restart: a heartbeat without an answer is not noticed here.</summary>
+    private const long RemovedReportMs = 300_000;
+
+    /// <summary>Game thread: a body closes. Inside <see cref="ClusterCloseScope"/> the cluster closes it, and it lives on in
+    /// a save or on another node.</summary>
+    internal static void OnMarkedForClose(VRage.ModAPI.IMyEntity entity)
+    {
+        if (
+            ClusterCloseScope.Active
+            || MyEntities.IsClosingAll
+            || !ClusterRuntime.IsServing
+            || entity is not MyCharacter { IsDead: false } body
+            || GhostCharacters.IsGhost(body)
+            || !OfflineBodies.TryGetValue(body.EntityId, out var player)
+            || Sent.ContainsKey(player.Client)
+            || ReplicationServerPatch.HasClient(player.Client)
+        )
+            return;
+        Removed[player.Client] = (player.Identity, body.EntityId, WallMs);
+        Log($"body {body.EntityId} of the logged-off client {player.Client} was removed here");
+    }
+
     private static long WallMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     /// <summary>SE-2946 gap 10 (T-0179): how long after a follow's release (source) or bind (target) the client's leave
@@ -357,6 +389,7 @@ internal static partial class CharacterUnits
         List<(long Unit, BoundingBoxD Box)> boxes = CarrierBoxes();
         Dictionary<long, object> reports = new Dictionary<long, object>();
         HashSet<ulong> reported = new HashSet<ulong>();
+        OfflineBodies.Clear();
         MyPlayerCollection players = MySession.Static.Players;
 
         void Add(ulong client, long identity, MyCharacter body, bool online, bool dead)
@@ -417,6 +450,8 @@ internal static partial class CharacterUnits
                     );
                 return;
             }
+            if (!online)
+                OfflineBodies[body.EntityId] = (client, identity);
             long carrier = CarrierOf(body, boxes);
             MyEntity moving = body.GetTopMostParent() ?? body;
             double speed = moving.Physics?.LinearVelocity.Length() ?? 0;
@@ -491,6 +526,23 @@ internal static partial class CharacterUnits
             Add(sent.Client, sent.Identity, null, sent.Online, false);
         foreach (var (client, taken) in Finals)
             Add(client, taken.Identity, null, false, false);
+        foreach (var (client, body) in Removed.ToArray())
+            if (at - body.At > RemovedReportMs || !reported.Add(client))
+                Removed.Remove(client);
+            else
+                reports[body.Identity] = Report(
+                    client,
+                    body.Identity,
+                    body.Character,
+                    0,
+                    false,
+                    true,
+                    false,
+                    at,
+                    default,
+                    0,
+                    false
+                );
         foreach (ulong gone in Saves.Keys.Where(client => !reported.Contains(client)).ToList())
             Saves.Remove(gone);
         // A pilot lives in the seat builder, a standing body in the loose entities. Both ends of a
@@ -708,7 +760,7 @@ internal static partial class CharacterUnits
             if (!seated && !online)
             {
                 entry.Builder = Serialize(body, entry);
-                body.Close();
+                ClusterCloseScope.Run(body.Close);
             }
             // SE-2947: an online player's standing body stays live here until the release, but its unit turns into a
             // ghost right after, and nothing holds the body on the ghost's floor. Only its place and motion are taken
@@ -1672,7 +1724,7 @@ internal static partial class CharacterUnits
                 KeptView.HoldBody(left);
                 // Its puppet is built at once: the Registry's next list names it.
                 GhostCharacters.Expect(sent.Target, sent.Character);
-                left.Close();
+                ClusterCloseScope.Run(left.Close);
                 closed = true;
             }
             Interlocked.Increment(ref m_dropped);
@@ -1738,7 +1790,7 @@ internal static partial class CharacterUnits
         if (!online)
         {
             entry.Builder = Serialize(body);
-            body.Close();
+            ClusterCloseScope.Run(body.Close);
         }
         Sent[client] = entry;
         Interlocked.Increment(ref m_sent);

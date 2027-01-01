@@ -206,6 +206,11 @@ internal static partial class GhostGrids
     private static StoppedUnit StoppedOf(long grid) =>
         AnyStopped && StoppedGrids.TryGetValue(grid, out StoppedUnit stopped) ? stopped : null;
 
+    /// <summary>SE-3105: the stopped unit the grid is in, as long as its target has not said that it started it: until
+    /// then it may go on here. Null for any other grid.</summary>
+    private static StoppedUnit MayComeBack(long grid) =>
+        StoppedOf(grid) is { } stopped && Volatile.Read(ref stopped.Started) == 0 ? stopped : null;
+
     /// <summary>Any thread: this node holds a stopped unit.</summary>
     internal static bool AnyStopped => Volatile.Read(ref m_stoppedCount) != 0;
 
@@ -1422,6 +1427,10 @@ internal static partial class GhostGrids
     /// shapes decide (<see cref="ShapeOverlap"/>), so rest join and the players' meeting rule keep taking over units
     /// that touch, and a ship stopped inside a station is not taken. With <c>flip.overlapShapes</c> off only a full
     /// armor cube inside a full armor cube counts at rest.
+    ///
+    /// SE-3105: a unit stopped here counts as well until its target has started it: when the target refuses it, it goes on
+    /// here from its final state, at the place it has in that state. The bodies of its kept ghosts are out of the Havok
+    /// world, so at rest only full armor cubes count.
     /// </summary>
     private static string StartOverlap(
         long unit,
@@ -1444,21 +1453,37 @@ internal static partial class GhostGrids
             BoundingBoxD reach = box.GetInflated(ahead * MyGridPhysics.ShipMaxLinearVelocity());
             near.Clear();
             MyEntities.GetTopMostEntitiesInBox(ref reach, near);
+            // A kept ghost moves on with what its clients see, maybe out of the box.
+            if (AnyStopped)
+                foreach (long id in StoppedGrids.Keys)
+                    if (MyEntities.GetEntityById(id) is MyCubeGrid ghost && !near.Contains(ghost))
+                        near.Add(ghost);
             UnitOverlap.Body body = null;
             foreach (MyEntity entity in near)
             {
+                if (entity is not MyCubeGrid other || other.MarkedForClose)
+                    continue;
+                StoppedUnit stopped = MayComeBack(other.EntityId);
+                long otherUnit = stopped?.Unit ?? UnitService.UnitOf(other.EntityId);
                 if (
-                    entity is not MyCubeGrid other
-                    || other.MarkedForClose
-                    || other.Physics is not { Enabled: true } physics
-                    || IsGhost(other)
-                    || UnitService.UnitOf(other.EntityId) == unit
+                    otherUnit == unit
+                    || stopped == null && (other.Physics is not { Enabled: true } || IsGhost(other))
                 )
                     continue;
                 MatrixD otherWorld = other.WorldMatrix;
                 Vector3 there = Vector3.Zero;
-                if (!other.IsStatic)
+                if (stopped != null)
                 {
+                    MyObjectBuilder_CubeGrid final = stopped.Builders.First(grid =>
+                        grid.EntityId == other.EntityId
+                    );
+                    if (final.PositionAndOrientation is { } place)
+                        otherWorld = place.GetMatrix();
+                    there = final.LinearVelocity;
+                }
+                else if (!other.IsStatic)
+                {
+                    var physics = other.Physics;
                     otherWorld.Translation += (Vector3D)physics.LinearVelocity * ahead;
                     there =
                         physics.LinearVelocity
@@ -1475,7 +1500,7 @@ internal static partial class GhostGrids
                     continue;
                 seen++;
                 float speed = (velocity - there).Length();
-                bool byShape = shapes && speed < restSpeed;
+                bool byShape = shapes && stopped == null && speed < restSpeed;
                 body ??= OverlapBody(grid, world);
                 UnitOverlap.Body otherBody = OverlapBody(other, otherWorld);
                 HashSet<Vector3I> found = byShape ? new HashSet<Vector3I>() : null;
@@ -1483,7 +1508,7 @@ internal static partial class GhostGrids
                     body,
                     otherBody,
                     tolerance,
-                    cubesOnly: !shapes && speed < restSpeed,
+                    cubesOnly: !byShape && speed < restSpeed,
                     found
                 );
                 if (cells == 0)
@@ -1496,8 +1521,9 @@ internal static partial class GhostGrids
                     + " m inside grid "
                     + other.EntityId
                     + " of unit "
-                    + UnitService.UnitOf(other.EntityId)
-                    + " simulated here by its cells ("
+                    + otherUnit
+                    + (stopped == null ? " simulated" : " stopped")
+                    + " here by its cells ("
                     + cells
                     + " cells, relative speed "
                     + speed.ToString("F1", CultureInfo.InvariantCulture)

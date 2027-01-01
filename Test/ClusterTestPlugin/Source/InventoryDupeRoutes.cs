@@ -167,8 +167,8 @@ internal static class InventoryDupeRoutes
                 );
             }
         );
-        // /body-test?client=[&entity=][&health=][&hydrogen=][&helmet=true][&kill=true] - the body's suit on this node, changed first
-        // when a value is given.
+        // /body-test?client=[&entity=][&health=][&hydrogen=][&helmet=true][&kill=true][&remove=true] - the body's suit on this node, changed first
+        // when a value is given. remove: taken out of its seat and closed, as a plugin does (SE-3100).
         foreach (string method in new[] { "GET", "POST" })
             TestRoutes.Add(
                 method,
@@ -204,6 +204,11 @@ internal static class InventoryDupeRoutes
                                 body.OxygenComponent.SwitchHelmet();
                             if (TestRoutes.Query(context, "kill", "") == "true")
                                 body.DoDamage(1000f, MyDamageType.Suicide, true, body.EntityId);
+                            if (TestRoutes.Query(context, "remove", "") == "true")
+                            {
+                                (body.Parent as MyCockpit)?.RemovePilot();
+                                body.Close();
+                            }
                             return new
                             {
                                 entity = body.EntityId,

@@ -289,13 +289,27 @@ def case_welded(bench, case: Case) -> None:
 
 
 def case_split(bench, case: Case) -> None:
-    bar = node(bench, N1, f"/lifecycle-test-bar?{case.point()}", "POST")
+    """Bars lose their middle, and the next unit pass comes before the game has shrunk the box of the rest (SE-3101):
+    always for a floating bar, now and then for a static one."""
+    x, y, z = case.at
+    bench.cluster.handover_config({"unit.lifecycleMs": "100"})
+    try:
+        for i, static in enumerate((0, 1, 1, 1, 1, 1)):
+            case.at = (x, y + 300 * i, z)
+            cut_bar(bench, case, static)
+    finally:
+        bench.cluster.handover_config({"unit.lifecycleMs": CONFIG["unit.lifecycleMs"]})
+
+
+def cut_bar(bench, case: Case, static: int) -> None:
+    kind = "static bar" if static else "floating bar"
+    bar = node(bench, N1, f"/lifecycle-test-bar?{case.point()}&static={static}", "POST")
     grid = bar["grid"]
     unit = case.units_of([grid])[grid]
-    case.check("the bar is a unit of its own", unit == grid, json.dumps(bar))
+    case.check(f"the {kind} is a unit of its own", unit == grid, json.dumps(bar))
     known = {e["id"] for e in near(bench, case.at, 100)}
     removed = node(bench, N1, f"/test-remove-block?entity={bar['middle']}", "POST")
-    case.record("removed", removed)
+    case.record(f"removed from the {kind}", removed)
     split = wait_until(
         lambda: [
             e["id"]
@@ -305,12 +319,14 @@ def case_split(bench, case: Case) -> None:
         30,
         "split: the split-off grid appears",
     )
-    case.check("one grid split off", len(split) == 1, json.dumps(split))
+    case.check(f"{kind}: one grid split off", len(split) == 1, json.dumps(split))
     units = case.units_of([grid, *split])
-    case.check("the rest keeps its unit", units[grid] == unit, json.dumps(units))
+    case.check(
+        f"{kind}: the rest keeps its unit", units[grid] == unit, json.dumps(units)
+    )
     new = split[0]
     case.check(
-        "the split-off part is a new unit named after it",
+        f"{kind}: the split-off part is a new unit named after it",
         units[new] == new and new != unit,
         json.dumps(units),
     )

@@ -159,12 +159,14 @@ and a unit that flips ([SE-2974](https://tasks.cometworks.se/tasks/SE-2974)).
 | `HeardAll` | `GatewayRegistry.BodyUnheard`: no unit in a flip, and a heartbeat of every serving node sampled after the refusal |
 | `LoadSave` | `TakeLostBody`, then `character-arrive` with the save |
 | `Die`, `ReportSource` | `CharacterUnits.Update` reports an offline player's dead body with its entity id; `ReportCharacters` takes it for the body the row names only |
+| `Remove`, `Ended` | `CharacterUnits.OnMarkedForClose`: a logged-off player's body closes outside `ClusterCloseScope`, so a plugin, an administrator or the game took it out of the world ([SE-3100](https://tasks.cometworks.se/tasks/SE-3100)). The node reports it dead by its entity id for 5 minutes (`Removed`), which ends the row and the save |
 
 | Configuration | Rule left out | Result |
 | --- | --- | --- |
 | `OfflineSend` | none | pass, with `LostBodyMoves` |
 | `SaveFirst` | the live body first | `NoRollback` violated |
 | `SaveOfDead` | `ReportDeaths` | `DeadStaysDead` violated |
+| `SaveOfRemoved` | `ReportRemovals` (the code before SE-3100) | `RemovedStaysGone` violated |
 | `UnheardSave` | `WaitHeard` | `OneBody` violated |
 
 The Gateway's send of either kind takes part in the maintenance pause like every body move (`SendBodyAlone`,
@@ -179,7 +181,7 @@ until `B` reports the player.
 | Action | Code |
 | --- | --- |
 | `Unload`, `Load` | `UnitOwnership`, as in the main model. The body goes into the unit's save or stays on `A` |
-| `Remove` | a plugin closes the body of a player who is away; the node reports nothing about it |
+| `Remove`, `ReportRemoved` | a plugin closes the body of a player who is away; its node reports it as in `OfflineSend`, or stops before that, so the rules hold without the report too |
 | `SampleA` | `ReportCharacters` with `asOf` → `_bodiesAsOf`: 5 s of samples (`CharacterCarrierHold`) after the last report of the body |
 | `Send` | `SendBodyAlone` |
 | `Working`, `Close` | `GatewayRegistry.WorkingNodes` with `LeftWithCarrier`, `RetiringNodeHolds`, `ScaleInPass`. The drain's patience is left out: `Closes` says that the node closes without it |
@@ -192,9 +194,8 @@ until `B` reports the player.
 | `ClosedOnBody` | `WaitSampled` | `ClosesEmpty` violated: the body stayed on the node |
 | `SessionByOldRow` | `SessionByUnit` (the code before SE-3095) | `NoNeedlessReconnect` violated |
 
-On 2026-12-24, Linux, TLC 2.19, 2 workers, 1 GB heap: 74, 66, 21 and 53 distinct states, 1 s each. A removed body that
-was alone, not aboard, still comes back from the Registry's save
-([SE-3100](https://tasks.cometworks.se/tasks/SE-3100)); the model has no such save.
+On 2026-12-24, Linux, TLC 2.19, 2 workers, 1 GB heap: 74, 66, 21 and 53 distinct states, 1 s each. With
+`ReportRemoved` and `Remove` of 2027-01-01 (SE-3100): `BodyLeftWithUnit` 87, `OfflineSend` 79, `SaveOfRemoved` 56.
 
 ## Runs
 
