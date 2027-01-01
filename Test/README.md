@@ -278,7 +278,8 @@ seeds in unit format 2, has a client paste a grid and checks that it becomes a u
 starts it again: the start is Warm and the grid is back on one node, in its unit. `python Test/ghost_hits_scenario.py`
 (P2-GHOST-HITS, SE-2853) shoots at a ghost: node-2 shows node-1's armor wall as a ghost and fires a fixed gatling gun and
 a gatling turret at it, then fires again after node-1 moved the wall out of the line while node-2's pose feed was held
-back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, and that the shots beyond
+back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, that the turret, with Target
+Neutrals off, holds its fire while the wall belongs to its own owner (SE-3437), and that the shots beyond
 `ghost.hitToleranceCm` are rejected. `python Test/ghost_missiles_scenario.py [--kinds rocket,railgun,warhead]`
 (P2-GHOST-MISSILES, SE-2860) fires a rocket launcher, artillery, an assault cannon, a railgun and a torpedo launcher
 once each at a ghost wall and once at the same wall with the gun on the wall's node, and checks that the missile

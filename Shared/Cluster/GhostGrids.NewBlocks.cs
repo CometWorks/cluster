@@ -22,8 +22,9 @@ namespace ClusterPlugin;
 /// SE-3185: a ghost gets the blocks that are built on the grid it pictures. Without this a player saw nothing of what
 /// others built on another node's station until the ghost was built again, which could take hours.
 ///
-/// The owner notes the added, welded and painted blocks like the damaged ones (GhostGrids.Damage.cs) and sends the
-/// builders of the new ones. The receiver builds them into its ghost and sends them to its clients as the game does.
+/// The owner notes the added, welded and painted blocks and those with a new owner like the damaged ones
+/// (GhostGrids.Damage.cs) and sends the builders of the new ones. The receiver builds them into its ghost and sends them
+/// to its clients as the game does.
 /// </summary>
 internal static partial class GhostGrids
 {
