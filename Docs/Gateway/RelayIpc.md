@@ -223,7 +223,11 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
   arrives, then admits or rejects on `SteamEvent`, exactly as with the in-process frontend.
 - `Disconnect` ends the auth session and the relay session (`disconnected` follows) but leaves the
   P2P session open for 30 s, so a player who comes straight back reaches us; the grace then closes it.
-  A P2P connect failure ends it at once (`disconnected`, `steam-session-failed: <error>`).
+  If someone is connecting at that moment, it waits up to 30 s more.
+  A P2P connect failure ends the auth and relay sessions the same way (`disconnected`,
+  `steam-session-failed: <error>`). Steam reports it about 15 s after a player left, when a restarted game
+  may be connecting again ([SE-3394](https://tasks.cometworks.se/tasks/SE-3394)). Only for a join that still waits
+  for its admission, or a player who was refused, does it close the P2P session at once.
 - SE-3167: the game sends one CLIENT_CONNECTED per join. When the client sends another one with a new ticket on a session
   that already had its login, the player left without the cluster hearing of it. gateway-rs then ends the session as a
   `Disconnect` does (`disconnected`, `logged in again`) and asks for a new one with that login, over the same P2P session.
