@@ -29,7 +29,7 @@ import time
 from datetime import datetime, timezone
 
 import bench as bench_module
-from cluster import wait_until
+from cluster import ClusterHttpError, wait_until
 from flip_scenario import restart
 from scenarios_blocks import _identity
 from scenarios_core import _lines
@@ -75,7 +75,12 @@ def reading(bench, name: str, grid: int) -> dict | None:
     if not state(bench, [grid], name)[grid].get("exists"):
         return None
     before = node(bench, name, "/offline-test-observed")["authorityFrame"]
-    (row,) = node(bench, name, f"/offline-test-state?grid={grid}")
+    try:
+        (row,) = node(bench, name, f"/offline-test-state?grid={grid}")
+    except ClusterHttpError:
+        if state(bench, [grid], name)[grid].get("exists"):
+            raise
+        return None  # parked since the question above
     after = node(bench, name, "/offline-test-observed")["authorityFrame"]
     ore = sum(
         float(item["amount"])
