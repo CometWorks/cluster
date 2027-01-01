@@ -67,5 +67,7 @@ reach may come at once (`Touch`), that a player who stays near gets it in the en
 | `NoEnd.cfg` | the end of the wait | `NearGets` |
 
 Not modeled: contact courses, pins, summonses and retiring nodes, which move the unit whatever this rule says.
+Nor the player's speed: one at `unit.passMps` or more gets the unit only after slowing down, also when in reach by
+`unit.contactSeconds` (SE-3055). The player here is slower than that.
 
 Run `Models/check.sh KeepRunning`. The guarded runs have 560,663 and 118 distinct states.
