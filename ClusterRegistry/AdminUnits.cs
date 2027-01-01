@@ -168,8 +168,8 @@ internal sealed partial class DirectGateway
             respawns,
             view.PlaceAge,
             view.Save?.Sha256,
-            view.Save == null ? null : (view.Save.Body.Length / 4L) * 3,
-            view.Save?.Profiles != null
+            view.Save == null ? null : (view.Save.BodyLength() / 4L) * 3,
+            view.Save?.ProfilesLength() != null
         );
     }
 

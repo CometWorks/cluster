@@ -27,6 +27,10 @@ internal static partial class SelfTest
             {
                 ["unit.placement"] = "true",
                 ["unit.contactHeld"] = "false",
+                // Not the defaults, so that a setting nobody reads is noticed.
+                ["unit.contactQuietSeconds"] = "20",
+                ["unit.contactHeldSeconds"] = "60",
+                ["unit.summonSeconds"] = "3600", // summonses end by the real clock, the passes run on the test's
             }
         );
         const long station = 9811,
@@ -143,10 +147,12 @@ internal static partial class SelfTest
             }
             return log.ToString();
         }
+        DateTime clock = DateTime.UtcNow;
         string Pass()
         {
             Report();
-            unitAsked.Clear(); // the passes of this test are seconds apart on the bed's clock only
+            gateway.TestPlacementNow = clock += TimeSpan.FromSeconds(1);
+            unitAsked.Clear(); // a grant that was asked for is asked for again in the next pass
             return Logged(() => placeUnits.Invoke(gateway, [reports]));
         }
         // The ship comes from 49 to 45 m at 3 m/s: the motion that brings the station when nothing speaks against it.
@@ -224,14 +230,12 @@ internal static partial class SelfTest
             "the station runs on the ship's node"
         );
 
-        // The pilot stops 20 m out. The station's nearest player is on "one", and the quiet time is over at once: it
-        // stays for as long as the ship is held there, and a held ship of its old node does not fetch it either.
-        registry.SetHandoverConfig(
-            new Dictionary<string, string?> { ["unit.contactQuietSeconds"] = "0.001" }
-        );
+        // The pilot stops 20 m out. The station's nearest player is on "one": it stays for as long as the ship is held
+        // there, also after the quiet time (20 s), and a held ship of its old node does not fetch it either.
+        TimeSpan quiet = TimeSpan.FromSeconds(21);
         Fly(20, 0);
         Pass();
-        Thread.Sleep(20);
+        clock += quiet;
         Stays("the station stays while the ship beside it is held", Pass() + Pass());
         Fly(30, 3, second);
         Stays(
@@ -241,8 +245,8 @@ internal static partial class SelfTest
         Fly(3000, 0, second);
         summons.TryRemove(ship, out _);
         Fly(5000, 0); // out of reach of the player, who would get the ship too
-        Pass();
-        Thread.Sleep(20);
+        Stays("the station stays in the quiet time after the ship has left", Pass() + Pass());
+        clock += quiet;
         log = Pass() + Pass();
         Check(
             log.Contains($"unit {station} granted to one at "),
@@ -262,10 +266,7 @@ internal static partial class SelfTest
         );
         Logged(() => gateway.SummonUnit(ship, "two", "remote use"));
         Stays("the station does not come to a held ship twice in a short time");
-        registry.SetHandoverConfig(
-            new Dictionary<string, string?> { ["unit.contactHeldSeconds"] = "0.001" }
-        );
-        Thread.Sleep(20);
+        clock += TimeSpan.FromSeconds(60);
         log = Approach();
         Check(
             log.Contains($"unit {station} granted to two at "),

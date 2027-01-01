@@ -196,7 +196,7 @@ internal sealed partial class GatewayRegistry
                 _unitCopyBudgets[host] = budget;
                 return null;
             }
-            budget.Spend(next.Body.Length);
+            budget.Spend(next.BodyLength());
             _unitCopyBudgets[host] = budget;
             _unitCopyReservations[(next.Unit, host)] = (node, now + ReplicaReservation);
             if (_unitCopyReservations.Count > 4096)
@@ -209,7 +209,7 @@ internal sealed partial class GatewayRegistry
                     _unitCopyReservations.Remove(stale);
             return new ReplicaDirective(
                 new SaveId(0, 0, next.Stamp),
-                next.Body.Length,
+                next.BodyLength(),
                 next.Sha256,
                 [],
                 Unit: next.Unit
@@ -229,35 +229,15 @@ internal sealed partial class GatewayRegistry
     /// not <paramref name="stamp"/> any more: a newer save replaced it, and the node takes the next directive.</summary>
     internal UnitSave? UnitSaveForCopy(long unit, long stamp)
     {
+        UnitSave? save;
         lock (_lock)
         {
-            if (!_state.UnitSaves.TryGetValue(unit, out UnitSave? save) || save.Stamp != stamp)
+            if (!_state.UnitSaves.TryGetValue(unit, out save) || save.Stamp != stamp)
                 return null;
-            return CopyOf(save);
+            save = save.WithoutCopies();
         }
+        return save.TryLoaded();
     }
-
-    private static UnitSave CopyOf(UnitSave save) =>
-        new()
-        {
-            Unit = save.Unit,
-            Node = save.Node,
-            Epoch = save.Epoch,
-            Stamp = save.Stamp,
-            WallTicks = save.WallTicks,
-            Grids = save.Grids,
-            Body = save.Body,
-            Sha256 = save.Sha256,
-            Profiles = save.Profiles,
-            Sphere = save.Sphere,
-            Box = save.Box,
-            GridBoxes = save.GridBoxes,
-            AtRest = save.AtRest,
-            Static = save.Static,
-            Received = save.Received,
-            Lineage = save.Lineage,
-            Bodies = save.Bodies,
-        };
 
     /// <summary>POST /registry/unit-copies/holders: <paramref name="node"/> wrote the copy of the unit's save at
     /// <paramref name="stamp"/> to <paramref name="location"/>. False when the save moved on meanwhile (the node keeps
@@ -408,7 +388,7 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
-            UnitSave save = CopyOf(_state.UnitSaves[unit]);
+            UnitSave save = _state.UnitSaves[unit].Loaded().WithoutCopies();
             save.Stamp = stamp;
             _state.UnitSaves[unit] = save;
             PersistOwnership();

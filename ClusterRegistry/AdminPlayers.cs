@@ -10,14 +10,50 @@ internal sealed partial class DirectGateway
     private readonly ConcurrentDictionary<string, byte> _promotionInFlight = new();
     private readonly object _kickCooldownMutationLock = new();
 
+    private const string FrozenMessage =
+        "A World Authority or Gateway swap has the global commands frozen.";
+
+    /// <summary>
+    /// SE-3449: refuses a player command while a swap has the global commands frozen, before anything is recorded or
+    /// changed, so the same key can send it after the swap. A finished operation is still answered from its record.
+    /// </summary>
+    private bool RefuseWhileFrozen(HttpListenerContext context, string uncertainCode)
+    {
+        if (!_globalFrozen || context.Request.Headers["Idempotency-Key"] is not { Length: > 0 } key)
+            return false;
+        AdminOperationRecord? earlier = _registry!.AdminOperationByKey(key);
+        if (
+            earlier != null
+            && earlier.State != AdminOperationPhase.Running
+            && earlier.ErrorCode != uncertainCode
+        )
+            return false;
+        WriteAdminError(
+            context,
+            503,
+            "global_commands_frozen",
+            FrozenMessage
+                + " This request was not sent and changed nothing."
+                + (
+                    earlier == null
+                        ? ""
+                        : " An earlier attempt with this Idempotency-Key may have applied."
+                )
+                + " Retry it with the same Idempotency-Key after the swap."
+        );
+        return true;
+    }
+
     private string PlayerPromotionCommand(
         string subsystem,
         string payload,
         Guid? operationId = null
     )
     {
-        // SE-2096: during a World Authority swap the command goes to the new one.
-        WaitForThaw(TimeSpan.FromSeconds(120)).GetAwaiter().GetResult();
+        // SE-3449: not sent while a swap has the global commands frozen. Waiting here held a pool thread for up to
+        // 120 s, and sent the command even after its caller had left.
+        if (_globalFrozen)
+            throw new InvalidOperationException(FrozenMessage);
         WorldAuthority authority = _registry!.WorldAuthority();
         if (authority.Node == null || authority.Generation <= 0)
             throw new InvalidOperationException("World Authority is unavailable.");
@@ -149,6 +185,8 @@ internal sealed partial class DirectGateway
             );
             return;
         }
+        if (RefuseWhileFrozen(context, "promotion_uncertain"))
+            return;
         var record = BeginMutation(
             context,
             actor,
@@ -255,6 +293,8 @@ internal sealed partial class DirectGateway
             WriteAdminError(context, 400, "invalid_arguments", "A non-zero userId is required.");
             return;
         }
+        if (RefuseWhileFrozen(context, "forget_uncertain"))
+            return;
         var record = BeginMutation(
             context,
             actor,

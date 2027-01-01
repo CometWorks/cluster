@@ -188,7 +188,7 @@ internal sealed partial class DirectGateway
     /// <c>U-&lt;unit&gt;-s&lt;stamp&gt;-g&lt;grids&gt;.gz</c> (the body as the node gets it: gzip of the grids' entity
     /// stream), which <c>to-vanilla --units</c> reads before any partition save.
     /// </summary>
-    internal static void WriteUnitSaves(UnitSave[] saves, string directory)
+    internal static void WriteUnitSaves(IEnumerable<UnitSave> saves, string directory)
     {
         Directory.CreateDirectory(directory);
         foreach (UnitSave save in saves)

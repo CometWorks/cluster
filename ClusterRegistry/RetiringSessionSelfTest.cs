@@ -807,8 +807,85 @@ internal static partial class SelfTest
         Check(asked.IsEmpty, "a body that died offline does not come back: " + Asked());
     }
 
+    /// <summary>SE-3431: a node that still builds the ship answers a body's arrival later than any other call may take, and
+    /// the Gateway waits for it. The other calls keep their limit.</summary>
+    private static void TestLateArrival()
+    {
+        using var bed = new UnitsOnlyGatewayBed();
+        bed.Answer = _ =>
+        {
+            Thread.Sleep(900);
+            return (200, "{\"state\":\"view\"}");
+        };
+        ((HttpClient)bed.Field("_http")!).Timeout = TimeSpan.FromMilliseconds(300);
+        NodeRegistration one = bed.Registry.Nodes().Single(x => x.Node == "one");
+        foreach (
+            (string route, string body, bool waits) in new[]
+            {
+                ("character-arrive?client=501", "body", true),
+                ("character-arrive?client=501&saved=1", "body", true),
+                ("character-bind?client=501", "view", true),
+                ("character-bind?client=501", "", false),
+                ("character-drop?client=501", "", false),
+                ("adopt-ready?client=501", "view", false),
+            }
+        )
+        {
+            bool answered = true;
+            try
+            {
+                ((Task)bed.Call("PostNode", one, route, body)!).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                answered = false;
+            }
+            if (answered != waits)
+                throw new InvalidOperationException(
+                    $"late-arrival: {route} with \"{body}\" {(answered ? "waited for" : "gave up on")} a late answer"
+                );
+        }
+        // A node that fell silent, or whose epoch is over, isn't waited for.
+        foreach (string end in new[] { "silent", "closed" })
+        {
+            using var other = new UnitsOnlyGatewayBed(TimeSpan.FromSeconds(1));
+            other.Answer = _ =>
+            {
+                Thread.Sleep(5000);
+                return (200, "{}");
+            };
+            ((HttpClient)other.Field("_http")!).Timeout = TimeSpan.FromMilliseconds(300);
+            NodeRegistration gone = other.Registry.Nodes().Single(x => x.Node == "one");
+            other.Registry.Heartbeat(gone.Node, gone.Epoch, serving: true);
+            var call = (Task)other.Call("PostNode", gone, "character-arrive?client=501", "body")!;
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            // While it is heard from, it is waited for.
+            while (!call.IsCompleted && waited.ElapsedMilliseconds < 2000)
+            {
+                other.Registry.Heartbeat(gone.Node, gone.Epoch, serving: true);
+                Thread.Sleep(100);
+            }
+            bool early = call.IsCompleted;
+            if (end == "closed")
+                other.Registry.CloseNode(gone.Node, gone.Epoch);
+            int limit = end == "closed" ? 800 : 2000;
+            if (early || !SpinWait.SpinUntil(() => call.IsCompleted, limit))
+                throw new InvalidOperationException(
+                    $"late-arrival: {(early ? "gave up on a node that was heard from" : $"still waits for a {end} node")}"
+                );
+            if (call.Exception?.InnerException is not TimeoutException)
+                throw new InvalidOperationException($"late-arrival, {end}: {call.Exception}");
+        }
+        // The node holds an arrival for 20 s.
+        if (DirectGateway.ArrivalTimeout < TimeSpan.FromSeconds(25))
+            throw new InvalidOperationException(
+                $"late-arrival: the Gateway gives up after {DirectGateway.ArrivalTimeout}"
+            );
+    }
+
     /// <summary>SE-3445: a body that waits for the grids around it keeps its receiver while another node comes to have the
-    /// fewest units, so it waits for flip.readyWaitSeconds once. A receiver that retires or serves no more is replaced.
+    /// fewest units, so it waits for flip.readyWaitSeconds once. A receiver that retires or serves no more is replaced, and the
+    /// hot spare a rotation put in the node's place goes first.
     /// </summary>
     private static void TestRetiringBodyReceiver()
     {
@@ -914,6 +991,30 @@ internal static partial class SelfTest
             asked.Any(x => x.StartsWith("one/")) && !asked.Any(x => x.StartsWith("three/")),
             "31 s after the wait began the body is sent to its receiver: " + string.Join(",", asked)
         );
+
+        // The hot spare that a rotation put in the node's place goes first: a body that got another receiver while the
+        // spare was missing from a pass, as after a Gateway restart, goes to the spare again, where the units go.
+        foreach (string waits in new[] { "_bodiesToCome", "_bodySendAsked" })
+            ((System.Collections.IDictionary)bed.Field(waits)!).Clear();
+        object state = typeof(GatewayRegistry).GetField("_state", flags)!.GetValue(registry)!;
+        state
+            .GetType()
+            .GetProperty("ManagedRotation", flags)!
+            .SetValue(
+                state,
+                new ManagedRecycle(
+                    "two",
+                    registry.Nodes().Single(x => x.Node == "two").Epoch,
+                    "three",
+                    DateTimeOffset.UtcNow
+                )
+            );
+        Drain(both, "two");
+        Check(Receiver() == "three", "the rotation's spare is the receiver");
+        Drain(["one"], "two");
+        Check(Receiver() == "one", "a spare that doesn't serve is replaced");
+        Drain(both, "two");
+        Check(Receiver() == "three", "the body goes to the spare again when it serves");
     }
 
     /// <summary>SE-3032: an online body's target is woken before the source lets go of anything, and a target that

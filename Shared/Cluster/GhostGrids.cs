@@ -445,6 +445,10 @@ internal static partial class GhostGrids
             {
                 if (ghost.Entity == null || ghost.Entity.MarkedForClose)
                     continue;
+                // SE-3437: the grid's own update does this, which a ghost never gets. The turrets' target scan runs on a
+                // worker thread, where BigOwners can't do it either: it took the ghost for an unowned, so neutral, grid.
+                if (ghost.Entity.m_ownershipManager is { NeedRecalculateOwners: true } owners)
+                    owners.RecalculateOwnersThreadSafe();
                 if (evaluate && ghost.Unit != 0)
                     ghost.PlayerMs = Environment.TickCount64;
                 else if (evaluate && ghost.Auto && !ghost.Rebuilding)
@@ -701,7 +705,7 @@ internal static partial class GhostGrids
                         sliced =>
                         {
                             ghost.Rebuilding = false;
-                            if (!Still())
+                            if (sliced?.Item1.Abandoned == true || !Still())
                                 return false;
                             Install(
                                 source,

@@ -1,6 +1,6 @@
 """SE-3335: a large base loads from its save without a long frame, and a switched tool doesn't make a handover build it again.
 
-    MODS_SOURCE=folder python Test/first_build_scenario.py [--blocks 12000] [--loads 4] [--expect old|new] [--cases load,move,ship,undock,close,slow,tool,hit,pilot]
+    MODS_SOURCE=folder python Test/first_build_scenario.py [--blocks 12000] [--loads 4] [--expect old|new] [--cases load,move,ship,undock,close,slow,overtaken,tool,hit,pilot]
 
 WA + node-1 + node-2, no client. MODS_SOURCE holds the Workshop mods ToolCore (3040438530) and OmniArc (3412657089),
 extracted, in a folder of their id (or id.sbm). A static base with a rotor, a piston, merge blocks, three counting scripts, two
@@ -19,6 +19,8 @@ ToolCore welders and blocks of two owners has a ship of a sixth of its size dock
   slow   SE-3407: the other node has applied a state and then builds the base again for longer than flip.queryMs
          (ghost.buildMs=1). While the owner sends, the move goes through with the same grant. With the link cut the
          other node asks the Registry in the middle of the build
+  overtaken  SE-3431: the base stops while the other node is in the middle of building its ghost again. That build ends there,
+         and the base stands still only for the one that its start needs
   tool   a base without a piston: its tools are switched while the other node shows it, then it changes the node; there and
          back, twice
   hit    a base that nothing but the damage would build again: the other node shows it and gets the damage too, then
@@ -45,7 +47,7 @@ import bench as bench_module
 from cluster import wait_until
 from flip_scenario import CONFIG, N1, N2, node, row, units
 
-CASES = ("load", "move", "ship", "undock", "close", "slow", "tool", "hit", "pilot")
+CASES = ("load", "move", "ship", "undock", "close", "slow", "overtaken", "tool", "hit", "pilot")
 MODS = ("3040438530", "3412657089")
 SOURCE = Path(os.environ.get("MODS_SOURCE", ""))
 # Optional: a folder with performance.cfg and mods.txt (one Workshop id per line, all in MODS_SOURCE), to measure with a
@@ -308,6 +310,8 @@ class Base:
             return (
                 now["Owner"]["Node"] == target
                 and units(self.bench, target, self.grid)["role"] == "sim"
+                # The role changes before the grids are built.
+                and any("simulated here from" in line for line in self.log(target, size))
             )
 
         wait_until(done, 60, f"{label}: {target} simulates the base")
@@ -348,7 +352,7 @@ class Base:
         time.sleep(6)
         grant = row(self.bench, self.grid)["Grant"]["Epoch"]
         size, gateway = self.size(target), self.size("gateway")
-        self.bench.cluster.handover_config({"ghost.buildMs": "1", "flip.queryMs": "1000"})
+        self.bench.cluster.handover_config({"ghost.buildMs": "1", "flip.queryMs": "3000"})
         time.sleep(2)
 
         def at(text: str) -> int | None:
@@ -386,7 +390,7 @@ class Base:
         else:
             wait_until(
                 lambda: at(built) is not None or at(asks) is not None,
-                60,
+                180,
                 f"{label}: {target} built it",
                 0.2,
             )
@@ -395,7 +399,7 @@ class Base:
             self.check(f"{label}: {target} did not ask the Registry", not asked)
             if asked:
                 raise RuntimeError(f"{label}: {target} takes the owner for silent after {took} s")
-            self.check(f"{label}: the build took longer than flip.queryMs", took > 2, took)
+            self.check(f"{label}: the build took longer than flip.queryMs", took > 4, took)
             now = row(self.bench, self.grid)["Grant"]
             self.check(f"{label}: the grant is the same", now and now["Epoch"] == grant, now)
             node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
@@ -409,6 +413,53 @@ class Base:
             failed = [x for x in self.log("gateway", gateway) if "did not start it" in x]
             self.check(f"{label}: no move failed", not failed, failed)
         self.bench.cluster.handover_config({"ghost.buildMs": None, "flip.queryMs": None})
+        time.sleep(5)
+        self.whole(label, before)
+
+    def overtaken(self, label: str) -> None:
+        source, target = self.at, OTHER[self.at]
+        before = self.state(source)
+        self.bench.cluster.post(f"/registry/units/grant?unit={self.grid}&target={target}")
+        wait_until(
+            lambda: units(self.bench, target, self.grid)["role"] == "shadow",
+            60,
+            f"{label}: shadow on {target}",
+        )
+        time.sleep(6)
+        # The stop doesn't wait for the build, which takes some seconds.
+        self.bench.cluster.handover_config({"ghost.buildMs": "2", "flip.readyWaitSeconds": "0"})
+        time.sleep(2)
+        size = self.size(target)
+        path = f"/first-build-outdate?grid={self.grid}&unit={self.grid}"
+        made = node(self.bench, target, path, "POST")
+        self.check(f"{label}: the ghost is outdated", made["outdated"], made)
+        time.sleep(2)
+        node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
+        wait_until(
+            lambda: row(self.bench, self.grid)["Owner"]["Node"] == target
+            and units(self.bench, target, self.grid)["role"] == "sim"
+            and any("simulated here from" in line for line in self.log(target, size)),
+            90,
+            f"{label}: {target} simulates the base",
+        )
+        self.at = target
+        lines = self.log(target, size)
+
+        def at(text: str) -> datetime | None:
+            line = next((x for x in lines if text in x), None)
+            return line and datetime.fromisoformat(line[:23])
+
+        begun = at(f"unit {self.grid} shadow -> sim")
+        ended = at(f"ghost of grid {self.grid} was not built to its end")
+        still = re.search(rf"unit {self.grid} stood still for (\d+) ms", "\n".join(lines))
+        self.check(f"{label}: it was built again after the stop", still)
+        print(f"  {label}: stood still for {still and still[1]} ms", flush=True)
+        late = ended and begun and (ended - begun).total_seconds()
+        # The rest of that build takes seconds.
+        self.check(
+            f"{label}: the build under way ended at once", late is not None and late < 1.5, late
+        )
+        self.bench.cluster.handover_config({"ghost.buildMs": None, "flip.readyWaitSeconds": None})
         time.sleep(5)
         self.whole(label, before)
 
@@ -436,6 +487,8 @@ class Base:
             return (
                 now["Owner"]["Node"] == target
                 and units(self.bench, target, self.grid)["role"] == "sim"
+                # The role changes before the grids are built.
+                and any("simulated here from" in line for line in self.log(target, size))
             )
 
         wait_until(done, 60, f"{label}: {target} simulates the base")
@@ -476,6 +529,10 @@ def install_mods(bench, processes: list[str]) -> None:
             shutil.copy(
                 LIVE_SETUP / "performance.cfg", bench.run_root / f"{process}-data/Performance.cfg"
             )
+        # The bases are further out than the world edge of the Octahedron plugin, which would move the docked ship.
+        (bench.run_root / f"{process}-data/Octahedron.cfg").write_text(
+            "<OctahedronConfig><WorldEdgeEnabled>false</WorldEdgeEnabled></OctahedronConfig>"
+        )
         for mod in mods():
             source = next(p for p in (SOURCE / mod, SOURCE / f"{mod}.sbm") if p.is_dir())
             shutil.copytree(
@@ -531,7 +588,7 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str], moves:
             )
             base.check(f"change {i + 1}: one docked grid was built again", built)
         done(base)
-    bench.cluster.handover_config(CONFIG)
+    bench.cluster.handover_config(CONFIG | {"unit.startOverFrames": "true"})  # undock left it off
     if "close" in cases:
         base = Base(bench, "close", 8, blocks, piston=0, pair=True)
         loose = [g.split(":") for g in base.state(N1)["same"]["grids"] if g.endswith("False")]
@@ -553,6 +610,12 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str], moves:
         for i in range(2):
             base.slow(f"slow build {i + 1}", silent=False)
         base.slow("slow build, silent owner", silent=True)
+        done(base)
+    if "overtaken" in cases:
+        base = Base(bench, "overtaken", 10, blocks, piston=0)
+        base.flip("so that a ghost stays behind", None)
+        for i in range(2):
+            base.overtaken(f"change {i + 1}")
         done(base)
     if "tool" in cases:
         base = Base(bench, "tools", 3, blocks, piston=0)

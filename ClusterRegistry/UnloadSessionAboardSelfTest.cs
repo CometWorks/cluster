@@ -360,6 +360,36 @@ internal static partial class SelfTest
             "the ship whose client loaded during the retirement was never asked to unload:\n" + log
         );
 
+        // SE-3436: the grants are out when a pilot's client connects anew and loads the world. Its ship's grant goes back,
+        // and the other ship's stands.
+        ((System.Collections.IDictionary)clients).Remove(loader);
+        loaderSession = Connect(loader);
+        Pass();
+        Check(
+            Row(loading).Probing
+                && !Row(early).Probing
+                && log.ToString().Contains("withdrawn: a client aboard loads the world"),
+            "the grant of a ship whose client reconnects goes back:\n" + log
+        );
+        long given = Row(loading).Grant!.Epoch;
+        bed.Beat(
+            Row(loading).Grant!.Target.Node,
+            new UnitReport(
+                loading,
+                UnitReport.Shadow,
+                given,
+                Answer: new UnitAnswer(given, false, true)
+            )
+        );
+        Pass();
+        Check(
+            Row(loading) is { Owner.Node: "three", Grant: null, Probing: false },
+            "the ship stays with its owner while that client loads:\n" + log
+        );
+        Ready(loaderSession);
+        Pass();
+        Check(Row(loading).Grant != null, "and is granted again once it is world-ready:\n" + log);
+
         // An owner that had parked before the grant: its offer of the dropped unload is refused, so it thaws and the
         // grant, which it hears in every answer, moves the unit with the player aboard.
         long epoch = Row(early).Epoch;

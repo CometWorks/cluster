@@ -323,6 +323,23 @@ internal sealed partial class DirectGateway
                 );
             return true;
         }
+        // SE-3436: a grant given before such a client connected goes back, or the flip would end its session.
+        foreach (UnitRow row in rows)
+            if (
+                row is { Grant: { } grant, Probing: false }
+                && loadingAboard.Contains(row.Unit)
+                && served.Contains(row.Owner.Node)
+                && !DrainIsOverdue(row.Owner.Node)
+                && !held.Contains(row.Owner.Node)
+                && !held.Contains(grant.Target.Node)
+                && registry.WithdrawUnit(row.Unit)
+            )
+            {
+                _unitSentAway.Remove(row.Unit);
+                Console.WriteLine(
+                    $"Unit placement: unit {row.Unit} grant to {grant.Target.Node} withdrawn: a client aboard loads the world"
+                );
+            }
         if (spread != null)
             PlaceGroups(
                 registry,

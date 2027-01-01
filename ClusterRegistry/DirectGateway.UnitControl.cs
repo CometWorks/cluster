@@ -353,7 +353,11 @@ internal sealed partial class DirectGateway
                     && registry.LostBodySave(client, node, answered) == null
                 )
                     continue;
-                string receiver = ReceiverOfBody(client, served, retired) ?? next;
+                // The rotation's hot spare gets the units too, so it goes before the receiver the body waits for.
+                string receiver =
+                    next == registry.PreferredDrainReceiver(node)
+                        ? next
+                        : ReceiverOfBody(client, served, retired) ?? next;
                 if (BodyWaitsForGrids(registry, client, receiver))
                     continue;
                 if (SendBodyAlone(client, node, receiver, $"its node {node} retires"))

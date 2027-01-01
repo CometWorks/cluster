@@ -387,7 +387,7 @@ internal sealed partial class GatewayRegistry
             if (_state.UnitSaves.TryGetValue(unit, out UnitSave? save))
             {
                 grids += save.Grids;
-                saves += save.Body.Length + (save.Profiles?.Length ?? 0);
+                saves += save.BodyLength() + (save.ProfilesLength() ?? 0);
             }
             UnitLedger ledger = _state.UnitLedgers[unit];
             ledgers +=
