@@ -8,7 +8,9 @@ station with a gatling turret that picks its own target. Three phases:
 
 1. fixed gun: it fires for a few seconds. The hits on the ghost go to node-1, which applies them; node-2 copies the
    damage back to its ghost.
-2. turret: the turret is switched on, targets the ghost (it has no body in the Havok world) and fires.
+2. turret: node-2 builds the ghost again, then the turret is switched on, targets the ghost (it has no body in the
+   Havok world) and fires. Its Target Neutrals is off and the wall belongs to an enemy, so it only fires when the new
+   ghost has its owners (SE-3437).
 3. beyond the tolerance: node-2's pose feed is held back and node-1 moves the wall 30 m sideways. The fixed gun fires at
    the ghost where node-2 still shows it; the displayed pose is 30 m from the truth, more than ghost.hitToleranceCm,
    so the true pose decides and the shots miss it: node-1 rejects every hit and the wall takes no damage.
@@ -64,6 +66,17 @@ def unit(bench, name: str, grid: int, what: str) -> None:
         ),
         30,
         f"{what} is a unit of {name}",
+    )
+
+
+def watch(bench, wall: int) -> None:
+    node(
+        bench, SHOOTER, f"/ghost-watch?source={TARGET}&grid={wall}&detail=full", "POST"
+    )
+    wait_until(
+        lambda: state(bench, SHOOTER, wall)["present"],
+        60,
+        "node-2 shows the wall as a ghost",
     )
 
 
@@ -170,19 +183,12 @@ def run(bench) -> None:
     turret = node(
         bench,
         SHOOTER,
-        f"/ghost-hit-test-gun?x=25&y=-5&z={WALL_Z + 300}&kind=turret&owner={gunner}",
+        f"/ghost-hit-test-gun?x=25&y=-5&z={WALL_Z + 300}&kind=turret&neutrals=false&owner={gunner}",
         "POST",
     )["grid"]
     for grid, name in ((fixed, "the fixed gun"), (turret, "the turret")):
         unit(bench, SHOOTER, grid, name)
-    node(
-        bench, SHOOTER, f"/ghost-watch?source={TARGET}&grid={wall}&detail=full", "POST"
-    )
-    wait_until(
-        lambda: state(bench, SHOOTER, wall)["present"],
-        60,
-        "node-2 shows the wall as a ghost",
-    )
+    watch(bench, wall)
     ghost = state(bench, SHOOTER, wall)
     bench.check(
         "node-2 shows the wall as a ghost",
@@ -191,6 +197,14 @@ def run(bench) -> None:
     )
 
     phase(bench, wall, fixed, "fixed gun", FIRE_S)
+    # A new ghost: the shots at the old one have made the game work out its owners.
+    node(bench, SHOOTER, f"/ghost-watch?grid={wall}", "DELETE")
+    wait_until(
+        lambda: not state(bench, SHOOTER, wall)["present"],
+        60,
+        "node-2 drops the ghost of the wall",
+    )
+    watch(bench, wall)
     phase(bench, wall, turret, "turret", TURRET_S)
 
     # Beyond the tolerance: node-2 keeps showing the wall where it was, node-1 moves it out of the line of fire.

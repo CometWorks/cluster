@@ -995,8 +995,9 @@ A ghost has no body in the Havok world, so weapons would fly through it. SE-2853
 
 Turrets target ghosts: the grid's target scan and the turrets' target checks read a ghost's disabled body as enabled
 (`GhostTurretTargetPatch`), and they lead it by the velocity its pose feed gives (`GhostTurretLeadPatch`). The
-visibility ray passes through the ghost, so it sees nothing in the way. P2-GHOST-HITS tests turrets on a ghost at rest
-only.
+visibility ray passes through the ghost, so it sees nothing in the way. The scan sorts grids into enemies, neutrals and
+friends by their owners. A grid works out its owners in its own update, which a ghost doesn't get, so the receiver's tick
+does it for ghosts. P2-GHOST-HITS tests turrets on a ghost at rest only.
 
 **What is not covered yet.** Bullet ammunition with an explosion on impact explodes on the shooter's node; the blast
 reaches the ghost's node through the explosion relay below, the bullet's own hit through the relay above. The bullet's
