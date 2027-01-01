@@ -845,11 +845,11 @@ grid with any changed text is streamed again. The node logs the times and the si
 Between regions the state's way adds to the player's pause: with a station of 100,000 blocks (19,642 objects, 527 KB
 packed) in view and a round trip of 138 ms the pilot waited 1.5 to 2.1 s instead of 0.3 to 0.4 s.
 
-A ghost shows the grid as it was when the ghost was built, plus damage and new, welded or painted blocks. If the client
-comes from the grid's owner it knows better, so it gets only the changes of the last 30 s from the ghost and is compared
-again once the owner's state is there. What the ghost shows it meanwhile is noted in the list of its blocks (`GridBlocks.Show`): otherwise a block that
-was taken off and built again would count as one it has, and stay missing on its screen. A client that has seen the
-ghost all along gets everything a newer ghost has.
+A ghost shows the grid as it was when the ghost was built, plus damage, new owners and new, welded or painted blocks.
+If the client comes from the grid's owner it knows better, so it gets only the changes of the last 30 s from the ghost
+and is compared again once the owner's state is there. What the ghost shows it meanwhile is noted in the list of its
+blocks (`GridBlocks.Show`): otherwise a block that was taken off and built again would count as one it has, and stay
+missing on its screen. A client that has seen the ghost all along gets everything a newer ghost has.
 
 Seated pilots go to the client as standing bodies, and the seat's event puts them in: the game itself expects a pilot to
 come with the stream of its grid. The event waits up to 15 s until the client has confirmed the seat as well: the game
@@ -995,8 +995,10 @@ A ghost has no body in the Havok world, so weapons would fly through it. SE-2853
 
 Turrets target ghosts: the grid's target scan and the turrets' target checks read a ghost's disabled body as enabled
 (`GhostTurretTargetPatch`), and they lead it by the velocity its pose feed gives (`GhostTurretLeadPatch`). The
-visibility ray passes through the ghost, so it sees nothing in the way. P2-GHOST-HITS tests turrets on a ghost at rest
-only.
+visibility ray passes through the ghost, so it sees nothing in the way. The scan sorts grids into enemies, neutrals and
+friends by their owners. A grid works out its owners in its own update, which a ghost doesn't get, so the receiver's tick
+does it for ghosts. A new owner of a block reaches the ghost with the damage (SE-3437). P2-GHOST-HITS tests turrets on a
+ghost at rest only.
 
 **What is not covered yet.** Bullet ammunition with an explosion on impact explodes on the shooter's node; the blast
 reaches the ghost's node through the explosion relay below, the bullet's own hit through the relay above. The bullet's
@@ -1245,10 +1247,11 @@ waits for the explosions that came before it, about a second at most; the ones t
 that arrive in different frames in the wrong order are not covered.
 
 **New and changed blocks** (`Shared/Cluster/GhostGrids.NewBlocks.cs`, SE-3185) take the same way. The owner also notes
-the cells where a block is added, welded, ground down or painted. For these the message has the paint and the owner as
-well, and for a new block its builder, as a snapshot has it. The receiver builds the block into its ghost, without a
-body in the physics world, and its clients get the game's own events. A player who stays on one node so sees what is
-built on another node's station a moment later. Before, that took until the ghost was built again, which could be hours.
+the cells where a block is added, welded, ground down, painted or given to another owner. For these the message has the
+paint and the owner as well, and for a new block its builder, as a snapshot has it. The receiver builds the block into
+its ghost, without a body in the physics world, and its clients get the game's own events. A player who stays on one
+node so sees what is built on another node's station a moment later. Before, that took until the ghost was built again,
+which could be hours.
 
 - At most 20 new blocks per grid and flush, about 200 a second: building one takes the receiver's game thread 0.6 to
   0.8 ms. A paste of 5,000 blocks shows up over 25 s. Welding costs little: on a station of 5,000 blocks, 430 changed
@@ -3162,7 +3165,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `explosion.relayMeters` | 3000 | a node gets the copy when one of its grids, shown here as a ghost, is within this distance of the explosion |
 | `explosion.ghostShield` | true | a ghost's blocks shield what is behind them from a blast (see "Explosions"); `false`: a blast passes through ghosts |
 | `explosion.nearestGridFirst` | false | `true`: an explosion takes the grids in its sphere nearest first, on every node alike, which changes the stock game's results for a blast at more than one grid (see "Explosions", the order of the grids); `false`: the order of the node's pruning tree, as in the stock game, with which a grid taken before the one in front of it lowers that one's damage |
-| `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage, are gone, new, welded or painted (see "Damage on a ghost"); `false`: a ghost stays as it was built |
+| `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage, are gone, new, welded, painted or have another owner (see "Damage on a ghost"); `false`: a ghost stays as it was built |
 | `ghost.inertBlocks` | true | a ghost's blocks never explode, take no damage as entities and are not removed as destroyed on the node that only shows them (see "Explosions"); `false`: an armed ghost warhead inside any blast on that node explodes there as well |
 
 ## Routes
@@ -3278,9 +3281,9 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to
   its node, and a blast next to it damages the real grid there (see "Hits on ghosts"). Placement puts two units on a
   contact course on one node first (see "Placement"), a pair of two regions included.
-- Damage and removed, new, welded and painted blocks on the source reach a ghost within a few frames (see "Damage on a
-  ghost"). Other block changes after the snapshot (bent armor, switches, doors, inventories, texts) don't reach a plain
-  ghost until a detail switch rebuilds it; only a shadow follows them.
+- Damage, new owners and removed, new, welded and painted blocks on the source reach a ghost within a few frames (see
+  "Damage on a ghost"). Other block changes after the snapshot (bent armor, switches, doors, inventories, texts) don't
+  reach a plain ghost until a detail switch rebuilds it; only a shadow follows them.
 - A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).
   Large units will need the apply spread over frames.
 - A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player
