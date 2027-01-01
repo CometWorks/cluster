@@ -41,7 +41,8 @@ internal sealed partial class DirectGateway
         double Z,
         double Speed,
         bool Fast = false,
-        bool Aboard = false
+        bool Aboard = false,
+        bool Held = false
     );
 
     private readonly Dictionary<long, DateTime> _unitAsked = [];
@@ -254,7 +255,6 @@ internal sealed partial class DirectGateway
         // SE-2913: fast for placement is unit.fastMps (500 m/s), not the partitions' fast.enterMps: a ship flying at
         // 360 m/s past a station still pulls the units it may hit.
         double fastMps = HandoverSetting("unit.fastMps", 500);
-        List<PlayerPlace> players = PlayersOf(registry.CharacterPlaces(), served, fastMps);
         // SE-2913: grants and loads are paced. A rotation once moved a player's partition and placement granted all 214
         // units around it to the new node in one pass: their 214 shadow streams and flips starved both nodes' thread
         // pools, the old node missed its lease and held its simulation, and the player saw the world freeze. Now each
@@ -262,6 +262,12 @@ internal sealed partial class DirectGateway
         // to a player first. No unit goes to a retiring node.
         int cap = Math.Max(1, (int)HandoverSetting("unit.maxPendingMoves", 8));
         var retiring = registry.RetiringNodes().ToHashSet();
+        List<PlayerPlace> players = PlayersOf(
+            registry.CharacterPlaces(),
+            served,
+            fastMps,
+            carrier => PinOf(carrier, now, served, retiring) != null
+        );
         UnitRow[] rows = registry.Units();
         NoteArrivals(registry, rows, now);
         DiscoverGrids(registry, rows, served, fastMps, wake, now);
@@ -850,6 +856,11 @@ internal sealed partial class DirectGateway
     /// Kept from pass to pass so the log names a pair once.</summary>
     private HashSet<(long Unit, string Node)> _unitLate = [];
 
+    /// <summary>SE-3055: a player this fast takes no slower unit away from its node (<c>unit.passMps</c>; 0: every player
+    /// does). It needs the contact course, which brings the player's ship to a unit it comes close to.</summary>
+    private double UnitPassMps =>
+        HandoverSetting("unit.contactSeconds", 7) > 0 ? HandoverSetting("unit.passMps", 30) : 0;
+
     /// <summary>SE-3026: a contact course asks again this soon after the last decision on its mover.
     /// <see cref="UnitDecisionSpacing"/> is longer than the whole horizon. A pair at rest has that time.</summary>
     private static readonly TimeSpan UnitContactSpacing = TimeSpan.FromSeconds(2);
@@ -874,6 +885,9 @@ internal sealed partial class DirectGateway
     /// beside another held unit on its own node, and not when it would take the node over <c>unit.nodeLoadUs</c>. It
     /// stays until the quiet time after the two parted or the hold ended, and comes to a held ship again no sooner than
     /// <c>unit.contactHeldSeconds</c> (120 s) after the last time.
+    ///
+    /// A player's ship at <c>unit.passMps</c> or more is the mover of a pair with a slower unit, whatever their sizes
+    /// (SE-3055), unless it is pinned or summoned.
     ///
     /// The horizon covers the time from the units crossing its distance to the mover running on the keeper's node.
     /// The owner measures a place once a second, its heartbeat carries it once a second and this pass runs once a
@@ -924,9 +938,11 @@ internal sealed partial class DirectGateway
         double restMps = HandoverSetting("unit.restSpeedCms", 50) / 100;
         double fastMps = HandoverSetting("unit.fastMps", 500);
         double regionSeconds = HandoverSetting("unit.contactRegionSeconds", 10);
+        double passMps = UnitPassMps;
         Dictionary<long, int> aboard = regionSeconds > 0 ? PlayersAboard(registry) : [];
         double meters = HandoverSetting("unit.contactMeters", 50);
-        CharacterPlace[] bodies = UnitContactAtRestOn ? registry.CharacterPlaces() : [];
+        CharacterPlace[] bodies = registry.CharacterPlaces();
+        HashSet<long> manned = [.. bodies.Select(body => body.Carrier)];
         // A ship that may fly off at any moment: a player of its node is aboard it, or on foot within the contact
         // range of it. A station goes nowhere, whoever stands on it.
         bool Crewed(UnitRow row, UnitPlace place) =>
@@ -975,8 +991,10 @@ internal sealed partial class DirectGateway
                     registry.UnitPlaceAge(row.Unit) + 1,
                     place.Speed,
                     aboard.GetValueOrDefault(row.Unit),
-                    !moving && Crewed(row, place),
-                    StaysHere(row)
+                    UnitContactAtRestOn && !moving && Crewed(row, place),
+                    StaysHere(row),
+                    manned.Contains(row.Unit),
+                    pinned(row.Unit)
                 )
             );
         }
@@ -1001,7 +1019,8 @@ internal sealed partial class DirectGateway
                 || StayingPlayers(keeper.Body.Node, mover.Body.Unit, mover.Region, bodies)
                     .Any(body =>
                         BodyGap(placed[keeper.Body.Unit], body.X, body.Y, body.Z) <= meters
-                    )
+                    ),
+            passMps
         );
         // SE-3029: a takeover that ends while the two units are inside each other tears both apart. A fast pair
         // whose boxes touch sooner than a takeover may take is not ordered, by this rule or another one, until the
@@ -1213,15 +1232,26 @@ internal sealed partial class DirectGateway
             .GroupBy(x => x.Value.Carrier)
             .ToDictionary(group => group.Key, group => group.Count());
 
-    /// <summary>SE-2940: placement's players: the characters on serving nodes, without the fast ones (SE-2899).</summary>
+    /// <summary>SE-2940: placement's players: the characters on serving nodes, without the fast ones (SE-2899).
+    /// <paramref name="held"/>: whether a pin or a summons keeps a ship on its node.</summary>
     internal static List<PlayerPlace> PlayersOf(
         IEnumerable<CharacterPlace> places,
         ISet<string> served,
-        double fastMps
+        double fastMps,
+        Func<long, bool>? held = null
     ) =>
         places
             .Where(x => served.Contains(x.Node) && !x.Fast && x.Speed < fastMps)
-            .Select(x => new PlayerPlace(x.Node, x.X, x.Y, x.Z, x.Speed, x.Fast, x.Carrier != 0))
+            .Select(x => new PlayerPlace(
+                x.Node,
+                x.X,
+                x.Y,
+                x.Z,
+                x.Speed,
+                x.Fast,
+                x.Carrier != 0,
+                x.Carrier != 0 && held?.Invoke(x.Carrier) == true
+            ))
             .ToList();
 
     internal enum UnitMove
@@ -1315,7 +1345,9 @@ internal sealed partial class DirectGateway
                             gap,
                             seconds,
                             now
-                        )
+                        ),
+                UnitPassMps,
+                HandoverSetting("unit.contactSeconds", 7)
             );
         if (pinned == null)
             decision = GoHome(row, registry.UnitPlaceOf(row.Unit), decision);
@@ -1527,7 +1559,9 @@ internal sealed partial class DirectGateway
     /// answers. <paramref name="idleUnload"/>: the row's pending unload is one placement asked for idleness.
     /// <paramref name="drainRefused"/>: <paramref name="drainTo"/> can't take the unit over now, so without a player near
     /// it unloads. <paramref name="staysAway"/>: whether the unit stays where it is although this player, so many meters and
-    /// seconds away, is the nearest (<see cref="StaysAway"/>).
+    /// seconds away, is the nearest (<see cref="StaysAway"/>). <paramref name="passMps"/>: a player this fast takes no
+    /// slower unit away from its node (SE-3055); 0: none is too fast. <paramref name="passReach"/>: one on foot, or in a
+    /// ship that is held on its node, does when it may be at the unit within so many seconds.
     /// </summary>
     internal static UnitDecision DecideUnit(
         UnitRow row,
@@ -1543,7 +1577,9 @@ internal sealed partial class DirectGateway
         string? drainTo = null,
         bool idleUnload = false,
         bool drainRefused = false,
-        Func<PlayerPlace, double, double, bool>? staysAway = null
+        Func<PlayerPlace, double, double, bool>? staysAway = null,
+        double passMps = 0,
+        double passReach = 0
     )
     {
         if (row.Offline)
@@ -1676,6 +1712,32 @@ internal sealed partial class DirectGateway
             }
             if (nearestGap >= near)
                 return default;
+        }
+        // SE-3055: a player who flies past would take a whole base along and lose it again seconds later. Only a player
+        // who is slow enough to stay takes a unit that is slower than that; a ghost is enough for the others. A ship that
+        // comes close goes to the unit's node by the contact course. Nothing moves a body alone or a held ship there
+        // in time, so the unit still comes to those.
+        if (at.Speed < passMps)
+        {
+            (soonest, nearestGap, soonSeconds) = Soonest(
+                players,
+                at.X,
+                at.Y,
+                at.Z,
+                at.Radius,
+                p =>
+                    p.Speed < passMps
+                    || (!p.Aboard || p.Held)
+                        && Nearest([p], at.X, at.Y, at.Z, at.Radius, _ => true).Gap
+                            <= p.Speed * passReach,
+                wake
+            );
+            if (
+                soonest is not { } stays
+                || spread is { } reach && nearestGap >= reach.NearOf(stays)
+            )
+                return default;
+            closest = stays;
         }
         if (closest.Node == row.Owner.Node || nearestGap >= wake)
             return default;

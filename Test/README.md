@@ -230,6 +230,12 @@ start the node of the ship serves late, and the player on foot, who asks to join
 comes nearer. The station stays away while the player is 300 m from it, comes when the player stands at it, where the
 player's grinder has to work, and comes after the quiet time otherwise.
 
+`python Test/flyover_scenario.py` (P2-FLYOVER, SE-3055) needs one client. The player's ship is pushed past a base of another
+node at 80 m/s: no station, parked ship or working ship of the base may change its node. Without the rule (`unit.passMps`
+0) units of the base go along, and with it the base still comes to a player who slows down beside it. About six minutes.
+`python Test/near_pass_scenario.py` (P2-NEAR-PASS, SE-3055), one client: the same with a big ship, whose path comes within
+150 m of a small parked ship and 260 m of a station. The ship goes to their node and they stay. About five minutes.
+
 `python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
 the test station spawned as a dynamic grid and pushed at a set velocity. The first three cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a
