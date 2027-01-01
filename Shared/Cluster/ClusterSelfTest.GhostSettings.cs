@@ -112,6 +112,36 @@ internal static partial class ClusterSelfTest
             "a new ghost gets what changed since, not what is older"
         );
 
+        // A ghost misses settings while its source still answers for the last ones: they are asked for again.
+        const long Missed = -3228;
+        long[] asks = [];
+        bool Asks(bool answers, bool missesMore)
+        {
+            GhostGrids.AskAnew(
+                [Missed],
+                anew =>
+                {
+                    asks = anew;
+                    if (missesMore)
+                        GhostGrids.BuiltAnew[Missed] = 0;
+                    return answers;
+                }
+            );
+            return asks.Length == 1;
+        }
+        try
+        {
+            GhostGrids.BuiltAnew[Missed] = 0;
+            Assert(Asks(answers: false, missesMore: false), "it is asked for");
+            Assert(Asks(answers: true, missesMore: true), "again without an answer");
+            Assert(Asks(answers: true, missesMore: false), "and when it missed more meanwhile");
+            Assert(!Asks(answers: true, missesMore: false), "but not once it is answered");
+        }
+        finally
+        {
+            GhostGrids.BuiltAnew.TryRemove(Missed, out _);
+        }
+
         MyCubeGrid[] grids = new MyCubeGrid[2];
         try
         {
