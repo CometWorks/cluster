@@ -12,14 +12,15 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// T-0321: every HTTP client the node opens to the registry or to a peer node. One handler in front of all of
-/// them, so five rules hold for every route without touching each call site:
+/// them, so six rules hold for every route without touching each call site:
 /// <list type="bullet">
 /// <item>the node's identity headers (node, epoch, host, pid) ride along, so the other side can log who asked;</item>
 /// <item>a request to the registry without a credential of its own gets the join token (SE-3344);</item>
 /// <item>each call is counted under its CHANNELS.md id and path, local or lan (<see cref="TransportCounters"/>);</item>
 /// <item>an explicit credential rejection (<see cref="ClusterNet.RejectionCode"/>) is acted on: from the REGISTRY it
 /// fences and exits this node; from a PEER it is reported to the registry and the caller carries on;</item>
-/// <item>the 404 of a listener that is closing is no answer (<see cref="FromClosedListener"/>, SE-3452).</item>
+/// <item>the 404 of a listener that is closing is no answer (<see cref="FromClosedListener"/>, SE-3452);</item>
+/// <item>nor is its empty 200 (<see cref="CutByClosingListener"/>, SE-3453).</item>
 /// </list>
 /// Timeouts, connection errors and 5xx pass through untouched: they are never a rejection.
 /// </summary>
@@ -157,6 +158,16 @@ internal static class ClusterHttp
         response.StatusCode == HttpStatusCode.NotFound
         && response.Content?.Headers.ContentType?.MediaType == "text/html";
 
+    /// <summary>
+    /// SE-3453: an HttpListener that is closing ends every open request with its default answer, an empty 200 without
+    /// a Content-Type. The request may have run or not, so it counts like a lost connection and is asked again. The
+    /// Gateway and the nodes name a Content-Type in every 200 of their own.
+    /// </summary>
+    private static bool CutByClosingListener(HttpResponseMessage response) =>
+        response.StatusCode == HttpStatusCode.OK
+        && response.Content?.Headers.ContentType == null
+        && (response.Content?.Headers.ContentLength ?? 0) == 0;
+
     private sealed class Handler : DelegatingHandler
     {
         private static long s_pools;
@@ -196,6 +207,16 @@ internal static class ClusterHttp
                 throw new HttpRequestException(
                     HttpRequestError.ConnectionError,
                     "the listener at " + request.RequestUri?.Authority + " is closing"
+                );
+            }
+            if (CutByClosingListener(response))
+            {
+                response.Dispose();
+                throw new HttpRequestException(
+                    HttpRequestError.ResponseEnded,
+                    "the listener at "
+                        + request.RequestUri?.Authority
+                        + " closed before it answered"
                 );
             }
             await TestLinkDelay

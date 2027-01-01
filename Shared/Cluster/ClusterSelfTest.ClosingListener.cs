@@ -10,7 +10,8 @@ namespace ClusterPlugin;
 internal static partial class ClusterSelfTest
 {
     /// <summary>SE-3452: the 404 an HttpListener sends by itself, as while it closes in a Gateway swap, is no answer.
-    /// The Gateway's own refusals stay: a 409 still ends the node, and its 404 still says that something is missing.</summary>
+    /// The Gateway's own refusals stay: a 409 still ends the node, and its 404 still says that something is missing.
+    /// SE-3453: nor is the empty 200 it ends an open request with.</summary>
     private static void ClosingListener()
     {
         void Check(bool condition, string message)
@@ -76,5 +77,54 @@ internal static partial class ClusterSelfTest
             "the Gateway's own 404 passes"
         );
         serving.GetAwaiter().GetResult();
+
+        // A request the listener took, and nobody has answered when it closes.
+        Task<HttpResponseMessage> CutShort(HttpClient caller)
+        {
+            using var closes = new HttpListener();
+            closes.Prefixes.Add(root + "/save/");
+            closes.Start();
+            Task<HttpResponseMessage> call = caller.PostAsync(root + "/save/", null);
+            closes.GetContext();
+            closes.Close();
+            return call;
+        }
+        listener.Close();
+        using (var plain = new HttpClient())
+        using (HttpResponseMessage raw = CutShort(plain).GetAwaiter().GetResult())
+            Check(
+                raw.StatusCode == HttpStatusCode.OK
+                    && raw.Content.ReadAsStringAsync().GetAwaiter().GetResult() == "",
+                "a closing listener answers an open request with an empty 200"
+            );
+        HttpRequestException cut = null;
+        try
+        {
+            using HttpResponseMessage taken = CutShort(client).GetAwaiter().GetResult();
+        }
+        catch (HttpRequestException exception)
+        {
+            cut = exception;
+        }
+        Check(cut != null && SaveRetryPolicy.RegistryNoAnswer(cut), "the empty 200 is no answer");
+        Check(!ClusterRuntime.IsDefinitiveRejection(cut), "it does not end the node");
+        Check(!WeaponRelay.NotTaken(cut), "the request may have been taken");
+
+        bool Stored(string answer)
+        {
+            try
+            {
+                GhostGrids.RequireStored(answer);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+        Check(Stored("{\"kept\":true}"), "a save the Registry kept is stored");
+        Check(Stored("{\"kept\":false}"), "so is one it holds already, or a newer one");
+        foreach (string answer in new[] { "", "{}", "null", "{\"kept\":tr" })
+            Check(!Stored(answer), "a save is sent again after the answer '" + answer + "'");
     }
 }

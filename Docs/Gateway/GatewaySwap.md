@@ -9,8 +9,8 @@ the World Authority keep their processes alive under a [maintenance pause](Maint
 
 - **The nodes.** They already ride out a Gateway restart: the registry is on disk, the restarted Gateway reuses the
   start generation and holds lease expiry for a lease TTL, and the new process restores the maintenance pause.
-  While the old process closes its control listener, requests on open connections get a 404 from .NET itself. A node
-  takes that for no answer and asks again (SE-3452).
+  While the old process closes its control listener, requests on open connections get a 404 or an empty 200 from .NET
+  itself. A node takes both for no answer and asks again (SE-3452, SE-3453).
 - **The global commands.** The command journal lives in the Gateway's memory only, and a command in flight to the
   World Authority goes through the Gateway. A swap therefore freezes the commands, has the World Authority write a
   global save after the last one, and the nodes send their unanswered commands again to the new process.

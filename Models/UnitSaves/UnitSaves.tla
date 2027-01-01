@@ -170,6 +170,17 @@ RegistryCrash ==
                     phase, manifest, uepoch, sentEpoch, diskEpoch >>
     /\ UNCHANGED << epoch, resumed, stale, diskWriter >>
 
+\* SE-3453: a Gateway that closes its listener answers the open requests itself, with an empty 200. The
+\* owner took it for a stored save, and the request may never have run. FALSE since the fix: it is no
+\* answer, and the owner sends the save again, as after RegistryCrash.
+EmptyAnswerCounts == FALSE
+ClosingAnswer ==
+    /\ EmptyAnswerCounts /\ inflight # 0 /\ Reach
+    /\ Answer(inflight, final) /\ inflight' = 0 /\ final' = FALSE
+    /\ UNCHANGED << state, sim, waiting, waitFinal, regMem, memFinal, regDisk, diskFinal, closed,
+                    linkUp, phase, manifest, cnt >>
+    /\ UNCHANGED ev
+
 \* The unit goes to a main-host node, which resumes from the Registry's save (ReconcileUnits,
 \* ReassignTarget). What the lost owner simulated since is rolled back, by design. The new owner
 \* has saved nothing at its epoch, so its first save pass writes the unit (TickUnitSaves).
@@ -263,7 +274,7 @@ LatePark ==
 
 Next ==
     \/ LatePark
-    \/ Tick \/ Send \/ Receive \/ Flush \/ RegistryCrash
+    \/ Tick \/ Send \/ Receive \/ Flush \/ RegistryCrash \/ ClosingAnswer
     \/ NodeLoss \/ Cut \/ Return \/ Expire \/ Stop \/ Complete \/ GrantLost \/ StaleReceive
 
 Spec == Init /\ [][Next]_vars
