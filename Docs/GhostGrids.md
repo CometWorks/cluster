@@ -637,9 +637,10 @@ target decides for each grid, and one that can't be kept is built again alone:
 have causes that follow in place now (`DeltaAppliers`): the radius of an antenna or a beacon, a searchlight that turns, a tank that
 stockpiles, a sensor that detects something, and a block with a maintenance panel. The sensor's toolbar isn't used when
 the value arrives, since the node that simulated the grid has done that. A change to one component of a block, such as
-its custom data, no longer needs an applier for the others. In 8 hours of a live world with that, 20 units stood still because a
-grid of 3,000 blocks or more was built again, for 1.0 s in the median. Most of those had a door that opened or closed, or
-an algae farm that grew. Both follow in place now (SE-3184), and so do two storage keys of Octahedron's plugins.
+its custom data, no longer needs an applier for the others. In 10 hours of a live world with that,
+a grid of 3,000 blocks or more was built again 25 times, and its unit stood still for 1 s in the median. In 20 of them the
+only causes were a door that opened or closed, an algae farm that grew, or the time a ship has been docked at a station.
+These follow in place now (SE-3184).
 
 A grid that is built again is logged with every cause, the outdated shadow's and the grid's own. One gap is left: an
 applier that doesn't take a value for the block's class shows up only when no other cause has outdated the shadow.

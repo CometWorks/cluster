@@ -202,6 +202,29 @@ def rounded(result: dict) -> bool:
     )
 
 
+def grown(result: dict) -> bool:
+    """Only the farm is further, by one of its updates (every 100th frame) at most: it can come between the start of a ship
+    that was built again and the comparison (SE-3184)."""
+    lines = result["differsFirst"]
+    found = [
+        re.search(
+            r"/(ItemProductionRemainingFrames|ItemsPerMinute|TimeRemainingUntilNextBatch|Progress): (\S+) != (\S+)$",
+            line,
+        )
+        for line in lines
+    ]
+    return (
+        result["rebuilt"] > 0
+        and 0 < result["differs"] == len(lines)
+        and all(found)
+        and all(
+            0 <= float(f[2]) - float(f[3]) <= 100
+            for f in found
+            if f[1] == "ItemProductionRemainingFrames"
+        )
+    )
+
+
 def aligned(result: dict, ship: int) -> bool:
     """Only the rotor's top is elsewhere, by as much as the state itself has it off its rotor. The game puts a top that is
     more than 1 cm off back into place when it attaches it (MyMotorStator.AlignGridsForAttach), after a load as well as here,
@@ -285,12 +308,14 @@ def scenario(
         line = f"flip {index + 1} {ship.name} {mode} to {ship.owner}: {sum(made.values())} changes, {show(result)}"
         print("  " + line, flush=True)
         moved, near = aligned(result, ship.grid), rounded(result)
+        farmed = grown(result)
         patched["top aligned"] += moved
         patched["integrity rounded"] += near
+        patched["farm grown"] += farmed
         if (
             result["wire"]
             or result["differs"]
-            and not (moved or near)
+            and not (moved or near or farmed)
             or not ship.whole(result)
         ):
             bad.append(line)
@@ -315,8 +340,14 @@ def scenario(
     bench.check(
         "calm: only known causes had the ship built again",
         parts == "false"
+        # The one lost block is added again, in whichever mode the next end marker with changes is.
         or set(again["calm"])
-        <= {"outdated, armor block", "outdated, IsSurvivalModeForced"}
+        <= {
+            "outdated, armor block",
+            "outdated, IsSurvivalModeForced",
+            "outdated, block added",
+        }
+        and again["calm"].count("outdated, block added") <= 1
         and len(again["calm"]) < max(modes["calm"], 1),
         json.dumps({mode: dict(Counter(causes)) for mode, causes in again.items()})[
             :3000
