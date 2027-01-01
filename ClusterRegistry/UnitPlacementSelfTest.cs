@@ -166,6 +166,96 @@ internal static partial class SelfTest
             "a fast player beyond wakeMeters does not take the unit"
         );
 
+        // SE-3055: a player who passes takes no slower unit along.
+        DirectGateway.UnitDecision Pass(
+            UnitPlace place,
+            DirectGateway.PlayerPlace[] players,
+            bool retiring = false,
+            double reach = 0
+        ) =>
+            DirectGateway.DecideUnit(
+                PlacedRow(),
+                place,
+                null,
+                players,
+                served,
+                5000,
+                null,
+                idle,
+                retiring,
+                passMps: 30,
+                passReach: reach
+            );
+        DirectGateway.PlayerPlace Aboard(double gap, bool held = false) =>
+            Player("two", gap, 80) with
+            {
+                Aboard = true,
+                Held = held,
+            };
+        UnitAssert(
+            Decide(PlacedRow(), here, [Player("two", 700, 80)]).Move
+                == DirectGateway.UnitMove.Grant,
+            "SE-3055: without unit.passMps a passing player takes the unit (known positive)"
+        );
+        UnitAssert(
+            Pass(here, [Player("two", 700, 80)]).Move == DirectGateway.UnitMove.None,
+            "SE-3055: a passing player takes no base, also with nobody else near"
+        );
+        UnitAssert(
+            Pass(here, [Player("one", 400), Player("two", 700, 80)]).Move
+                == DirectGateway.UnitMove.None,
+            "SE-3055: a passing player takes no base from the player who is there"
+        );
+        // 80 m/s * 7 s = 560 m.
+        UnitAssert(
+            Pass(here, [Player("two", 400, 80)], reach: 7)
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "SE-3055: the base comes to one on foot who may be there in 7 s"
+        );
+        UnitAssert(
+            Pass(here, [Player("two", 700, 80)], reach: 7).Move == DirectGateway.UnitMove.None,
+            "SE-3055: not from farther away"
+        );
+        UnitAssert(
+            Pass(here, [Aboard(400)], reach: 7).Move == DirectGateway.UnitMove.None,
+            "SE-3055: a ship goes to the base instead, by the contact course"
+        );
+        UnitAssert(
+            Pass(here, [Aboard(400, held: true)], reach: 7)
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "SE-3055: the base comes to a ship that is held on its node"
+        );
+        UnitAssert(
+            Pass(here with { Speed = 8 }, [Player("two", 700, 80)]).Move
+                == DirectGateway.UnitMove.None,
+            "SE-3055: nor a ship at work near it"
+        );
+        UnitAssert(
+            Pass(here with { Speed = 80 }, [Player("two", 700, 80)])
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "SE-3055: a unit as fast as the player goes along"
+        );
+        UnitAssert(
+            Pass(here, [Player("two", 700, 29)])
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "SE-3055: a player who slows down gets the base"
+        );
+        UnitAssert(
+            Pass(here, [Player("three", 300, 80), Player("two", 700, 5)])
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "SE-3055: a passing player doesn't keep the base from one who stays"
+        );
+        UnitAssert(
+            Pass(here, [Player("one", 300, 80), Player("two", 700, 5)]).Move
+                == DirectGateway.UnitMove.None,
+            "SE-3055: a passing player of the owner's node keeps the base there"
+        );
+        UnitAssert(
+            Pass(here, [Player("two", 700, 80)], retiring: true)
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "SE-3055: a retiring node's base goes to a passing player's node, too"
+        );
+
         // SE-2913: a retiring node's unit leaves it.
         DirectGateway.UnitDecision Retiring(DirectGateway.PlayerPlace[] players) =>
             DirectGateway.DecideUnit(
