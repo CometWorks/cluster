@@ -94,8 +94,8 @@ internal static class ProjectorBaseRoutes
                 );
             }
         );
-        // POST /projector-base-damage?grid=&armor=: a scratch on a container, and with armor=true on the armor block that
-        // has the most left.
+        // POST /projector-base-damage?grid=&armor=&destroy=: a scratch on a container, and with armor=true on the armor block
+        // that has the most left. destroy=true: the armor block with the fewest neighbors is destroyed instead.
         TestRoutes.Add(
             "POST",
             "/projector-base-damage",
@@ -103,6 +103,7 @@ internal static class ProjectorBaseRoutes
             {
                 long id = TestRoutes.Long(context, "grid");
                 bool armor = context.Request.QueryString["armor"] == "true";
+                bool destroy = context.Request.QueryString["destroy"] == "true";
                 TestRoutes.Json(
                     context,
                     200,
@@ -110,9 +111,20 @@ internal static class ProjectorBaseRoutes
                     {
                         var grid = MyEntities.GetEntityById(id) as MyCubeGrid;
                         bool hit = grid?.Physics is { Enabled: true };
-                        if (hit)
+                        if (hit && destroy)
+                            grid.GetBlocks()
+                                .Where(block => block.FatBlock == null)
+                                .MinBy(block => block.Neighbours.Count)
+                                .DoDamage(
+                                    1e6f,
+                                    MyDamageType.Bullet,
+                                    sync: false,
+                                    hitInfo: null,
+                                    attackerId: 0
+                                );
+                        else if (hit)
                             Scratch(grid.GetFatBlocks<MyCargoContainer>().First().SlimBlock);
-                        if (hit && armor)
+                        if (hit && armor && !destroy)
                             Scratch(
                                 grid.GetBlocks()
                                     .Where(block => block.FatBlock == null)
