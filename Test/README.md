@@ -386,7 +386,7 @@ pistons_plate` seats the player in the plate, which stays while the ship is buil
 `CLUSTER_TEST_KEEP_LEGS=built_late CLUSTER_TEST_KEEP_SHIP_EXTRA=3000` with P2-KEEP-VIEW (SE-3416) moves a seated player's
 ship that the target builds again after each stop, and checks that the player's session follows it. The second player
 stands on the ship, then sits on its subgrid, and at last a seat never takes its pilot. `CLUSTER_TEST_KEEP_LATE` picks some
-of these: alone, standing, subgrid, held.
+of these: alone, standing, long, subgrid, held. With `long` the ship counts as started only after 12 s (SE-3431).
 
 `python Test/keep_view_scenario.py --legs fresh` (SE-3200) builds a grid of 6,000 blocks and changes the player's node while
 the client's confirmation of it is still missing: the probe in the client holds it back. The grid has to stay on the
