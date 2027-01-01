@@ -763,7 +763,7 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
             statements.Clear.ExecuteNonQuery();
             foreach (KeyValuePair<object, object?> row in collection.Rows())
             {
-                Upsert(statements, transaction, row.Key, row.Value, collection.RowType);
+                Upsert(table, transaction, row.Key, row.Value, collection.RowType);
                 rows++;
             }
         }
@@ -774,7 +774,7 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
             foreach (object key in keys)
             {
                 if (collection.TryGetRow(key, out object? row))
-                    Upsert(statements, transaction, key, row, collection.RowType);
+                    Upsert(table, transaction, key, row, collection.RowType);
                 else
                 {
                     statements.Delete.Transaction = transaction;
@@ -825,18 +825,34 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
         RowsWritten += rows;
     }
 
-    private static void Upsert(
-        Statements statements,
+    private void Upsert(
+        string table,
         SqliteTransaction transaction,
         object key,
         object? row,
         Type rowType
     )
     {
+        byte[]? bytes;
+        try
+        {
+            bytes = rowType == typeof(bool) ? [] : Serialize(row, rowType);
+        }
+        catch (Exception error) when (error is InvalidDataException or JsonException)
+        {
+            // Its texts were only in the store and are lost (SE-3427). One save must not stop every later commit: what the
+            // store has under this key stays as it is, also in a table that is rewritten.
+            Console.WriteLine(
+                $"WARNING: registry store: {table}[{FormatKey(key)}] is not written, its save can't be read back: {error.Message}"
+            );
+            bytes = Saves.Raw(table, key);
+            if (bytes == null)
+                return;
+        }
+        Statements statements = _statements[table];
         statements.Upsert.Transaction = transaction;
         statements.Upsert.Parameters[0].Value = FormatKey(key);
-        statements.Upsert.Parameters[1].Value =
-            rowType == typeof(bool) ? Array.Empty<byte>() : Serialize(row, rowType);
+        statements.Upsert.Parameters[1].Value = bytes;
         statements.Upsert.ExecuteNonQuery();
     }
 

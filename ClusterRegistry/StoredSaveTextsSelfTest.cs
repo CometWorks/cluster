@@ -154,26 +154,108 @@ internal static partial class SelfTest
         );
         UnitAssert(bed.Registry.StoreAuditRepairs == 0, "the store audit found nothing");
 
-        // A stored save lost from the disk is logged; the registry goes on.
+        LostSaves(bed, Ended);
+    }
+
+    /// <summary>A stored save whose row is gone or damaged: reading it fails at once, each way a row is written passes it
+    /// over and leaves what the store has, and the registry commits on.</summary>
+    private static void LostSaves(UnitBed bed, long ended)
+    {
         bool verify = GatewayRegistry.VerifyStoreAfterWrite;
         GatewayRegistry.VerifyStoreAfterWrite = false;
         try
         {
-            bed.Reopen();
-            using (var db = new SqliteConnection($"Data Source={bed.StorePath};Pooling=False"))
+            foreach (bool damaged in new[] { false, true })
             {
-                db.Open();
-                using SqliteCommand command = db.CreateCommand();
-                command.CommandText = $"DELETE FROM UnitSaves WHERE k = '{Ended}'";
-                UnitAssert(command.ExecuteNonQuery() == 1, "the row is gone");
-            }
-            long commits = bed.Registry.StoreCommits;
-            for (int commit = 0; commit < 3; commit++)
-            {
-                bed.Registry.TestPersist();
+                string what = damaged ? "damaged" : "lost";
+                bed.Registry.SaveUnit(ended, "two", bed.Nodes["two"].Epoch, 300, 300, 1, [7]);
+                long unload = bed.Registry.UnloadUnit(ended);
+                bed.Registry.SaveUnit(ended, "two", bed.Nodes["two"].Epoch, 400, 400, 1, [8], [9]);
+                long epoch = bed.Registry.UnitOwner(ended)!.Epoch;
+                bed.Beat(
+                    "two",
+                    new UnitReport(
+                        ended,
+                        UnitReport.Parked,
+                        epoch,
+                        Offer: new UnitOffer(unload, 400)
+                    )
+                );
                 bed.Registry.Flush();
+                UnitAssert(bed.Registry.UnitSaveOf(ended)!.Body == "CA==", "whole at first");
+                using (var db = new SqliteConnection($"Data Source={bed.StorePath};Pooling=False"))
+                {
+                    db.Open();
+                    using SqliteCommand command = db.CreateCommand();
+                    command.CommandText = damaged
+                        ? $"UPDATE UnitSaves SET v = CAST('{{\"Unit\":' AS BLOB) WHERE k = '{ended}'"
+                        : $"DELETE FROM UnitSaves WHERE k = '{ended}'";
+                    UnitAssert(command.ExecuteNonQuery() == 1, $"the row is {what}");
+                }
+                void Commits(string when)
+                {
+                    long commits = bed.Registry.StoreCommits;
+                    for (int commit = 0; commit < 3; commit++)
+                    {
+                        bed.Registry.TestPersist();
+                        bed.Registry.Flush();
+                    }
+                    UnitAssert(
+                        bed.Registry.StoreCommits == commits + 3,
+                        $"the registry still commits with a {what} row {when}"
+                    );
+                }
+                Commits("audited");
+
+                Task<bool> read = Task.Run(() =>
+                {
+                    try
+                    {
+                        return bed.Registry.UnitSaveOf(ended) == null;
+                    }
+                    catch (Exception error)
+                        when (error is InvalidDataException or System.Text.Json.JsonException)
+                    {
+                        return true;
+                    }
+                });
+                UnitAssert(read.Wait(10_000) && read.Result, $"a read of the {what} row fails");
+
+                NodeRegistration one = bed.Nodes["one"];
+                UnitAssert(
+                    bed.Registry.RegisterUnitCopy(ended, 400, one.Node, one.Epoch, "x"),
+                    "a copy of it counts"
+                );
+                bed.Registry.Flush();
+                Commits("after a copy");
+                using (var db = new SqliteConnection($"Data Source={bed.StorePath};Pooling=False"))
+                {
+                    db.Open();
+                    using SqliteCommand command = db.CreateCommand();
+                    command.CommandText =
+                        $"SELECT CAST(v AS TEXT) FROM UnitSaves WHERE k = '{ended}'";
+                    UnitAssert(
+                        command.ExecuteScalar() as string == (damaged ? "{\"Unit\":" : null),
+                        "what the store has stays"
+                    );
+                }
+
+                bed.Registry.EndKeptForSelfTest(ended);
+                Commits("after its unit ended");
+                bool refused = false;
+                try
+                {
+                    bed.Registry.RestoreEndedUnit(ended);
+                }
+                catch (RegistryConflictException)
+                {
+                    refused = true;
+                }
+                UnitAssert(refused, $"a restore from the {what} row is refused");
+                bed.Reopen();
+                UnitAssert(bed.Registry.UnitOwner(TestUnit) != null, "the registry starts again");
+                bed.Registry.CreateUnit(ended, "two");
             }
-            UnitAssert(bed.Registry.StoreCommits == commits + 3, "the registry still commits");
         }
         finally
         {

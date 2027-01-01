@@ -48,6 +48,19 @@ internal sealed partial class UnitSave
         return loaded;
     }
 
+    /// <summary>Whether the texts are in memory or can be read from the store.</summary>
+    internal bool Readable()
+    {
+        try
+        {
+            return TryLoaded() != null;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     internal UnitSave Loaded() =>
         TryLoaded()
         ?? throw new InvalidDataException(
@@ -109,6 +122,18 @@ internal sealed class StoredSaves(string path) : IDisposable
             return table == Kept
                 ? JsonSerializer.Deserialize<UnitSaveKept>(row)?.Save
                 : JsonSerializer.Deserialize<UnitSave>(row);
+        }
+    }
+
+    /// <summary>The row's bytes as the store has them, null without the row.</summary>
+    internal byte[]? Raw(string table, object key)
+    {
+        lock (_gate)
+        {
+            using SqliteCommand command = Open().CreateCommand();
+            command.CommandText = $"SELECT v FROM \"{table}\" WHERE k = $k";
+            command.Parameters.AddWithValue("$k", RegistryStore.FormatKey(key));
+            return command.ExecuteScalar() as byte[];
         }
     }
 

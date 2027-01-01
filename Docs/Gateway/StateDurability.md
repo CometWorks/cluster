@@ -309,7 +309,8 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
   - A row changed without being recorded is logged (`WARNING: registry store audit: ...`) and
     repaired by the next write.
   - Texts that are only on disk (SE-3427) can't be compared or repaired: the audit covers the rest of
-    their row. A row it can't read back is logged and the registry goes on.
+    their row. A row it can't read back is logged and the registry goes on. The same holds for a write: such a row keeps
+    what the store has, and every other row is committed. A load of that unit and a restore of it are refused.
   - `/registry/status` reports `storeAudited` and `storeAuditRepairs`.
 - **Migration** happens once, at the first start of this build over a legacy registry: the old
   snapshot and WAL are replayed as before, written to `registry.db` in one transaction, and the file

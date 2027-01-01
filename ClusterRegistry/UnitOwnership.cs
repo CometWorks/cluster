@@ -703,6 +703,10 @@ internal sealed partial class GatewayRegistry
             if (!_state.UnitSavesKept.TryGetValue(unit, out UnitSaveKept? kept))
                 throw new RegistryConflictException($"no save of an ended unit {unit} is kept");
             UnitSave save = kept.Save;
+            if (!save.Readable())
+                throw new RegistryConflictException(
+                    $"the kept save of unit {unit} can't be read from the registry store"
+                );
             UnitRow row = NewUnitRow(unit, OfflineOwner);
             row.Offline = true;
             row.Sphere = save.Sphere;
@@ -867,20 +871,18 @@ internal sealed partial class GatewayRegistry
         return true;
     }
 
-    /// <summary>SE-2851: the unit's newest auto-save, or null. SE-3427: a stored body is read outside the lock.</summary>
+    /// <summary>SE-2851: the unit's newest auto-save, or null. SE-3427: a stored body is read outside the lock. Throws
+    /// <see cref="InvalidDataException"/> when the store lost it.</summary>
     internal UnitSave? UnitSaveOf(long unit)
     {
-        while (true)
-        {
-            UnitSave? save;
-            lock (_lock)
-                save = _state.UnitSaves.GetValueOrDefault(unit);
-            if (save == null)
-                return null;
-            // Null: a newer save replaced it since.
-            if (save.TryLoaded() is { } loaded)
-                return loaded;
-        }
+        UnitSave? save;
+        lock (_lock)
+            save = _state.UnitSaves.GetValueOrDefault(unit);
+        if (save?.TryLoaded() is { } loaded)
+            return loaded;
+        // It was replaced or its row moved meanwhile, or the row is lost. Nothing moves under the lock.
+        lock (_lock)
+            return _state.UnitSaves.GetValueOrDefault(unit)?.Loaded();
     }
 
     /// <summary>
