@@ -450,7 +450,8 @@ internal static partial class CharacterUnits
                 body.PositionComp.GetPosition(),
                 speed,
                 speed >= fastMps,
-                save
+                save,
+                floorNode: GhostFloors.Of(body.EntityId)?.Node
             );
         }
 
@@ -521,7 +522,8 @@ internal static partial class CharacterUnits
         double speed,
         bool fast,
         string body = null,
-        long sentAt = 0
+        long sentAt = 0,
+        string floorNode = null
     ) =>
         new
         {
@@ -540,6 +542,7 @@ internal static partial class CharacterUnits
             Fast = fast,
             Body = body,
             SentAt = sentAt,
+            FloorNode = floorNode,
         };
 
     /// <summary>The Steam id of a real player's identity (its first serial), else null.</summary>
@@ -599,6 +602,9 @@ internal static partial class CharacterUnits
         }
         if (FloorOf(body, boxes) is var floor and not 0)
             return floor;
+        // SE-3071: next to its own ship on another node's station, it stands on the station.
+        if (GhostFloors.Of(body.EntityId) != null)
+            return 0;
         Vector3D position = body.PositionComp.GetPosition();
         foreach ((long unit, BoundingBoxD box) in boxes)
             if (box.Contains(position) == ContainmentType.Contains)
@@ -764,6 +770,8 @@ internal static partial class CharacterUnits
                         !standing.MarkedForClose
                         // SE-3032: a ghost character is another node's body.
                         && !GhostCharacters.IsGhost(standing)
+                        // SE-3189: it stands on another node's ship and is about to hop there.
+                        && GhostFloors.Of(standing.EntityId) == null
                         && boxes.Any(box =>
                             box.Contains(standing.PositionComp.GetPosition())
                             == ContainmentType.Contains
@@ -1281,12 +1289,16 @@ internal static partial class CharacterUnits
                         || body.Parent != null
                     )
                         return false;
+                    // SE-3189: on the floor of another node's ship it stays there, as a body does that leaves with its unit.
+                    GridPlace floor = GhostFloors.Of(body.EntityId)?.Place;
                     Sent[client] = new SentBody
                     {
                         Client = client,
                         Identity = player.Identity.IdentityId,
                         Character = body.EntityId,
                         Target = target,
+                        Pose = floor == null ? null : body.WorldMatrix,
+                        Place = floor,
                         Online = true,
                         Controlled = body.EntityId,
                         SentMs = WallMs,

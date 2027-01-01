@@ -1815,12 +1815,17 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   forth. When both are within reach and neither is 1 m nearer (overlapping boxes, say), the body belongs to the node
   of the keeper of the two, by the resting pairs' order: the static one, else the bigger one, else the lower id. That
   holds from either node, so the body stays after the hop. A body within 3 m of a grid box of its own node is aboard
-  that unit and this rule does not see it: a pilot standing beside a ship parked inside another node's station stays
-  on the ship's node, without a floor, until placement brings the two units together; within 3 m of a grid of its node it is aboard that unit and doesn't hop at all. The hop takes the time of
-  a session switch, so a player who steps from one structure straight onto the other in gravity may still drop
-  before the body arrives, at the place and with the velocity it then has. Once aboard, the body rides the unit's flips. A hop gives
-  way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body. The next
-  hop waits for the target's first report of the body, and a hop the source refuses leaves the session alone
+  that unit and this rule does not see it. A player who steps straight onto a ghost's floor in gravity is caught there
+  ([SE-3189](https://tasks.cometworks.se/tasks/SE-3189), `Shared/Cluster/GhostFloors.cs`). Every frame the node looks
+  for a ghost's block under the feet of each online player who is falling: on foot, jetpack off, nothing solid below.
+  It holds the body on that block, in the ship's axes, so the body rides along when the ship moves. It reports the
+  body at once as alone and on the floor of that node (`FloorNode`), also within 3 m of a grid of its own node, and
+  the Registry has it hop without waiting for the next pass and whichever unit is nearer. The place on the ship goes
+  along (`GridPlace`), as at a flip. The player can't walk until the hop is done, about the time of a session switch.
+  The hold ends when the jetpack goes on, and after `character.ghostFloorSeconds` (10) when no hop came: then the body
+  falls. Walls of a ghost stop nobody. Once aboard, the body rides the unit's flips. A hop gives way when its body
+  sits down (the flip takes it), dies, or the target is lost: the source keeps the body. The next hop waits for the
+  target's first report of the body, and a hop the source refuses leaves the session alone
   ([SE-2974](https://tasks.cometworks.se/tasks/SE-2974)).
 - A connected session that stays on another node than its body for `SessionAwayGrace` is reconnected, which routes
   it to the body. A client without a row goes to the default backend.
@@ -3140,6 +3145,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.groupMoves` | true | hand a whole group of players, far from all others, with the units around it from an overloaded node to one with room (SE-3293); off as well with `unit.spread` false |
 | `unit.groupMoveQuietSeconds` | 180 | a node that gave or took a group waits this long before the next group move |
 | `character.hopAtMeters` | 10 | a body alone this near a grid box of another node's unit, and 1 m nearer to it than to every unit of its own node, hops there whatever else is near; 0: off (Registry) |
+| `character.ghostFloorSeconds` | 10 | a player who falls onto the floor of another node's ship is held there at most this long until the body is on that node (SE-3189); 0: falls through. Works without a restart |
 | `character.hopAtSeconds` | 0 | that hop's wait; 0: at the body's next report (Registry) |
 | `unit.summonSeconds` | 90 | a unit summoned for a respawn stays on the player's node this long, like a pin (Registry) |
 | `unit.respawnNeighborMeters` | 50 | a respawn's summons takes the loaded units this near the summoned unit along, at most 16; 0: none (Registry) |

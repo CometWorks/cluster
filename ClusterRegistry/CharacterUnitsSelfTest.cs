@@ -682,7 +682,8 @@ internal static partial class SelfTest
             double x,
             bool hops,
             string what,
-            bool yardStatic = false
+            bool yardStatic = false,
+            bool onGhost = false
         )
         {
             using var bed = new UnitBed();
@@ -724,7 +725,14 @@ internal static partial class SelfTest
                 )
             );
             string here = fromYardNode ? yardNode : stationNode;
-            Report(bed, here, Body(bed.NowMs, x: x));
+            Report(
+                bed,
+                here,
+                Body(bed.NowMs, x: x) with
+                {
+                    FloorNode = onGhost ? (fromYardNode ? stationNode : yardNode) : null,
+                }
+            );
             var due = bed.Registry.CharacterHopsDue();
             UnitAssert(
                 hops
@@ -765,6 +773,10 @@ internal static partial class SelfTest
         );
         Run(null, true, 975, false, "a body 15 m from the station stays with its yard 37 m away");
         Run("0", true, 1005, false, "with character.hopAtMeters 0 the yard keeps the body");
+        // SE-3189: the node holds the body on the other node's floor. That decides, not which of the two is nearer.
+        Run(null, true, 1020, true, "a body held on the station's floor hops", onGhost: true);
+        Run(null, false, 1000, true, "and one held on the yard's floor", onGhost: true);
+        Run(null, true, 1300, true, "also on a ship that flew on since its report", onGhost: true);
     }
 
     /// <summary>SE-2974 (HopReport.tla): the row names the source until the target's first report. A second hop started

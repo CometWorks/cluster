@@ -22,6 +22,7 @@ using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Game.Models;
 using VRage.Game.ObjectBuilders.ComponentSystem;
 using VRage.Network;
 using VRage.ObjectBuilders;
@@ -288,6 +289,38 @@ internal static partial class GhostGrids
     /// <summary>The velocities a ghost grid moves with now, for the replication snapshot; null when not a ghost.</summary>
     internal static Motion MotionOf(long entityId) =>
         ByEntity.TryGetValue(entityId, out Ghost ghost) ? ghost.Motion : null;
+
+    /// <summary>Game thread: the point is in the box of a ghost grid, or a step outside it.</summary>
+    internal static bool NearGhost(Vector3D at) =>
+        ByEntity.Values.Any(ghost =>
+            ghost.Entity is { MarkedForClose: false } grid
+            && grid.PositionComp.WorldAABB.GetInflated(1).Contains(at) == ContainmentType.Contains
+        );
+
+    /// <summary>Game thread: the first block of a ghost grid on the line, and the node that simulates it.</summary>
+    internal static (MyCubeGrid Grid, string Node, Vector3D At)? FloorAt(LineD line)
+    {
+        (MyCubeGrid, string, Vector3D)? nearest = null;
+        double best = double.MaxValue;
+        foreach (Ghost ghost in ByEntity.Values)
+        {
+            if (
+                ghost.Entity is not { MarkedForClose: false } grid
+                || !grid.PositionComp.WorldAABB.Intersects(ref line)
+                || !grid.GetIntersectionWithLine(
+                    ref line,
+                    out MyIntersectionResultLineTriangleEx? hit
+                )
+                || hit is not { } block
+            )
+                continue;
+            Vector3D at = block.IntersectionPointInWorldSpace;
+            double distance = Vector3D.DistanceSquared(line.From, at);
+            if (distance < best)
+                (best, nearest) = (distance, (grid, ghost.Source, at));
+        }
+        return nearest;
+    }
 
     // ================================================================== frame
 

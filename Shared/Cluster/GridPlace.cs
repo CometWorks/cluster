@@ -65,11 +65,17 @@ internal sealed record GridPlace(long Grid, MatrixD Pose, Vector3 Velocity)
             .FirstOrDefault();
         if (under == null)
             return null;
-        MatrixD inverse = under.PositionComp.WorldMatrixNormalizedInv;
+        return On(under, body.WorldMatrix, body.Physics.LinearVelocity);
+    }
+
+    /// <summary>The place on <paramref name="grid"/> of a body at <paramref name="pose"/> in the world.</summary>
+    internal static GridPlace On(MyCubeGrid grid, MatrixD pose, Vector3 velocity)
+    {
+        MatrixD inverse = grid.PositionComp.WorldMatrixNormalizedInv;
         return new GridPlace(
-            under.EntityId,
-            body.WorldMatrix * inverse,
-            Vector3.TransformNormal(body.Physics.LinearVelocity - VelocityAt(under, at), inverse)
+            grid.EntityId,
+            pose * inverse,
+            Vector3.TransformNormal(velocity - VelocityAt(grid, pose.Translation), inverse)
         );
     }
 
@@ -89,7 +95,7 @@ internal sealed record GridPlace(long Grid, MatrixD Pose, Vector3 Velocity)
         return true;
     }
 
-    private static Vector3 VelocityAt(MyCubeGrid grid, Vector3D at)
+    internal static Vector3 VelocityAt(MyCubeGrid grid, Vector3D at)
     {
         // A ghost's own physics is at rest.
         if (GhostGrids.MotionOf(grid.EntityId) is { } motion)
