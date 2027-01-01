@@ -308,6 +308,8 @@ class Base:
             return (
                 now["Owner"]["Node"] == target
                 and units(self.bench, target, self.grid)["role"] == "sim"
+                # The role changes before the grids are built.
+                and any("simulated here from" in line for line in self.log(target, size))
             )
 
         wait_until(done, 60, f"{label}: {target} simulates the base")
@@ -348,7 +350,7 @@ class Base:
         time.sleep(6)
         grant = row(self.bench, self.grid)["Grant"]["Epoch"]
         size, gateway = self.size(target), self.size("gateway")
-        self.bench.cluster.handover_config({"ghost.buildMs": "1", "flip.queryMs": "1000"})
+        self.bench.cluster.handover_config({"ghost.buildMs": "1", "flip.queryMs": "3000"})
         time.sleep(2)
 
         def at(text: str) -> int | None:
@@ -386,7 +388,7 @@ class Base:
         else:
             wait_until(
                 lambda: at(built) is not None or at(asks) is not None,
-                60,
+                180,
                 f"{label}: {target} built it",
                 0.2,
             )
@@ -395,7 +397,7 @@ class Base:
             self.check(f"{label}: {target} did not ask the Registry", not asked)
             if asked:
                 raise RuntimeError(f"{label}: {target} takes the owner for silent after {took} s")
-            self.check(f"{label}: the build took longer than flip.queryMs", took > 2, took)
+            self.check(f"{label}: the build took longer than flip.queryMs", took > 4, took)
             now = row(self.bench, self.grid)["Grant"]
             self.check(f"{label}: the grant is the same", now and now["Epoch"] == grant, now)
             node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
@@ -436,6 +438,8 @@ class Base:
             return (
                 now["Owner"]["Node"] == target
                 and units(self.bench, target, self.grid)["role"] == "sim"
+                # The role changes before the grids are built.
+                and any("simulated here from" in line for line in self.log(target, size))
             )
 
         wait_until(done, 60, f"{label}: {target} simulates the base")
@@ -476,6 +480,10 @@ def install_mods(bench, processes: list[str]) -> None:
             shutil.copy(
                 LIVE_SETUP / "performance.cfg", bench.run_root / f"{process}-data/Performance.cfg"
             )
+        # The bases are further out than the world edge of the Octahedron plugin, which would move the docked ship.
+        (bench.run_root / f"{process}-data/Octahedron.cfg").write_text(
+            "<OctahedronConfig><WorldEdgeEnabled>false</WorldEdgeEnabled></OctahedronConfig>"
+        )
         for mod in mods():
             source = next(p for p in (SOURCE / mod, SOURCE / f"{mod}.sbm") if p.is_dir())
             shutil.copytree(
@@ -531,7 +539,7 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str], moves:
             )
             base.check(f"change {i + 1}: one docked grid was built again", built)
         done(base)
-    bench.cluster.handover_config(CONFIG)
+    bench.cluster.handover_config(CONFIG | {"unit.startOverFrames": "true"})  # undock left it off
     if "close" in cases:
         base = Base(bench, "close", 8, blocks, piston=0, pair=True)
         loose = [g.split(":") for g in base.state(N1)["same"]["grids"] if g.endswith("False")]
