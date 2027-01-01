@@ -995,8 +995,10 @@ internal sealed partial class GatewayRegistry
         {
             if (row.Grant != null)
             {
-                // Decision 1: while a grant is pending, the target is asked first.
-                if (!row.Probing)
+                // Decision 1: while a grant is pending, the target is asked first. Not for a shadow of an older grant
+                // (SE-3446): it hears that its grant is over, and the pending one goes on.
+                bool outdated = report.Role == UnitReport.Shadow && report.Epoch < row.Grant.Epoch;
+                if (!row.Probing && !outdated)
                 {
                     row.Probing = true;
                     _unitAskedGrant[row.Unit] = row.Grant.Epoch;

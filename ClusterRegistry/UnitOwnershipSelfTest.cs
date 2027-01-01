@@ -347,6 +347,24 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-3446: a shadow's question about an older grant doesn't end the pending one; about the pending one it
+    /// starts the probe.</summary>
+    private static void TestUnitQueryOutdated()
+    {
+        using var bed = new UnitBed();
+        long old = bed.Registry.GrantUnit(TestUnit, "two");
+        bed.Beat("one", UnitReportOf(UnitReport.Sim, 1) with { Abandoned = old });
+        long grant = bed.Registry.GrantUnit(TestUnit, "two");
+        UnitMessage[] answer = bed.Beat(
+            "two",
+            new UnitReport(TestUnit, UnitReport.Shadow, old, Query: true)
+        );
+        UnitAssert(!bed.Row.Probing && bed.Row.Grant?.Epoch == grant, "the pending grant goes on");
+        UnitAssert(UnitHas(answer, UnitMessage.Over, old), "the old grant's shadow ends");
+        bed.Beat("two", new UnitReport(TestUnit, UnitReport.Shadow, grant, Query: true));
+        UnitAssert(bed.Row.Probing, "a question about the pending grant starts the probe");
+    }
+
     /// <summary>RegOnAnswer "started": the grant is committed.</summary>
     private static void TestUnitAnswerStarted()
     {

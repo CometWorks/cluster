@@ -315,6 +315,7 @@ internal static partial class SelfTest
         ("unit-decision-handled", TestUnitDecisionHandled),
         ("unit-query", TestUnitQuery),
         ("unit-query-probes", TestUnitQueryProbes),
+        ("unit-query-outdated", TestUnitQueryOutdated),
         ("unit-answer-started", TestUnitAnswerStarted),
         ("unit-answer-refused", TestUnitAnswerRefused),
         ("unit-answer-owner-lost", TestUnitAnswerOwnerLost),
