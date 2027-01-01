@@ -1821,7 +1821,8 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   It holds the body on that block, in the ship's axes, so the body rides along when the ship moves. It reports the
   body at once as alone and on the floor of that node (`FloorNode`), also within 3 m of a grid of its own node, and
   the Registry has it hop without waiting for the next pass and whichever unit is nearer. The place on the ship goes
-  along (`GridPlace`), as at a flip. The player can't walk until the hop is done, about the time of a session switch.
+  along (`GridPlace`), as at a flip, and the body arrives at rest on the ship, however fast the ship passed. The
+  player can't walk until the hop is done, about the time of a session switch.
   The hold ends when the jetpack goes on, and after `character.ghostFloorSeconds` (10) when no hop came: then the body
   falls. Walls of a ghost stop nobody. Once aboard, the body rides the unit's flips. A hop gives way when its body
   sits down (the flip takes it), dies, or the target is lost: the source keeps the body. The next hop waits for the
