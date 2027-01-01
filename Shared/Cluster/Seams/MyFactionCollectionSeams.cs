@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Multiplayer;
+using Sandbox.Game.World;
 using VRage.Game;
 using VRage.Game.ModAPI;
 using VRage.Network;
@@ -25,6 +26,9 @@ public static class MyFactionCollectionSeams
     public static ClusterFactionBoolPrefixDelegate ClusterFactionBoolPrefix;
     public static Func<string, object[], bool> ClusterFactionVoidPrefix;
     public static Action<string, object[]> ClusterFactionAcceptedPostfix;
+
+    // DIS-255: (player, faction) after vanilla AddDiscoveredFaction
+    public static Action<MyPlayer.PlayerId, long> ClusterFactionDiscovered;
 
     // #1365: around vanilla CreateDefaultFactions (session load, server only), the NPC factions of the definitions
     public static Action<MyFactionCollection> ClusterDefaultFactionsPrefix;
