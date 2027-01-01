@@ -73,8 +73,13 @@ internal static partial class GhostGrids
                 // Nobody may be near it here, and the others take their time.
                 Ghosts[grid].LastNear = now;
                 // It was built while the handler thread compared the state with what stood here before. The owner sends
-                // the state again, else the comparison would take a long frame.
-                if (changed.Count >= AheadBlocks && worked?.Revision != Ghosts[grid].Revision)
+                // the state again, else the comparison would take a long frame. SE-3414: nothing is compared with a ghost
+                // that lost blocks, and one that loses them all the time would never be as it was.
+                if (
+                    changed.Count >= AheadBlocks
+                    && Ghosts[grid].State != null
+                    && worked?.Revision != Ghosts[grid].Revision
+                )
                     missing++;
                 continue;
             }
@@ -174,6 +179,14 @@ internal static partial class GhostGrids
                     : null
             );
     }
+
+    /// <summary>SE-3414, game thread: a shadow is on its way for the grant this ghost was built for. Its states tell which
+    /// blocks are gone.</summary>
+    private static bool AwaitsShadow(Ghost ghost, long now) =>
+        ghost.BuiltFor != 0
+        && ShadowWaits.Values.Any(wait =>
+            wait.Grant == ghost.BuiltFor && now - wait.Since < ReadyWaitMs
+        );
 
     private static bool HasFullGhost(long grid) =>
         Ghosts.TryGetValue(grid, out Ghost ghost)

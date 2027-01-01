@@ -345,6 +345,8 @@ internal static partial class GhostGrids
                 || Occupied(ghost.Entity)
                 || ghost.Built != Detail.Full
                 || ghost.Entity is not { MarkedForClose: false } grid
+                // One more build would only hold up the handover.
+                || AwaitsShadow(ghost, now)
             )
                 continue;
             if (!counts.TryGetValue(ghost.SourceGrid, out int blocks) || now < ghost.RefreshAfterMs)
