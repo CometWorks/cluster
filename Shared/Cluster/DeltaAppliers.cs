@@ -813,11 +813,14 @@ internal static class DeltaAppliers
         switch (door, saved)
         {
             case (MyAirtightDoorGeneric airtight, MyObjectBuilder_AirtightDoorGeneric builder):
-                airtight.m_currOpening = MathHelper.Clamp(builder.CurrOpening, 0f, 1f);
+                float opening = MathHelper.Clamp(builder.CurrOpening, 0f, 1f);
+                airtight.m_currOpening = opening;
                 if (airtight.m_open.Value == builder.Open)
                     airtight.OnOpenChanged(null);
                 else
                     airtight.m_open.Value = builder.Open;
+                // That moved a door with power on by a millisecond.
+                airtight.m_currOpening = opening;
                 DoorStatus status = ((IMyDoor)airtight).Status;
                 airtight.m_syncTargetStatus.Value = status;
                 // As after Init: what waits for an opened door isn't told a second time.
