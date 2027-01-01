@@ -86,6 +86,10 @@ follows the load, not one heap per core) and `DOTNET_GCNoAffinitize=1` (the node
 threads to the same cores); `workstation` sets `DOTNET_gcServer=0`, the runtime default. Workstation GC runs a
 blocking gen2 collection on one thread, which froze 4-9 GB nodes for 10-51 s under host CPU contention. The
 Gateway process is not affected.
+The optional `nodeFastTierUp` (default `true`) sets `DOTNET_TC_CallCountingDelayMs=0` for every node process
+([SE-3374](https://tasks.cometworks.se/tasks/SE-3374)): the .NET runtime optimizes a method as soon as it has been
+called often enough. `false` sets the runtime's own 100 ms (`64`, read as hexadecimal): it then waits until no new
+method has run for that long, so a fresh node builds its first large base in unoptimized code.
 The optional `logRetention` sets how many dedicated server logs each node keeps, the World Authority included
 (SE-1830). Magnetar deletes the node's old `SpaceEngineersDedicated_*.log` files at every start: those older than
 `maxAgeDays`, then the oldest until the rest fit in `maxSizeMB`. Both are whole numbers, 0 or more; 0 turns that
