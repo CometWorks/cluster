@@ -31,11 +31,108 @@ internal static class Program
             && !t.Contains("Character")
         );
 
+    /// <summary>
+    /// The GC roots and every static and thread-static field (SE-3073). ClrHeap.EnumerateRoots leaves the statics out on
+    /// .NET 9 and later, and ClrMD 3 can't read them at all there, so a walk without them calls most of the heap dead.
+    /// </summary>
+    private static List<(ulong Address, string Name)> Roots(ClrHeap heap)
+    {
+        ClrRuntime runtime = heap.Runtime;
+        var roots = new List<(ulong, string)>();
+        var seen = new HashSet<ulong>();
+        IEnumerable<ClrType> Types()
+        {
+            foreach (ClrModule module in runtime.EnumerateModules())
+            foreach ((ulong table, _) in module.EnumerateTypeDefToMethodTableMap())
+                if (runtime.GetTypeByMethodTable(table) is { } type)
+                    yield return type;
+            // Closed generic types are in no module's table.
+            foreach (ClrObject o in heap.EnumerateObjects())
+                if (o.Type != null)
+                    yield return o.Type;
+        }
+        foreach (ClrType type in Types())
+        {
+            if (!seen.Add(type.MethodTable))
+                continue;
+            foreach (ClrStaticField field in type.StaticFields)
+                if (field.IsObjectReference)
+                    foreach (ClrAppDomain domain in runtime.AppDomains)
+                        if (field.ReadObject(domain) is { Address: not 0 } value)
+                            roots.Add((value.Address, $"static {type.Name}.{field.Name}"));
+            foreach (ClrThreadStaticField field in type.ThreadStaticFields)
+                if (field.IsObjectReference)
+                    foreach (ClrThread thread in runtime.Threads)
+                        if (field.ReadObject(thread) is { Address: not 0 } value)
+                            roots.Add((value.Address, $"thread static {type.Name}.{field.Name}"));
+        }
+        foreach (ClrRoot root in heap.EnumerateRoots())
+            roots.Add((root.Object.Address, root.RootKind.ToString()));
+        return roots;
+    }
+
+    /// <summary>Live bytes per root: each object counts for the root it is reached from first (breadth first).</summary>
+    private static int Holders(ClrHeap heap)
+    {
+        var owner = new Dictionary<ulong, string>(1 << 24);
+        var queue = new Queue<ulong>();
+        foreach ((ulong address, string name) in Roots(heap))
+            if (address != 0 && owner.TryAdd(address, name))
+                queue.Enqueue(address);
+        while (queue.Count > 0)
+        {
+            ulong address = queue.Dequeue();
+            ClrObject o = heap.GetObject(address);
+            if (o.Type == null)
+                continue;
+            foreach (
+                ClrObject c in o.EnumerateReferences(
+                    carefully: false,
+                    considerDependantHandles: true
+                )
+            )
+                if (c.Address != 0 && owner.TryAdd(c.Address, owner[address]))
+                    queue.Enqueue(c.Address);
+        }
+        ulong live = 0,
+            dead = 0;
+        int grids = 0,
+            closed = 0;
+        var holders = new Dictionary<string, (ulong Bytes, int Count)>();
+        foreach (ClrObject o in heap.EnumerateObjects())
+        {
+            if (o.Type == null || o.Type.IsFree)
+                continue;
+            if (!owner.TryGetValue(o.Address, out string name))
+            {
+                dead += o.Size;
+                continue;
+            }
+            live += o.Size;
+            (ulong bytes, int count) = holders.GetValueOrDefault(name);
+            holders[name] = (bytes + o.Size, count + 1);
+            if (o.Type.Name == "Sandbox.Game.Entities.MyCubeGrid")
+            {
+                grids++;
+                if (ReadBool(o, "<Closed>k__BackingField"))
+                    closed++;
+            }
+        }
+        Console.WriteLine(
+            $"live={live / 1048576} MB dead={dead / 1048576} MB; live grids={grids}, closed ones={closed}"
+        );
+        foreach (var kv in holders.OrderByDescending(x => x.Value.Bytes).Take(30))
+            Console.WriteLine($"{kv.Value.Bytes / 1048576, 7} MB {kv.Value.Count, 9} {kv.Key}");
+        return 0;
+    }
+
     private static int Main(string[] args)
     {
         using DataTarget target = DataTarget.LoadDump(args[0]);
         ClrRuntime runtime = target.ClrVersions[0].CreateRuntime();
         ClrHeap heap = runtime.Heap;
+        if (args.Length > 1 && args[1] == "holders")
+            return Holders(heap);
         if (args.Length > 1 && args[1] == "cut")
             return Cut(heap);
         if (args.Length > 1 && args[1] == "chars")
@@ -68,11 +165,7 @@ internal static class Program
                         discarded++;
                 }
             }
-            ulong[] rl = heap.EnumerateRoots()
-                .Select(r => r.Object.Address)
-                .Where(a => a != 0)
-                .Distinct()
-                .ToArray();
+            ulong[] rl = Roots(heap).Select(r => r.Address).Where(a => a != 0).Distinct().ToArray();
             ulong Reach2(HashSet<ulong> cs)
             {
                 var seen = new HashSet<ulong>(1 << 24);
@@ -110,9 +203,9 @@ internal static class Program
             // Owners of LIVE large byte[]/string/char[]: shortest root path, grouped by the 6 hops nearest the object.
             var parent = new Dictionary<ulong, ulong>(1 << 24);
             var q3 = new Queue<ulong>();
-            foreach (ClrRoot r in heap.EnumerateRoots())
+            foreach (var r in Roots(heap))
             {
-                ulong a = r.Object.Address;
+                ulong a = r.Address;
                 if (a != 0 && parent.TryAdd(a, 0))
                     q3.Enqueue(a);
             }
@@ -168,11 +261,7 @@ internal static class Program
         {
             // Per segment kind: live bytes, dead (unreachable, not yet collected) bytes, Free bytes; and the
             // largest-object type histogram on the Large segments split live/dead, with a size histogram.
-            var roots2 = heap.EnumerateRoots()
-                .Select(r => r.Object.Address)
-                .Where(a => a != 0)
-                .Distinct()
-                .ToArray();
+            var roots2 = Roots(heap).Select(r => r.Address).Where(a => a != 0).Distinct().ToArray();
             var live = new HashSet<ulong>(1 << 24);
             var q2 = new Queue<ulong>();
             foreach (ulong a in roots2)
@@ -302,8 +391,8 @@ internal static class Program
                     && ReadBool(o, "<Closed>k__BackingField")
                 )
                     closedSet.Add(o.Address);
-            ulong[] rootList = heap.EnumerateRoots()
-                .Select(r => r.Object.Address)
+            ulong[] rootList = Roots(heap)
+                .Select(r => r.Address)
                 .Where(a => a != 0)
                 .Distinct()
                 .ToArray();
@@ -376,11 +465,7 @@ internal static class Program
             }
             Console.WriteLine($"walls with excluded holders={walls.Count}");
         }
-        ulong[] roots = heap.EnumerateRoots()
-            .Select(r => r.Object.Address)
-            .Where(a => a != 0)
-            .Distinct()
-            .ToArray();
+        ulong[] roots = Roots(heap).Select(r => r.Address).Where(a => a != 0).Distinct().ToArray();
 
         HashSet<ulong> Walk(HashSet<ulong> cut)
         {
@@ -457,13 +542,13 @@ internal static class Program
                 var parent = new Dictionary<ulong, ulong>(1 << 24);
                 var rootKind = new Dictionary<ulong, string>();
                 var queue = new Queue<ulong>();
-                foreach (ClrRoot r in heap.EnumerateRoots())
+                foreach (var r in Roots(heap))
                 {
-                    ulong a = r.Object.Address;
+                    ulong a = r.Address;
                     if (a == 0 || walls.Contains(a) || parent.ContainsKey(a))
                         continue;
                     parent[a] = 0;
-                    rootKind[a] = r.RootKind + (r is ClrStackRoot ? "" : "");
+                    rootKind[a] = r.Name;
                     queue.Enqueue(a);
                 }
                 while (queue.Count > 0)
@@ -621,9 +706,9 @@ internal static class Program
         );
         var parent = new Dictionary<ulong, ulong>(1 << 24);
         var queue = new Queue<ulong>();
-        foreach (ClrRoot r in heap.EnumerateRoots())
+        foreach (var r in Roots(heap))
         {
-            ulong a = r.Object.Address;
+            ulong a = r.Address;
             if (a == 0 || cut.Contains(a) || parent.ContainsKey(a))
                 continue;
             parent[a] = 0;
@@ -689,9 +774,9 @@ internal static class Program
                 closed.Add(o.Address);
         var parent = new Dictionary<ulong, ulong>(1 << 24);
         var queue = new Queue<ulong>();
-        foreach (ClrRoot r in heap.EnumerateRoots())
+        foreach (var r in Roots(heap))
         {
-            ulong a = r.Object.Address;
+            ulong a = r.Address;
             if (a == 0 || closed.Contains(a) || parent.ContainsKey(a))
                 continue;
             parent[a] = 0;
@@ -844,11 +929,7 @@ internal static class Program
             $"closed grids={closed.Count}; "
                 + string.Join(", ", category.Select(kv => $"{kv.Key}={kv.Value.Count}"))
         );
-        ulong[] roots = heap.EnumerateRoots()
-            .Select(r => r.Object.Address)
-            .Where(a => a != 0)
-            .Distinct()
-            .ToArray();
+        ulong[] roots = Roots(heap).Select(r => r.Address).Where(a => a != 0).Distinct().ToArray();
         var cut = new HashSet<ulong>();
         foreach (string step in new[] { "none" }.Concat(category.Keys))
         {
