@@ -1003,8 +1003,8 @@ impl<A: SteamApi> SteamWorker<A> {
 
     // ---------------------------------------------------------------- joins
 
-    /// A session request, or traffic from a user with no client (a rejoin inside the grace):
-    /// ask C#, keeping what arrives meanwhile.
+    /// Traffic from a user with no client: the first packet after a session request, or a rejoin inside the grace.
+    /// Asks C#, keeping what arrives meanwhile.
     fn open(&mut self, user: u64, first: Packet, now: Instant) {
         if self.is_booted(user, now) {
             return;
