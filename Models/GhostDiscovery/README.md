@@ -13,6 +13,11 @@ in [GhostFlip](../GhostFlip/README.md). This model checks what happens if a snap
 | (not modeled) | SE-2997: `GatewayRegistry.GridsGone` names the grids of units that ended with no grid left, and (SE-2849) those the node asked about because their ghosts got no feed (`GhostGrids.AskSilent`) and that are in no unit or in one offline for a minute (SE-3169), and `GhostGrids.DropGone` drops a plain ghost of one. It removes a view and admits nothing: a shadow, a stopped grid or a local simulation of that id is left alone, as in Flip. A snapshot of an ended grid cannot arrive late, since its source no longer has the grid. |
 | (not modeled) | SE-3336: the Registry also names the owner of a silent ghost's grid (`GatewayRegistry.SourcesOf`), and `GhostGrids.TakeSources` lets a plain ghost outside the list follow it. It changes where the view is fed from and admits nothing. A grid in the list keeps the source `Discover` gave it. |
 
+When nobody is near, `World` may keep the view: `GhostGrids.LeaseOver` does so for a static grid for
+`ghost.staticLeaseSeconds` (SE-3252). Its owner can change meanwhile. The next list that has the grid then names another
+source, and `GhostGrids.Discover` drops the view. The times, the block limit and the check that the source still
+answers for the grid are not modeled, they only drop it earlier.
+
 The model tracks one outstanding fetch for one grid. A retired view can stay on screen during a short
 gap between reports. `shown` represents admission of a new snapshot, independent of that display delay.
 The model excludes rendering, transfer time and the order in which the viewer requests multiple grids.

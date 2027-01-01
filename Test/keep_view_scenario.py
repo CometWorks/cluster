@@ -60,6 +60,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              (DIS-202, ask for it)
   behind     node-1 builds its ghost of a station again, which got 400 and then 1,200 blocks meanwhile that nobody told
              node-1 of. The players there see them, and the station stays on the screen (SE-3202, ask for it)
+  returns    B leaves node-2 and comes back a minute later: node-2 kept its ghost of the station meanwhile, but not that of
+             a station that was deleted, nor that of the ship (SE-3252, ask for it)
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
   outdated   A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks, there and back with nothing changed, with a value
              that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
@@ -203,6 +205,7 @@ ON_REQUEST = (
     "settings",
     "usable",
     "behind",
+    "returns",
     "many_texts",
     "streamed",
     "outdated",
@@ -3416,6 +3419,80 @@ class Rig:
                 not any(gone.values()),
                 json.dumps(row),
             )
+
+    def returns(self) -> None:
+        """SE-3252: who is a ghost on node-2 while no player is there."""
+        station, ship, rest = (
+            made["grid"] for made in (self.station, self.ship, self.rest)
+        )
+        self.sit()
+        for grid in (station, ship):
+            if self.owner(grid) != N1:
+                self.pin(grid, N1)
+        self.pin(rest, N2)
+        self.follow(B, N2)
+        x, y, z = self.ship["at"]
+        doomed = self.node(
+            N1,
+            f"/keep-view-spawn?x={x}&y={y + 90}&z={z}&name=doomed&static=true",
+            "POST",
+        )["grid"]
+
+        def ghosts() -> set[int]:
+            return {row["grid"] for row in self.node(N2, "/ghosts")["ghosts"]}
+
+        wait_until(
+            lambda: {station, ship, doomed} <= ghosts(), 60, "node-2 has the ghosts"
+        )
+        time.sleep(5)
+        start = self.node(N2, "/ghosts")
+        self.pin(rest, N1)
+        self.follow(B, N1)
+        left, last, waiting = time.time(), {}, {}
+        while (away := time.time() - left) < 60:
+            now = ghosts()
+            for name, grid in (
+                ("station", station),
+                ("ship", ship),
+                ("doomed", doomed),
+            ):
+                if grid in now:
+                    last[name] = round(away)
+            if away > 25 and not waiting:
+                waiting = self.node(N2, "/ghosts").get("waiting") or {"ghosts": 0}
+                self.node(N1, f"/test-close-entity?entity={doomed}", "POST")
+            time.sleep(1)
+        self.pin(rest, N2)
+        self.follow(B, N2)
+        time.sleep(10)
+        end = self.node(N2, "/ghosts")
+        off = self.alike(station)
+        row = {
+            "lastSeconds": last,
+            "waiting": waiting,
+            "built": end.get("nearbyBuilt", 0) - start.get("nearbyBuilt", 0),
+            "snapshotBytes": end["snapshotBytesIn"] - start["snapshotBytesIn"],
+            "off": off,
+        }
+        print("RETURNS " + json.dumps(row), flush=True)
+        self.bench.record("returns", row)
+        check = self.bench.check
+        check(
+            "returns: node-2 kept the station's ghost for the minute",
+            last.get("station", 0) >= 57,
+            json.dumps(row),
+        )
+        check(
+            "returns: the ship's ghost is gone after the short lease",
+            last.get("ship", 0) <= 20,
+            json.dumps(row),
+        )
+        check(
+            "returns: that of a deleted station goes soon",
+            25 <= last.get("doomed", 0) <= 45,
+            json.dumps(row),
+        )
+        check("returns: B sees the station as it is", not off, json.dumps(row)[:600])
 
     def shrunk(self) -> None:
         """SE-3201: both players are on node-1 and see a station of node-2. node-1 fetches its ghost anew, and the station

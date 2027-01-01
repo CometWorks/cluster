@@ -65,6 +65,9 @@ internal static partial class GhostGrids
         /// <summary>SE-2849: this node's clock (ms) at the last feed record, or when the ghost was made.</summary>
         public long FedMs = Environment.TickCount64;
         public long AskedMs;
+
+        /// <summary>SE-3252: when (ms) its source last said that it simulates the grid, or when the ghost was made.</summary>
+        public long OwnedMs = Environment.TickCount64;
         public Detail Built;
 
         /// <summary>SE-3161: when (ms) a player of this node was last in the full range, or when the ghost was made.</summary>
@@ -628,6 +631,8 @@ internal static partial class GhostGrids
             wanted == Detail.Shell
             && (
                 ghost.ShellSavesLittle
+                // SE-3252: it only waits for the next player, and the shell would be fetched as well.
+                || ghost.Discovered && now - ghost.LastNear >= LeaseMs
                 || now - ghost.PlayerMs < ClusterConfig.GetInt("ghost.shellAfterSeconds") * 1000L
             )
         )
@@ -1186,7 +1191,11 @@ internal static partial class GhostGrids
             }
             if (ReadCounts(response) is { } counts)
                 // What a new ghost missed is on its way: asked again before it is compared.
-                Post(() => CompareCounts(source, anew.Length > 0 ? new() : counts));
+                Post(() =>
+                {
+                    NoteOwned(source, counts.Keys);
+                    CompareCounts(source, anew.Length > 0 ? new() : counts);
+                });
             return true;
         }
         catch (Exception exception)
@@ -1531,6 +1540,13 @@ internal static partial class GhostGrids
             seconds = Math.Round(seconds, 3),
             // SE-2849: ghosts without a feed the Registry was asked about, since the node started.
             silentAsked = Interlocked.Read(ref m_silentAsked),
+            // SE-3252: built because a player came near, since the node started, and those that wait for the next one.
+            nearbyBuilt = Interlocked.Read(ref m_nearbyBuilt),
+            waiting = new
+            {
+                ghosts = Volatile.Read(ref m_waitingGhosts),
+                blocks = Volatile.Read(ref m_waitingBlocks),
+            },
             ghosts,
             subscribers = Subscribers
                 .Values.Select(sub => new { node = sub.Node, grids = sub.Grids.Length })

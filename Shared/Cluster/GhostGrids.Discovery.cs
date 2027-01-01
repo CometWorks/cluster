@@ -72,7 +72,10 @@ internal static partial class GhostGrids
             // SE-3007: this node stood still, or the Gateway was away. That time is off no ghost's lease.
             if (m_listedMs != 0 && unheard > UnheardMs)
                 foreach (Ghost ghost in Ghosts.Values)
+                {
                     ghost.LastNear = Math.Min(now, ghost.LastNear + unheard);
+                    ghost.OwnedMs = Math.Min(now, ghost.OwnedMs + unheard);
+                }
             m_listedMs = now;
             NoteSilent(next);
             KeptView.StillThere(
@@ -82,6 +85,7 @@ internal static partial class GhostGrids
             int over = 0,
                 blocks = 0,
                 wait = 0;
+            HashSet<Ghost> ended = LeasesEnded(now, next);
             foreach (Ghost ghost in Ghosts.Values.ToArray())
             {
                 if (ghost.Unit != 0 || !ghost.Auto || !ghost.KeepIds)
@@ -99,10 +103,7 @@ internal static partial class GhostGrids
                     if (view.Source == ghost.Source)
                         continue;
                 }
-                else if (
-                    !ghost.Discovered
-                    || now - ghost.LastNear < ClusterConfig.GetInt("ghost.leaseSeconds") * 1000L
-                )
+                else if (!ended.Contains(ghost))
                     continue;
                 // SE-3116: a player leaves from it: at the next view.
                 if (Occupied(ghost.Entity))
@@ -127,6 +128,100 @@ internal static partial class GhostGrids
                         + (wait == 0 ? "" : " wait=" + wait)
                 );
         });
+    }
+
+    private static long LeaseMs => ClusterConfig.GetInt("ghost.leaseSeconds") * 1000L;
+
+    /// <summary>SE-3252: the ghosts that stay although nobody was near for <c>ghost.leaseSeconds</c>.</summary>
+    private static int m_waitingGhosts;
+    private static int m_waitingBlocks;
+    private static long m_nearbyBuilt;
+
+    /// <param name="LastNear">When a player was last near, in ms.</param>
+    /// <param name="OwnedMs">When its source last said that it simulates the grid and feeds its changes.</param>
+    /// <param name="Still">A static grid that doesn't move.</param>
+    internal readonly record struct Lease(long LastNear, long OwnedMs, bool Still, int Blocks);
+
+    /// <summary>Game thread: the discovered ghosts that no player is near and whose lease is over.</summary>
+    private static HashSet<Ghost> LeasesEnded(
+        long now,
+        Dictionary<long, (string Source, double Gap, bool Silent)> near
+    )
+    {
+        Ghost[] away = Ghosts
+            .Values.Where(ghost =>
+                ghost.Unit == 0
+                && ghost.Auto
+                && ghost.KeepIds
+                && ghost.Discovered
+                && !near.ContainsKey(ghost.SourceGrid)
+            )
+            .ToArray();
+        bool[] over = LeaseOver(
+            now,
+            Array.ConvertAll(
+                away,
+                ghost => new Lease(
+                    ghost.LastNear,
+                    ghost.OwnedMs,
+                    ghost.Entity is { IsStatic: true } && (!ghost.HasPose || ghost.Pose.AtRest),
+                    ghost.Entity?.BlocksCount ?? 0
+                )
+            ),
+            LeaseMs,
+            ClusterConfig.GetInt("ghost.staticLeaseSeconds") * 1000L,
+            ClusterConfig.GetInt("ghost.staticLeaseBlocks")
+        );
+        int waiting = 0,
+            blocks = 0;
+        for (int i = 0; i < away.Length; i++)
+            if (!over[i] && now - away[i].LastNear >= LeaseMs)
+            {
+                waiting++;
+                blocks += away[i].Entity?.BlocksCount ?? 0;
+            }
+        (m_waitingGhosts, m_waitingBlocks) = (waiting, blocks);
+        return away.Where((_, i) => over[i]).ToHashSet();
+    }
+
+    /// <summary>
+    /// SE-3252: a node with a trader near a station dropped the station's ghost 10 s after the trader was gone and built
+    /// it again for the next one, 3,900 blocks every few minutes. So the ghost of a static grid stays longer, as long as
+    /// its source answers for it: a ghost whose source is dead or silent or no longer has the grid gets no changes any
+    /// more. All of those have <paramref name="maxBlocks"/> together, and the ones nobody was near for the longest time
+    /// go first.
+    /// </summary>
+    internal static bool[] LeaseOver(
+        long now,
+        Lease[] away,
+        long leaseMs,
+        long staticMs,
+        int maxBlocks
+    )
+    {
+        bool[] over = new bool[away.Length];
+        long blocks = 0;
+        foreach (int i in Enumerable.Range(0, away.Length).OrderByDescending(i => away[i].LastNear))
+        {
+            Lease one = away[i];
+            if (now - one.LastNear < leaseMs)
+                continue;
+            over[i] =
+                !one.Still
+                || now - one.LastNear >= staticMs
+                || now - one.OwnedMs >= leaseMs
+                || (blocks += one.Blocks) > maxBlocks;
+        }
+        return over;
+    }
+
+    /// <summary>Game thread: the source simulates these grids and feeds their changes here.</summary>
+    private static void NoteOwned(string source, IEnumerable<long> grids)
+    {
+        long now = Environment.TickCount64;
+        foreach (long id in grids)
+            if (Ghosts.TryGetValue(id, out Ghost ghost) && ghost.Source == source)
+                ghost.OwnedMs = now;
     }
 
     /// <summary>SE-3161: a player leaves for another node, and all the ghosts it had around it run out at once. The game
@@ -213,7 +308,7 @@ internal static partial class GhostGrids
     /// Heartbeat thread (SE-2997): the Registry's grids of units that ended with no grid left, and those of
     /// <see cref="AskSilent"/> that are in no unit. A plain ghost of one
     /// goes now: the unit's owner before a flip keeps its grids as ghosts (<see cref="AdoptGhosts"/>) with no lease
-    /// running, and a discovered ghost would stay for <c>ghost.leaseSeconds</c>. A shadow or a simulated grid of that
+    /// running, and a discovered ghost would stay until its lease is over. A shadow or a simulated grid of that
     /// id is left alone, and so is a ghost somebody else's unit now holds (the unit pass regrouped it meanwhile): the
     /// next view brings that one back.
     /// </summary>
@@ -373,6 +468,7 @@ internal static partial class GhostGrids
             Ghosts[grid].LastNear = Environment.TickCount64;
             Watched[grid] = source;
             RetryAfter.Remove(grid);
+            Interlocked.Increment(ref m_nearbyBuilt);
             Interlocked.Exchange(ref m_nextSubscribeMs, 0);
             return true;
         }

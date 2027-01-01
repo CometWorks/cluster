@@ -65,6 +65,10 @@ public static class ClusterConfig
         ["ghost.feedMinMs"] = "50",
         ["ghost.feedMaxMs"] = "2000",
         ["ghost.leaseSeconds"] = "10",
+        // SE-3252: the ghost of a static grid stays this long after the last player here was near, as long as its owner
+        // answers for it, and all of those together have this many blocks at most.
+        ["ghost.staticLeaseSeconds"] = "300",
+        ["ghost.staticLeaseBlocks"] = "50000",
         ["ghost.maxExtrapolationMs"] = "3000",
         ["ghost.poseFrames"] = "10",
         ["ghost.shellPoseFrames"] = "30",

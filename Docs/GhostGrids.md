@@ -11,7 +11,15 @@ the grid IDs with the unit's position. The Gateway returns the nearest units fir
 host or in another region. The viewer starts at most one snapshot every 50 ms and keeps at most four requests
 in flight. A late reply cannot replace a local grid or a shadow. Once a grid leaves the view of every player on
 this node for `ghost.leaseSeconds`, the node drops the plain ghost, up to 2,000 blocks of them a second (SE-3161: the 54
-stations around a player who left went in one frame of 2.5 s). A unit that ends with its grids gone (deleted,
+stations around a player who left went in one frame of 2.5 s). The ghost of a static grid stays for
+`ghost.staticLeaseSeconds` (300 s) instead: with NPC traders coming and going, a node built the ghosts of the station
+around them again every few minutes (SE-3252). Its subscription goes on, so it gets the changes meanwhile, and it is not
+thinned to a shell. The longer lease holds only while the grid's node answers the subscription with the grid's block
+count. Without that for 10 s the ghost goes: the node is dead or silent, no longer has the grid, or
+`ghost.damageFeed` is off. So does the ghost of a grid that starts to move. All the ghosts that wait like this have
+`ghost.staticLeaseBlocks` (50,000) together. Past that, those that nobody was near for the longest time go first.
+`GET /cluster/ghosts` shows them as `waiting`, and `nearbyBuilt` counts the ghosts built since the node started. A unit
+that ends with its grids gone (deleted,
 ground down, stored, destroyed) is not waited out: the Registry names those grids in every node's heartbeat answer
 for 15 s (`GridsGone`), and a node drops its plain ghost of one at once (`GhostGrids.DropGone`, SE-2997). That also
 reaches the node that owned the unit before a flip, whose grids became ghosts with no lease running and stayed for
@@ -3093,7 +3101,9 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `ghost.feedAccelDeltaCm` | 50 | a record goes out when the acceleration changes by this much (cm/s²) |
 | `ghost.feedMinMs` | 50 | at most one record per grid this often, except for the rest/moving switch |
 | `ghost.feedMaxMs` | 2000 | at least one record per grid this often |
-| `ghost.leaseSeconds` | 10 | a subscription without a renewal lapses after this |
+| `ghost.leaseSeconds` | 10 | a subscription without a renewal lapses after this, and a ghost goes when no player was near for as long |
+| `ghost.staticLeaseSeconds` | 300 | the ghost of a static grid stays this long without a player near (SE-3252); up to `ghost.leaseSeconds`: as any other |
+| `ghost.staticLeaseBlocks` | 50000 | blocks of all the ghosts that stay longer because of it, the longest unvisited go first |
 | `ghost.maxExtrapolationMs` | 3000 | the viewer stops extrapolating a record this old |
 | `ghost.poseFrames` | 10 | a full ghost entity is moved every N frames (its clients get every snapshot's predicted pose) |
 | `ghost.shellPoseFrames` | 30 | the same for a shell ghost |
