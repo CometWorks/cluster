@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -10,6 +11,36 @@ namespace ClusterPlugin;
 /// <summary>Cleanup can take one complete physical group, including all of its logical and mechanical subgroups.</summary>
 internal static class CleanupGroup
 {
+    /// <summary>
+    /// SE-1711: a server plugin's say on grids that no owner, block or player nearby protects, such as an armor-only
+    /// ship that waits in a shipyard for the player who paid for it. A <c>Func&lt;long, bool&gt;</c> of a grid's id in
+    /// the AppDomain, true: no cleanup takes the grid, nor what is attached to it. Asked on the game thread for grids
+    /// that are due only.
+    /// </summary>
+    internal const string InUseSlot = "CometWorks.Cluster.GridInUse.v1";
+
+    private static bool m_inUseFailed;
+
+    internal static bool InUse(MyCubeGrid grid)
+    {
+        if (AppDomain.CurrentDomain.GetData(InUseSlot) is not Func<long, bool> inUse)
+            return false;
+        try
+        {
+            bool kept = inUse(grid.EntityId);
+            m_inUseFailed = false;
+            return kept;
+        }
+        catch (Exception error)
+        {
+            // A removal can't be undone, so the grid stays
+            if (!m_inUseFailed)
+                Console.WriteLine("[ClusterPlugin] " + InUseSlot + " threw: " + error);
+            m_inUseFailed = true;
+            return true;
+        }
+    }
+
     private sealed class LooseHead
     {
         public readonly double Since = ClusterRuntime.LocalMilliseconds;
@@ -51,6 +82,8 @@ internal static class CleanupGroup
                 && Whole(trees.Physical.GetGroupNodes(grid), outside: true);
         // A unit's grids that just started here may not have their mechanical links yet (SE-2961).
         return !MySessionComponentTrashPatch.InImportGrace(grid.EntityId)
+            // Not asked in vanilla's pass over all grids (outside null), only when it removes one
+            && !(outside == false && InUse(grid))
             && Single(grid, removingAssembly: outside == false && grid.BlocksCount > 1);
     }
 

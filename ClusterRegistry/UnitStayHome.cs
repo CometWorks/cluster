@@ -17,6 +17,9 @@ namespace ClusterRegistry;
 /// (<see cref="StaysForPlayer"/>). A US player selected an EU station and then its base in the US, and the base came to
 /// the EU with everyone aboard until the region tier brought it back.
 ///
+/// SE-3377: the same when another player is aboard the unit, whatever region the dead player is from. An EU player
+/// selected a friend's base in the US again and again, and it left with the friend aboard each time.
+///
 /// An administrator's pin and the lobby's win. Without a serving home node that stays, the declaration doesn't count.
 /// Off with <c>unit.stayHome</c> false.
 /// </summary>
@@ -68,17 +71,30 @@ internal sealed partial class DirectGateway
             _homeNodes = _steadyNodes = [];
             return;
         }
+        _steadyNodes = SteadyNodes(rows, served, retiring, held);
+        _homeNodes = [.. _steadyNodes.Where(IsHome)];
+    }
+
+    /// <summary>The serving nodes that neither retire nor are held in a link loss, the home region's first, then the one
+    /// with the fewest units.</summary>
+    private string[] SteadyNodes(
+        UnitRow[] rows,
+        HashSet<string> served,
+        HashSet<string> retiring,
+        IReadOnlySet<string> held
+    )
+    {
         var units = rows.Where(row => !row.Offline)
             .GroupBy(row => row.Owner.Node)
             .ToDictionary(group => group.Key, group => group.Count());
-        _steadyNodes =
+        return
         [
             .. served
                 .Where(node => !retiring.Contains(node) && !held.Contains(node))
-                .OrderBy(node => units.GetValueOrDefault(node))
+                .OrderBy(node => IsHome(node) ? 0 : 1)
+                .ThenBy(node => units.GetValueOrDefault(node))
                 .ThenBy(node => node, StringComparer.Ordinal),
         ];
-        _homeNodes = [.. _steadyNodes.Where(IsHome)];
     }
 
     /// <summary>A unit that stays home and is abroad (the rule was off, no home node served, or the declaration is new)
@@ -98,7 +114,8 @@ internal sealed partial class DirectGateway
     /// respawn screen (<paramref name="client"/>), goes there: the session moves with the respawn and the preview it
     /// waits for, as it does off a closing node. The client's respawn button works only once it has the room. That holds
     /// between two home nodes as well: the unit would take along everyone who is there (SE-3083). A unit that may leave
-    /// stays too when it is in the player's region and the session is not (<see cref="StaysForPlayer"/>).
+    /// stays too when it is in the player's region and the session is not, or in another region with a player aboard
+    /// (<see cref="StaysForPlayer"/>).
     /// </summary>
     internal (string Node, DateTime? Until) SummonHome(
         long unit,
@@ -117,7 +134,7 @@ internal sealed partial class DirectGateway
             here != null
             && (
                 StaysHere(row) && _homeNodes.Contains(here)
-                || StaysForPlayer(here, node, IngressRegionOf(client)) && HomeFor(row, here) == here
+                || StaysForPlayer(unit, here, node, client) && HomeFor(row, here) == here
             )
                 ? here
                 : HomeFor(row, node);
@@ -128,15 +145,21 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>
-    /// SE-3098: a unit on <paramref name="here"/> doesn't come to <paramref name="node"/> for a dead player whose own
-    /// region is that of <paramref name="here"/> alone: the player goes there. A node that retires, serves no units (a
+    /// SE-3098, SE-3377: a unit on <paramref name="here"/> doesn't come to <paramref name="node"/> in another region for a
+    /// dead player whose own region is that of <paramref name="here"/>, or while someone else is aboard who is alive and
+    /// connected: the player goes there. A node that retires, serves no units (a
     /// hot spare) or is held in a link loss can't take the player, so the unit comes as before.
     /// </summary>
-    private bool StaysForPlayer(string here, string node, string? region) =>
-        region == RegionOfNode(here)
+    private bool StaysForPlayer(long unit, string here, string node, ulong client) =>
+        client != 0
+        && RegionOfNode(here) is var region
         && region != RegionOfNode(node)
         && _steadyNodes.Contains(here)
-        && !_registry!.IsRetiring(here);
+        && !_registry!.IsRetiring(here)
+        && (
+            IngressRegionOf(client) == region
+            || _registry.CharacterPlaces().Any(x => x.Client != client && x.Carrier == unit)
+        );
 
     /// <summary>The node asks again every few seconds while the respawn is pending: not while the session moves, and
     /// not soon after a move off the same node, which failed. Off another node it is the player's next choice.</summary>

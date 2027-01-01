@@ -36,6 +36,9 @@ public static class ClusterConfig
         // SE-1346, read by the WORLD AUTHORITY: seconds between its Periodic global saves (default 60). Tests set a few
         // seconds so global save retention can be watched without waiting minutes. Read per check, so a change applies at once.
         ["wa.globalSaveSeconds"] = "60",
+        // SE-3353: how long a closing node waits for the other plugins' stop (ServerControl.Terminating) before it reports
+        // Empty, counted from the close, so it runs beside the final saves. 0 = plugins are not told. Read at the close.
+        ["drain.pluginStopSeconds"] = "10",
         // SE-1382, read by the WORLD AUTHORITY every 2 s: one heap dump (dotnet-dump readable) when its managed heap first passes
         // heapDumpMb, and exit 6 when it passes heapLimitMb, so Host restarts it before it takes the host's memory. Its heap is
         // 1.2-1.7 GB in a 100-trader soak; the one that grew to 67 GB froze the host. 0 = off.
@@ -153,6 +156,11 @@ public static class ClusterConfig
         // frame, at least one unit, and the rest in the next frames (UnitBuildQueue). 0: no limit, all of them in
         // the frame they arrive in. The start of a flip's target at T is never held back.
         ["unit.buildBudgetMs"] = "100",
+        // SE-2848: a large unit starts over several frames: each of its grids is made in slices of ghost.buildMs and enters the
+        // world in a frame of its own, held like a ghost, then one frame starts them all (GhostGrids.HeldStart). At a flip it
+        // is for the grids that can't be kept, and the unit stands still meanwhile. Needs flip.keepParts. False: a load adds
+        // all grids in one frame, and a flip's target builds and adds them in the frame of the end marker.
+        ["unit.startOverFrames"] = "true",
         // SE-2852, the flip of a unit (Docs/GhostGrids.md "The flip"): the owner announces a release this far ahead of
         // the wall time T it stops at (at least the ack's round trip plus jitter), tries this many announcements before
         // it gives the grant back, and a node holding a unit frozen (stopped without "started", a shadow without states
@@ -264,7 +272,7 @@ public static class ClusterConfig
         ["unit.nearMeters"] = "500",
         ["unit.nearSeconds"] = "10",
         // SE-2913: a unit is spread away once it has stayed beyond its player's near range this long. SE-3335: a node also
-        // has to be over its budget this long, and a unit on its node, before a unit kept loaded for its owner moves.
+        // has to be over its budget this long before a unit kept loaded for its owner moves.
         ["unit.spreadSeconds"] = "60",
         // SE-2913: a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit (SE-2899).
         ["unit.fastMps"] = "500",
@@ -281,6 +289,9 @@ public static class ClusterConfig
         // unit.groupMoveQuietSeconds before the next one.
         ["unit.groupMoves"] = "true",
         ["unit.groupMoveQuietSeconds"] = "180",
+        // SE-3358: a unit that was loaded on a node or moved there stays at least this long before a rule moves it for
+        // load: the receiving node may have to build it again. Other reasons still move it.
+        ["unit.loadMoveQuietSeconds"] = "300",
         // SE-3262: a player's unit with power and a working programmable block, remote control or antenna loads, and stays
         // loaded, with nobody near while its owner is online: at most keepPerHost on the nodes of a host and
         // keepPerPlayer of a player, 0 in either for none. Those with keepWord in a grid's name come first; a player can
@@ -362,6 +373,10 @@ public static class ClusterConfig
         // long hitch names what it waits on. At most once per 30 min per process (the capture stops it for a moment);
         // Linux only. 0 = off. Read every 0.5 s.
         ["hitch.stackMs"] = "3000",
+        // SE-3363: a node below this simulation speed logs where its game thread's time goes ("slow_main_thread", see
+        // MainThreadTime), at most once per mainThread.logSeconds (at least 5). 0 = off, nothing is timed.
+        ["mainThread.logBelowSimSpeed"] = "0.95",
+        ["mainThread.logSeconds"] = "60",
         // HotSpareNodes.md dormant spares: a registry-enabled regular node with no clients throttles the whole main
         // loop to dormant.hz.
         ["dormant.enabled"] = "true",
@@ -524,7 +539,8 @@ public static class ClusterConfig
         // within unownedVisitRadius metres - a fly-by at the sync distance is not a visit - divided by gapRemovalFactor in a
         // gap band; 0 = never. A static one only with unownedStatic, and never one a player built a block of (armor-only
         // walls and pads have no owner) or one holding a block of unownedStaticKeepBlocks, a comma list of block subtype
-        // ids (the world's trade lane computers are static and ownerless; SE-2480).
+        // ids (the world's trade lane computers are static and ownerless; SE-2480). No cleanup takes a grid a server plugin
+        // says is in use (CleanupGroup.InUseSlot, SE-1711).
         // A grid of a live global encounter is never taken by this sweep or the wreck cleanup: vanilla's removal timer ends it.
         ["npc.sweepKeepFactions"] = "OCT",
         // SE-2487: a static NPC grid (MES installations and stations; MES never removes its IgnoreCleanupRules groups) also goes
@@ -895,6 +911,7 @@ public static class ClusterConfig
         "cleanup.wreckAggressiveSimSpeed",
         "cleanup.wreckTouchMeters",
         "unit.keepStartShare",
+        "mainThread.logBelowSimSpeed",
         "unit.keepSlowSim",
         "unit.keepSlowShare",
         "unit.keepSteadyShare",

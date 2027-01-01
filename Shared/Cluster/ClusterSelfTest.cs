@@ -54,6 +54,7 @@ internal static partial class ClusterSelfTest
         ("voxel-replay-policy", VoxelReplayPolicyRules),
         ("voxel-carry-policy", VoxelCarryPolicyRules),
         ("fast-motion-tracker", FastMotionTrackerRules),
+        ("load-after-start", LoadAfterStart),
         ("config-normalize", ConfigNormalize),
         ("trash-grace-handover", TrashGraceHandover),
         ("trash-remote-players", TrashRemotePlayers),
@@ -117,8 +118,10 @@ internal static partial class ClusterSelfTest
         ("mod-channel-v1", ModChannelV1Rules),
         ("npc-census", NpcCensusRules),
         ("registry-token", RegistryToken),
+        ("keep-loaded", KeepLoadedRules),
         ("wreck-cleanup", WreckCleanupRules),
         ("meteor-lifetime", MeteorLifetimeRules),
+        ("main-thread-time", MainThreadTimeRules), // SE-3363
         ("bot-ship-cleanup", BotShipCleanupRules),
         ("drop-cap", DropCapRules),
         ("config-defaults", ConfigDefaultsRules),
@@ -143,7 +146,9 @@ internal static partial class ClusterSelfTest
         ("unit-save-order", GhostGrids.SaveOrderSelfTest),
         ("unit-save-late", GhostGrids.LateSaveSelfTest), // SE-3088
         ("closed-grid-links", ClosedGridLinksSection), // SE-3259
+        ("group-links", GroupLinksSection), // SE-3407
         ("ghost-rebuild-pause", GhostGrids.RebuildPauseRules), // SE-3336
+        ("stale-grant", GhostGrids.StaleGrantSelfTest), // SE-3379
         ("ghost-seats", GhostGrids.EmptySeatsRules), // SE-2955
         ("ghost-character-feed", GhostCharacters.FeedVersionRules), // SE-3032
         ("returned-pilot", ReturnedPilot), // SE-2849

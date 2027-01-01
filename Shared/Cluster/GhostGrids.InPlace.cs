@@ -7,16 +7,19 @@ using System.Threading;
 using Havok;
 using ObjectBuilders.SafeZone;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Physics;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
 using Sandbox.Game.World;
+using SpaceEngineers.Game.Entities.Blocks;
 using VRage.Game;
 using VRage.Game.Components;
 using VRage.Game.Entity;
 using VRage.Game.Entity.EntityComponents.Interfaces;
+using VRage.Game.ModAPI;
 using VRage.Game.ObjectBuilders.ComponentSystem;
 using VRage.ModAPI;
 using VRage.ObjectBuilders;
@@ -50,30 +53,42 @@ internal static partial class GhostGrids
             || grid.EntityId != builder.EntityId
         )
             return "no shadow entity";
+        if (IsHeld(grid))
+            return null;
+        // SE-3358: every cause, so that the log says what else would have to follow in place.
+        List<string> causes = new();
         if (ghost.Stale != null)
-            return "outdated, " + ghost.Stale;
+            causes.Add("outdated, " + ghost.Stale);
         if (grid.BlocksCount != builder.CubeBlocks.Count)
-            return "block count";
+            causes.Add("block count");
         foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
             switch (block)
             {
-                case MyObjectBuilder_SafeZoneBlock:
-                    return "safe zone block";
+                case MyObjectBuilder_SafeZoneBlock when ghost.Ran || !StartsOverFrames:
+                    causes.Add("safe zone block");
+                    break;
                 // Its parts have a constraint of their own, which goes with the ghost's body.
-                case MyObjectBuilder_PistonBase:
-                    return "piston";
-                case MyObjectBuilder_LandingGear { IsLocked: true }:
-                    return "landing gear locked";
+                // One that never ran makes them in its first update, as a new one does.
+                case MyObjectBuilder_PistonBase when ghost.Ran || !StartsOverFrames:
+                    causes.Add("piston");
+                    break;
+                case MyObjectBuilder_LandingGear { IsLocked: true }
+                    when !StartsOverFrames
+                        || MyEntities.GetEntityById(block.EntityId) is not MyLandingGear gear
+                        || !LandingGearRelock.Pending(gear):
+                    causes.Add("landing gear locked");
+                    break;
                 case MyObjectBuilder_ShipConnector { Connected: true }:
-                    return "connector connected";
+                    causes.Add("connector connected");
+                    break;
             }
         foreach (MyEntity entity in Tree(grid))
             if (
                 ModLogic(entity.GameLogic) is { } type
                 && !Renewable(entity, entity == grid || entity is MyCubeBlock)
             )
-                return "mod logic " + type;
-        return null;
+                causes.Add("mod logic " + type);
+        return causes.Count == 0 ? null : string.Join(" + ", causes.Distinct());
     }
 
     // ------------------------------------------------------------------ a mod's logic
@@ -115,6 +130,9 @@ internal static partial class GhostGrids
     /// </summary>
     private static List<MyEntity> EndLogic(MyCubeGrid grid)
     {
+        // Its logic has that state and never ran.
+        if (IsHeld(grid))
+            return new();
         List<MyEntity> ended = Tree(grid)
             .Where(entity => ModLogic(entity.GameLogic) != null)
             .ToList();
@@ -172,8 +190,8 @@ internal static partial class GhostGrids
     /// <summary>Where a terminal block keeps its custom data (MyTerminalBlock), which is no mod's state.</summary>
     private static readonly Guid CustomDataKey = new("74DE02B3-27F9-4960-B1C4-27351F2B06D1");
 
-    /// <summary>The key of a value that a mod stored in the grid or in one of its blocks and that differs between two states
-    /// (<paramref name="old"/> and <paramref name="next"/> have the same blocks), else null. A mod that keeps a table of
+    /// <summary>The keys of the values that mods stored in the grid or in one of its blocks and that differ between two states
+    /// (<paramref name="old"/> and <paramref name="next"/> have the same blocks), null when none does. A mod that keeps a table of
     /// grids or blocks (MES) read the old value when it saw the shadow, and would go on with it and write it
     /// back: the grid is built again, and the mod reads the new one. <see cref="FollowLiveStorage"/> goes first.</summary>
     internal static string StorageChange(
@@ -181,42 +199,32 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid next
     )
     {
-        if (Changed(old.ComponentContainer, next.ComponentContainer) is { } key)
-            return key;
+        HashSet<Guid> changed = new();
+        Compare(old.ComponentContainer, next.ComponentContainer);
         for (int i = 0; i < old.CubeBlocks.Count; i++)
-            if (
-                Changed(
-                    old.CubeBlocks[i].ComponentContainer,
-                    next.CubeBlocks[i].ComponentContainer
-                ) is
-                { } blockKey
-            )
-                return blockKey;
-        return null;
+            Compare(old.CubeBlocks[i].ComponentContainer, next.CubeBlocks[i].ComponentContainer);
+        return changed.Count == 0 ? null : string.Join(", ", changed);
 
-        static string Changed(
-            MyObjectBuilder_ComponentContainer a,
-            MyObjectBuilder_ComponentContainer b
-        )
+        void Compare(MyObjectBuilder_ComponentContainer a, MyObjectBuilder_ComponentContainer b)
         {
             Dictionary<Guid, string> was = StorageOf(a),
                 now = StorageOf(b);
             if (was.Count == 0 && now.Count == 0)
-                return null;
+                return;
             foreach (Guid key in was.Keys.Union(now.Keys))
                 if (
                     key != CustomDataKey
                     && was.GetValueOrDefault(key) != now.GetValueOrDefault(key)
                 )
-                    return key.ToString();
-            return null;
+                    changed.Add(key);
         }
     }
 
     /// <summary>SE-3074: the values of <c>flip.liveStorageKeys</c> in the grid and its blocks count as unchanged:
     /// <paramref name="old"/> gets those of <paramref name="next"/> (both have the same blocks). Their plugins read them from
     /// the entity each time, so the shadow takes them in place (<see cref="SetStorage(MyCubeGrid, MyObjectBuilder_CubeGrid)"/>).
-    /// SE-3335: so does ToolCore's value, which its tools read again at the start (<see cref="RereadTools"/>).</summary>
+    /// SE-3335: so does ToolCore's value, which its tools read again at the start (<see cref="RereadTools"/>). SE-3358: and a
+    /// bot ship's last use, which this plugin keeps by grid.</summary>
     /// <returns>Whether one differed.</returns>
     internal static bool FollowLiveStorage(
         MyObjectBuilder_CubeGrid old,
@@ -228,6 +236,7 @@ internal static partial class GhostGrids
             .Split(',', StringSplitOptions.RemoveEmptyEntries)
             .Select(Guid.Parse)
             .Append(ToolCoreKey)
+            .Append(BotShipCleaner.Key)
             .ToHashSet();
         bool any = Follow(ref old.ComponentContainer, next.ComponentContainer);
         for (int i = 0; i < old.CubeBlocks.Count; i++)
@@ -299,9 +308,10 @@ internal static partial class GhostGrids
 
     /// <summary>What the mods stored in the grid and its blocks, custom data too, is the unit's. A mod's logic that ran on the
     /// shadow may have written its own.</summary>
-    private static void SetStorage(MyCubeGrid grid, MyObjectBuilder_CubeGrid builder)
+    internal static void SetStorage(MyCubeGrid grid, MyObjectBuilder_CubeGrid builder)
     {
         SetStorage(grid, builder.ComponentContainer);
+        BotShipCleaner.Initialized(grid, builder);
         foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
             if (block.EntityId != 0 && MyEntities.GetEntityById(block.EntityId) is { } entity)
                 SetStorage(entity, block.ComponentContainer);
@@ -426,7 +436,8 @@ internal static partial class GhostGrids
     private static bool StartInParts(
         ShadowUnit shadow,
         MyObjectBuilder_CubeGrid[] builders,
-        HashSet<long> steady
+        HashSet<long> steady,
+        string from = "its shadow at the end marker, in place"
     )
     {
         long started = Stopwatch.GetTimestamp();
@@ -473,6 +484,8 @@ internal static partial class GhostGrids
             SetStorage(ghost.Entity, builder);
             try
             {
+                if (IsHeld(ghost.Entity) && UnitFaults.Take(ref UnitFaults.FailLogic))
+                    throw new InvalidOperationException("test fault");
                 NewLogic(ghost.Entity, builder, ended);
                 RereadTools(builder);
             }
@@ -484,6 +497,8 @@ internal static partial class GhostGrids
             }
         }
 
+        // A held grid was built for this start, only some frames earlier.
+        MyCubeGrid[] held = kept.Select(part => part.Ghost.Entity).Where(IsHeld).ToArray();
         List<MyEntity> created = Create(unit, anew.Select(part => part.Builder));
         SimulateKept(
             unit,
@@ -493,23 +508,25 @@ internal static partial class GhostGrids
             steady,
             (created, builders)
         );
-        Interlocked.Add(ref m_keptStarts, kept.Count);
+        Interlocked.Add(ref m_keptStarts, kept.Count - held.Length);
         AddCost(ref m_startTicks, ref m_startMaxTicks, started);
         Log(
             "unit "
                 + unit
-                + " simulated here from its shadow at the end marker, in place (stamp "
+                + " simulated here from "
+                + from
+                + " (stamp "
                 + shadow.Stamp
                 + ", "
-                + kept.Count
+                + (kept.Count - held.Length)
                 + " of "
                 + builders.Length
                 + " grids with "
-                + kept.Sum(part => part.Ghost.Entity.BlocksCount)
+                + kept.Select(part => part.Ghost.Entity).Except(held).Sum(grid => grid.BlocksCount)
                 + " blocks, "
-                + created.Count
+                + (created.Count + held.Length)
                 + " built again with "
-                + created.OfType<MyCubeGrid>().Sum(grid => grid.BlocksCount)
+                + created.OfType<MyCubeGrid>().Concat(held).Sum(grid => grid.BlocksCount)
                 + " blocks, "
                 + kept.Sum(part => part.Ended.Count)
                 + " mod logics started anew, "
@@ -571,11 +588,7 @@ internal static partial class GhostGrids
             MyMechanicalConnectionBlockBase block in grid.GetFatBlocks<MyMechanicalConnectionBlockBase>()
         )
         {
-            if (
-                !tops.TryGetValue(block.EntityId, out long? top)
-                || top is null or 0
-                || block is MyPistonBase { Subpart3: null }
-            )
+            if (!tops.TryGetValue(block.EntityId, out long? top) || top is null or 0)
                 continue;
             try
             {
@@ -584,6 +597,8 @@ internal static partial class GhostGrids
                     {
                         TopBlockId = top,
                     };
+                if (block is MyPistonBase { Subpart3: null })
+                    continue;
                 block.UpdateAttachState();
             }
             catch (Exception exception)
@@ -617,20 +632,85 @@ internal static partial class GhostGrids
                 .SelectMany(grid => grid.GetFatBlocks<MyShipConnector>())
         )
         {
-            block.Detach(synchronize: false);
             if (block.m_other is not { } other)
                 continue;
-            HkConstraint constraint = block.m_constraint;
-            foreach (MyShipConnector half in new[] { block, other })
-            {
-                half.CubeGrid.Physics?.RemoveConstraint(constraint);
-                half.m_hasConstraint = false;
-                half.m_welded = false;
-                half.Connected = false;
-                half.UnsetConstraint();
-            }
-            constraint?.Dispose();
-            block.RemoveLinks(other);
+            Try(block, () => block.Detach(synchronize: false));
+            // One that Detach left halfway, because it threw, could neither dock nor undock any more.
+            if (block.m_other == other || block.m_detaching || other.m_detaching)
+                LetGo(block, other);
+            // The game breaks the links under the id of one of the two. They are under the other's when that one connected.
+            DropLinks(block, other);
+            DropLinks(other, block);
+        }
+    }
+
+    /// <summary>What <c>Detach</c> leaves when the constraint is no longer in the world, or when it threw.</summary>
+    private static void LetGo(MyShipConnector block, MyShipConnector other)
+    {
+        HkConstraint constraint = block.m_constraint;
+        foreach (MyShipConnector half in new[] { block, other })
+        {
+            if (constraint != null)
+                Try(half, () => half.CubeGrid.Physics?.RemoveConstraint(constraint));
+            half.m_detaching = false;
+            half.m_hasConstraint = false;
+            half.m_welded = false;
+            Try(half, () => half.Connected = false);
+            Try(half, half.UnsetConstraint);
+            half.m_other = null;
+        }
+        Try(block, () => constraint?.Dispose());
+    }
+
+    /// <summary>SE-3407: <c>MyShipConnector.RemoveLinks</c>, but a step that throws doesn't keep the others from being done.
+    /// A link that isn't there is no error.</summary>
+    private static void DropLinks(MyShipConnector from, MyShipConnector to)
+    {
+        MyCubeGrid grid = from.CubeGrid,
+            linked = to.CubeGrid;
+        Try(from, () => from.m_attachableConveyorEndpoint.Detach(to.m_attachableConveyorEndpoint));
+        if (grid != linked)
+        {
+            foreach (
+                GridLinkTypeEnum type in new[]
+                {
+                    GridLinkTypeEnum.Logical,
+                    GridLinkTypeEnum.Physical,
+                    GridLinkTypeEnum.Electrical,
+                }
+            )
+                Try(from, () => from.OnConstraintRemoved(type, linked));
+            Try(
+                from,
+                () => MyFixedGrids.BreakLink(grid, linked, from),
+                () => GroupLinks.Mend(MyFixedGrids.Static)
+            );
+            Try(from, () => MyGridPhysicalHierarchy.Static.BreakLink(from.EntityId, grid, linked));
+        }
+        Try(from, grid.GridSystems.ConveyorSystem.FlagForRecomputation);
+        Try(from, () => from.TimeOfConnection.ValidateAndSet(0));
+    }
+
+    /// <summary>One connector that throws must not stop the start of its unit: the base stood still for seconds or went
+    /// offline over it.</summary>
+    private static void Try(MyShipConnector block, Action step, Action mend = null)
+    {
+        try
+        {
+            step();
+        }
+        catch (Exception exception)
+        {
+            Log(
+                "connector "
+                    + block.EntityId
+                    + " of grid "
+                    + block.CubeGrid.EntityId
+                    + " did not let go cleanly: "
+                    + exception
+            );
+            if (mend != null)
+                Try(block, mend);
         }
     }
 

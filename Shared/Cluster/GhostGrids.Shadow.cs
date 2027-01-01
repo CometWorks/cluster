@@ -379,6 +379,10 @@ internal static partial class GhostGrids
         public long DueMs;
         public int Sending;
 
+        /// <summary>SE-3377: the last state got through quickly, or only had to say what changed since one before. After a
+        /// large first one the final state would have to carry everything that changed while it was on its way.</summary>
+        public bool Fresh;
+
         /// <summary>What the target holds, as it acknowledged it; null until a snapshot got through.</summary>
         public Dictionary<long, GridState> Acked;
         public long AckedStamp;
@@ -389,6 +393,9 @@ internal static partial class GhostGrids
         public long Refusals;
         public string LastError;
     }
+
+    /// <summary>A first state the target took within this time (ms) is fresh enough to flip from.</summary>
+    private const int FreshStateMs = 1000;
 
     private static readonly ConcurrentDictionary<long, ShadowStream> Streams = new();
 
@@ -430,6 +437,7 @@ internal static partial class GhostGrids
                 stream.Target = target;
                 stream.Acked = null;
                 stream.AckedStamp = 0;
+                stream.Fresh = false;
                 added = true;
             }
         if (added)
@@ -514,32 +522,42 @@ internal static partial class GhostGrids
                 Log("unit action failed: " + exception);
             }
         long nowMs = Environment.TickCount64;
-        TickBuilds(nowMs);
-        TickUnitSaves(nowMs);
-        TickFlips(nowMs);
+        Step("unit builds", () => TickBuilds(nowMs));
+        Step("unit saves", () => TickUnitSaves(nowMs));
+        Step("flips", () => TickFlips(nowMs));
         if (Streams.IsEmpty)
             return;
         int interval = Math.Max(50, ClusterConfig.GetInt("shadow.intervalMs"));
-        foreach (ShadowStream stream in Streams.Values)
+        EachUnit(
+            "shadow stream",
+            Streams.Values,
+            stream => stream.Unit,
+            stream => TickStream(stream, nowMs, interval)
+        );
+    }
+
+    private static void TickStream(ShadowStream stream, long nowMs, int interval)
+    {
+        if (nowMs < stream.DueMs || Volatile.Read(ref stream.Sending) == 1)
+            return;
+        // SE-3377: at T no state may be on its way. The end marker would queue behind it, with the unit standing still.
+        if (Flips.TryGetValue(stream.Unit, out FlipState flip) && flip.Announced)
+            return;
+        stream.DueMs = nowMs + interval;
+        long started = Stopwatch.GetTimestamp();
+        MyObjectBuilder_CubeGrid[] builders = CaptureUnit(stream.Unit, save: false);
+        Interlocked.Add(ref m_shadowCaptureTicks, Stopwatch.GetTimestamp() - started);
+        Interlocked.Increment(ref m_shadowCaptures);
+        if (builders.Length == 0)
         {
-            if (nowMs < stream.DueMs || Volatile.Read(ref stream.Sending) == 1)
-                continue;
-            stream.DueMs = nowMs + interval;
-            long started = Stopwatch.GetTimestamp();
-            MyObjectBuilder_CubeGrid[] builders = CaptureUnit(stream.Unit, save: false);
-            Interlocked.Add(ref m_shadowCaptureTicks, Stopwatch.GetTimestamp() - started);
-            Interlocked.Increment(ref m_shadowCaptures);
-            if (builders.Length == 0)
-            {
-                Log("unit " + stream.Unit + " is not here: its shadow stream stops");
-                StopShadow(stream.Unit);
-                continue;
-            }
-            long stamp = NextStamp();
-            long wall = DateTime.UtcNow.Ticks;
-            Interlocked.Exchange(ref stream.Sending, 1);
-            Task.Run(() => SendShadow(stream, builders, stamp, wall));
+            Log("unit " + stream.Unit + " is not here: its shadow stream stops");
+            StopShadow(stream.Unit);
+            return;
         }
+        long stamp = NextStamp();
+        long wall = DateTime.UtcNow.Ticks;
+        Interlocked.Exchange(ref stream.Sending, 1);
+        Task.Run(() => SendShadow(stream, builders, stamp, wall));
     }
 
     // ------------------------------------------------------------------ unit auto-saves
@@ -681,7 +699,16 @@ internal static partial class GhostGrids
             )
                 continue;
             long since = LastSavedMs.TryGetValue(unit, out long saved) ? saved : state.SinceMs;
-            UnitSnapshot snapshot = TakeSnapshot(unit);
+            UnitSnapshot snapshot;
+            try
+            {
+                snapshot = TakeSnapshot(unit);
+            }
+            catch (Exception exception)
+            {
+                SaveFailed(state, unit, nowMs, exception);
+                continue;
+            }
             if (
                 !carrierChanged
                 && state.Saved != null
@@ -709,7 +736,16 @@ internal static partial class GhostGrids
                 }
                 break;
             }
-            if (SaveUnitNow(unit, snapshot, state, slot) == 0)
+            long stamp = 0;
+            try
+            {
+                stamp = SaveUnitNow(unit, snapshot, state, slot);
+            }
+            catch (Exception exception)
+            {
+                SaveFailed(state, unit, nowMs, exception);
+            }
+            if (stamp == 0)
             {
                 slot.Release();
                 continue;
@@ -1160,6 +1196,13 @@ internal static partial class GhostGrids
         return false;
     }
 
+    /// <summary>The capture threw (SE-3379): the unit waits as after a refused save, and the others get their turn.</summary>
+    private static void SaveFailed(UnitSaveState state, long unit, long nowMs, Exception exception)
+    {
+        state.EarliestMs = state.DueMs = nowMs + UnitSaveLimit.RetryMs;
+        Failed("save of unit", unit, exception);
+    }
+
     /// <summary>Game thread: captures <paramref name="unit"/> as a save (the scripts' Save() runs) and writes it to the
     /// Registry off the game thread as a periodic save. Returns the stamp, 0 when the unit is not here or a save of it
     /// is still out.</summary>
@@ -1173,11 +1216,25 @@ internal static partial class GhostGrids
         // SE-2939: a regroup of the unit is on its way with a newer save of it.
         if (Regrouping.ContainsKey(unit) || !Saving.TryAdd(unit, true))
             return 0;
-        MyObjectBuilder_CubeGrid[] builders = CaptureUnit(unit, save: true);
-        if (builders.Length == 0)
+        MyObjectBuilder_CubeGrid[] builders;
+        VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] loose;
+        string pluginStates;
+        try
         {
+            builders = CaptureUnit(unit, save: true);
+            if (builders.Length == 0)
+            {
+                Saving.TryRemove(unit, out _);
+                return 0;
+            }
+            loose = CaptureLoose(unit);
+            pluginStates = PluginHandoverService.Checkpoint(builders.Select(grid => grid.EntityId));
+        }
+        catch
+        {
+            // SE-3379: it stayed marked as being saved, and was never saved again.
             Saving.TryRemove(unit, out _);
-            return 0;
+            throw;
         }
         foreach (long grid in snapshot.Grids.Keys)
             DirtyGrids.TryRemove(grid, out _);
@@ -1214,8 +1271,8 @@ internal static partial class GhostGrids
             },
             periodicEpoch: epoch,
             slot: slot,
-            loose: CaptureLoose(unit),
-            pluginStates: PluginHandoverService.Checkpoint(builders.Select(grid => grid.EntityId))
+            loose: loose,
+            pluginStates: pluginStates
         );
         return stamp;
     }
@@ -1514,13 +1571,16 @@ internal static partial class GhostGrids
                 target = stream.Target;
             }
             byte[] body = WriteShadow(stream.Unit, grant, stamp, wall, baseStamp, grids, baseline);
+            long sentMs = Environment.TickCount64;
             Interlocked.Add(ref m_shadowEncodeTicks, Stopwatch.GetTimestamp() - started);
             UnitFaults.LinkDelay();
             string control = SpawnDirectorService.ResolveNodeControl(target).Control;
             using HttpResponseMessage response = Http.PostAsync(
                     control.TrimEnd('/')
                         + "/cluster/ghost-shadow?source="
-                        + Uri.EscapeDataString(NodeId),
+                        + Uri.EscapeDataString(NodeId)
+                        + "&unit="
+                        + stream.Unit.ToString(CultureInfo.InvariantCulture),
                     new ByteArrayContent(body)
                 )
                 .GetAwaiter()
@@ -1538,7 +1598,12 @@ internal static partial class GhostGrids
                     stream.AckedStamp = stamp;
                     stream.AckedBuilders = builders;
                     stream.States++;
+                    stream.Fresh =
+                        baseline != null || Environment.TickCount64 - sentMs < FreshStateMs;
                     stream.LastError = null;
+                    // What changed meanwhile goes at once, and the flip after it.
+                    if (!stream.Fresh)
+                        stream.DueMs = 0;
                 }
                 else if (
                     (int)response.StatusCode == 409
@@ -1691,6 +1756,10 @@ internal static partial class GhostGrids
             return (409, new { applied = false, reason = "players" });
         // SE-3168: nothing of it is applied until all of its grids stand here, each built over several frames.
         if (!message.End && BuildsMissing(source, message, shadow, ahead) is > 0 and var missing)
+        {
+            // SE-3407: the owner isn't silent (AskIfSilent), however long a build takes that a later state brought.
+            if (shadow?.Grant == message.Grant)
+                shadow.LastStateMs = Environment.TickCount64;
             return (
                 409,
                 new
@@ -1700,6 +1769,7 @@ internal static partial class GhostGrids
                     missing,
                 }
             );
+        }
         if (
             !UnitService.OnShadowState(
                 message.Unit,
@@ -1856,6 +1926,8 @@ internal static partial class GhostGrids
             if (cause != null)
                 CountRebuild(cause);
             Install(source, grid, auto: true, Detail.Full, Assemble(next), 0, message.Unit);
+            // Its build over several frames, when one is under way, has no use any more.
+            Ghosts[grid].BuiltFor = message.Grant;
             Watched[grid] = source;
             if (old != null)
                 rebuilt++;
@@ -2091,7 +2163,7 @@ internal static partial class GhostGrids
         catch (Exception exception)
         {
             partly = true;
-            return "applier: " + Shorten(exception.Message);
+            return "applier: " + Shorten(exception.Message, 400);
         }
     }
 
@@ -2164,10 +2236,11 @@ internal static partial class GhostGrids
             return new();
         left.CubeBlocks = before;
         right.CubeBlocks = after;
+        // SE-3377: the blueprints are looked at only when nothing else decides.
+        List<BlueprintPair> blueprints = TakeBlueprints(before, after);
         bool keepParts = KeepParts;
         bool liveStorage = keepParts && FollowLiveStorage(left, right);
-        if (keepParts && StorageChange(left, right) is { } changedKey)
-            return new() { Cause = "mod storage " + changedKey };
+        string storage = keepParts ? StorageChange(left, right) : null;
         WithoutPilots(left);
         WithoutPilots(right);
         List<string> paths = DeltaClassifier
@@ -2180,11 +2253,19 @@ internal static partial class GhostGrids
                 || !keepParts && DeltaClassifier.NeedsParts(path)
             )
             .Select(DeltaClassifier.Where)
+            .Concat(
+                DeltaAppliers.WithoutApplier(left, right).Select(type => "no applier for " + type)
+            )
             .Distinct()
-            .Take(6)
+            .Take(12)
             .ToArray();
+        // SE-3358: all of them, not only the first one.
+        if (storage != null)
+            causes = [.. causes.Prepend("mod storage " + storage)];
         if (causes.Length > 0)
             return new() { Cause = string.Join(" + ", causes) };
+        if (BlueprintChanged(blueprints))
+            return new() { Cause = "blueprint" };
         return new()
         {
             Left = left,
@@ -2220,7 +2301,8 @@ internal static partial class GhostGrids
         }
     }
 
-    private static string Shorten(string text) => text.Length <= 80 ? text : text.Substring(0, 80);
+    private static string Shorten(string text, int length = 80) =>
+        text.Length <= length ? text : text.Substring(0, length);
 
     /// <summary>Game thread: the grid's shadow becomes a plain ghost again: it keeps its entity and the source's ids and
     /// stops following the unit's state. A grid that a merge or split took into another unit's shadow meanwhile stays in

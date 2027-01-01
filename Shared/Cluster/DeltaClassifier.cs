@@ -135,6 +135,11 @@ internal static class DeltaClassifier
         "ColorAlpha",
         // SE-3074: a hydrogen engine's fuel. A reactor's follows its inventory and is not compared.
         "Capacity",
+        // SE-3358: what kept a base from staying in place on every move.
+        "BroadcastRadius",
+        "IsStockpiling",
+        "IsActive",
+        "IsSurvivalModeForced",
     };
 
     /// <summary>SE-3168: what is applied in place only with <c>flip.keepParts</c>. Without it the grid is built again, as
@@ -163,6 +168,10 @@ internal static class DeltaClassifier
         "ChargeMode",
         "ProducerEnabled",
         "DampenersEnabled",
+        "BroadcastRadius",
+        "IsStockpiling",
+        "IsActive",
+        "IsSurvivalModeForced",
     };
 
     internal static bool NeedsParts(string path) =>

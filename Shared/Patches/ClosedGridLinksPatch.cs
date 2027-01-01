@@ -1,5 +1,6 @@
 using ClusterPlugin;
 using HarmonyLib;
+using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Replication;
 using VRage.Network;
@@ -39,4 +40,12 @@ public static class LookedReplicablePatch
         if (rep is MyExternalReplicable replicable)
             ClosedGridLinks.Looked(replicable);
     }
+}
+
+/// <summary>SE-3407: see <see cref="GroupLinks"/>.</summary>
+[HarmonyPatch(typeof(MyCubeGrid), nameof(MyCubeGrid.OnRemovedFromScene))]
+internal static class GridLinksPatch
+{
+    [HarmonyPostfix]
+    private static void Postfix(MyCubeGrid __instance) => GroupLinks.LeftScene(__instance);
 }

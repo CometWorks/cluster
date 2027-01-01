@@ -72,7 +72,9 @@ from scenarios_planet import _graceful_shutdown, _sector_objects, _wait_exited, 
 from scenarios_restart import SERVER_TIMEOUT
 from scenarios_wa_ops import _poll, _require
 
-ORIGIN = (900000, 0, 0)
+#: The fixtures reach 150 km from here. All of them stay inside Octahedron's world edge (500 km from the world's
+#: center, braking from 450 km), which moves grids that are farther out (SE-3392).
+ORIGIN = (200000, 0, 0)
 #: Fixtures this far apart (well over the membership distance and the offline quiet radius) each get a
 #: partition of their own and go offline alone, so a block that breaks a leg fails only its own key.
 SPACING = 30000

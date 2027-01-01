@@ -59,6 +59,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
              same,storage,fuel): the steps of each change, what the target built again, and how long the
              Gateway doesn't know that the ship runs there (SE-3074, ask for it)
+  built_late  A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks (500 or more), CLUSTER_TEST_KEEP_ROUNDS times there and
+             back, and the target builds it again after each stop: A is adopted in its seat (SE-3416, ask for it)
   region     A's view goes from node-2 to node-3 while the Gateway is in another region: straight, through the Gateway when
              that fails or is off, and on to node-1 (SE-3074, ask for it; the two-region rig with
              CLUSTER_MR_REMOTE_SERVING=2)
@@ -195,6 +197,7 @@ ON_REQUEST = (
     "many_texts",
     "streamed",
     "outdated",
+    "built_late",
     "region",
 )
 # A value that a plugin keeps on a grid and reads there each time (Octahedron's cleanup rules).
@@ -452,7 +455,8 @@ class Rig:
     def __init__(self, bench, keep: str):
         self.bench, self.keep = bench, keep
         self.legs: list[dict] = []
-        self.removed: list[dict] = []  # what A's emptied probe file told of removals
+        # A's removals and new grids from before its probe file was emptied
+        self.emptied: list[dict] = []
         self.killed: list[float] = []  # when the test killed the Gateway, Unix ms
         self.step = 0
         self.clients = [A, B]
@@ -736,7 +740,7 @@ class Rig:
             # The gyros of a ship of thousands of blocks don't turn it in that time.
             row["steers"] = (
                 client not in travelers
-                or name.startswith("outdated")
+                or name.startswith(("outdated", "built_late"))
                 or bool(_poll(lambda: self.steers(client), 15))
             )
             row["differs"] = self.differs(client)
@@ -922,6 +926,85 @@ class Rig:
             max(waits) < 500,
             f"ms after the ship ran on the target: {waits}",
         )
+
+    def outdate(self, ship: int, target: str) -> None:
+        """Until the ship has changed its node its shadow there is outdated again and again."""
+        path = f"/first-build-outdate?grid={ship}&unit={ship}"
+        end = time.time() + 60
+        while time.time() < end and self.owner(ship) != target:
+            _try(self.node, target, path, "POST")  # refused while there is no shadow
+            time.sleep(0.01)
+
+    def built_late(self) -> None:
+        """SE-3416: the client's adoption waits for a ship that is built again after its stop, and follows its start at once,
+        before the seat's first update has taken the pilot. CLUSTER_TEST_KEEP_LATE names where B is: `alone` on node-2,
+        `standing` on the ship, `subgrid` in the seat there; with `held` the seats never count as taken.
+        """
+        self.sit()
+        ship, bench = self.ship["grid"], self.bench
+        kinds = os.environ.get("CLUSTER_TEST_KEEP_LATE")
+        config = {**CONFIG, "npc.sweepSeconds": "0"}
+        for pair in filter(
+            None, os.environ.get("CLUSTER_TEST_KEEP_CONFIG", "").split(",")
+        ):
+            config.update([pair.split("=")])
+        # The stop doesn't wait for a build ahead of it.
+        bench.cluster.handover_config(config | {"flip.readyWaitSeconds": "0"})
+        for kind in (kinds or "alone,standing,subgrid,held").split(","):
+            if kind == "standing":
+                self.leg("built_late-fetch", ship, N2)
+                self.stand(B, ship, x=-1, z=2.5)
+                self.leg("built_late-return", ship, N1)
+            if kind == "subgrid":
+                self.both_seated()
+            if kind == "held":
+                for node in (N1, N2):
+                    self.node(node, "/unit-fault?holdSeats=2000", "POST")
+            rounds = int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS") or 3)
+            built = [
+                self.late(f"built_late {kind}, to {target}", ship, target, kind)
+                for target in (N2, N1) * (1 if kind == "held" else rounds)
+            ]
+            # The stop can come between a build ahead of it and the next mark: that move keeps its grids.
+            bench.check(
+                f"built_late {kind}: at least half of the moves built the ship again after the stop",
+                2 * sum(blocks >= 500 for blocks in built) >= len(built),
+                str(built),
+            )
+        for node in (N1, N2):
+            self.node(node, "/unit-fault?holdSeats=0", "POST")
+        bench.cluster.handover_config(config)
+
+    def late(self, name: str, ship: int, target: str, kind: str) -> int:
+        """How many blocks were built again."""
+        bench = self.bench
+        gave_up = "has not taken its pilot in"
+        known = len(_lines(bench, target, gave_up))
+        outdating = threading.Thread(target=self.outdate, args=(ship, target))
+        outdating.start()
+        leg = self.leg(name, ship, target)
+        outdating.join()
+        start = _lines(bench, target, rf"unit {ship} simulated here from its shadow")[
+            -1
+        ]
+        blocks = int(re.search(r"built again with (\d+) blocks", start)[1])
+        aboard = 2 if kind in ("standing", "subgrid") else 1
+        bench.check(
+            f"{name}: the sessions follow the ship",
+            leg["travelers"] >= aboard
+            and all("outcome=switched" in line for line in leg["follow"])
+            and not any(row["reconnected"] for row in leg["clients"].values()),
+            str(leg["follow"])[:600],
+        )
+        lost = _lines(bench, target, rf"no longer in the ship {ship} ")
+        bench.check(f"{name}: A is adopted in its seat", not lost, str(lost)[:400])
+        warned = _lines(bench, target, gave_up)[known:]
+        bench.check(
+            f"{name}: the node waits for a seat only for a time",
+            bool(warned) == (kind == "held"),
+            str(warned)[:400],
+        )
+        return blocks
 
     def sender(self) -> None:
         """As seated, while the nodes send what they queued only every 60 ms: the removals a node queues last still reach
@@ -2142,7 +2225,7 @@ class Rig:
                     # The pilot of a grid that stays sits down in the seat's next update.
                     and all(
                         re.search(
-                            rf"#{ship['plateSeat']}/ComponentContainer/Components(:|/ComponentData#MyHierarchy)",
+                            r"#\d+/ComponentContainer/Components(:|/ComponentData#MyHierarchy)",
                             line,
                         )
                         for line in result[0]["differsFirst"]
@@ -3530,8 +3613,6 @@ class Rig:
         )
         extra = int(os.environ.get("CLUSTER_TEST_KEEP_FRESH_EXTRA") or 6000)
         probe = self.probes[A]
-        if os.environ.get("CLUSTER_TEST_KEEP_LOSE") == "1":
-            self.tell(A, "lose", "1")  # the checks at the end have to find that
         rounds = rounds.split(",")
 
         def gave_up() -> int:
@@ -3541,6 +3622,9 @@ class Rig:
         for number, text in enumerate(rounds):
             how, after = re.fullmatch(r"([a-z]*)([\d.]+)", text).groups()
             before = gave_up()
+            if os.environ.get("CLUSTER_TEST_KEEP_LOSE") == "1":
+                # The checks at the end have to find that. Each round: "relay" starts A anew.
+                self.tell(A, "lose", "1")
             mute = how.endswith("mute")
             aboard = how.startswith(("seat", "early"))
             self.sit()
@@ -3602,7 +3686,11 @@ class Rig:
             if how == "relay":
                 self.relay_restart()
             if how == "back":
-                pin(N1)  # that takes some seconds as well
+                pin(N1)
+                # The Gateway decides about a unit every 10 s at most, and node-2 gives up on the confirmation after 10 s.
+                # A pause of the client doesn't count for node-2, so A is back in time.
+                wait_until(lambda: self.session(A) == N2, 30, "A is on node-2", 0.1)
+                self.tell(A, "freeze", "4000")
                 leave(N2)
             if how not in ("hold", "late", "freeze", "relay", "free") and not mute:
                 time.sleep(float(after))
@@ -3686,8 +3774,8 @@ class Rig:
                 how == "free"
             ):  # The next grid comes later the more of them the client has.
                 self.node(N1, f"/test-close-entity?entity={grid}", "POST")
-            # A's node changes back when it likes. If that takes over 10 s, the node has given up on the confirmation that
-            # the test holds back, and sends the grid again as in the round "mute".
+            # If the change back takes even longer, node-2 has given up on the confirmation that the test holds back, and
+            # sends the grid again as in the round "mute".
             if how == "back" and row["offMs"] and gave_up() > before:
                 if rounds.count(text) < 8:
                     rounds.append(text)
@@ -3944,8 +4032,10 @@ class Rig:
         wait_until(
             lambda: not _session_of(bench, A), 60, "A's session ends with the relay"
         )
-        self.removed += [
-            row for row in self.probes[A].events() if row["e"] == "replicables"
+        self.emptied += [
+            row
+            for row in self.probes[A].events()
+            if row["e"] in ("replicables", "grid+")
         ]
         self.probes[A].path.unlink(missing_ok=True)
         bench.start_client(A, 24158 + self.clients.index(A), dev_plugins=(PROBE,))
@@ -4476,15 +4566,28 @@ class Rig:
     def lost_removals(self) -> tuple[int, list]:
         """How often a client left a node, and when it didn't get each of the removals it was sent then, by network id.
         They can come late: the Gateway keeps them until the next node is ready."""
+        events = {
+            client: (self.emptied if client == A else []) + probe.events()
+            for client, probe in self.probes.items()
+        }
         gone = {
             client: [
                 (row["t"], row["gone"])
-                for row in (self.removed if client == A else []) + probe.events()
+                for row in rows
                 if row["e"] == "replicables" and row["gone"]
             ]
-            for client, probe in self.probes.items()
+            for client, rows in events.items()
         }
-        left, adopted, lost = [], [], []
+        # When a client had its first grid again after the Gateway was killed.
+        anew = {
+            (client, killed): next(
+                (row["t"] for row in rows if row["e"] == "grid+" and row["t"] > killed),
+                killed,
+            )
+            for client, rows in events.items()
+            for killed in self.killed
+        }
+        left, adopted, lost, died = [], [], [], []
         for path in sorted(
             self.bench.run_root.glob("node-*-data*/SpaceEngineersDedicated_*.log")
         ):
@@ -4502,9 +4605,13 @@ class Rig:
             back = min(
                 (t for t, who, _ in adopted if who == client and t > at), default=None
             )
-            # They died with the Gateway, between two nodes: the client joined again and loaded everything anew. What it
-            # has left over in the end is checked by strays().
-            if any(at < killed < (back or killed + 1) for killed in self.killed):
+            # They died with the Gateway, between two nodes or before the node noticed: the client joined again and loaded
+            # everything anew. What it has left over in the end is checked by strays().
+            if any(
+                at < anew[client, killed] and killed < (back or killed + 1)
+                for killed in self.killed
+            ):
+                died.append([client % 10, row["node"], row["at"]])
                 continue
             sent = set(json.loads(row["ids"]))
             until = (back or at) + 15000
@@ -4512,7 +4619,10 @@ class Rig:
                 if at - 50 < t < until:
                     sent.difference_update(ids)
             if sent:
-                lost.append([row["node"], row["at"], len(sent), sorted(sent)[:5]])
+                lost.append(
+                    [client % 10, row["node"], row["at"], len(sent), sorted(sent)[:5]]
+                )
+        self.bench.record("removals-died", died)
         return len(left), lost
 
     def strays(self, client: int) -> dict[str, str] | None:
@@ -5194,6 +5304,7 @@ class Rig:
         # A leg may end with a change of node: the last removals are still on their way.
         time.sleep(3)
         bench.record("legs", self.legs)
+        bench.record("killed", self.killed)
         for client, probe in self.probes.items():
             shutil.copy(probe.path, bench.dir / f"probe-{client}.jsonl")
         rows = [

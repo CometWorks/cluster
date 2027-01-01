@@ -42,7 +42,7 @@ public void Main(string argument, UpdateType updateSource) {
 
     public static void Register()
     {
-        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&gravity=1][&job=1][&thrust=x|y][&room=1][&bodies=1|small][&name=][&tilt=1] (name: the grid, and its room as name-medbay)
+        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&rotors=79][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&gravity=1][&job=1][&thrust=x|y][&room=1][&bodies=1|small][&name=][&tilt=1] (name: the grid, and its room as name-medbay)
         //   -> {grid, blocks, pcu, medbay, antenna, contract, terminal}
         TestRoutes.Add(
             "POST",
@@ -68,7 +68,8 @@ public void Main(string argument, UpdateType updateSource) {
                     TestRoutes.Query(context, "job", "0") == "1",
                     TestRoutes.Query(context, "thrust", ""),
                     TestRoutes.Query(context, "room", "0") == "1",
-                    TestRoutes.Query(context, "bodies", "0")
+                    TestRoutes.Query(context, "bodies", "0"),
+                    int.Parse(TestRoutes.Query(context, "rotors", "0"))
                 );
                 TestRoutes.Json(
                     context,
@@ -176,6 +177,10 @@ public void Main(string argument, UpdateType updateSource) {
                 Set(context, "blindAnnounce", ref UnitFaults.BlindAnnounce);
                 Set(context, "regroup", ref UnitFaults.DropRegroup);
                 Set(context, "loseBlock", ref UnitFaults.LoseBlock);
+                Set(context, "failUndock", ref UnitFaults.FailUndock);
+                Set(context, "failStarted", ref UnitFaults.FailStarted);
+                Set(context, "failLogic", ref UnitFaults.FailLogic);
+                Set(context, "holdSeats", ref UnitFaults.HoldSeats);
                 TestRoutes.Json(
                     context,
                     200,
@@ -195,8 +200,43 @@ public void Main(string argument, UpdateType updateSource) {
                         reconcileDelayMs = UnitFaults.ReconcileDelayMs,
                         blindAnnounce = UnitFaults.BlindAnnounce,
                         regroup = UnitFaults.DropRegroup,
+                        failUndock = UnitFaults.FailUndock,
+                        failStarted = UnitFaults.FailStarted,
+                        failLogic = UnitFaults.FailLogic,
+                        holdSeats = UnitFaults.HoldSeats,
                     }
                 );
+            }
+        );
+        // POST /stop-fault?part=place|body|pilot (SE-3372): from now on that part of taking a body along fails when a unit
+        // stops here; without part it works again. Answers how often it failed since the last call.
+        TestRoutes.Add(
+            "POST",
+            "/stop-fault",
+            context =>
+            {
+                string part = TestRoutes.Query(context, "part", "");
+                int thrown = StopFault.Thrown;
+                TestRoutes.OnGameThread<object>(() =>
+                {
+                    StopFault.Set(part);
+                    return null;
+                });
+                TestRoutes.Json(context, 200, new { thrown });
+            }
+        );
+        // POST /tick-fault?unit=&save= (SE-3379): the ghost grid tick fails each time it looks up this unit's grant, or
+        // with save=1 each time it takes the unit's state for a save; unit 1, which is none, ends it.
+        // Answers how often it failed since the last call.
+        TestRoutes.Add(
+            "POST",
+            "/tick-fault",
+            context =>
+            {
+                long unit = TestRoutes.Long(context, "unit");
+                bool save = context.Request.QueryString["save"] == "1";
+                int thrown = TestRoutes.OnGameThread(() => TickFault.Set(unit, save));
+                TestRoutes.Json(context, 200, new { thrown });
             }
         );
         // POST /started-report-hold?unit=&ms= (SE-3243): once this node simulates the unit after a flip, its heartbeat goes on
@@ -514,6 +554,7 @@ public void Main(string argument, UpdateType updateSource) {
     /// SE-3064: bodies=1 adds blocks with physics bodies or detectors of their own: a connector, a collector, a door, a
     /// merge block and a landing gear. bodies=small spawns a small ship instead: armor, batteries, the programmable
     /// block, a connector, an ejector, a collector, a merge block and a landing gear.
+    /// SE-3359: rotors=N adds N rotors with their tops on a wider deck, eight in a row: a unit of N + 1 grids.
     private sealed record Extras(
         bool Antenna,
         bool Contract,
@@ -523,7 +564,8 @@ public void Main(string argument, UpdateType updateSource) {
         bool Job = false,
         string Thrust = "",
         bool Room = false,
-        string Bodies = "0"
+        string Bodies = "0",
+        int Rotors = 0
     );
 
     /// <summary>SE-2880: rotor=1 adds a rotor with its top, so the station is a unit of two grids. SE-2893: pb=0 leaves
@@ -630,6 +672,30 @@ public void Main(string argument, UpdateType updateSource) {
                     "shadow-rotor"
                 )
             );
+        for (int i = 0; i < extras.Rotors; i++)
+        {
+            int z = 2 + 2 * (i / 8);
+            if (i % 8 == 0)
+                for (int x = 0; x < 32; x++)
+                {
+                    var deck = Block<MyObjectBuilder_CubeBlock>(
+                        "LargeBlockArmorBlock",
+                        x % 16,
+                        0,
+                        owner
+                    );
+                    deck.Min = new SerializableVector3I(x % 16, 0, z - x / 16);
+                    builder.CubeBlocks.Add(deck);
+                }
+            var stator = Block<MyObjectBuilder_MotorAdvancedStator>(
+                "LargeAdvancedStator",
+                2 * (i % 8),
+                1,
+                owner
+            );
+            stator.Min = new SerializableVector3I(2 * (i % 8), 1, z);
+            builder.CubeBlocks.Add(stator);
+        }
         if (extras.Antenna)
         {
             var antenna = Block<MyObjectBuilder_RadioAntenna>(
@@ -819,7 +885,10 @@ public void Main(string argument, UpdateType updateSource) {
         inventory.AddItems(400, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
         inventory.AddItems(200, new MyObjectBuilder_Ore { SubtypeName = "Stone" });
         inventory.AddItems(50, new MyObjectBuilder_Component { SubtypeName = "SteelPlate" });
-        if (rotor)
+        foreach (
+            var stator in grid.GetFatBlocks<Sandbox.Game.Entities.Blocks.MyMechanicalConnectionBlockBase>()
+                .ToArray()
+        )
             typeof(Sandbox.Game.Entities.Blocks.MyMechanicalConnectionBlockBase)
                 .GetMethod(
                     "CreateTopPartAndAttach",
@@ -827,8 +896,7 @@ public void Main(string argument, UpdateType updateSource) {
                         | System.Reflection.BindingFlags.NonPublic
                 )
                 .Invoke(
-                    grid.GetFatBlocks<Sandbox.Game.Entities.Blocks.MyMechanicalConnectionBlockBase>()
-                        .First(),
+                    stator,
                     new object[]
                     {
                         owner,

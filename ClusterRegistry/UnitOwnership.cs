@@ -974,8 +974,11 @@ internal sealed partial class GatewayRegistry
             if (answer.Started)
                 Commit(row, [row.Owner]);
             else if (!UnitNodeLost(row.Owner))
+            {
+                NoteFailedFlip(row);
                 // A promise never to start at this grant: the owner resumes at a new epoch, which outdates the grant.
                 SetUnitOwner(row, row.Owner, row.Next, [probed.Target]);
+            }
             else if (answer.Shadow)
                 // Without the owner, the target takes the unit from its shadow (finding 6: only with one).
                 SetUnitOwner(row, probed.Target, row.Next, []);
@@ -996,6 +999,7 @@ internal sealed partial class GatewayRegistry
                 if (!row.Probing)
                 {
                     row.Probing = true;
+                    _unitAskedGrant[row.Unit] = row.Grant.Epoch;
                     changed = true;
                 }
             }
@@ -1543,6 +1547,69 @@ internal sealed partial class GatewayRegistry
                 )
                     _unitRefused.Remove(unit);
             return [.. _unitRefused.Select(x => (x.Key, x.Value.Node))];
+        }
+    }
+
+    /// <summary>SE-3377: the first wait after a failed flip, doubled with each one until placement's longest, and how long
+    /// the failures of a unit are remembered after the last wait.</summary>
+    internal static readonly TimeSpan FailedFlipWait = TimeSpan.FromSeconds(15);
+
+    private static readonly TimeSpan FailedFlipMemory = TimeSpan.FromMinutes(10);
+
+    /// <summary>SE-3377: the grant one of its two nodes asked about. A probe for a withdrawal is no failure.</summary>
+    private readonly Dictionary<long, long> _unitAskedGrant = [];
+
+    private readonly Dictionary<long, (string Node, int Count, DateTime At)> _unitFailed = [];
+
+    /// <summary>The unit stood still, or its shadow went silent, and the target did not start it.</summary>
+    private void NoteFailedFlip(UnitRow row)
+    {
+        if (
+            !_unitAskedGrant.Remove(row.Unit, out long asked)
+            || row.Grant is not { } grant
+            || grant.Epoch != asked
+        )
+            return;
+        int count =
+            _unitFailed.TryGetValue(row.Unit, out var last) && last.Node == grant.Target.Node
+                ? last.Count + 1
+                : 1;
+        _unitFailed[row.Unit] = (grant.Target.Node, count, DateTime.UtcNow);
+        Console.WriteLine(
+            $"Unit {row.Unit}: grant {grant.Epoch} failed, {grant.Target.Node} did not start it ({count} in a row)"
+        );
+    }
+
+    internal static TimeSpan FailedFlipWaitOf(int count, TimeSpan longest)
+    {
+        TimeSpan wait = FailedFlipWait * Math.Pow(2, Math.Min(count - 1, 20));
+        return wait < longest ? wait : longest;
+    }
+
+    /// <summary>
+    /// SE-3377: the units whose last flips failed, with the node that did not start them, for as long as the next one
+    /// waits. A base with a player aboard was granted again within seconds, 11 times, and stood still each time.
+    /// </summary>
+    internal HashSet<(long Unit, string Node)> FailedFlips(TimeSpan longest)
+    {
+        lock (_lock)
+        {
+            DateTime now = DateTime.UtcNow;
+            HashSet<(long, string)> waiting = [];
+            foreach ((long unit, var failed) in _unitFailed)
+            {
+                DateTime until = failed.At + FailedFlipWaitOf(failed.Count, longest);
+                if (
+                    now - until >= FailedFlipMemory
+                    || !_state.Units.TryGetValue(unit, out UnitRow? row)
+                    || row.Offline
+                    || row.Owner.Node == failed.Node
+                )
+                    _unitFailed.Remove(unit);
+                else if (now < until)
+                    waiting.Add((unit, failed.Node));
+            }
+            return waiting;
         }
     }
 

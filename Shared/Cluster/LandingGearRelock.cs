@@ -56,7 +56,7 @@ internal static class LandingGearRelock
     }
 
     /// <summary>Locked, not attached, and waiting for vanilla's first retry: what Init leaves for a builder with IsLocked.</summary>
-    private static bool Pending(MyLandingGear gear) =>
+    internal static bool Pending(MyLandingGear gear) =>
         !gear.MarkedForClose
         && gear.LockMode == LandingGearMode.Locked
         && gear.m_needsToRetryLock

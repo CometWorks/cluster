@@ -3883,6 +3883,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && context.Request.HttpMethod == "POST"
+                && path.Equals("/registry/units/hold", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                HandleHoldGrids(context); // SE-3366
+                return;
+            }
+            if (
+                _registry != null
                 && path.StartsWith("/registry/units", StringComparison.OrdinalIgnoreCase)
             )
             {

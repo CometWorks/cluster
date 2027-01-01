@@ -23,6 +23,12 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    simulates on
   late-ack-lead    every ack takes 1.5 s: the owner announces T further ahead, and the unit flips
   late-ack-silent  every ack takes 2.5 s: the owner simulates on and gives the grant back after flip.readyWaitSeconds
+  given-back       SE-3379: flip.auto on, every ack late: the owner gives the grant back while its shadow stream still
+                   lives, and the tick of the ghost grids goes on without an exception
+  tick-fault       SE-3379: flip.auto on, two stations granted to node-2. One fails in every tick of node-1: the other
+                   flips all the same, and the first one once its fault is gone
+  save-fault       SE-3379: taking the station's state for its save fails on node-1: another station is saved all the
+                   same, and this one again once the fault is gone
   cut-before-t     the link between the nodes is cut before the announcement: the silent shadow asks, the probe ends
                    the grant, the owner keeps the unit at a new epoch
   plugin-move      plugin state arrives once despite a lost started reply
@@ -165,6 +171,9 @@ CASES = [
     "late-ack",
     "late-ack-lead",
     "late-ack-silent",
+    "given-back",
+    "tick-fault",
+    "save-fault",
     "cut-before-t",
     "plugin-move",
     "plugin-stay",
@@ -316,6 +325,7 @@ class Case:
         medbay: bool = False,
         job: bool = False,
         bodies: str = "0",
+        rotors: int = 0,
     ):
         self.bench = bench
         self.name = name
@@ -327,16 +337,17 @@ class Case:
             N1,
             f"/shadow-test-spawn?x={self.x}&y=0&z=0&owner=0&rotor={int(rotor)}"
             f"&static={int(static)}&medbay={int(medbay)}&job={int(job)}"
-            f"&bodies={bodies}",
+            f"&bodies={bodies}&rotors={rotors}",
             "POST",
         )
         self.grid = spawned["grid"]
         self.medbay = spawned.get("medbay", 0)
-        if rotor:
+        grids = 1 + int(rotor) + rotors
+        if grids > 1:
             wait_until(
-                lambda: station(bench, N1, self.grid).get("groupGrids") == 2,
+                lambda: station(bench, N1, self.grid).get("groupGrids") == grids,
                 30,
-                f"{name}: the rotor top is attached",
+                f"{name}: the rotor tops are attached",
             )
         first = station(bench, N1, self.grid)
         wait_until(
@@ -357,17 +368,19 @@ class Case:
             30,
             f"{name}: node-1 owns the unit",
         )
-        if rotor:
-            # A later unit pass that adds the top gives a grant back.
-            wait_until(
+        self.grids = [self.grid]
+        if grids > 1:
+            # A later unit pass that adds the tops gives a grant back.
+            self.grids = wait_until(
                 lambda: len(
-                    node(bench, N1, f"/lifecycle-test-state?ids={self.grid}")[
+                    held := node(bench, N1, f"/lifecycle-test-state?ids={self.grid}")[
                         "entities"
                     ][0]["unitGrids"]
                 )
-                == 2,
+                == grids
+                and held,
                 30,
-                f"{name}: the unit holds the rotor top",
+                f"{name}: the unit holds the rotor tops",
             )
 
     def check(self, label: str, ok: bool, detail: str = "") -> bool:
@@ -932,6 +945,105 @@ def gives_back(bench, case: Case, ack_ms: int, after_s: int) -> None:
     r = row(bench, case.grid)
     case.check("node-1 keeps the unit", r["Owner"]["Node"] == N1, json.dumps(r))
     case.finish(N1, 0, "nothing (node-1 never stopped)")
+
+
+def failed_ticks(bench, name: str) -> list[str]:
+    """The exceptions out of the node's ghost grid tick; both forms are written once a minute at most."""
+    return [
+        line[:300]
+        for path in sorted(bench.run_root.glob(f"{name}.log*"))
+        for line in path.read_text(errors="replace").splitlines()
+        if "tick failed at" in line
+    ]
+
+
+def case_given_back(bench, case: Case) -> None:
+    before = failed_ticks(bench, N1)
+    bench.cluster.handover_config({"flip.auto": "true", "flip.readyWaitSeconds": "0"})
+    try:
+        # Longer than the longest lead (2 s), shorter than flip.queryMs: a target that asks the Registry first ends the
+        # grant another way.
+        fault(bench, N2, ackDelayMs=2500)
+        abandons = flips(bench, N1)["abandons"]
+        bench.cluster.post(f"/registry/units/grant?unit={case.grid}&target={N2}")
+        wait_until(
+            lambda: flips(bench, N1)["abandons"] > abandons,
+            30,
+            "given-back: the owner gives the grant back",
+        )
+        wait_until(
+            lambda: row(bench, case.grid)["Grant"] is None,
+            30,
+            "given-back: the Registry clears the grant",
+        )
+        # The stream ends with the Registry's next answer.
+        time.sleep(2)
+    finally:
+        bench.cluster.handover_config(
+            {"flip.auto": None, "flip.readyWaitSeconds": None}
+        )
+    found = failed_ticks(bench, N1)[len(before) :]
+    case.check("no tick of node-1 failed", not found, "; ".join(found))
+    r = row(bench, case.grid)
+    case.check("node-1 keeps the unit", r["Owner"]["Node"] == N1, json.dumps(r))
+    case.finish(N1, 0, "nothing (node-1 never stopped)")
+    for name in (N1, N2):
+        result = node(bench, name, "/self-test?section=stale-grant")
+        case.check(f"self-test stale-grant on {name}", result.get("ok") is True)
+
+
+def case_tick_fault(bench, case: Case) -> None:
+    other = Case(bench, "tick-fault-other", case.index, offset=5000)
+    bench.cluster.handover_config({"flip.auto": "true"})
+    try:
+        node(bench, N1, f"/tick-fault?unit={case.grid}", "POST")
+        for each in (case, other):
+            bench.cluster.post(f"/registry/units/grant?unit={each.grid}&target={N2}")
+        try:
+            other.owner_is(N2, timeout=30)
+            moved = True
+        except Exception:  # noqa: BLE001 - the check below says it
+            moved = False
+        role = units(bench, N1, case.grid)["role"]
+        thrown = node(bench, N1, "/tick-fault?unit=1", "POST")["thrown"]
+        case.check(
+            "the other station flips while this one fails in every tick",
+            moved and role == "sim" and thrown > 10,
+            f"moved {moved}, this one {role}, {thrown} faults",
+        )
+        case.owner_is(N2)
+        case.check("without the fault it flips, too", True)
+        other.owner_is(N2)
+    finally:
+        node(bench, N1, "/tick-fault?unit=1", "POST")
+        bench.cluster.handover_config({"flip.auto": None})
+    for each in (case, other):
+        each.finish(N2, 0, "nothing")
+
+
+def case_save_fault(bench, case: Case) -> None:
+    other = Case(bench, "save-fault-other", case.index, offset=5000)
+
+    def saved(each: Case, wall: float) -> bool:
+        return saved_after(admin_unit(bench, each.grid).get("save"), wall)
+
+    def within(each: Case, wall: float, seconds: float) -> bool:
+        return until(lambda: saved(each, wall), seconds)
+
+    start = time.time()
+    case.check("saved before the fault", within(case, start, 30))
+    node(bench, N1, f"/tick-fault?unit={case.grid}&save=1", "POST")
+    # A save may be on its way already.
+    time.sleep(3)
+    wall = time.time()
+    try:
+        case.check("the other station is saved", within(other, wall, 15))
+        case.check("this one is not", not saved(case, wall))
+    finally:
+        thrown = node(bench, N1, "/tick-fault?unit=1", "POST")["thrown"]
+    case.check("its save failed", thrown > 0, f"{thrown} faults")
+    # The next try comes 10 s after the failed one.
+    case.check("saved again without the fault", within(case, time.time(), 20))
 
 
 def case_cut_before_t(bench, case: Case) -> None:

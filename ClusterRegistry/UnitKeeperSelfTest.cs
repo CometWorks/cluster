@@ -30,7 +30,8 @@ internal static partial class SelfTest
             long owner = 7,
             string? node = null,
             bool named = false,
-            bool script = true
+            bool script = true,
+            DateTime arrived = default
         )
         {
             for (long unit = first; unit < first + count; unit++)
@@ -41,7 +42,8 @@ internal static partial class SelfTest
                     5000,
                     "home",
                     Named: named,
-                    Script: script
+                    Script: script,
+                    Arrived: arrived
                 );
         }
 
@@ -84,7 +86,7 @@ internal static partial class SelfTest
                         Stops++;
                     else
                         Moves++;
-                    Units[unit.Unit] = unit with { Node = to };
+                    Units[unit.Unit] = unit with { Node = to, Arrived = Now };
                 }
             }
         }
@@ -99,7 +101,7 @@ internal static partial class SelfTest
 
         // The unit loads on the first node at 0 s, whose other load goes to other(second).
         // The seconds at which the plan moves it.
-        List<int> Moves(double unitUs, Func<int, double> other)
+        List<int> Moves(double unitUs, Func<int, double> other, double freeMb = 60000)
         {
             UnitKeeper keeper = new();
             List<int> moves = [];
@@ -111,7 +113,14 @@ internal static partial class SelfTest
                     moves.Count < peaks.Length
                         ? peaks[moves.Count] * Math.Exp((arrived - second) / 10.0)
                         : 0;
-                KeepUnit unit = new(1, 7, second < 0 ? null : at, unitUs, "home");
+                KeepUnit unit = new(
+                    1,
+                    7,
+                    second < 0 ? null : at,
+                    unitUs,
+                    "home",
+                    Arrived: DateTime.UnixEpoch.AddSeconds(arrived)
+                );
                 var orders = keeper.Plan(
                     DateTime.UnixEpoch.AddSeconds(second),
                     second < 0 ? [] : [unit],
@@ -122,7 +131,8 @@ internal static partial class SelfTest
                             "home",
                             (name == "one" ? other(second) : 0)
                                 + (second >= 0 && name == at ? unitUs + Peak() : 0),
-                            1
+                            1,
+                            name == "one" ? freeMb : 60000
                         )),
                     ],
                     new KeepSettings(),
@@ -144,8 +154,13 @@ internal static partial class SelfTest
         );
         List<int> steady = Moves(20000, _ => 650000);
         check(
-            steady.Count == 1 && steady[0] is >= 60 and <= 65,
-            $"a node over its budget for a minute gives it away once, not at {string.Join(", ", steady)} s"
+            steady.Count == 1 && steady[0] is >= 300 and <= 305,
+            $"a node over its budget keeps it for five minutes and gives it away once, not at {string.Join(", ", steady)} s"
+        );
+        List<int> full = Moves(20000, _ => 0, 4000);
+        check(
+            full.Count == 1 && full[0] <= 5,
+            $"a host out of memory gives it away at once, not at {string.Join(", ", full)} s"
         );
         List<int> late = Moves(20000, second => second >= 300 ? 650000 : 0);
         check(
@@ -157,6 +172,72 @@ internal static partial class SelfTest
             brief.Count == 0,
             $"50 s over the budget is too short, not moved at {string.Join(", ", brief)} s"
         );
+
+        // SE-3358: a node too slow for what it has pauses a unit that may not move on yet.
+        KeepBed bed = new();
+        bed.Run(170);
+        bed.Add(1, 4, node: "one", arrived: bed.Now);
+        bed.Power["one"] = 1000;
+        bed.Run(250);
+        check(
+            bed.Moves == 0 && bed.Stops > 0,
+            $"a slow node pauses what just came, {bed.Moves} moves and {bed.Stops} stops"
+        );
+
+        // The Gateway restarted, or the owner logged in: what the plan sees for the first time has been there for long.
+        bed = new();
+        bed.Run(170);
+        bed.Add(1, 4, node: "one");
+        bed.Power["one"] = 1000;
+        bed.Run(250);
+        check(
+            bed.Moves == 4 && bed.Stops == 0,
+            $"a slow node gives away what was there before, {bed.Moves} moves and {bed.Stops} stops"
+        );
+
+        // New units keep coming, each lower than those before: these leave a node over its budget all the same.
+        bed = new() { Settings = new(BudgetUs: 100000, StartShare: 0.95) };
+        bed.Run(170);
+        bed.Add(1, 10, node: "one");
+        bed.Other["one"] = 200000;
+        for (int i = 0; i < 9; i++)
+        {
+            bed.Add(100 + i, 1, node: "one", arrived: bed.Now);
+            bed.Run(120);
+        }
+        check(
+            bed.Units.Values.Count(x => x.Unit <= 10 && x.Node == "two") == 10 && bed.Stops == 0,
+            $"ten settled units leave past new ones, {bed.Moves} moves and {bed.Stops} stops"
+        );
+
+        // A unit on its way takes its place on the target once, whichever side counts it.
+        KeepUnit onWay = new(1, 7, "one", 50000, "home", Fixed: true);
+        foreach (bool counted in new[] { false, true })
+        {
+            UnitKeeper keeper = new();
+            KeepSettings settings = new(BudgetUs: 100000);
+            Dictionary<long, KeepOrder> Pass(int second, double two, params KeepUnit[] units) =>
+                keeper.Plan(
+                    DateTime.UnixEpoch.AddSeconds(second),
+                    units,
+                    [new("one", "a", "home", 200000, 1), new("two", "b", "home", two, 1)],
+                    settings,
+                    _ => { }
+                );
+            for (int second = 0; second < 200; second++)
+                Pass(second, 0);
+            check(
+                Pass(200, 0, onWay with { Fixed = false }).GetValueOrDefault(1).Node == "two",
+                "the plan sends it"
+            );
+            KeepUnit next = new(2, 7, null, 30000, "home");
+            check(
+                Pass(212, counted ? 50000 : 0, onWay with { Counted = counted }, next)
+                    .GetValueOrDefault(2)
+                    .Node == "two",
+                $"there is room beside a unit on its way, counted by the {(counted ? "caller" : "plan")}"
+            );
+        }
     }
 
     private static void TestUnitKeeper()
@@ -244,7 +325,7 @@ internal static partial class SelfTest
         // Over the budget they move to a node with room, and without one they stay while the node keeps up.
         bed = new();
         bed.Add(1, 10, node: "one");
-        bed.Run(200);
+        bed.Run(300);
         bed.Other["one"] = 75000;
         bed.Run(120);
         Check(

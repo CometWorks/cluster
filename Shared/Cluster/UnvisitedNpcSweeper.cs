@@ -53,7 +53,8 @@ namespace ClusterPlugin;
 /// group) or to a kept static ownerless one, an ownerless grid attached to an NPC grid (that one has its own, slower
 /// rule), a grid of a live global encounter or attached to one (SE-2152: vanilla's removal timer ends those, and the
 /// sweep took the stations and their Prototech Modules long before a player could get there), a grid mid-handover or
-/// inside its import grace, a grid of a unit this node does not simulate.
+/// inside its import grace, a grid of a unit this node does not simulate, a grid a server plugin says is in use
+/// (<see cref="CleanupGroup.InUseSlot"/>, SE-1711).
 /// </summary>
 internal static class UnvisitedNpcSweeper
 {
@@ -502,6 +503,8 @@ internal static class UnvisitedNpcSweeper
                 return "import grace";
             if (EncounterDirectorService.IsEncounter(grid))
                 return "global encounter";
+            if (CleanupGroup.InUse(grid))
+                return "in use";
             NpcCensusService.GridKind kind =
                 grid == root ? rootKind : NpcCensusService.KindOf(grid);
             if (kind is NpcCensusService.GridKind.Player or NpcCensusService.GridKind.Keep)

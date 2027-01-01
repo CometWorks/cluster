@@ -140,7 +140,14 @@ internal static partial class GhostGrids
                 && grid.Physics is { Enabled: true }
                 && !IsGhost(grid)
             )
-                WallStep(track, grid, ghost, entity, limit);
+                try
+                {
+                    WallStep(track, grid, ghost, entity, limit);
+                }
+                catch (Exception exception)
+                {
+                    Failed("soft wall of grid", key.Grid, exception);
+                }
         foreach ((long, long) key in WallGone)
             WallTracks.Remove(key);
         Interlocked.Add(ref m_wallTicks, Stopwatch.GetTimestamp() - started);

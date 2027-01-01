@@ -630,34 +630,65 @@ internal static partial class CharacterUnits
         return 0;
     }
 
+    /// <summary>A living body and the client it belongs to.</summary>
+    internal readonly record struct Rider(
+        MyCharacter Body,
+        long Identity,
+        ulong Client,
+        bool Online
+    );
+
+    private static Rider? RiderOf(MyCharacter body)
+    {
+        long identity = body.GetPlayerIdentityId();
+        if (
+            MySession.Static?.Players is not { } players
+            || Dies(body)
+            || identity == 0
+            || RealClient(players, identity) is not ulong client
+        )
+            return null;
+        bool online =
+            players.GetPlayerById(new MyPlayer.PlayerId(client, 0)) is MyPlayer player
+            && player.Character == body;
+        return new Rider(body, identity, client, online);
+    }
+
+    /// <summary>Game thread, before the unit stops (SE-3372). A pilot's body is in the final state already, so a pilot
+    /// <see cref="AtStop"/> doesn't know would be stranded here: when this fails, the unit must not stop.</summary>
+    internal static List<Rider> Pilots(List<MyCubeGrid> grids) =>
+        grids
+            .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
+            .Select(seat => seat.Pilot is MyCharacter pilot ? RiderOf(pilot) : null)
+            .OfType<Rider>()
+            .ToList();
+
     /// <summary>
     /// Game thread, at T, before the unit's grids turn into ghosts (<see cref="GhostGrids"/> StopUnitNow): every body
     /// aboard goes with the final state. A pilot is in its seat's builder; a standing body of an online player stays here
     /// until the Gateway takes it over, one of an offline player is taken now and closed.
     /// </summary>
-    internal static void AtStop(long unit, string target, long grant, List<MyCubeGrid> grids)
+    internal static void AtStop(
+        long unit,
+        string target,
+        long grant,
+        List<MyCubeGrid> grids,
+        List<Rider> pilots
+    )
     {
         if (grids.Count == 0 || MySession.Static?.Players == null)
             return;
-        MyPlayerCollection players = MySession.Static.Players;
         List<SentBody> sent = new List<SentBody>();
 
-        void Take(MyCharacter body, bool seated)
+        void Take(Rider rider, bool seated)
         {
-            long identity = body.GetPlayerIdentityId();
+            (MyCharacter body, long identity, ulong client, bool online) = rider;
             if (
-                Dies(body)
-                || identity == 0
-                || RealClient(players, identity) is not ulong client
                 // The entry of a body alone (a hop or a send) the Gateway has not released gives way: the body sat
                 // down and rides the flip (the release then fails).
-                || Sent.TryGetValue(client, out SentBody prior)
-                    && (prior.Unit != 0 || prior.Released)
+                Sent.TryGetValue(client, out SentBody prior) && (prior.Unit != 0 || prior.Released)
             )
                 return;
-            bool online =
-                players.GetPlayerById(new MyPlayer.PlayerId(client, 0)) is MyPlayer player
-                && player.Character == body;
             SentBody entry = new SentBody
             {
                 Client = client,
@@ -670,10 +701,10 @@ internal static partial class CharacterUnits
                 Online = online,
                 Controlled = seated ? body.GetTopMostParent().EntityId : body.EntityId,
                 SentMs = WallMs,
-                Death = Dying.Remove(client, out var due) ? due.Damage : null,
             };
+            // Without its place on the ship it still goes along, at its place in the world.
             if (!seated)
-                entry.Place = GridPlace.Of(body, grids, StandMeters);
+                Try("place", body, () => entry.Place = GridPlace.Of(body, grids, StandMeters));
             if (!seated && !online)
             {
                 entry.Builder = Serialize(body, entry);
@@ -687,39 +718,63 @@ internal static partial class CharacterUnits
                 entry.Pose = body.WorldMatrix;
                 entry.Velocity = body.Physics?.LinearVelocity ?? Vector3.Zero;
             }
+            if (Dying.Remove(client, out var due))
+                entry.Death = due.Damage;
             Sent[client] = entry;
             sent.Add(entry);
+        }
+
+        // SE-3372: the unit is stopped by now. An exception that left this method kept it standing for 7 s, until it
+        // resumed here, and the next attempt did the same.
+        void Try(string part, MyEntity entity, Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception exception)
+            {
+                Log(
+                    $"unit {unit} stops for {target} (grant {grant}) without the {part} of {entity.EntityId}: {exception}"
+                );
+            }
         }
 
         // A retained ghost never runs MyRemoteControl.Closing to return control to the operator.
         foreach (MyCubeGrid grid in grids)
         foreach (MyRemoteControl remote in grid.GetFatBlocks<MyRemoteControl>())
             if (remote.ControllerInfo.Controller != null)
-                remote.ForceReleaseControl();
+                Try("control release", remote, remote.ForceReleaseControl);
 
-        foreach (MyCubeGrid grid in grids)
-        foreach (MyCockpit seat in grid.GetFatBlocks<MyCockpit>())
-            if (seat.Pilot is MyCharacter pilot)
-                Take(pilot, seated: true);
+        foreach (Rider pilot in pilots)
+            Take(pilot, seated: true);
         List<BoundingBoxD> boxes = grids
             .Select(grid => grid.PositionComp.WorldAABB.GetInflated(StandMeters))
             .ToList();
         // The unit isn't this node's any more: without its own boxes, a crate in its hold would count as a floor to stay on.
         List<(long Unit, BoundingBoxD Box)> live = CarrierBoxes();
         live.AddRange(boxes.Select(box => (unit, box)));
-        foreach (MyEntity entity in MyEntities.GetEntities().ToArray())
-            if (
-                entity is MyCharacter standing
-                && !standing.MarkedForClose
-                // SE-3032: a ghost character is another node's body.
-                && !GhostCharacters.IsGhost(standing)
-                && boxes.Any(box =>
-                    box.Contains(standing.PositionComp.GetPosition()) == ContainmentType.Contains
-                )
-                // SE-3032: on the deck of a unit that stays here. It would arrive where that deck is a ghost, and fall.
-                && (FloorOf(standing, live) is var floor && (floor == 0 || floor == unit))
-            )
-                Take(standing, seated: false);
+        foreach (MyCharacter standing in MyEntities.GetEntities().OfType<MyCharacter>().ToArray())
+            Try(
+                "body",
+                standing,
+                () =>
+                {
+                    if (
+                        !standing.MarkedForClose
+                        // SE-3032: a ghost character is another node's body.
+                        && !GhostCharacters.IsGhost(standing)
+                        && boxes.Any(box =>
+                            box.Contains(standing.PositionComp.GetPosition())
+                            == ContainmentType.Contains
+                        )
+                        // SE-3032: on the deck of a unit that stays here. It would arrive where that deck is a ghost, and fall.
+                        && (FloorOf(standing, live) is var floor && (floor == 0 || floor == unit))
+                        && RiderOf(standing) is Rider rider
+                    )
+                        Take(rider, seated: false);
+                }
+            );
         foreach (SentBody body in sent)
         {
             Interlocked.Increment(ref m_sent);
