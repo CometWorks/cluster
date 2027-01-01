@@ -121,7 +121,8 @@ minute of patches, that the unit's auto-save reaches the Registry, and that a wi
 a ghost; it prints the stream's bytes per second and both sides' game-thread cost. `python Test/flip_scenario.py [--cases ...]` (P2-UNIT-FLIP,
 SE-2852) flips such a station from node-1 to node-2 once per GhostFlip scenario: lost announcement and ack, an ack after
 T, the link cut before T, after the stop and before "started", each node killed, and two flips with the Registry's
-answers delayed. Its SE-2880 cases unload the station (offline, nobody simulates it, then loaded on node-2 with the
+answers delayed. `next-grant` (SE-3444) flips the unit again after a takeover that failed once the owner had stopped.
+Its SE-2880 cases unload the station (offline, nobody simulates it, then loaded on node-2 with the
 offline interval credited), have the offer refused by a grant, and kill node-1 while it is parked. Its SE-2881 case
 turns placement on with no player connected and checks that the Gateway unloads the idle station. Its SE-3029 cases
 (`overlap-held`, `overlap-refused`, `touching-taken`) put a second station on node-2 inside the first one's blocks,
