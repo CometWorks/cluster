@@ -1085,7 +1085,7 @@ internal static class KeepViewRoutes
             }
         );
         // GET /keep-view-settings?grid= -> {FIELD@CELL: VALUE}, as the client's probe lists them. POST with &what=build adds a
-        // light, a door, a container, a screen and a programmable block, lights adds 200 lights. A number changes them, a
+        // light, a door, a container, a jump drive, a screen and a programmable block, lights adds 200 lights. A number changes them, a
         // battery and the grid, and gives {FIELD@CELL: VALUE} of what differs then. blink&ms= switches all lights each second for so long.
         foreach (string verb in new[] { "GET", "POST" })
             TestRoutes.Add(
@@ -1963,7 +1963,8 @@ internal static class KeepViewRoutes
         SettingsDoor = new(1, 1, 3),
         SettingsBox = new(3, -1, 0),
         SettingsLcd = new(3, -1, 2),
-        SettingsScreens = new(-3, -1, 2);
+        SettingsScreens = new(-3, -1, 2),
+        SettingsJump = new(-5, 0, 0);
 
     private static object Blink(long id, bool on)
     {
@@ -1987,6 +1988,14 @@ internal static class KeepViewRoutes
                 grid,
                 SettingsBox,
                 new(typeof(MyObjectBuilder_CargoContainer), "LargeBlockSmallContainer")
+            );
+            // Beside the floor, 3x3x2.
+            Build(
+                grid,
+                SettingsJump,
+                new(typeof(MyObjectBuilder_JumpDrive), "LargeJumpDrive"),
+                to: SettingsJump + Vector3I.One,
+                from: SettingsJump - new Vector3I(1, 1, 0)
             );
             // It hangs on the block behind it.
             Build(grid, SettingsLcd + Vector3I.Backward);
@@ -2035,6 +2044,7 @@ internal static class KeepViewRoutes
         (
             (MyProgrammableBlock)grid.GetCubeBlock(SettingsScreens).FatBlock
         ).MultiTextPanel.SendChangeTextRequest(0, "screen " + step);
+        ((MyJumpDrive)grid.GetCubeBlock(SettingsJump).FatBlock).IsRecharging = step % 2 == 0;
         grid.m_isPowerSwitchOn.Value = step % 2 == 0;
         grid.m_dampenersEnabled.Value = step % 2 == 0;
         grid.m_handBrakeSync.Value = step % 2 == 1;
@@ -2401,7 +2411,8 @@ internal static class KeepViewRoutes
         MyDefinitionId? type = null,
         Vector3? up = null,
         Vector3I? to = null,
-        Vector3? forward = null
+        Vector3? forward = null,
+        Vector3I? from = null
     )
     {
         if (grid.GetCubeBlock(at) != null)
@@ -2416,7 +2427,7 @@ internal static class KeepViewRoutes
             {
                 new(
                     definition.Id,
-                    at,
+                    from ?? at,
                     to ?? at,
                     at,
                     Quaternion.CreateFromForwardUp(forward ?? Vector3.Forward, up ?? Vector3.Down),

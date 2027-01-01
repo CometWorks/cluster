@@ -465,6 +465,7 @@ CONTENTS = (
     "items0@",
     "lcd@",
     "screen0@",
+    "m_isRecharging@",
     "m_isPowerSwitchOn@grid",
     "m_dampenersEnabled@grid",
     "m_handBrakeSync@grid",
