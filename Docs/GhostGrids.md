@@ -116,6 +116,8 @@ flip (SE-2852) starts from.
   and one that this node simulated before and that has a piston, a locked landing gear or a safe zone block. Once per
   grid and grant, so a block that changes all the time doesn't hold the flip, and a second time when the ghost lost or got
   blocks or was painted after that build and before its first state (SE-3414, `BuildsPerGrant`).
+  A base that loses one block after the other goes on with such a ghost: the count of its blocks doesn't build it again
+  while its first state is on the way (`AwaitsShadow`), and that state is taken although the ghost changed since.
 - **Integrity.** The integrity and build level of a block, armor included, are set in place (SE-3414, `FollowIntegrity`).
   The damage feed can set them on a ghost before the unit's state does. The ghost then still shows its known state but for
   those cells (`Ghost.Hit`), which the next state sets. So a base that is shot at, welded or ground during its move isn't
