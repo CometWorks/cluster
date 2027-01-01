@@ -1,6 +1,6 @@
 """SE-3335: a large base loads from its save without a long frame, and a switched tool doesn't make a handover build it again.
 
-    MODS_SOURCE=folder python Test/first_build_scenario.py [--blocks 12000] [--loads 4] [--expect old|new] [--cases load,move,ship,undock,close,slow,tool,hit,pilot]
+    MODS_SOURCE=folder python Test/first_build_scenario.py [--blocks 12000] [--loads 4] [--expect old|new] [--cases load,move,ship,undock,close,slow,tool,hit,hurt,pilot]
 
 WA + node-1 + node-2, no client. MODS_SOURCE holds the Workshop mods ToolCore (3040438530) and OmniArc (3412657089),
 extracted, in a folder of their id (or id.sbm). A static base with a rotor, a piston, merge blocks, three counting scripts, two
@@ -24,6 +24,8 @@ ToolCore welders and blocks of two owners has a ship of a sixth of its size dock
   hit    a base that nothing but the damage would build again: the other node shows it and gets the damage too, then
          the base changes the node as soon as that one has its first state. The ghost is built again before the base stops,
          not after (SE-2848)
+  hurt   the base changes the node four times while its armor and a container are hit ten times a second, so that each
+         state and the ghost differ: no grid is built again, before or after the stop (SE-3414)
 
 --expect old is for a build without the change: the base must be whole there too, but the tool case expects a rebuild.
 The last line starts with FIRST-BUILD and has the numbers as JSON.
@@ -45,7 +47,7 @@ import bench as bench_module
 from cluster import wait_until
 from flip_scenario import CONFIG, N1, N2, node, row, units
 
-CASES = ("load", "move", "ship", "undock", "close", "slow", "tool", "hit", "pilot")
+CASES = ("load", "move", "ship", "undock", "close", "slow", "tool", "hit", "hurt", "pilot")
 MODS = ("3040438530", "3412657089")
 SOURCE = Path(os.environ.get("MODS_SOURCE", ""))
 # Optional: a folder with performance.cfg and mods.txt (one Workshop id per line, all in MODS_SOURCE), to measure with a
@@ -412,6 +414,61 @@ class Base:
         time.sleep(5)
         self.whole(label, before)
 
+    def hurt(self, label: str, old: bool) -> dict:
+        """Moves the base while something keeps hitting it."""
+        source, target = self.at, OTHER[self.at]
+        size, from_ = self.size(target), self.size(source)
+        node(self.bench, target, "/test-frames?reset=true")
+        self.bench.cluster.post(f"/registry/units/grant?unit={self.grid}&target={target}")
+        asked, hits = 0.0, 0
+
+        def done() -> bool:
+            nonlocal asked, hits
+            now = row(self.bench, self.grid)
+            if now["Owner"]["Node"] == target:
+                return (
+                    now["Grant"] is None
+                    and units(self.bench, target, self.grid)["role"] == "sim"
+                    and len(self.state(target)["same"]["grids"]) == self.grids
+                )
+            # Scratches: a block that breaks off would be a grid of its own, and the unit would be grouped again.
+            node(self.bench, source, f"/projector-base-damage?grid={self.grid}&armor=true", "POST")
+            hits += 1
+            role = units(self.bench, target, self.grid)["role"]
+            if role == "shadow" and time.time() - asked > 20:
+                asked = time.time()
+                node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
+            return False
+
+        wait_until(done, 90, f"{label}: {target} simulates the base", 0.1)
+        self.at = target
+        time.sleep(4)
+
+        def when(lines: list[str], text: str) -> datetime:
+            line = [x for x in lines if f"unit {self.grid} {text}" in x][-1]
+            return datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S.%f")
+
+        lines = self.log(target, size)
+        stood = when(lines, "simulated here ") - when(self.log(source, from_), "stopped at T ")
+        again = [line[:300] for line in lines if "built again from its shadow" in line]
+        built = [line[:300] for line in lines if f"built grid={self.grid} " in line]
+        cost = {
+            "stoodMs": round(stood.total_seconds() * 1000),
+            "maxFrameMs": node(self.bench, target, "/test-frames?reset=true")["maxMs"],
+            "rebuilt": len(again),
+            "built": len(built),
+            "hits": hits,
+        }
+        print(f"  HURT {label} {target} {json.dumps(cost)}", flush=True)
+        print("\n".join("  " + line for line in again), flush=True)
+        if not old:
+            self.check(f"{label}: no grid is built again at the start", not again, again)
+            self.check(f"{label}: the ghost is built once at most", len(built) < 2, built)
+        # The source's ghost is the base as it stopped.
+        shown = [self.state(name)["same"]["integrity"] for name in (source, target)]
+        self.check(f"{label}: {target} goes on with the damage", shown[0] == shown[1], shown)
+        return cost
+
     def close(self, label: str, ships: list[int], again: list[int], before: dict) -> bool:
         """Moves the base while the other node has to build some of its grids again. False when none of them was."""
         source, target = self.at, OTHER[self.at]
@@ -568,6 +625,11 @@ def scenario(bench, blocks: int, loads: int, old: bool, cases: list[str], moves:
         # Whether the build after the stop takes long depends on the host. This line is there each time.
         late = [line[:300] for line in base.log(target, size) if "its builder is unknown" in line]
         base.check("the damaged ghost was built again before its first state", not late, late)
+        done(base)
+    if "hurt" in cases:
+        base = Base(bench, "hurt", 10, blocks, piston=0)
+        base.flip("so that a ghost stays behind", None, old)
+        result["hurt"] = [base.hurt(f"hurt {i + 1}", old) for i in range(4)]
         done(base)
     if "pilot" in cases:
         base = Base(bench, "pilot", 4, blocks, pilot=1)

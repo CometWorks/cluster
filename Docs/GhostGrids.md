@@ -106,13 +106,18 @@ flip (SE-2852) starts from.
   here are built first, as plain ghosts and over several frames (`Shared/Cluster/GhostGrids.ShadowBuild.cs`). Until all
   of them stand the target answers 409 `building` and applies nothing, and the owner sends its state again after
   `shadow.intervalMs`. After `flip.readyWaitSeconds` the rest is built at once, with a warning in the log. A change no
-  applier covers (a block added or removed, damage, a changed armor block) no longer builds the grid again: its ghost
+  applier covers (a block added or removed, a painted armor block) no longer builds the grid again: its ghost
   stays as it is, and the end marker builds the grid once from the unit's state. Before that a ship of 70 grids held up
   its next node for up to 6.8 s, twice, since the announcements went unanswered and the flip was abandoned.
   With `unit.startOverFrames` a ghost that the end marker would build again is built anew here too, over several frames
   while the owner simulates on, and counts as missing until then (SE-2848, `RenewCause`): one that shows an outdated state,
   and one that this node simulated before and that has a piston, a locked landing gear or a safe zone block. Once per
-  grid and grant, so a block that changes all the time doesn't hold the flip.
+  grid and grant, so a block that changes all the time doesn't hold the flip, and a second time when the ghost lost or got
+  blocks or was painted after that build and before its first state (SE-3414, `BuildsPerGrant`).
+- **Integrity.** The integrity and build level of a block, armor included, are set in place (SE-3414, `FollowIntegrity`).
+  The damage feed can set them on a ghost before the unit's state does. The ghost then still shows its known state but for
+  those cells (`Ghost.Hit`), which the next state sets. So a base that is shot at, welded or ground during its move isn't
+  built again for that. Bent armor and a changed construction stockpile still wait for the end marker.
 - **Guard.** A state is taken only as the model's `OnDelta` allows (`UnitNodeState.OnDelta`): for a grant newer than
   any it refused or saw decided, and newer than the state it holds. The target answers 409 to anything else, and the
   owner's next state is a snapshot.
@@ -652,7 +657,7 @@ final state and never ran, so nothing on it starts anew.
 
 - A load holds all grids of a unit of 2,000 blocks or more.
 - At a move the shadow phase has built anew what would not be kept (`RenewCause`). That includes a ghost
-  that got damage, repairs or new blocks, because nobody knows what it shows. What changed after that, or is not
+  that lost or got blocks or was painted, because nobody knows what it shows. What changed after that, or is not
   ready after `flip.readyWaitSeconds`, is built after the end marker: over several frames from 500 blocks on, else at
   once. The unit stands still meanwhile, 0.5 s for 13,000 blocks on the test host, and counts as resuming, as a unit
   does that loads: no place and no bodies are reported. The node lets the bodies and clients that follow the unit wait

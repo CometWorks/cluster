@@ -36,6 +36,8 @@ internal static partial class GhostGrids
 
     private const int ShadowBuildRetryMs = 1000;
 
+    private const int BuildsPerGrant = 2;
+
     /// <summary>The stale mark of a ghost built anew for the grant: it shows the state it was built from.</summary>
     private const string Renewed = "renewed";
 
@@ -146,10 +148,17 @@ internal static partial class GhostGrids
         if (
             !StartsOverFrames
             || !Ghosts.TryGetValue(grid, out Ghost ghost)
-            || ghost.BuiltFor == grant
             || ghost.Entity is not { MarkedForClose: false } entity
         )
             return null;
+        // SE-3414: new, lost or painted blocks since that build. Not without end: a base under fire has to move as well.
+        if (ghost.BuiltFor == grant)
+            return
+                ghost.State == null
+                && (ghost.Unit == 0 || ghost.Stale == Renewed)
+                && ghost.Builds < BuildsPerGrant
+                ? "its builder is unknown"
+                : null;
         return ghost.Stale
             ?? change
             // Damage, repairs or new blocks came since: the first state can't be compared with it.
@@ -348,11 +357,17 @@ internal static partial class GhostGrids
         bool renews = HasFullGhost(grid);
         if (
             Simulated(grid)
-            || renews && (!UnitService.MayShadow(unit, grant) || Ghosts[grid].BuiltFor == grant)
+            || renews
+                && (
+                    !UnitService.MayShadow(unit, grant)
+                    || Ghosts[grid].BuiltFor == grant && RenewCause(grant, grid, null) == null
+                )
         )
             return false;
         try
         {
+            int builds =
+                renews && Ghosts[grid].BuiltFor == grant ? Math.Max(1, Ghosts[grid].Builds) : 0;
             bool shadowed = renews && Ghosts[grid].Unit == unit;
             if (renews)
                 Undock([builder]);
@@ -371,6 +386,7 @@ internal static partial class GhostGrids
             if (shadowed)
                 Ghosts[grid].Stale = Renewed;
             Ghosts[grid].BuiltFor = grant;
+            Ghosts[grid].Builds = builds + 1;
             Ghosts[grid].Discovered = true;
             Ghosts[grid].LastNear = Environment.TickCount64;
             Watched[grid] = source;

@@ -243,7 +243,12 @@ internal static partial class GhostGrids
         Ghosts[grid.EntityId].Unit = grid.EntityId;
         var (header, blocks, removed) = Difference(old, next);
         if (
-            PatchCause(grid.EntityId, () => Compare(old, next, header, blocks, removed), out _) is
+            PatchCause(
+                grid.EntityId,
+                next,
+                () => Compare(old, next, header, blocks, removed),
+                out _
+            ) is
             { } cause
         )
             throw new Exception("the shadow didn't take the change: " + cause);

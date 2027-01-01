@@ -102,6 +102,9 @@ internal static partial class GhostGrids
         /// hold the flip.</summary>
         public long BuiltFor;
 
+        /// <summary>SE-3414: how often it was built for that grant.</summary>
+        public int Builds;
+
         /// <summary>It has more blocks than its grid.</summary>
         public bool TooMany;
 
@@ -137,6 +140,10 @@ internal static partial class GhostGrids
 
         /// <summary>SE-3007: the cells the source's damage changed here lately, and when (ms).</summary>
         public readonly List<(long At, Vector3I Cell)> Damaged = new();
+
+        /// <summary>SE-3414: the cells whose integrity isn't that of <see cref="State"/> any more: damage or repairs came
+        /// since. The next state sets it.</summary>
+        public readonly HashSet<Vector3I> Hit = new();
 
         /// <summary>SE-2916: bumped by every change to the ghost's blocks; a state encoded for an older revision is
         /// dropped.</summary>
@@ -914,6 +921,7 @@ internal static partial class GhostGrids
             : keep && unit == 0 && detail == Detail.Full && KeepEntity ? Encode(builder)
             : null;
         ghost.Stale = null;
+        ghost.Hit.Clear();
         ghost.Revision++;
         if (sliced == null)
             Prepare(builder, keepIds: keep);

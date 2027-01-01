@@ -286,9 +286,13 @@ internal static partial class GhostGrids
             || ghost.Entity is not { MarkedForClose: false } grid
         )
             return;
-        // SE-2916: the ghost no longer shows the builder it remembers.
-        ghost.State = null;
-        ghost.Revision++;
+        // SE-2916: the ghost no longer shows the builder it remembers. SE-3414: with other integrity alone it still does,
+        // but for those cells.
+        if (answer.Changes?.Any(change => change.Destroyed) == true)
+        {
+            ghost.State = null;
+            ghost.Revision++;
+        }
         foreach (HitChange change in answer.Changes ?? Array.Empty<HitChange>())
         {
             Vector3I cell = new Vector3I(change.Block[0], change.Block[1], change.Block[2]);
@@ -298,12 +302,15 @@ internal static partial class GhostGrids
             if (change.Destroyed)
                 grid.RazeBlock(block.Position);
             else
+            {
                 block.SetIntegrity_Server(
                     block.BuildIntegrity,
                     change.Integrity,
                     MyIntegrityChangeEnum.Damage,
                     0
                 );
+                ghost.Hit.Add(block.Position);
+            }
         }
     }
 
