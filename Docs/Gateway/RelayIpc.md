@@ -219,6 +219,10 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
   with limits of 8,192 packets and 16 MiB. Steam does not expose individual packet ages.
 - Steam sends the host-left notice once even when the gameplay send queue has failed. The
   stabilizer still numbers it on negotiated links.
+- gateway-rs accepts a client's P2P session request at once and sends the `JoinRequest` with the client's first packet,
+  which is its login. Steam can take 5 s or more to set up the connection, and the 5 s a session has to log in must not
+  include that ([SE-1993](https://tasks.cometworks.se/tasks/SE-1993)). A connection that never sends is closed after the
+  rejoin grace.
 - The session enters TicketPending with no node: C# sends `SteamAuth begin` when CLIENT_CONNECTED
   arrives, then admits or rejects on `SteamEvent`, exactly as with the in-process frontend.
 - `Disconnect` ends the auth session and the relay session (`disconnected` follows) but leaves the
