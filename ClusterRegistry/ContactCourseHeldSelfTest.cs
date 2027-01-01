@@ -27,6 +27,9 @@ internal static partial class SelfTest
             {
                 ["unit.placement"] = "true",
                 ["unit.contactHeld"] = "false",
+                // Not the defaults, so that a setting nobody reads is noticed.
+                ["unit.contactQuietSeconds"] = "20",
+                ["unit.contactHeldSeconds"] = "60",
                 ["unit.summonSeconds"] = "3600", // summonses end by the real clock, the passes run on the test's
             }
         );
@@ -228,8 +231,8 @@ internal static partial class SelfTest
         );
 
         // The pilot stops 20 m out. The station's nearest player is on "one": it stays for as long as the ship is held
-        // there, also after the quiet time (40 s), and a held ship of its old node does not fetch it either.
-        TimeSpan quiet = TimeSpan.FromSeconds(41);
+        // there, also after the quiet time (20 s), and a held ship of its old node does not fetch it either.
+        TimeSpan quiet = TimeSpan.FromSeconds(21);
         Fly(20, 0);
         Pass();
         clock += quiet;
@@ -263,7 +266,7 @@ internal static partial class SelfTest
         );
         Logged(() => gateway.SummonUnit(ship, "two", "remote use"));
         Stays("the station does not come to a held ship twice in a short time");
-        clock += TimeSpan.FromSeconds(120);
+        clock += TimeSpan.FromSeconds(60);
         log = Approach();
         Check(
             log.Contains($"unit {station} granted to two at "),
