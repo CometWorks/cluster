@@ -1,6 +1,6 @@
 """SE-3480: a stopped script stays stopped when its ship changes nodes, and starts when the ship is loaded.
 
-    python Test/stopped_scripts_scenario.py [--old PACKAGE] [--compile-on-workers on|off]
+    python Test/stopped_scripts_scenario.py [--old PACKAGE] [--compile-on-workers on|off] [--welded]
     (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2 in survival, no client. Six ships with one programmable block each, three scripts in two arms:
@@ -24,6 +24,10 @@ Each script counts its starts in its Storage and its runs in a field, and shows 
 
 --old: node-2 runs that release package, from before SE-3480. Hop 1 goes from the new build to the old one and hop 2
 back. Running scripts have to keep their memory both ways. Stopped ones start again, as on every older build.
+--welded: two other steps instead, which need the Performance plugin's worker compiles. Every compile takes
+WELD_COMPILE_MS longer. Each ship gets a new programmable block as from a welder and goes to node-2 and back while the
+compile is under way, first on node-1 and then on node-2. A script nobody stopped starts once and only on node-1. In the
+second round the owner changes during the compile, after the block's first update: that script stays stopped.
 --compile-on-workers: the setting of the Performance plugin, for a run with it in CLUSTER_EXTRA_PLUGINS.
 
 Prints a line per check and PASS or FAIL.
@@ -59,6 +63,7 @@ public void Main(string a, UpdateType t) {
 SHIPS = [
     f"{kind} {arm}" for kind in ("run", "error", "owner") for arm in ("kept", "rebuilt")
 ]
+WELD_COMPILE_MS = 20000
 PERFORMANCE = """<?xml version="1.0" encoding="utf-8"?>
 <PerformanceConfig>
 <CompileOnWorkerThreads>{}</CompileOnWorkerThreads>
@@ -312,10 +317,79 @@ def steps(bench, ships: Ships) -> None:
             )
 
 
+def welded(bench, ships: Ships) -> None:
+    bench.start_cluster()
+    bench.cluster.handover_config(CONFIG)
+    ships.spawn()
+    wait_until(
+        lambda: all(s["runs"] > 0 for s in ships.look().values()),
+        120,
+        "the scripts of the ships run",
+    )
+
+    def blocks(node: str) -> dict[int, dict]:
+        answer = bench.cluster.node(node, "/pb-test-state?all=true", timeout=120)
+        return {block["id"]: block for block in answer["pbs"]}
+
+    def brief(found: dict[int, dict], ids: dict[str, int]) -> dict:
+        keys = ("instance", "termination", "customData", "info")
+        return {n: {k: found.get(i, {}).get(k) for k in keys} for n, i in ids.items()}
+
+    for late_owner in (False, True):
+        step = "owner changed during the compile" if late_owner else "welded"
+        for node in (N1, N2):
+            post(bench, node, f"/pb-test-slow-compile?ms={WELD_COMPILE_MS}", {})
+        ids = {
+            name: post(
+                bench, N1, f"/pb-test-weld?grid={grid}", ships.program("run " + name)
+            )["block"]
+            for name, grid in ships.grids.items()
+        }
+        began = time.monotonic()
+        if late_owner:
+            time.sleep(1)
+            for name, grid in ships.grids.items():
+                post(bench, N1, f"/pb-test-op?grid={grid}&op=owner&other={OTHER}", {})
+        for target in (N2, N1):
+            waiting = brief(blocks(ships.home), ids)
+            seconds = time.monotonic() - began
+            bench.check(
+                f"{step}: no script has started when the ships leave for {target}",
+                seconds < WELD_COMPILE_MS / 1000
+                and all(not s["instance"] for s in waiting.values()),
+                f"{seconds:.1f} s after the compile began: {json.dumps(waiting)[:700]}",
+            )
+            ships.hop()
+            began = time.monotonic()
+        # Both nodes' compiles are through after this, also the ones that began on node-1 before it gave the ships away
+        time.sleep(WELD_COMPILE_MS / 1000 + 10)
+        here, there = brief(blocks(N1), ids), brief(blocks(N2), ids)
+        bench.record(step, {N1: here, N2: there})
+        for name in ids:
+            state = here[name]
+            if late_owner:
+                label = "stays stopped"
+                ok = not state["instance"] and state["termination"] == "OwnershipChange"
+            else:
+                label = "runs, started once"
+                ok = state["instance"] and (state["customData"] or "").startswith(
+                    "starts=1 "
+                )
+            bench.check(f"{step}: {name} {label}", ok, json.dumps(state))
+        bench.check(
+            f"{step}: no script runs on node-2",
+            all(not s["instance"] for s in there.values()),
+            json.dumps(there)[:900],
+        )
+        for name, block in ids.items():
+            post(bench, N1, f"/pb-test-raze?block={block}", {})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--old", type=Path)
     parser.add_argument("--compile-on-workers", choices=("on", "off"))
+    parser.add_argument("--welded", action="store_true")
     args = parser.parse_args()
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-stopped-scripts")
     results = bench_module.HOST.results / label
@@ -345,7 +419,8 @@ def main() -> int:
                     mixed_bench._test_plugin_for(extras, package),
                 )
             mixed_bench.assign(bench, {"wa-1": "new", N1: "new", N2: "old"})
-        (mixed if args.old else steps)(bench, Ships(bench))
+        test = welded if args.welded else mixed if args.old else steps
+        test(bench, Ships(bench))
         for name in (N1, N2):
             bench.record(f"scripts-{name}", flips(bench, name).get("scripts"))
         check_logs(bench)

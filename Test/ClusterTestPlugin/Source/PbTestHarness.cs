@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Threading.Tasks;
 using ClusterPlugin;
+using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
@@ -17,6 +19,7 @@ using VRage.Game.Entity;
 using VRage.Game.ObjectBuilders.ComponentSystem;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
+using VRage.Scripting;
 using VRage.Serialization;
 using VRageMath;
 
@@ -119,6 +122,35 @@ internal static class PbTestHarness
                     200,
                     TestRoutes.OnGameThread(() => SetProgram(block, program))
                 );
+            }
+        );
+        // SE-3480: every compile of a script takes this much longer on this node, from now on
+        TestRoutes.Add(
+            "POST",
+            "/pb-test-slow-compile",
+            context =>
+            {
+                int ms = (int)TestRoutes.Long(context, "ms");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => SlowCompile(ms)));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/pb-test-weld",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                string program = JsonSerializer.Deserialize<string>(TestRoutes.Body(context));
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Weld(grid, program)));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/pb-test-raze",
+            context =>
+            {
+                long block = TestRoutes.Long(context, "block");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Raze(block)));
             }
         );
         TestRoutes.Add(
@@ -379,6 +411,80 @@ internal static class PbTestHarness
             throw new KeyNotFoundException("No programmable block " + block);
         ProgramData.SetValue(pb, program);
         Recompile.Invoke(pb, new object[] { true });
+        return new { block };
+    }
+
+    private static bool compilePatched;
+    private static volatile int slowCompileMs;
+
+    private static object SlowCompile(int ms)
+    {
+        if (!compilePatched)
+        {
+            new Harmony("ClusterTestPlugin.SlowCompile").Patch(
+                AccessTools.Method(
+                    MyVRage.Platform.Scripting.GetType(),
+                    nameof(IVRageScripting.CompileAsync)
+                ),
+                postfix: new HarmonyMethod(typeof(PbTestHarness), nameof(AfterCompile))
+            );
+            compilePatched = true;
+        }
+        slowCompileMs = ms;
+        return new { ms };
+    }
+
+    private static void AfterCompile(MyApiTarget target, ref Task<Assembly> __result)
+    {
+        int ms = slowCompileMs;
+        if (ms > 0 && target == MyApiTarget.Ingame)
+            __result = Later(__result, ms);
+    }
+
+    private static async Task<Assembly> Later(Task<Assembly> compile, int ms)
+    {
+        await Task.Delay(ms).ConfigureAwait(false);
+        return await compile.ConfigureAwait(false);
+    }
+
+    /// <summary>A programmable block on top of the ship's first one, built as a welder builds it from a projection: it
+    /// has its program from the start and gets its owner right after, before its first update.</summary>
+    private static object Weld(long gridId, string program)
+    {
+        if (
+            !MyEntities.TryGetEntityById(gridId, out MyEntity entity)
+            || entity is not MyCubeGrid grid
+        )
+            throw new KeyNotFoundException("No grid " + gridId);
+        MyProgrammableBlock first = grid.GetFatBlocks<MyProgrammableBlock>().First();
+        var builder = Block<MyObjectBuilder_MyProgrammableBlock>(
+            "LargeProgrammableBlock",
+            first.Position.X,
+            first.Position.Y + 1,
+            0,
+            "welded"
+        );
+        builder.Min = first.Position + Vector3I.Up;
+        builder.BuiltBy = first.OwnerId;
+        builder.Enabled = true;
+        builder.Program = program;
+        if (
+            ((VRage.Game.ModAPI.IMyCubeGrid)grid).AddBlock(builder, false)?.FatBlock
+            is not MyProgrammableBlock pb
+        )
+            throw new InvalidOperationException("The block was not built");
+        pb.ChangeOwner(first.OwnerId, MyOwnershipShareModeEnum.Faction);
+        return new { block = pb.EntityId };
+    }
+
+    private static object Raze(long block)
+    {
+        if (
+            !MyEntities.TryGetEntityById(block, out MyEntity entity)
+            || entity is not MyProgrammableBlock pb
+        )
+            throw new KeyNotFoundException("No programmable block " + block);
+        pb.CubeGrid.RazeBlock(pb.Position);
         return new { block };
     }
 
