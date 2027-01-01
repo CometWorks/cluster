@@ -5,6 +5,7 @@
 #   Models/check.sh --all           the "manual" runs too (larger, slower)
 #   Models/check.sh GhostFlip       only that model's runs (add --all for its manual ones)
 #   Models/check.sh GhostFlip/Validated.cfg   one configuration, whatever its mark
+#   Models/check.sh --part 2/5 GhostFlip   every fifth of its runs, from the second on (CI splits long models)
 #   Models/check.sh -j 4 --all      four runs at a time (each with MODELS_HEAP and MODELS_WORKERS)
 #
 # runs.txt: one run per line, "<configuration> <module> <expectation> <ci|manual>". The expectation is
@@ -23,12 +24,15 @@ state="${MODELS_STATE_DIR:-${TMPDIR:-/tmp}/cluster-models}"
 
 all=0
 jobs=1
+part=1
+parts=1
 filter=""
 while [ $# -gt 0 ]; do
     arg="$1"
     shift
     case "$arg" in
         --all) all=1 ;;
+        --part) part="${1%/*}"; parts="${1#*/}"; shift ;;
         -j) jobs="$1"; shift ;;
         -j*) jobs="${arg#-j}" ;;
         -h | --help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -89,6 +93,7 @@ run() {
 
 failed=0
 ran=0
+matched=0
 for runs in "$root"/*/runs.txt; do
     model="$(basename "$(dirname "$runs")")"
     while read -r cfg module expect mark; do
@@ -102,6 +107,8 @@ for runs in "$root"/*/runs.txt; do
         else
             [ "$mark" = ci ] || [ "$all" = 1 ] || continue
         fi
+        matched=$((matched + 1))
+        [ $(((matched - part) % parts)) = 0 ] || continue
         ran=$((ran + 1))
         if [ "$jobs" -le 1 ]; then
             run "$model" "$cfg" "$module" "$expect" || failed=$((failed + 1))
