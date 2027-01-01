@@ -1000,19 +1000,6 @@ internal static class DeltaAppliers
                     piston.BlockDefinition.Maximum
                 );
                 return;
-            // SE-3184: as the switch does it, so the clients get it too, and then how far the door is: the switch moves it
-            // by the time since its last update.
-            case (MyAirtightDoorGeneric door, MyObjectBuilder_AirtightDoorGeneric saved, "Open"):
-                door.m_open.Value = saved.Open;
-                door.m_currOpening = MathHelper.Clamp(saved.CurrOpening, 0f, 1f);
-                return;
-            case (MyAdvancedDoor door, MyObjectBuilder_AdvancedDoor saved, "Open"):
-                door.m_open.Value = saved.Open;
-                return;
-            case (MyDoor door, MyObjectBuilder_Door { Opening: >= 0 } saved, "State"):
-                door.m_open.Value = saved.State;
-                door.m_currOpening = MathHelper.Clamp(saved.Opening, 0f, door.MaxOpen);
-                return;
             case (
                 MyAirtightDoorGeneric door,
                 MyObjectBuilder_AirtightDoorGeneric saved,

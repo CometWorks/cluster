@@ -1009,12 +1009,11 @@ internal static class ChangesRoutes
         ship.Add<MyObjectBuilder_EventControllerBlock>("EventControllerLarge", -2, 1, 5);
         ship.Add<MyObjectBuilder_TurretControlBlock>("LargeTurretControlBlock", -2, 1, 7);
         ship.Add<MyObjectBuilder_Warhead>("LargeWarhead", -2, 1, 9).CountdownMs = 3600000;
-        // SE-3184: behind them, a farm and a door that swings. Not from z = 14 on, where Raze takes blocks.
+        // SE-3184: behind them, a farm. Not from z = 14 on, where Raze takes blocks.
         for (int z = 11; z <= 12; z++)
         for (int x = -4; x <= -1; x++)
             ship.Armor(x, 0, z);
         ship.Add<MyObjectBuilder_FunctionalBlock>("LargeBlockAlgaeFarm", -4, 1, 12);
-        ship.Add<MyObjectBuilder_Door>("", -3, 1, 11);
         var grid = (MyCubeGrid)ship.Build();
         // A shadow that used the toolbar of its sensor would switch its light, which the owner has done.
         First<MySensorBlock>(grid)
@@ -1295,14 +1294,13 @@ internal static class ChangesRoutes
         Stockpile,
         Sensor,
         Panel,
-        Door,
-        SwingDoor,
         Farm,
     ];
 
     /// <summary>What a shadow doesn't follow in place, made after a start only.</summary>
     private static readonly Action<MyCubeGrid, Random>[] Others =
     [
+        Door,
         Group,
         Filter,
         AssemblerMode,
@@ -1387,12 +1385,6 @@ internal static class ChangesRoutes
     private static void Door(MyCubeGrid grid, Random random)
     {
         MyAirtightDoorGeneric door = First<MyAirtightDoorGeneric>(grid);
-        door.Open = !door.Open;
-    }
-
-    private static void SwingDoor(MyCubeGrid grid, Random random)
-    {
-        MyDoor door = First<MyDoor>(grid);
         door.Open = !door.Open;
     }
 

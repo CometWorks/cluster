@@ -640,7 +640,7 @@ the value arrives, since the node that simulated the grid has done that. A chang
 its custom data, no longer needs an applier for the others. In 10 hours of a live world with that,
 a grid of 3,000 blocks or more was built again 25 times, and its unit stood still for 1 s in the median. In 20 of them the
 only causes were a door that opened or closed, an algae farm that grew, or the time a ship has been docked at a station.
-These follow in place now (SE-3184).
+The farm and the docked time follow in place now (SE-3184). A door that opened still has the grid built again.
 
 A grid that is built again is logged with every cause, the outdated shadow's and the grid's own. One gap is left: an
 applier that doesn't take a value for the block's class shows up only when no other cause has outdated the shadow.

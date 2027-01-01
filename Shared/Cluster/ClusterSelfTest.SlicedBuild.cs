@@ -406,14 +406,6 @@ internal static partial class ClusterSelfTest
             DeltaClassifier.Classify(Block + "/Capacity: 1 != 2") == DeltaClassifier.Tier.Scalar,
             "the fuel an engine burned is applied in place"
         );
-        // SE-3184
-        Assert(
-            new[] { "/Open: true != false", "/State: true != false" }.All(path =>
-                DeltaClassifier.Classify(Block + path) == DeltaClassifier.Tier.Scalar
-                && DeltaClassifier.NeedsParts(Block + path)
-            ),
-            "a door that opened is applied in place"
-        );
     }
 
     /// <summary>What ToolCore's ToolComp does with its stored state.</summary>
