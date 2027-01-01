@@ -52,12 +52,12 @@ class Flight:
             f"/fast-test-velocity?entity={self.ship}",
         )
 
-    def push(self, vx: float) -> None:
+    def push(self, vx: float, vy: float = 0) -> None:
         # The ship's dampers brake it, so it is pushed again and again.
         node(
             self.bench,
             unit_owner(self.bench, self.ship),
-            f"/ghost-hit-test-velocity?grid={self.ship}&vx={vx}&vy=0&vz=0",
+            f"/ghost-hit-test-velocity?grid={self.ship}&vx={vx}&vy={vy}&vz=0",
             "POST",
         )
 
@@ -183,6 +183,14 @@ def scenario(bench) -> None:
     before = len(grants())
     flight.fly(SPEED, lambda at: at >= base_x - 300, work)
     flight.fly(10, lambda at: at >= base_x + 100, work)
+    # A slow player gets what is within unit.nearMeters (500 m), so the ship turns to the stations.
+    end = time.monotonic() + 120
+    while (gap := y + ASIDE - flight.motion()["position"][1]) > 250:
+        if time.monotonic() > end:
+            raise TimeoutError(f"the ship is still {gap:.0f} m from the stations")
+        flight.push(0, 20)
+        work()
+        time.sleep(0.25)
     flight.push(0)
     try:
         wait_until(
