@@ -21,7 +21,7 @@ import time
 from datetime import datetime, timezone
 
 import bench as bench_module
-from cluster import wait_until
+from cluster import _field, wait_until
 from ghost_seat_request_scenario import REACH
 from rotation_aboard_scenario import (
     CLIENT_ID,
