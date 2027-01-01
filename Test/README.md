@@ -204,6 +204,12 @@ about 3 minutes each time. The script memory codec has a check without a game (a
 a parked ship with a script, a ship flown by a script and one on an AI patrol. The owner goes 6 km away, logs off, comes
 back, the ships change nodes, and the cluster stops cleanly and starts again. Each time the script's fields, its
 `Storage` and the flight have to go on where they were.
+`python Test/stopped_scripts_scenario.py [--old PACKAGE] [--compile-on-workers on|off]` (P2-STOPPED-SCRIPTS, SE-3480) has
+six ships with a script that runs, one that an error stopped and one that a change of owner stopped. They change nodes, a
+handover and an unload are refused, and the ships are unloaded and loaded. A stopped script may start only at a recompile
+and at the load. With `--old`, node-2 runs an older release package: running scripts have to keep their memory both ways.
+With the Performance plugin in `CLUSTER_EXTRA_PLUGINS`, `--compile-on-workers` sets where it compiles. No client, about 5
+minutes.
 `python Test/flight_failures_scenario.py --case refused|rebuilt|crash|player|pilot [--off] [--set KEY=VALUE]` (SE-3050,
 SE-3064) has the same ships meet a failure in flight. `refused`: the target node finds an overlap and doesn't start the
 ship, so its node takes it back, goes on with the script's memory and docks the ship at a station; the node has to

@@ -556,7 +556,7 @@ memory only and is lost with the node, as a message in a listener's queue is.
 | --- | --- |
 | `phase`, `Stop`, `StartB`, `GiveBack` | `GhostGrids.StopUnitNow`, `StartFromShadow` and `Resume` from the stopped copy; `GhostFlip.tla` has them in full |
 | `holdA` | `IgcDeliveryService.Hold.Queue` on the node that stopped the unit. Filled by `UnitStopped` (messages the script had not read), `HoldEnqueue` (the game's own dispatch to a listener of the stopped copy, from `MyMessageListenerPatch`), `HoldLocal` and `Route` |
-| `LiveOnA`, `ready`, `Instantiate` | `IgcDeliveryService.Ready`: the block is simulated here and `MyProgrammableBlock.m_needsInstantiation` is clear |
+| `LiveOnA`, `ready`, `Instantiate` | `IgcDeliveryService.Ready`: the block is simulated here and `MyProgrammableBlock.m_needsInstantiation` is clear. A script that was stopped where the unit came from isn't made (SE-3480, `ScriptMemory.KeepStopped`): its flag is clear from the start on, which is `Instantiate` right after `StartB` or `GiveBack` |
 | `released`, `Release` | `GhostGrids.TickFlips` calls `IgcDeliveryService.UnitReleased` once the end marker's answer says the target started the unit. It sends on what waits (`PumpHolds`) and then the word, a delivery tagged `ReleasedTag` on the same outbox |
 | `PumpA` | `PumpHolds` on the old owner: for 30 s (`ForwardWindowMilliseconds`) a delivery that still arrives follows the unit |
 | `GiveBack`, `PumpBack` | `Resume` calls `UnitReleased` with no target; `PumpHolds` delivers here when the block is `Ready` |

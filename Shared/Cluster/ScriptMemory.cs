@@ -29,11 +29,20 @@ namespace ClusterPlugin;
 /// final state, or of the save when the unit unloads. The target fills the new instance with it in place of running
 /// the constructor. A script that can't be carried starts from its storage and the log says why; the ship it may have
 /// flown brakes (<c>flip.brakeRestarted</c>). <c>flip.scriptMemory</c>=false turns the carrying off.
+///
+/// SE-3480: a script that an error or a change of owner stopped stays stopped on the target (<see cref="KeepStopped"/>).
 /// </summary>
 internal static class ScriptMemory
 {
     /// <summary>The key in a grid's plugin states is this plus the block's entity id.</summary>
     private const string Key = "cluster.script:";
+
+    /// <summary>SE-3480: the same for a stopped script: a byte with the reason, then the text in its terminal. A node
+    /// that doesn't know the key starts the script.</summary>
+    private const string StoppedKey = "cluster.stopped:";
+
+    /// <summary>A script can throw an error with a text of any length; an echo ends at this many characters.</summary>
+    private const int MaxStoppedText = 8000;
 
     /// <summary>All scripts of one unit, compressed. They ride in the end marker, which the unit waits for.</summary>
     private const int MaxUnitBytes = 1024 * 1024;
@@ -58,6 +67,7 @@ internal static class ScriptMemory
     private static long m_sent;
     private static long m_restored;
     private static long m_restarted;
+    private static long m_keptStopped;
     private static long m_braked;
     private static long m_bytes;
     private static long m_maxEncodeUs;
@@ -70,6 +80,7 @@ internal static class ScriptMemory
             sent = Interlocked.Read(ref m_sent),
             restored = Interlocked.Read(ref m_restored),
             restarted = Interlocked.Read(ref m_restarted),
+            keptStopped = Interlocked.Read(ref m_keptStopped),
             braked = Interlocked.Read(ref m_braked),
             bytes = Interlocked.Read(ref m_bytes),
             maxEncodeUs = Interlocked.Read(ref m_maxEncodeUs),
@@ -77,17 +88,20 @@ internal static class ScriptMemory
         };
 
     /// <summary>Game thread, the stop at T, while the scripts still have their instances: the plugin states with the
-    /// scripts' memory added.</summary>
+    /// scripts' memory added, and which scripts are stopped.</summary>
     internal static string Leaving(IEnumerable<MyCubeGrid> grids, string pluginStates)
     {
-        if (!Enabled)
-            return pluginStates;
         Dictionary<string, Dictionary<string, byte[]>> states = null;
         int total = 0;
         foreach (MyCubeGrid grid in grids)
         foreach (MyProgrammableBlock block in grid.GetFatBlocks<MyProgrammableBlock>())
         {
-            byte[] memory = Take(block);
+            if (Stopped(block))
+            {
+                Add(grid, StoppedKey + block.EntityId, PackStop(block));
+                continue;
+            }
+            byte[] memory = Enabled ? Take(block) : null;
             if (memory == null)
                 continue;
             if (total + memory.Length > MaxUnitBytes)
@@ -99,18 +113,74 @@ internal static class ScriptMemory
                 continue;
             }
             total += memory.Length;
-            states ??=
-                JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, byte[]>>>(
-                    pluginStates
-                ) ?? new Dictionary<string, Dictionary<string, byte[]>>();
-            string id = grid.EntityId.ToString();
-            if (!states.TryGetValue(id, out Dictionary<string, byte[]> own))
-                states[id] = own = new Dictionary<string, byte[]>();
-            own[Key + block.EntityId] = memory;
+            Add(grid, Key + block.EntityId, memory);
             Interlocked.Increment(ref m_sent);
         }
         Interlocked.Add(ref m_bytes, total);
         return states == null ? pluginStates : JsonSerializer.Serialize(states);
+
+        void Add(MyCubeGrid grid, string key, byte[] state)
+        {
+            states ??= Read(pluginStates);
+            string id = grid.EntityId.ToString();
+            if (!states.TryGetValue(id, out Dictionary<string, byte[]> own))
+                states[id] = own = new Dictionary<string, byte[]>();
+            own[key] = state;
+        }
+    }
+
+    private static Dictionary<string, Dictionary<string, byte[]>> Read(string pluginStates) =>
+        JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, byte[]>>>(pluginStates)
+        ?? new Dictionary<string, Dictionary<string, byte[]>>();
+
+    /// <summary>The script ended and only a recompile or a load of the world starts it again. One that is still to be
+    /// made starts all the same: a block welded from a projection changes its owner before its first update.</summary>
+    private static bool Stopped(MyProgrammableBlock block) =>
+        !block.m_needsInstantiation
+        && block.m_terminationReason != MyProgrammableBlock.ScriptTerminationReason.None;
+
+    private static byte[] PackStop(MyProgrammableBlock block)
+    {
+        string text = block.DetailedInfo.ToString();
+        if (text.Length > MaxStoppedText)
+            text = text.Substring(0, MaxStoppedText);
+        return Encoding.UTF8.GetBytes(text).Prepend((byte)block.m_terminationReason).ToArray();
+    }
+
+    /// <summary>
+    /// Game thread, right after the unit's grids are simulated here and before their first update: a script that was
+    /// stopped where the unit came from is stopped here too, with the same text in its terminal. Not for a unit loaded
+    /// from its save: a load of the world starts every script.
+    /// </summary>
+    internal static void KeepStopped(string pluginStates)
+    {
+        if (pluginStates?.Contains(StoppedKey) != true)
+            return;
+        try
+        {
+            foreach (Dictionary<string, byte[]> grid in Read(pluginStates).Values)
+            foreach ((string key, byte[] stop) in grid)
+                if (
+                    key.StartsWith(StoppedKey, StringComparison.Ordinal)
+                    && stop is { Length: > 0 }
+                    && long.TryParse(key.Substring(StoppedKey.Length), out long id)
+                    && MyEntities.GetEntityById(id) is MyProgrammableBlock block
+                )
+                {
+                    Recompiled(block);
+                    // First: the Performance plugin drops a compile that is under way only when none is due.
+                    block.m_needsInstantiation = false;
+                    block.OnProgramTermination(
+                        (MyProgrammableBlock.ScriptTerminationReason)stop[0]
+                    );
+                    block.SetDetailedInfo(Encoding.UTF8.GetString(stop, 1, stop.Length - 1));
+                    Interlocked.Increment(ref m_keptStopped);
+                }
+        }
+        catch (JsonException error)
+        {
+            Log("stopped scripts unreadable: " + error.Message);
+        }
     }
 
     private static byte[] Take(MyProgrammableBlock block)
@@ -148,11 +218,7 @@ internal static class ScriptMemory
             return;
         try
         {
-            foreach (
-                Dictionary<string, byte[]> grid in JsonSerializer
-                    .Deserialize<Dictionary<string, Dictionary<string, byte[]>>>(pluginStates)
-                    .Values
-            )
+            foreach (Dictionary<string, byte[]> grid in Read(pluginStates).Values)
             foreach ((string key, byte[] memory) in grid)
                 if (
                     key.StartsWith(Key, StringComparison.Ordinal)

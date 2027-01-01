@@ -515,6 +515,12 @@ cluster. After a node crash a script starts from its storage: the periodic saves
   a script that finds its way back from its storage has the last word. It also covers a node crash. Left alone are a unit with a static
   grid in it (docked), a script whose text names no `Override` (a display script on a ship that another script flies),
   one that is switched off, and a recompile by a player. The node logs `script of block ... starts again, its ship brakes`.
+- A script that an error or a change of owner stopped stays stopped (SE-3480; key `cluster.stopped:<block id>`, the
+  reason and up to 8,000 characters of the text in its terminal). The target stops it right after the grids are in the
+  world, before their first update, and so does an owner that takes its unit back. Until somebody recompiles it, no node
+  change starts it. A unit loaded from its save ignores the entry: as at a load of the world, every script starts. That
+  covers a unit that was offline, a clean stop of the cluster and a node crash. `flip.scriptMemory` = false doesn't turn
+  this off. A node that doesn't know the entry starts the script, as every build before this one did.
 - Autopilots of AI Flight and Remote Control blocks (`Shared/Cluster/AutopilotHandover.cs`; key `cluster.autopilot`):
   the waypoint flown to while a detour is on, which vanilla saves as none; the direction of a patrol; the start of the
   leg; and a waypoint's action that is still due.
@@ -526,7 +532,8 @@ cluster. After a node crash a script starts from its storage: the periodic saves
   brake, without a restart.
 - Tests: `Test/ScriptMemory` (the codec, no game), `Test/flight_handover_scenario.py` (ships that fly themselves, against
   equal ships that change no node), `Test/script_memory_scenario.py` (memory and storage across a handover, an idle
-  unload with the owner far away or offline, and a clean stop of the cluster).
+  unload with the owner far away or offline, and a clean stop of the cluster), `Test/stopped_scripts_scenario.py`
+  (stopped and running scripts across handovers, a refused one, a refused unload and a load).
 
 **Messages and requests while stopped.** Between T and the target's start no node runs the unit's scripts, and the
 owner's stopped copy only looks like the grid (SE-2963, SE-2964).

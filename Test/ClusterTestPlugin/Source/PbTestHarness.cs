@@ -96,7 +96,11 @@ internal static class PbTestHarness
         TestRoutes.Add(
             "GET",
             "/pb-test-state",
-            context => TestRoutes.Json(context, 200, TestRoutes.OnGameThread(State))
+            context =>
+            {
+                bool all = TestRoutes.Query(context, "all", "false") == "true";
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(all)));
+            }
         );
         TestRoutes.Add(
             "GET",
@@ -296,14 +300,15 @@ internal static class PbTestHarness
         return builder;
     }
 
-    private static object State() =>
+    /// <param name="all">Also the programmable blocks this harness did not spawn.</param>
+    private static object State(bool all) =>
         new
         {
             pbs = MyEntities
                 .GetEntities()
                 .OfType<MyCubeGrid>()
                 .SelectMany(grid => grid.GetFatBlocks<MyProgrammableBlock>())
-                .Where(pb => pb.CustomName.ToString().StartsWith("pbw-"))
+                .Where(pb => all || pb.CustomName.ToString().StartsWith("pbw-"))
                 .Select(pb => new
                 {
                     id = pb.EntityId,

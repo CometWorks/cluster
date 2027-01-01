@@ -325,6 +325,7 @@ internal static partial class GhostGrids
             parked.Stamp,
             "its parked state (the offer was refused)"
         );
+        ScriptMemory.KeepStopped(parked.PluginStates);
         BuildLoose(unit, parked.Loose);
         PluginHandoverService.Stayed(parked.Builders.Select(grid => grid.EntityId));
         Interlocked.Increment(ref m_unitThaws);
