@@ -11,7 +11,8 @@ namespace ClusterRegistry;
 /// /registry/unit-copies/holders?unit=&amp;stamp=&amp;node=&amp;epoch=&amp;location=</c>. <c>GET
 /// /registry/unit-copies/stamp?unit=</c> answers the stamp of the unit's save, so a node loads a unit from its own copy
 /// when that is the current save. A directive with <c>Index</c> names the unit index instead (UnitIndex.cs): the node
-/// reads it with <c>GET /registry/unit-copies/index</c> and reports it with <c>holders?index=&amp;bytes=</c>.
+/// reads it with <c>GET /registry/unit-copies/index</c>, gzipped if it accepts that, and reports it with
+/// <c>holders?index=&amp;bytes=</c>, the bytes it took over the link.
 /// </summary>
 internal sealed partial class DirectGateway
 {
@@ -39,7 +40,14 @@ internal sealed partial class DirectGateway
                     WriteText(context, 409, "the unit's save has moved on");
                 return;
             case ("index", "GET"):
-                WriteJson(context, 200, registry.BuildUnitIndex());
+                // SE-3081: mostly digits, so it goes over the link at a quarter of its size. A node of an older build
+                // doesn't ask for gzip and gets plain JSON.
+                WriteJson(
+                    context,
+                    200,
+                    registry.BuildUnitIndex(),
+                    gzip: context.Request.Headers["Accept-Encoding"]?.Contains("gzip") == true
+                );
                 return;
             case ("holders", "POST") when context.Request.QueryString["index"] != null:
                 registry.RegisterUnitIndexCopy(

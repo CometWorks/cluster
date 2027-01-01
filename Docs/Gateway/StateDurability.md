@@ -397,6 +397,8 @@ What makes the rows durable:
   clock with its sun history (an offline unit's credit runs on it). A node of the host fetches it
   (`GET /registry/unit-copies/index`) into `I-<revision>.json`, at most once every
   `CLUSTER_UNIT_INDEX_SECONDS` (60) and only after the state changed, within the same byte budget.
+  It goes over the link gzipped (SE-3081), about a quarter of its size, and the budget counts those
+  bytes. The file is plain JSON.
   The folder keeps the newest 10. With the copies, it lets the Registry be rebuilt without a backup
   (see "Losing the Registry" below).
 - **Final saves at a clean stop.** A Closed node writes a durable save of every unit it simulates,
