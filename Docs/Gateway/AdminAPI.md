@@ -132,6 +132,12 @@ reconcile that WA ledger GUID. The revision check prevents an undelivered old re
 from overwriting a newer decision. Quasar retains this outcome as in progress and
 reconciles the original request after reconnect or restart.
 
+While a World Authority or Gateway swap has the global commands frozen, the Gateway answers these requests at
+once instead of waiting for the swap. A role change and `DELETE /admin/v1/players/{userId}` get HTTP 503 with
+`global_commands_frozen`: nothing was sent and no new operation is recorded, so retry the same key after the swap.
+Quasar does that by itself for 10 minutes. A finished operation is still answered from its record. A moderation read returns
+null `promotions` with the reason in `promotionError`.
+
 Punitive kicks impose five minutes in `AdmissionBook` (`kickTimeoutSeconds` in the admission
 config, default 300; tests set a few seconds). Clearing a cooldown removes
 only that user's deadline; it does not unban, change reserved slots or affect other users.
@@ -352,6 +358,9 @@ operation for every heartbeat. Equal refreshes are safe; older revisions/times
 are refused. Quasar renews unchanged active policy every 30 seconds and sends
 changes sooner. The CLI spelling is `player-access-set FILE` (`-` reads stdin).
 The response is `PlayerAccessStatus` in the normal v1 envelope.
+
+While a swap has the global commands frozen, the admission part applies and the answer is HTTP 503 with
+`promotion_not_ready`. The next refresh sends the roles.
 
 The Gateway persists the admission policy in Registry storage before publication
 and checks it both on ticket validation and final admission. Stale enabled

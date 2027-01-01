@@ -348,20 +348,38 @@ internal sealed partial class DirectGateway
             && request.Target?.Kind == PluginTargetKind.WorldAuthority
         )
         {
-            WaitForThaw(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
-            if (_globalFrozen)
-            {
-                WriteJson(
-                    context,
-                    200,
-                    PluginResult.Failure(PluginResultCode.Unavailable),
-                    redact: false
+            // SE-3448: a waiting lookup holds no thread. Blocked ones took the whole pool, so no heartbeat was
+            // answered and the freeze could not end.
+            _ = WaitForThaw(TimeSpan.FromSeconds(3))
+                .ContinueWith(
+                    _ =>
+                    {
+                        try
+                        {
+                            AnswerPluginOperation(context, request, unavailable: _globalFrozen);
+                        }
+                        catch (Exception e)
+                        {
+                            // The node gave up waiting, or the Gateway stops.
+                            Console.Error.WriteLine("Held owner lookup failed: " + e.Message);
+                            context.Response.Abort();
+                        }
+                    },
+                    TaskScheduler.Default
                 );
-                return;
-            }
+            return;
         }
+        AnswerPluginOperation(context, request!);
+    }
+
+    private void AnswerPluginOperation(
+        System.Net.HttpListenerContext context,
+        PluginRequest request,
+        bool unavailable = false
+    )
+    {
         var result =
-            _registry?.PluginOperation(request!)
+            (unavailable ? null : _registry?.PluginOperation(request))
             ?? PluginResult.Failure(PluginResultCode.Unavailable);
         WriteJson(context, 200, result, redact: false);
     }

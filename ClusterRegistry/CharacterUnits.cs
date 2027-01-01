@@ -27,8 +27,9 @@ internal sealed partial class GatewayRegistry
     /// <summary>SE-2982: how long a join waits for the owner of the body's unit to build it.</summary>
     private static readonly TimeSpan CharacterBuildWait = TimeSpan.FromSeconds(900);
 
-    /// <summary>SE-2849: how long a join with no save of its body waits for that. Half of the Gateway's join hold
-    /// (CLUSTER_JOIN_HOLD), which refuses the player: the time until the unit has its next owner comes on top.</summary>
+    /// <summary>SE-2849: how long a join with no save of its body waits for that, and one whose body was beside a unit
+    /// for the unit's owner to serve (SE-3439). Half of the Gateway's join hold (CLUSTER_JOIN_HOLD), which refuses the
+    /// player: the time until the unit has its next owner comes on top.</summary>
     private static readonly TimeSpan CharacterJoinBuildWait = TimeSpan.FromSeconds(60);
 
     /// <summary>How long a living body's row holds against a dead report from another node.</summary>
@@ -219,6 +220,7 @@ internal sealed partial class GatewayRegistry
                         Character = report.Character,
                         Body = report.Body,
                         At = report.At,
+                        Near = report.Carrier == 0 ? UnitBeside(report.X, report.Y, report.Z) : 0,
                     };
                     changed++;
                     commit = -1;
@@ -787,13 +789,25 @@ internal sealed partial class GatewayRegistry
             && _state.CharacterSaves.TryGetValue(client, out CharacterSave? save)
             && save.Character == row.Character
         )
+        {
+            // SE-3439: a start may give the ship the body stood beside to another node than before.
+            UnitRow? near = _state.Units.GetValueOrDefault(save.Near) is { Offline: false } unit
+                ? unit
+                : null;
             LoadSavedBody(
                 client,
                 row,
                 save,
-                BodyUnheard(client, UnresumedUnit(row), nowMs),
-                CharacterLoadNode(row.Node, client)
+                BodyUnheard(client, UnresumedUnit(row), nowMs)
+                    ?? (near == null ? null : UnitBesideNotReady(client, near, nowMs)),
+                CharacterLoadNode(
+                    near != null && LiveUnitNode(near.Owner.Node) == near.Owner
+                        ? near.Owner.Node
+                        : row.Node,
+                    client
+                )
             );
+        }
         Console.WriteLine(
             $"Client {client} character on {node} was not reported for {lostHoldMs / 1000:F0} s and its node is gone; the join falls back to the default backend"
         );
@@ -844,6 +858,23 @@ internal sealed partial class GatewayRegistry
         );
     }
 
+    /// <summary>SE-3439: why a body alone can't be loaded beside its unit yet, or null. The nodes of a start begin to serve
+    /// at different times: loaded on the first that serves, the body was away from its ship. It waits while the start
+    /// has no owner for the unit, then for the owner to serve, for <c>character.joinBuildSeconds</c> from the join's
+    /// first ask.</summary>
+    private string? UnitBesideNotReady(ulong client, UnitRow unit, long nowMs)
+    {
+        string what = $"the body was beside unit {unit.Unit}: waiting for ";
+        if (LiveUnitNode(unit.Owner.Node) != unit.Owner)
+            return StartWaitHolds() ? what + "its next owner" : null;
+        return
+            RoutableNode(0, unit.Owner.Node) == null
+            && nowMs - AwaitedSince(client, unit)
+                < HoldMs("character.joinBuildSeconds", CharacterJoinBuildWait)
+            ? what + $"{unit.Owner.Node} to serve"
+            : null;
+    }
+
     /// <summary>A unit the row's lost node still owns, or null: the body may have been aboard it.</summary>
     private string? UnresumedUnit(CharacterUnitRow row) =>
         _state.Units.Values.FirstOrDefault(x =>
@@ -873,23 +904,30 @@ internal sealed partial class GatewayRegistry
     /// copy of the unit, and the samples of the bodies once the unit is built.</summary>
     private bool StillAwaited(ulong client, UnitRow unit)
     {
-        (long, long) awaited = (unit.Unit, unit.Epoch);
-        if (!_characterAwaits.TryGetValue(client, out var wait) || wait.Unit != awaited)
-            _characterAwaits[client] = wait = (awaited, NowMs);
+        long since = AwaitedSince(client, unit);
         if (
             _unitSimSince.TryGetValue(unit.Unit, out (long Epoch, long SinceMs) built)
             && built.Epoch == unit.Epoch
         )
-            return NowMs - Math.Max(wait.SinceMs, built.SinceMs) < LostNodeHoldMs();
+            return NowMs - Math.Max(since, built.SinceMs) < LostNodeHoldMs();
         bool building =
             !EpochGone(unit.Owner.Node, unit.Owner.Epoch)
             && _unitNoCopy.GetValueOrDefault(unit.Unit, -1) != unit.Epoch;
-        return NowMs - wait.SinceMs
+        return NowMs - since
             < (
                 building
                     ? HoldMs("character.buildWaitSeconds", CharacterBuildWait)
                     : LostNodeHoldMs()
             );
+    }
+
+    /// <summary>Under _lock: when the client first waited for the unit at this epoch of its owner.</summary>
+    private long AwaitedSince(ulong client, UnitRow unit)
+    {
+        (long, long) awaited = (unit.Unit, unit.Epoch);
+        if (!_characterAwaits.TryGetValue(client, out var wait) || wait.Unit != awaited)
+            _characterAwaits[client] = wait = (awaited, NowMs);
+        return wait.SinceMs;
     }
 
     // The epoch at which each unit's owner said it has no copy of it (under _lock).
@@ -988,6 +1026,28 @@ internal sealed partial class GatewayRegistry
         ulong,
         (long Unit, string Node, long Since, bool At)
     > _characterNear = new();
+
+    /// <summary>SE-3439: the nearest loaded unit within <c>unit.nearMeters</c> of the point on any node, or 0.</summary>
+    private long UnitBeside(double x, double y, double z)
+    {
+        double near = HandoverNumber("unit.nearMeters", 500);
+        return _unitPlaces
+            .Where(p => _state.Units.GetValueOrDefault(p.Key) is { Offline: false })
+            .Select(p =>
+                (
+                    Unit: p.Key,
+                    Gap: Math.Sqrt(
+                        Math.Pow(p.Value.Place.X - x, 2)
+                            + Math.Pow(p.Value.Place.Y - y, 2)
+                            + Math.Pow(p.Value.Place.Z - z, 2)
+                    ) - p.Value.Place.Radius
+                )
+            )
+            .Where(p => p.Gap <= near)
+            .OrderBy(p => p.Gap)
+            .FirstOrDefault()
+            .Unit;
+    }
 
     /// <summary>
     /// The online bodies alone to move to another node: near a unit (<c>NearUnit</c>) that node simulates
@@ -1534,6 +1594,9 @@ internal sealed class CharacterSave
 
     /// <summary>The node's wall time of the save, ms.</summary>
     public long At { get; set; }
+
+    /// <summary>SE-3439: the unit a body alone was beside, 0 for none.</summary>
+    public long Near { get; set; }
 }
 
 /// <summary>SE-2940: an online player as unit placement sees it.</summary>

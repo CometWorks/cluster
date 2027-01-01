@@ -95,7 +95,8 @@ internal static class ProjectorBaseRoutes
             }
         );
         // POST /projector-base-damage?grid=&armor=&destroy=: a scratch on a container, and with armor=true on the armor block
-        // that has the most left. destroy=true: the armor block with the fewest neighbors is destroyed instead.
+        // that has the most left. destroy=true: the armor block with the fewest neighbors is destroyed instead, and
+        // never one that holds the grid together.
         TestRoutes.Add(
             "POST",
             "/projector-base-damage",
@@ -114,7 +115,8 @@ internal static class ProjectorBaseRoutes
                         if (hit && destroy)
                             grid.GetBlocks()
                                 .Where(block => block.FatBlock == null)
-                                .MinBy(block => block.Neighbours.Count)
+                                .OrderBy(block => block.Neighbours.Count)
+                                .First(block => !grid.WillRemoveBlockSplitGrid(block))
                                 .DoDamage(
                                     1e6f,
                                     MyDamageType.Bullet,

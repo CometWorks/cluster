@@ -36,6 +36,9 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   plugin-park      the station's combat cooldown and plugin state survive parking and loading on another node
   plugin-stay      a stopped source that resumes gets Stayed, not Left
   cut-after-stop   the end marker never arrives: the Registry probes the target, the owner resumes at a new epoch
+  next-grant       SE-3444: the same, and node-1's game thread drops the stopped copy 2 s after the heartbeat thread has
+                   made node-1 the owner again. It asks the Registry nothing in between, and the next grant flips the
+                   unit at the first try
   cut-before-started  the target started but its answer is lost: the owner learns it from the Registry
   kill-presync     the owner is killed while its shadow is current: the unit resumes on whichever node the Registry
                    names (the shadow's query can beat the lease), from a state no older than before the kill
@@ -160,7 +163,7 @@ import uuid
 from datetime import datetime, timezone
 
 import bench as bench_module
-from cluster import wait_until
+from cluster import ClusterError, wait_until
 from ownership import sim_overlap
 
 N1, N2 = "node-1", "node-2"
@@ -180,6 +183,7 @@ CASES = [
     "plugin-park",
     "plugin-save",
     "cut-after-stop",
+    "next-grant",
     "cut-before-started",
     "two-flips",
     "kill-presync",
@@ -306,6 +310,7 @@ def clear_faults(bench) -> None:
             messageDelayMs=0,
             holdOffer=0,
             resumeHoldMs=0,
+            reconcileDelayMs=0,
             parkDelayMs=0,
             blindAnnounce=0,
         )
@@ -1098,6 +1103,42 @@ def case_cut_after_stop(bench, case: Case) -> None:
         "node-2 promised not to start", units(bench, N2, case.grid)["refused"] >= grant
     )
     case.finish(N1, before, "the state before the announcement")
+
+
+def case_next_grant(bench, case: Case) -> None:
+    grant = case.grant()
+    fault(bench, N1, end=1000, reconcileDelayMs=2000)
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    wait_until(
+        lambda: units(bench, N1, case.grid)["role"] == "stopped",
+        30,
+        "next-grant: node-1 stops at T",
+    )
+    wait_until(
+        lambda: units(bench, N1, case.grid)["role"] == "sim",
+        60,
+        "next-grant: node-1 owns the unit again",
+    )
+    time.sleep(3)  # the stopped copy is dropped by now
+    fault(bench, N1, end=0, reconcileDelayMs=0)
+    case.owner_is(N1, epoch_above=grant)
+    unit = units(bench, N1, case.grid)
+    case.check("the owner asks nothing", not unit["query"], json.dumps(unit))
+    second = None
+    try:
+        second = case.grant()
+        case.flip()
+        case.owner_is(N2, timeout=30, epoch_above=second - 1)
+    except ClusterError as error:
+        case.check("the next grant flips the unit", False, str(error))
+    r = row(bench, case.grid)
+    case.check(
+        "at the first try",
+        second is not None and r["Owner"]["Node"] == N2 and r["Epoch"] == second,
+        json.dumps(r),
+    )
+    case.finish(r["Owner"]["Node"], before, "the state before the announcement")
 
 
 def case_cut_before_started(bench, case: Case) -> None:

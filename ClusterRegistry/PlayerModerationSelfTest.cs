@@ -477,6 +477,62 @@ internal static partial class SelfTest
                     && effects == beforeRetry
                     && ids[^1] == ids[^2]
             );
+            // SE-3449: in a swap's freeze a role change is refused at once and leaves no record. The same key applies it
+            // once after the thaw. A finished change is still answered from its record.
+            const string frozenBody = "{\"level\":\"None\",\"expectedRevision\":6}";
+            int beforeFreeze = commands;
+            int effectsBeforeFreeze = effects;
+            var frozenFor = System.Diagnostics.Stopwatch.StartNew();
+            typeof(DirectGateway).GetMethod("Freeze", flags)!.Invoke(gateway, [generation]);
+            foreach (
+                var (path, method, body) in new[]
+                {
+                    ("/players/7/promotion", "PUT", frozenBody),
+                    ("/players/7", "DELETE", "{}"),
+                }
+            )
+            {
+                var refused = Request(path, method: method, key: "frozen-" + method, body: body);
+                Assert(
+                    refused.Status == 503
+                        && refused.Body.GetProperty("error").GetProperty("code").GetString()
+                            == "global_commands_frozen"
+                );
+                Assert(registry.AdminOperationByKey("frozen-" + method) == null);
+            }
+            Assert(
+                Request(
+                    "/players/7/promotion",
+                    method: "PUT",
+                    key: "uncertain",
+                    body: "{\"level\":\"None\",\"expectedRevision\":5}"
+                )
+                    .Body.GetProperty("data")
+                    .GetProperty("state")
+                    .GetString() == "Succeeded"
+            );
+            var frozenRead = Request("/players/moderation", "query").Body.GetProperty("data");
+            Assert(
+                frozenRead.GetProperty("promotions").ValueKind == JsonValueKind.Null
+                    && frozenRead.GetProperty("promotionError").GetString()!.Contains("frozen")
+            );
+            Assert(frozenFor.Elapsed < TimeSpan.FromSeconds(5) && commands == beforeFreeze);
+            typeof(DirectGateway)
+                .GetMethod("Thaw", flags)!
+                .Invoke(gateway, [new Dictionary<string, string>()]);
+            for (int attempt = 0; attempt < 2; attempt++)
+                Assert(
+                    Request(
+                        "/players/7/promotion",
+                        method: "PUT",
+                        key: "frozen-PUT",
+                        body: frozenBody
+                    )
+                        .Body.GetProperty("data")
+                        .GetProperty("state")
+                        .GetString() == "Succeeded"
+                );
+            Assert(effects == effectsBeforeFreeze + 1 && commands == beforeFreeze + 1);
             Assert(
                 Request("/admission/bans", method: "POST", key: "ban-seven", body: "{\"userId\":7}")
                     .Body.GetProperty("data")
@@ -518,7 +574,7 @@ internal static partial class SelfTest
                     "/players/7/promotion",
                     method: "PUT",
                     key: "old-wa",
-                    body: "{\"level\":\"Admin\",\"expectedRevision\":6}"
+                    body: "{\"level\":\"Admin\",\"expectedRevision\":7}"
                 )
                     .Body.GetProperty("data")
                     .GetProperty("state")

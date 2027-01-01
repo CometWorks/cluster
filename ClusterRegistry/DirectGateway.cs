@@ -4033,6 +4033,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             + gatewayMilliseconds
                             - _authorityClockObservedMilliseconds;
                 UnitMessage[] units = _registry.UnitHeartbeat(node.Node, node.Epoch, request.Units);
+                if (request.Lacked != null)
+                    _lackedGrids[node.Node] = (node.Epoch, request.Lacked);
+                NearbyLists nearby = _nearbyGrids;
                 _registry.ReportCharacters(
                     node.Node,
                     node.Epoch,
@@ -4083,7 +4086,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         LeaseMilliseconds: (long)
                             _registry.LeaseGuarantee(node.Node).TotalMilliseconds,
                         Units: units.Length == 0 ? null : units,
-                        NearbyGrids: _nearbyGrids.GetValueOrDefault(node.Node) ?? [],
+                        NearbyGrids: nearby.Lists.GetValueOrDefault(node.Node) ?? [],
+                        NearbyAsOf: nearby.AsOf,
                         GridsGone: _registry.GridsGone(request.SilentGrids) is { Length: > 0 } gone
                             ? gone
                             : null,
@@ -7842,7 +7846,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         long? CharactersAsOf = null,
         // SE-2849: grids the node shows as ghosts and gets no feed for; GridsGone names those in no unit,
         // GridSources the owners of the others.
-        long[]? SilentGrids = null
+        long[]? SilentGrids = null,
+        // SE-3398: the grids of the last NearbyGrids the node doesn't have yet; null from a node that doesn't say.
+        LackedGrids? Lacked = null
     );
 
     private sealed record AccountingClockRequest(
@@ -7893,6 +7899,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2850: decisions, grants and probes for the node's units; null when there are none.
         UnitMessage[]? Units = null,
         GridView[]? NearbyGrids = null,
+        // SE-3398: RegistryMilliseconds when NearbyGrids was made.
+        long NearbyAsOf = 0,
         // SE-2997: grids of units that ended lately with no grid left; null when there are none.
         long[]? GridsGone = null,
         // SE-3336: the nodes that have the grids of SilentGrids; null when there are none.
