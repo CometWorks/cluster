@@ -982,6 +982,7 @@ internal static class ChangesRoutes
         ship.Add<MyObjectBuilder_Jukebox>("Jukebox", 9, 1, 11);
         ship.Add<MyObjectBuilder_Thrust>("LargeBlockSmallThrust", 23, 1, 6);
         ship.Add<MyObjectBuilder_AirtightSlideDoor>("LargeBlockSlideDoor", 1, 1, 11);
+        ship.Add<MyObjectBuilder_Door>("", 1, 1, 13);
         ship.Add<MyObjectBuilder_Cockpit>("OpenCockpitLarge", 3, 1, 11);
         ship.Add<MyObjectBuilder_Cockpit>("PassengerSeatLarge", 5, 1, 11);
         // SE-3358: each between armor blocks, whichever side it holds on to.
@@ -1289,12 +1290,13 @@ internal static class ChangesRoutes
         Stockpile,
         Sensor,
         Panel,
+        Door,
+        SlidingDoor,
     ];
 
     /// <summary>What a shadow doesn't follow in place, made after a start only.</summary>
     private static readonly Action<MyCubeGrid, Random>[] Others =
     [
-        Door,
         Group,
         Filter,
         AssemblerMode,
@@ -1379,6 +1381,12 @@ internal static class ChangesRoutes
     private static void Door(MyCubeGrid grid, Random random)
     {
         MyAirtightDoorGeneric door = First<MyAirtightDoorGeneric>(grid);
+        door.Open = !door.Open;
+    }
+
+    private static void SlidingDoor(MyCubeGrid grid, Random random)
+    {
+        MyDoor door = First<MyDoor>(grid);
         door.Open = !door.Open;
     }
 

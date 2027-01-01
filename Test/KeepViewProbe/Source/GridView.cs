@@ -166,9 +166,9 @@ public static class GridView
                 view[key + "radius"] = N(light.Radius);
                 view[key + "falloff"] = N(light.Falloff);
                 break;
-            case MyAirtightDoorGeneric door:
+            case MyDoorBase door:
                 view[key + "open"] = door.Open.ToString();
-                view[key + "ratio"] = N(door.OpenRatio);
+                view[key + "ratio"] = N(((Sandbox.ModAPI.Ingame.IMyDoor)door).OpenRatio);
                 break;
             case MyLandingGear gear:
                 view[key + "lock"] = gear.LockMode.ToString();

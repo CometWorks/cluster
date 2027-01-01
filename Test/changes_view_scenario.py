@@ -78,6 +78,11 @@ POSE = re.compile(
 GHOST = re.compile(
     r"(MyExtendedPistonBase|MyMotorStator) (extended|angle|top off): |grid [xyz]: geared "
 )
+# A door of a ghost stays where the last state had it, and a client moves its own to the end. Only for a client that has the
+# ship as a ghost: on the owner's node a door that stays half open is wrong (SE-3414).
+GHOST_DOOR = re.compile(
+    r"\w*Door\w* ratio: |.*CubeBlock/(CurrOpening|Opening): N != N$"
+)
 # SE-3184: a bystander's copy of a toolbar isn't renewed when the target builds the grid again.
 TOOLBAR = "CubeGrid/CubeBlocks/CubeBlock/Toolbar/Slots/Slot: present on "
 
@@ -129,7 +134,7 @@ def items_of(text: str | None) -> dict[str, float]:
 
 # After these the next start builds the ship again, with flip.keepParts too (SE-3184).
 REBUILDS = (
-    "Raze,Grind,Damage,AddBlock,AddLight,Bar,Paint,Group,Door,CustomData,"
+    "Raze,Grind,Damage,AddBlock,AddLight,Bar,Paint,Group,CustomData,"
     "Filter,AssemblerMode,Projection,Image,Watched,Tools,Countdown"
 )
 
@@ -441,12 +446,16 @@ class Views(Rig):
 
     def left(self, client: int) -> tuple[list[str], list[str], list[str]]:
         """What differs now, without what differs before any node change as well: values, fields, and the known ones."""
-        plain = self.plain[self.session(client) == self.owner(self.main["grid"])]
+        near = self.session(client) == self.owner(self.main["grid"])
+        plain = self.plain[near]
         values, fields = self.differs(client)
         values = [line for line in values if line.split(":")[0] not in plain["values"]]
         fields = [f for f in fields if f not in plain["fields"]]
         known = [line for line in values if GHOST.match(line)]
         values = [line for line in values if line not in known]
+        if not near:
+            known += [line for line in [*values, *fields] if GHOST_DOOR.match(line)]
+            values = [line for line in values if line not in known]
         if self.built_again:
             known += [f for f in fields if f.startswith(TOOLBAR)]
         fields = [f for f in fields if f not in known]
@@ -504,7 +513,7 @@ class Views(Rig):
         made = self.node(owner, f"/changes-stop?grid={main}", "POST")
         self.bench.check(
             f"round {seed}: every kind of change was made",
-            len(made) == (39 - len(skip.split(",")) * (not hurt)),
+            len(made) == (40 - len(skip.split(",")) * (not hurt)),
             str(made),
         )
 

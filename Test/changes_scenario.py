@@ -7,7 +7,8 @@ a busy game thread. From the first shadow state until T the owner makes a change
 
   values  what a shadow follows in place: names, custom data, texts, lights, items moved, added and removed, production,
           ore, toolbars, owners with ids near each other, sharing, battery and tank levels, gyros, rotors, a beacon,
-          a searchlight, a tank that stockpiles, a sensor, a maintenance panel (SE-3358)
+          a searchlight, a tank that stockpiles, a sensor, a maintenance panel (SE-3358),
+          doors (SE-3414)
   once    two changes of blocks first, which leave the shadow outdated, then values: the states after it must not get lost
   all     any of these, blocks added, removed, ground down, damaged and painted among them
   calm    values without toolbars and custom data, which need the ship built again: it starts in place, unless an
@@ -324,7 +325,7 @@ def scenario(
     )
     bench.check(
         "every kind of change was made",
-        len(kinds) == 30 or order != list(MODES) or bool(skip),
+        len(kinds) == 32 or order != list(MODES) or bool(skip),
         json.dumps(dict(kinds)),
     )
     bench.check(

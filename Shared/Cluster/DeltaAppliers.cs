@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Threading;
+using Sandbox;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
@@ -801,6 +802,42 @@ internal static class DeltaAppliers
         }
     }
 
+    /// <summary>SE-3414: a door goes on as in a grid that is built: from where it is in the new state, in the direction of its
+    /// switch. Also when only its place changed: someone can open and close it between two states, and a door that had
+    /// stopped here would stay half open after the start.</summary>
+    private static void ApplyDoor(MyDoorBase door, MyObjectBuilder_DoorBase saved)
+    {
+        switch (door, saved)
+        {
+            case (MyAirtightDoorGeneric airtight, MyObjectBuilder_AirtightDoorGeneric builder):
+                airtight.m_currOpening = MathHelper.Clamp(builder.CurrOpening, 0f, 1f);
+                // As after Init: what waits for an opened door isn't told a second time.
+                airtight.m_initUpdate = true;
+                if (airtight.m_open.Value == builder.Open)
+                    airtight.OnOpenChanged(null);
+                else
+                    airtight.m_open.Value = builder.Open;
+                return;
+            case (MyDoor sliding, MyObjectBuilder_Door { Opening: >= 0 } builder):
+                sliding.m_currOpening = MathHelper.Clamp(builder.Opening, 0f, sliding.MaxOpen);
+                sliding.m_open.Value = builder.State;
+                // The game does this only once the door has its moving parts, which a ghost may lack until it starts.
+                sliding.m_currSpeed = builder.State
+                    ? sliding.m_openingSpeed
+                    : -sliding.m_openingSpeed;
+                sliding.m_lastUpdateTime = MySandboxGame.TotalGamePlayTimeInMilliseconds;
+                sliding.NeedsUpdate |= MyEntityUpdateEnum.EACH_FRAME;
+                return;
+            case (MyAdvancedDoor gate, MyObjectBuilder_AdvancedDoor builder):
+                gate.m_open.Value = builder.Open;
+                return;
+            default:
+                throw new InvalidOperationException(
+                    "no in-place applier for " + door.GetType().Name
+                );
+        }
+    }
+
     private static void ApplyBlockScalar(
         MyCubeBlock block,
         MyObjectBuilder_CubeBlock builder,
@@ -986,14 +1023,14 @@ internal static class DeltaAppliers
                 );
                 return;
             case (
-                MyAirtightDoorGeneric door,
-                MyObjectBuilder_AirtightDoorGeneric saved,
-                "CurrOpening"
+                MyDoorBase door,
+                MyObjectBuilder_DoorBase saved,
+                "Open"
+                    or "State"
+                    or "CurrOpening"
+                    or "Opening"
             ):
-                door.m_currOpening = MathHelper.Clamp(saved.CurrOpening, 0f, 1f);
-                return;
-            case (MyDoor door, MyObjectBuilder_Door { Opening: >= 0 } saved, "Opening"):
-                door.m_currOpening = MathHelper.Clamp(saved.Opening, 0f, door.MaxOpen);
+                ApplyDoor(door, saved);
                 return;
             case (MyJumpDrive drive, MyObjectBuilder_JumpDrive saved, "StoredPower"):
                 drive.m_storedPower.Value = Math.Min(

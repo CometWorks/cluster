@@ -638,7 +638,8 @@ target decides for each grid, and one that can't be kept is built again alone:
 
 **What a base changes all the time** (SE-3358). A live base moved twice, and most of its grids that were built again
 have causes that follow in place now (`DeltaAppliers`): the radius of an antenna or a beacon, a searchlight that turns, a tank that
-stockpiles, a sensor that detects something, and a block with a maintenance panel. The sensor's toolbar isn't used when
+stockpiles, a sensor that detects something, and a block with a maintenance panel. So does a door that someone opens or
+closes (SE-3414). The sensor's toolbar isn't used when
 the value arrives, since the node that simulated the grid has done that. A change to one component of a block, such as
 its custom data, no longer needs an applier for the others.
 
