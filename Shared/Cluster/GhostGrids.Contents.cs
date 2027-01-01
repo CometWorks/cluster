@@ -167,6 +167,17 @@ internal static partial class GhostGrids
         static void Write(MyTextPanel on, string text) =>
             on.PanelComponent.m_changeTextRequest(on.PanelComponent, text);
 
+        // The game raises these as events, and the two grids aren't known to replication.
+        foreach (MyTextPanel each in new[] { panel, shownPanel })
+        {
+            each.PanelComponent.m_changeTextRequest = (on, text) =>
+                each.OnChangeDescription(text, isPublic: true);
+            each.PanelComponent.AddImagesToSelectionRequest = (on, images) =>
+                on.SelectItems(images);
+            each.PanelComponent.RemoveImagesFromSelectionRequest = (on, images) =>
+                on.RemoveItems(images);
+        }
+
         Ghost ghost = Ghosts[copy.EntityId] = new Ghost
         {
             Source = "self-test",

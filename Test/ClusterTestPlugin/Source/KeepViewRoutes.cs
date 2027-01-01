@@ -1085,8 +1085,8 @@ internal static class KeepViewRoutes
             }
         );
         // GET /keep-view-settings?grid= -> {FIELD@CELL: VALUE}, as the client's probe lists them. POST with &what=build adds a
-        // light, a door, a container, a screen and a programmable block, lights adds 200 lights, a number changes them, a battery and the grid and
-        // gives {FIELD@CELL: VALUE} of what differs then. blink&ms= switches all lights each second for so long.
+        // light, a door, a container, a screen and a programmable block, lights adds 200 lights. A number changes them, a
+        // battery and the grid, and gives {FIELD@CELL: VALUE} of what differs then. blink&ms= switches all lights each second for so long.
         foreach (string verb in new[] { "GET", "POST" })
             TestRoutes.Add(
                 verb,
@@ -1981,7 +1981,7 @@ internal static class KeepViewRoutes
         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
         if (what == "build")
         {
-            Build(grid, SettingsLight, new(typeof(MyObjectBuilder_InteriorLight), "SmallLight"));
+            Light(grid, SettingsLight);
             Build(grid, SettingsDoor, new(typeof(MyObjectBuilder_Door), ""), Vector3.Up);
             Build(
                 grid,
@@ -1998,7 +1998,7 @@ internal static class KeepViewRoutes
             );
         }
         else if (what == "lights")
-            // Each hangs on the block beside it.
+            // Each hangs under its block.
             foreach (
                 Vector3I at in from x in Enumerable.Range(4, 29)
                 from z in Enumerable.Range(-3, 7)
@@ -2006,11 +2006,7 @@ internal static class KeepViewRoutes
             )
             {
                 Build(grid, at);
-                Build(
-                    grid,
-                    at + Vector3I.Down,
-                    new(typeof(MyObjectBuilder_InteriorLight), "SmallLight")
-                );
+                Light(grid, at + Vector3I.Down);
             }
         Dictionary<string, string> was = KeepViewProbe.Settings.Read(grid);
         if (!int.TryParse(what, out int step))
@@ -2389,12 +2385,23 @@ internal static class KeepViewRoutes
     /// <param name="up">Upside down by default, its foot at the block above: a programmable block holds on by its foot
     /// only.</param>
     /// <param name="to">Its last cell, for one that is bigger than <paramref name="at"/>.</param>
+    /// <summary>It hangs on the block above.</summary>
+    private static void Light(MyCubeGrid grid, Vector3I at) =>
+        Build(
+            grid,
+            at,
+            new(typeof(MyObjectBuilder_InteriorLight), "SmallLight"),
+            up: Vector3.Forward,
+            forward: Vector3.Down
+        );
+
     internal static void Build(
         MyCubeGrid grid,
         Vector3I at,
         MyDefinitionId? type = null,
         Vector3? up = null,
-        Vector3I? to = null
+        Vector3I? to = null,
+        Vector3? forward = null
     )
     {
         if (grid.GetCubeBlock(at) != null)
@@ -2412,7 +2419,7 @@ internal static class KeepViewRoutes
                     at,
                     to ?? at,
                     at,
-                    Quaternion.CreateFromForwardUp(Vector3.Forward, up ?? Vector3.Down),
+                    Quaternion.CreateFromForwardUp(forward ?? Vector3.Forward, up ?? Vector3.Down),
                     MyEntityIdentifier.AllocateId(),
                     0
                 ),

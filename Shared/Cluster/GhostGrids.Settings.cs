@@ -19,8 +19,8 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-3228: a ghost gets the changed settings of its grid's blocks: what a player or a script sets in the terminal, the
 /// name and the custom data. The switches of the whole grid (power, dampeners, handbrake) are values of the cell
-/// <see cref="BlockTexts.GridCell"/> (SE-3255), and items and screens are in GhostGrids.Contents.cs. Without this it had those of its snapshot until it was built again, and a player who came
-/// to its node saw a block that was off as on.
+/// <see cref="BlockTexts.GridCell"/> (SE-3255), and items and screens are in GhostGrids.Contents.cs. Without this it had
+/// those of its snapshot until it was built again, and a player who came to its node saw a block that was off as on.
 ///
 /// The owner notes the changed values (<see cref="SettingsQueue"/>) and sends them in the damage feed's messages. The
 /// receiver sets them on its ghost, and the game sends them to its clients.

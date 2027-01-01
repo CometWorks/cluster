@@ -1683,7 +1683,7 @@ class Rig:
 
     def unlike(self, grid: int, client: int, seconds: float) -> dict:
         """The blocks the client shows otherwise than the grid's node, and those whose owner its own node has otherwise.
-        Without the switches (leg settings), inventories and texts: a copy gets the last two only when it is built again.
+        Without the switches, inventories and texts, which the leg settings compares.
         """
         off: dict = {}
 
@@ -3137,8 +3137,8 @@ class Rig:
         """SE-3228: settings of the station's blocks change on node-1. B, on node-2 all the time, sees them soon after on
         its ghost, and A sees nothing jump back when it changes to node-2. A second station is 4.5 km away, past what the
         players see: node-2 has only its hull, and that takes the settings too. The server itself sets them, as a script
-        would. At the end the station goes to node-2 itself: it has them there. Then 200 lights of it are switched each second for 30 s: what the feed costs, and how long the
-        last switch takes.
+        would. At the end the station goes to node-2 itself: it has them there. Then 200 lights of it are switched each
+        second for 30 s: what the feed costs, and how long the last switch takes.
         """
         grid, ship = self.station["grid"], self.ship["grid"]
         route = f"/keep-view-settings?grid={grid}"

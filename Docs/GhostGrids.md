@@ -3344,9 +3344,9 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to
   its node, and a blast next to it damages the real grid there (see "Hits on ghosts"). Placement puts two units on a
   contact course on one node first (see "Placement"), a pair of two regions included.
-- Damage, new owners and removed, new, welded and painted blocks on the source reach a ghost within a few frames (see
-  "Damage on a ghost"). Other block changes after the snapshot (bent armor, switches, doors, inventories, texts) don't
-  reach a plain ghost until a detail switch rebuilds it; only a shadow follows them.
+- Damage, new owners and removed, new, welded and painted blocks on the source reach a ghost within a few frames, and
+  settings, items and screens within seconds (see "Damage on a ghost"). Bent armor doesn't reach a plain ghost until a
+  detail switch rebuilds it; only a shadow follows it.
 - A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).
   Large units will need the apply spread over frames.
 - A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player

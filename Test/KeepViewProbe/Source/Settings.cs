@@ -11,7 +11,8 @@ using VRage.Sync;
 
 namespace KeepViewProbe;
 
-/// <summary>SE-3228: the settings of a grid and its blocks, with their items and screens, by field and cell. The test plugin compiles this file too.</summary>
+/// <summary>SE-3228: the settings of a grid and its blocks, with their items and screens, by field and cell. The test plugin
+/// compiles this file too.</summary>
 internal static class Settings
 {
     internal static Dictionary<string, string> Read(MyCubeGrid grid)
