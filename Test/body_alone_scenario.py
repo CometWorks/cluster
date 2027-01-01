@@ -44,6 +44,13 @@ def numbers(line: str) -> dict[str, float]:
     return {k: float(v) for k, v in re.findall(r"(\w+)=([\d.]+)", line)}
 
 
+def _once(lines: list[str]) -> list[str]:
+    """A node writes each line to its own log and to the game's, with another prefix."""
+    return list(
+        {line.split("[ClusterPlugin]")[-1].strip(): line for line in lines}.values()
+    )
+
+
 def scenario(bench, args) -> None:
     api, ship = setup(bench)
     if not api or not ship or not stand_up(bench, api, ship):
@@ -125,9 +132,9 @@ def scenario(bench, args) -> None:
     )
     sent = _lines(bench, "gateway", rf"client {CLIENT_ID}: sending its body alone")
     view = numbers(done[-1]) if done else {}
-    built = _lines(bench, receiver, rf"built grid={large['grid']} ")
-    at_once = _lines(bench, receiver, "they are built at once")
-    hurried = _lines(bench, receiver, "their builds are hurried")
+    built = _once(_lines(bench, receiver, rf"built grid={large['grid']} "))
+    at_once = _once(_lines(bench, receiver, "they are built at once"))
+    hurried = _once(_lines(bench, receiver, "their builds are hurried"))
     hitches = [
         numbers(line).get("ms", 0) for line in _lines(bench, receiver, r"\] hitch ms=")
     ]
