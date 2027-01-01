@@ -176,8 +176,12 @@ internal static partial class SelfTest
                 )
                     (context.Response.StatusCode, json) = answer;
                 byte[] body = Encoding.UTF8.GetBytes(json);
-                context.Response.OutputStream.Write(body);
-                context.Response.Close();
+                try
+                {
+                    context.Response.OutputStream.Write(body);
+                    context.Response.Close();
+                }
+                catch (HttpListenerException) { } // The Gateway no longer waits for it.
             }
         }
 

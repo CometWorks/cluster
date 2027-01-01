@@ -807,6 +807,51 @@ internal static partial class SelfTest
         Check(asked.IsEmpty, "a body that died offline does not come back: " + Asked());
     }
 
+    /// <summary>SE-3431: a node that still builds the ship answers a body's arrival later than any other call may take, and
+    /// the Gateway waits for it. The other calls keep their limit.</summary>
+    private static void TestLateArrival()
+    {
+        using var bed = new UnitsOnlyGatewayBed();
+        bed.Answer = _ =>
+        {
+            Thread.Sleep(900);
+            return (200, "{\"state\":\"view\"}");
+        };
+        ((HttpClient)bed.Field("_http")!).Timeout = TimeSpan.FromMilliseconds(300);
+        NodeRegistration one = bed.Registry.Nodes().Single(x => x.Node == "one");
+        foreach (
+            (string route, string body, bool waits) in new[]
+            {
+                ("character-arrive?client=501", "body", true),
+                ("character-arrive?client=501&saved=1", "body", true),
+                ("character-bind?client=501", "view", true),
+                ("character-bind?client=501", "", false),
+                ("character-drop?client=501", "", false),
+                ("adopt-ready?client=501", "view", false),
+            }
+        )
+        {
+            bool answered = true;
+            try
+            {
+                ((Task)bed.Call("PostNode", one, route, body)!).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                answered = false;
+            }
+            if (answered != waits)
+                throw new InvalidOperationException(
+                    $"late-arrival: {route} with \"{body}\" {(answered ? "waited for" : "gave up on")} a late answer"
+                );
+        }
+        // The node holds an arrival for 20 s.
+        if (DirectGateway.ArrivalTimeout < TimeSpan.FromSeconds(25))
+            throw new InvalidOperationException(
+                $"late-arrival: the Gateway gives up after {DirectGateway.ArrivalTimeout}"
+            );
+    }
+
     /// <summary>SE-3032: an online body's target is woken before the source lets go of anything, and a target that
     /// can't be woken still gets the body.</summary>
     private static void TestCharacterHopWakes()

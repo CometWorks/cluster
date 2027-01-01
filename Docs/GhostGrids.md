@@ -657,7 +657,10 @@ final state and never ran, so nothing on it starts anew.
   once. The unit stands still meanwhile, 0.5 s for 13,000 blocks on the test host, and counts as resuming, as a unit
   does that loads: no place and no bodies are reported. The node lets the bodies and clients that follow the unit wait
   until it runs and its seats have their pilots, which they take in their first update after the start
-  (`StartsUnderWay`, SE-3416). After 10 s they no longer wait for a seat, and a log line names it. The log line `stood
+  (`StartsUnderWay`, SE-3416). After 10 s they no longer wait for a seat, and a log line names it. A standing player's
+  body waits for 20 s at most, and the Gateway for 30 s for the answer (`ArrivalTimeout`, SE-3431), where its other calls
+  to a node end after 10 s. A ghost of one of the unit's grids that is still being built when the start begins is not
+  built to its end (`AbandonGhosts`): the start used to wait for it, which takes seconds for a large base. The log line `stood
   still for` has the time, and the lines `is built again from its shadow` have the causes. The start counts these grids
   as built again.
 - A client that watches a ghost keeps its copy when the ghost is built anew. A tank's level and an assembler's queue

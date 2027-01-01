@@ -1166,12 +1166,34 @@ internal sealed partial class DirectGateway
 
     private async Task<JsonElement> PostNode(NodeRegistration node, string route, string? body)
     {
-        using HttpResponseMessage response = await _http.PostAsync(
-            NodeUrl(node, route),
-            new StringContent(body ?? string.Empty)
-        );
-        return await AnswerOf(node, route, response, default);
+        // The node holds a bind only when it has a state.
+        bool arrival =
+            route.StartsWith("character-arrive?", StringComparison.Ordinal)
+            || route.StartsWith("character-bind?", StringComparison.Ordinal)
+                && !string.IsNullOrEmpty(body);
+        using CancellationTokenSource ended = arrival ? new(ArrivalTimeout) : new();
+        try
+        {
+            using HttpResponseMessage response = await (arrival ? _viewHttp : _http).PostAsync(
+                NodeUrl(node, route),
+                new StringContent(body ?? string.Empty),
+                ended.Token
+            );
+            return await AnswerOf(node, route, response, ended.Token);
+        }
+        catch (OperationCanceledException late) when (ended.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"{node.Node} /cluster/{route.Split('?')[0]} didn't answer in {ArrivalTimeout.TotalSeconds:0} s",
+                late
+            );
+        }
     }
+
+    /// <summary>SE-3431: a node that still builds the ship a body stands on answers once the ship runs, after 20 s at most
+    /// (GhostGrids.DeferUntilStarted), and then has the time of any other call. Given up before that, the player was forced
+    /// to reconnect although all went well.</summary>
+    internal static TimeSpan ArrivalTimeout => TimeSpan.FromSeconds(20) + NodeCallTimeout;
 
     private static string NodeUrl(NodeRegistration node, string route) =>
         node.ControlEndpoint!.TrimEnd('/') + "/cluster/" + route;

@@ -341,7 +341,7 @@ internal static partial class GhostGrids
     )
     {
         Fetching.Remove(grid);
-        if (!IsWanted(source, grid))
+        if (sliced?.Item1.Abandoned == true || !IsWanted(source, grid))
             return false;
         try
         {

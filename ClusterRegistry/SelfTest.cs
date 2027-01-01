@@ -104,6 +104,7 @@ internal static partial class SelfTest
         ("keeps-views", TestKeepsViews),
         ("late-drop", TestLateDrop),
         ("follow-ends-with-session", TestFollowEndsWithSession), // SE-3167
+        ("late-arrival", TestLateArrival), // SE-3431
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("respawn-neighbors", TestRespawnNeighbors), // SE-3020
