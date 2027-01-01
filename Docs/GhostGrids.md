@@ -922,8 +922,8 @@ A ghost that this node builds again while its clients stay can have more than 50
 parts of 500, two a second, and keep the grid on the screen (SE-3202, `claimedInParts`). Before, they kept the old
 picture for as long as the grid stayed a ghost here.
 
-**Fallbacks** are for one grid each: more than 500 new or changed blocks after a change of node, another number of state groups, a taken id, a copy
-the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
+**Fallbacks** are for one grid each: more than 500 new or changed blocks after a change of node, another number of state
+groups, a taken id, a copy the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
 /cluster/keep-view` counts them, and the node logs `kept_view_drop ... reason=`. Not covered: the deformation of blocks.
 
 A unit can move on while a client aboard is still switching. The Gateway remembers the follow its source then asks for
@@ -1304,8 +1304,7 @@ snapshot until it was built again, also for a player who was on its node all the
 - The game tells of new custom data only when a client wrote it. `CustomDataSetPatch` tells of what the server itself
   sets (a script, a mod, a plugin). It also marks the unit as changed, so the next periodic save isn't skipped.
 - A shadow gets the settings from its unit's state, unless it can't follow that. From then on it takes the fed ones, and
-  asks for those of the last 60 s. The first state is applied as the
-  difference to the snapshot, so the fed values are put back before it. Otherwise a light that was switched off and on
+  asks for those of the last 60 s. The first state is applied as the difference to the snapshot, so the fed values are put back before it. Otherwise a light that was switched off and on
   would stay off, also once its grid starts on this node.
 - An old node ignores the settings in a message and sends none.
 
