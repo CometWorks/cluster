@@ -73,6 +73,7 @@ internal static partial class SelfTest
         ("long-save-text", TestLongSaveText),
         ("stored-save-texts", TestStoredSaveTexts),
         ("control-body-stall", TestControlBodyStall),
+        ("frozen-owner-lookups", TestFrozenOwnerLookups),
         ("admin-auth", TestAdminAuth),
         ("admin-events", TestAdminEvents),
         ("admin-operations", TestAdminOperations),
