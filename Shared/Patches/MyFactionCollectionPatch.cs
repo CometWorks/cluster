@@ -144,6 +144,22 @@ public static class MyFactionCollectionPatch
         long playerId
     ) => Request("StateChange", action, fromFactionId, toFactionId, playerId);
 
+    // SE-3297: a change that the server has already, raised for its clients
+    [HarmonyPrefix]
+    [HarmonyPatch(
+        "FactionStateChangeSuccess",
+        new[]
+        {
+            typeof(MyFactionStateChange),
+            typeof(long),
+            typeof(long),
+            typeof(long),
+            typeof(long),
+        }
+    )]
+    private static bool StateChangeClientsOnlyPrefix() =>
+        !MyFactionCollectionSeams.ClusterClientsOnly;
+
     // ClusterPlugin patch point: MyFactionCollectionPatch.AcceptedPostfix (FactionStateChangeSuccess)
     [HarmonyPostfix]
     [HarmonyPatch(
@@ -163,7 +179,11 @@ public static class MyFactionCollectionPatch
         long toFactionId,
         long playerId,
         long senderId
-    ) => Accepted("StateChangeSuccess", action, fromFactionId, toFactionId, playerId, senderId);
+    )
+    {
+        if (!MyFactionCollectionSeams.ClusterClientsOnly)
+            Accepted("StateChangeSuccess", action, fromFactionId, toFactionId, playerId, senderId);
+    }
 
     // ClusterPlugin patch point: MyFactionCollectionPatch.AddReputationPrefix
     [HarmonyPrefix]

@@ -539,6 +539,12 @@ public static class MyFactionCollectionPatch
                     )
                 );
             m_setsInFlight = new Dictionary<SetKey, (int, ReputationChangeReason)>(PendingSets);
+            // SE-3297: the WA's answer holds what this node has already, so the snapshot has nothing new for its clients.
+            MyFactionCollectionSeams.ClusterBroadcastReputations(
+                PendingSets
+                    .Where(entry => !entry.Key.Faction)
+                    .Select(entry => (entry.Key.First, entry.Key.Second, entry.Value.Reputation))
+            );
             PendingSets.Clear();
             foreach (var entry in PendingDamage)
             {
@@ -1169,7 +1175,8 @@ public static class MyFactionCollectionPatch
             return;
         ReplaceLocally(factions, snapshot);
         int added = 0,
-            removed = 0;
+            removed = 0,
+            changed = 0;
         // #1365: a faction this node holds under another id than the WA's is one it created itself (vanilla allocates
         // faction and founder ids at random in each process); whatever this node made it own lost its owner now.
         var authorityTags = (snapshot.Factions ?? new())
@@ -1194,7 +1201,7 @@ public static class MyFactionCollectionPatch
                         + " (this node created the faction itself; what it owns has no known owner now, #1365)"
                 );
         // The corrective snapshot bypassed the per-operation success path, so this node's game
-        // clients never heard about factions it added or removed - re-broadcast the diff to them.
+        // clients never heard about what it changed - re-broadcast the diff to them.
         try
         {
             var beforeIds = new HashSet<long>(
@@ -1215,6 +1222,7 @@ public static class MyFactionCollectionPatch
                     MyFactionCollectionSeams.ClusterBroadcastFactionRemoved(faction.FactionId);
                     removed++;
                 }
+            changed = MyFactionCollectionSeams.ClusterBroadcastFactionChanges(before, snapshot);
         }
         catch (Exception exception)
         {
@@ -1229,6 +1237,8 @@ public static class MyFactionCollectionPatch
                 + added
                 + " clients_removed="
                 + removed
+                + " clients_changed="
+                + changed
         );
     }
 

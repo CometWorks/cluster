@@ -32,9 +32,9 @@ public static class MyFactionCollectionSeams
 
     // ClusterPlugin seams: client-only broadcasts for corrective-snapshot diffs. A node that
     // reconciled its faction state from a full snapshot never ran the per-operation success
-    // path, so its game clients would keep a stale faction table without these. [Broadcast]
-    // events raised on the server go to clients only - the node itself already applied the
-    // snapshot.
+    // path, so its game clients would keep a stale faction table without these. The node itself
+    // already applied the snapshot: [Broadcast] events go to clients only, and the one that also
+    // runs here (FactionStateChangeSuccess) finds the removed faction gone.
     public static void ClusterBroadcastFactionAdded(MyObjectBuilder_Faction faction)
     {
         MyFactionCollection.AddFactionMsg msg = new MyFactionCollection.AddFactionMsg
@@ -66,6 +66,166 @@ public static class MyFactionCollectionSeams
             0L,
             0L
         );
+
+    /// <summary>SE-3297: the faction change raised now is for the clients; the server has it already. Game thread only.</summary>
+    public static bool ClusterClientsOnly;
+
+    /// <summary>
+    /// SE-3297: tells this node's clients what a faction snapshot changed in the factions they have: the members and
+    /// leaders, the relations between factions and the players' reputations. They keep the old ones otherwise, and show a
+    /// player in the wrong color, as the game sends a client these only when they change.
+    /// </summary>
+    public static int ClusterBroadcastFactionChanges(
+        MyObjectBuilder_FactionCollection before,
+        MyObjectBuilder_FactionCollection after
+    )
+    {
+        int changes = 0;
+        void Change(MyFactionStateChange action, long from, long to, long player)
+        {
+            // The game also runs this event on the server that raises it. Here that would set the members' reputations to
+            // the default of the relation, on this node and then on the World Authority.
+            ClusterClientsOnly = true;
+            try
+            {
+                MyMultiplayer.RaiseStaticEvent(
+                    (IMyEventOwner x) => MyFactionCollection.FactionStateChangeSuccess,
+                    action,
+                    from,
+                    to,
+                    player,
+                    0L
+                );
+            }
+            finally
+            {
+                ClusterClientsOnly = false;
+            }
+            changes++;
+        }
+
+        // A faction that is new to the clients is announced without its members.
+        Dictionary<long, Dictionary<long, bool>> old = new();
+        foreach (var faction in before.Factions ?? new())
+            old[faction.FactionId] = Members(faction);
+        var now = (after.Factions ?? new()).ToDictionary(faction => faction.FactionId, Members);
+        // Who changed the faction has to leave the old one first.
+        foreach (var (faction, members) in now)
+            if (old.TryGetValue(faction, out var had))
+                foreach (long player in had.Keys.Where(player => !members.ContainsKey(player)))
+                    Change(MyFactionStateChange.FactionMemberLeave, faction, faction, player);
+        foreach (var (faction, members) in now)
+        {
+            old.TryGetValue(faction, out var had);
+            long founder = after
+                .Factions.First(one => one.FactionId == faction)
+                .Members.FirstOrDefault(member => member.IsFounder)
+                .PlayerId;
+            foreach (var (player, leads) in members)
+            {
+                bool led = false;
+                bool was = had != null ? had.TryGetValue(player, out led) : player == founder;
+                if (!was)
+                {
+                    Change(MyFactionStateChange.FactionMemberSendJoin, faction, faction, player);
+                    Change(MyFactionStateChange.FactionMemberAcceptJoin, faction, faction, player);
+                }
+                if (leads != led && player != founder)
+                    Change(
+                        leads
+                            ? MyFactionStateChange.FactionMemberPromote
+                            : MyFactionStateChange.FactionMemberDemote,
+                        faction,
+                        faction,
+                        player
+                    );
+            }
+        }
+
+        var relations = (before.Relations ?? new()).ToDictionary(
+            one => Pair(one.FactionId1, one.FactionId2),
+            one => one.Relation
+        );
+        HashSet<(long Player, long Faction)> reset = new();
+        foreach (var one in after.Relations ?? new())
+            if (
+                relations.GetValueOrDefault(
+                    Pair(one.FactionId1, one.FactionId2),
+                    Sandbox.Game.MyPerGameSettings.DefaultFactionRelationship
+                ) != one.Relation
+                && now.TryGetValue(one.FactionId1, out var first)
+                && now.TryGetValue(one.FactionId2, out var second)
+            )
+            {
+                Change(StateChange(one.Relation), one.FactionId1, one.FactionId2, 0);
+                // The client also sets the members' own reputations then, so they are sent again.
+                reset.UnionWith(first.Keys.Select(player => (player, one.FactionId2)));
+                reset.UnionWith(second.Keys.Select(player => (player, one.FactionId1)));
+            }
+
+        var reputations = (before.RelationsWithPlayers ?? new()).ToDictionary(
+            one => (one.PlayerId, one.FactionId),
+            one => one.Reputation
+        );
+        return changes
+            + ClusterBroadcastReputations(
+                (after.RelationsWithPlayers ?? new())
+                    .Where(one =>
+                        now.ContainsKey(one.FactionId)
+                        && (
+                            reset.Contains((one.PlayerId, one.FactionId))
+                            || !reputations.TryGetValue(
+                                (one.PlayerId, one.FactionId),
+                                out int reputation
+                            )
+                            || reputation != one.Reputation
+                        )
+                    )
+                    .Select(one => (one.PlayerId, one.FactionId, one.Reputation))
+            );
+    }
+
+    /// <summary>SE-3297: players' reputations with factions, for this node's clients. They show no message for it.</summary>
+    public static int ClusterBroadcastReputations(
+        IEnumerable<(long Player, long Faction, int Reputation)> reputations
+    )
+    {
+        int changes = 0;
+        foreach (var player in reputations.GroupBy(one => one.Player))
+        {
+            List<MyFactionCollection.MyReputationChangeWrapper> list = player
+                .Select(one => new MyFactionCollection.MyReputationChangeWrapper
+                {
+                    FactionId = one.Faction,
+                    RepTotal = one.Reputation,
+                })
+                .ToList();
+            MyMultiplayer.RaiseStaticEvent(
+                (IMyEventOwner x) => MyFactionCollection.AddFactionPlayerReputationSuccess,
+                player.Key,
+                list,
+                ReputationChangeReason.None
+            );
+            changes += list.Count;
+        }
+        return changes;
+    }
+
+    private static Dictionary<long, bool> Members(MyObjectBuilder_Faction faction) =>
+        (faction.Members ?? new()).ToDictionary(
+            member => member.PlayerId,
+            member => member.IsLeader
+        );
+
+    private static (long, long) Pair(long a, long b) => a < b ? (a, b) : (b, a);
+
+    private static MyFactionStateChange StateChange(MyRelationsBetweenFactions relation) =>
+        relation switch
+        {
+            MyRelationsBetweenFactions.Enemies => MyFactionStateChange.DeclareWar,
+            MyRelationsBetweenFactions.Neutral => MyFactionStateChange.AcceptPeace,
+            _ => MyFactionStateChange.AcceptFriendRequest,
+        };
 
     /// <summary>
     /// Thin private-event access adapter that raises the original success events on a replica; it contains
