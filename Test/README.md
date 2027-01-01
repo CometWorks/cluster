@@ -236,11 +236,13 @@ node at 80 m/s: no station, parked ship or working ship of the base may change i
 `python Test/near_pass_scenario.py` (P2-NEAR-PASS, SE-3055), one client: the same with a big ship, whose path comes within
 150 m of a small parked ship and 260 m of a station. The ship goes to their node and they stay. About five minutes.
 
-`python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
-the test station spawned as a dynamic grid and pushed at a set velocity. The first three cases have no client. A ship of node-2 flies at a station
+`python Test/unit_contact_scenario.py [--cases base,headon,flyby,swarm,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
+the test station spawned as a dynamic grid and pushed at a set velocity. The first four cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a
 contact course and one node simulates both while the gap between their spheres is still open. A ship that passes the
-station 600 m to the side, beyond a pilot's reach at that speed, stays on its node. `rest` and `dock` have two
+station 600 m to the side, beyond a pilot's reach at that speed, stays on its node. `swarm` (SE-3476) flies four ships back and forth between one
+ship of each node: with `unit.contactSwarm=false` they change nodes at each end, with the default all six come onto one
+node and stay. `rest` and `dock` have two
 clients: one seated in its ship, the other on foot beside a station of the other node, 12 m from the ship. With
 `unit.contactAtRest=false` the two units stay on two nodes; with the default one of them is granted as parked before
 anything moves, and the ship pushed at the station at 3 m/s is stopped by it. `--cases rider` runs alone: the ship is

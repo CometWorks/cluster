@@ -2406,6 +2406,33 @@ How it orders with the other rules:
   node that a fleet flew to therefore keeps the fleet's manned ships after they leave, over its load budget too,
   until a drain, a rotation or the region tier moves them.
 
+**Swarms.** Three or more units that fly and that contact courses link are a swarm, and it comes onto one node (SE-3476,
+`ClusterRegistry/UnitSwarms.cs`). In a swarm of equal drones a unit has another partner every few seconds. When each pair
+picked its keeper by itself, the drones kept changing nodes: on a live cluster one moved 14 times in 24 minutes, mostly
+between two regions.
+
+- A link lasts for `unit.contactQuietSeconds` after the course ended. A unit that stops for less than that stays in its
+  swarm.
+- Only a unit on a contact course with another of its swarm moves, and the move goes to the swarm's node.
+- The swarm goes to the region where most players of it are, then to a node that stays in its load budget with the whole
+  swarm (a node that would have to take units in only counts up to 85 % of the budget), then to the node that has most
+  of it. When no node has room, the last rule decides.
+- A swarm that flies at a station or at another unit that can't move comes to that one's node. It also comes to
+  a parked ship that would be the keeper, unless the swarm has more players aboard. Of several parked ships on different
+  nodes, the one with most players aboard decides, then the biggest, and the others come to the swarm.
+- A player's ship at `unit.passMps` or more that flies past slower units takes none of them along (SE-3055). While it is
+  in their swarm, only the slower units decide on the node, without its players and escorts, and a parked ship keeps its
+  node. A ship that is held on its node (a pin, a summons) is no such ship.
+- The other rules leave a swarm alone that this rule moved. When its node is over the load budget and another node of the
+  region has room for all of it, spread may move a unit, and the rest follows.
+- Two units alone go by the rule above, and so does a unit of a swarm on a course with one that keeps its node. A swarm
+  between two stations of two nodes therefore still changes nodes.
+- `unit.contactSwarm` = false turns this off. The grant's log line ends with `a swarm of 24 units comes together on
+  node-2`.
+
+Self-tests `contact-swarm` and `contact-swarm-passing`, model [ContactSwarm](../Models/ContactSwarm/README.md), rig
+`Test/unit_contact_scenario.py --cases swarm`.
+
 **Units at rest.** A ship that is parked next to a unit of another node needs no contact course to get into it.
 From 12 m away a small ship is at a connector 2 to 4 s after its pilot touches the controls, and the order needs the
 ship's first report, a heartbeat, a pass and the takeover: up to 5.3 s. So units at rest come together before
@@ -2508,8 +2535,9 @@ node whatever their players' regions). Three things differ:
 - The mover's players play across the region link from then on, like every player whose body is in another region:
   one more round trip of the link on everything they do, and the cross-region notice in chat. So the players choose
   the keeper. A station stays. Else the unit with more connected players aboard keeps (bots count for nothing),
-  else the keeper of a resting pair. Like the rest rule this ranks units one by one, so three units near each other
-  end on the node of the same one. The grant's log line ends with `a region move, home<-eu`.
+  else the keeper of a resting pair. Like the rest rule this ranks units one by one, so three resting units near each
+  other end on the node of the same one. Three that fly are a swarm (see above). The grant's log line
+  ends with `a region move, home<-eu`.
 - The region tier takes the mover home (see "Region tier"). The contact move counts as a region move there, so the
   mover stays for the tier's 600 s at least, and for as long as it is within `unit.contactMeters` of a unit that a
   player of the other region is at. A unit without a player aboard has no home: it follows its nearest player, as
@@ -3215,7 +3243,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `lookahead.maxSpeed` | unset | the world's top speed in m/s (360 with Relative Top Speed at 360 m/s): the closing speed of a contact course counts up to twice this; unset: no bound but the nodes' fast limit (Registry; the nodes skip the key) |
 | `unit.contactHeld` | true | a unit comes to a ship that a summons holds on its node (remote control, a terminal or camera used from afar, a respawn) when that ship approaches it to dock; false: such a ship passes through a unit of another node until the hold ends (Registry, SE-3026) |
 | `unit.contactHeldSeconds` | 120 | a unit comes to a held ship at most once in this time (Registry, SE-3026) |
-| `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
+| `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended, and the two stay linked in a swarm for as long (Registry) |
+| `unit.contactSwarm` | true | three or more flying units linked by contact courses come onto one node; false: each pair picks its keeper by itself (Registry, SE-3476) |
 | `unit.refusedSeconds` | 300 | the longest wait after a move that failed with the unit standing still (SE-3377, see "Large units over a slow link"), and a takeover its target refused for 20 s or longer, for a grid in the way as a rule, is not ordered again for this long unless the unit moves; 0: at once (Registry, SE-3230) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
