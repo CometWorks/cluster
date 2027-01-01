@@ -886,6 +886,9 @@ internal sealed partial class DirectGateway
     /// stays until the quiet time after the two parted or the hold ended, and comes to a held ship again no sooner than
     /// <c>unit.contactHeldSeconds</c> (120 s) after the last time.
     ///
+    /// A player's ship at <c>unit.passMps</c> or more is the mover of a pair with a slower unit, whatever their sizes
+    /// (SE-3055), unless it is pinned or summoned.
+    ///
     /// The horizon covers the time from the units crossing its distance to the mover running on the keeper's node.
     /// The owner measures a place once a second, its heartbeat carries it once a second and this pass runs once a
     /// second, so the grant comes up to 3 s after the crossing, 1.5 s on average. From the grant to the unit running
@@ -990,7 +993,8 @@ internal sealed partial class DirectGateway
                     aboard.GetValueOrDefault(row.Unit),
                     UnitContactAtRestOn && !moving && Crewed(row, place),
                     StaysHere(row),
-                    manned.Contains(row.Unit)
+                    manned.Contains(row.Unit),
+                    pinned(row.Unit)
                 )
             );
         }

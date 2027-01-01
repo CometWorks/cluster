@@ -2102,7 +2102,7 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   still loads offline units and keeps loaded ones from unloading, and gets the unit once it slows down near it. A unit
   that is as fast, like a drone beside the player's ship, goes with the player as before. A ship about to dock or hit
   something comes to that unit's node by the contact course, and so does one that flies close to it, whatever its
-  heading. Nothing brings a player on foot or a ship held by a pin or a summons there, so a unit still comes to those
+  heading and however small that unit is. Nothing brings a player on foot or a ship held by a pin or a summons there, so a unit still comes to those
   from as far as they fly in `unit.contactSeconds`. A retiring node's units leave it whoever is near. Without the
   contact course (`unit.contactSeconds` 0) this rule is off. On
   a live cluster, placement moved static bases 2,525 times in 7 hours, and 543 of these moves took a base back to a
@@ -2289,6 +2289,9 @@ without players aboard: the rest rule, the players' meeting and the nearest-play
 
 The mover is granted to the keeper's node and the units are not merged. The keeper is chosen as for a resting pair.
 A moving unit reports no grid boxes, so its union box counts as its volume.
+A player's ship at `unit.passMps` or more is the mover when the other unit is slower, whatever their sizes (SE-3055), or
+a big ship that flies by would take the small ships parked at a base along. This doesn't count for a ship that a pin or a
+summons holds on its node.
 
 The horizon covers the time from the units crossing that gap to the mover running on the keeper's node. The owner
 measures the place of every unit it simulates once a second, its heartbeat carries the places once a second and

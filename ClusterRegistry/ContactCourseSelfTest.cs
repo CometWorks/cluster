@@ -117,6 +117,48 @@ internal static partial class SelfTest
         );
         Check(Near(200, 60, other: 60) == "", "two fast units side by side stay as they are");
 
+        // The same for a parked ship, however much bigger the player's ship is, also when it flies straight at it.
+        static string Parked(
+            double pass = 30,
+            bool manned = true,
+            bool held = false,
+            double speed = -80,
+            double parked = 0,
+            string region = "eu",
+            bool home = false
+        ) =>
+            string.Join(
+                " ",
+                UnitContactCourse
+                    .Pairs(
+                        [
+                            Craft(1, "one", 0, vx: parked, size: 5),
+                            Craft(2, "two", 300, vx: speed, size: 50, region: region) with
+                            {
+                                Manned = manned,
+                                Held = held,
+                                StaysHome = home,
+                                Players = manned ? 1 : 0,
+                            },
+                        ],
+                        50,
+                        6,
+                        regionSeconds: 10,
+                        pass: pass
+                    )
+                    .Select(pair => $"{pair.Mover.Unit}>{pair.Keeper.Unit}")
+            );
+        Check(Parked() == "2>1", "a fast ship comes to a smaller parked one: " + Parked());
+        Check(Parked(region: "us") == "2>1", "from another region too, with its player aboard");
+        Check(Parked(pass: 0) == "1>2", "not without the limit, where the smaller one comes");
+        Check(Parked(manned: false) == "1>2", "nor without a player aboard");
+        Check(Parked(held: true) == "1>2", "nor when it is held on its node");
+        Check(Parked(region: "us", home: true) == "1>2", "nor when it stays home in its region");
+        Check(
+            Parked(parked: 40) == "1>2",
+            "two fast ships go by their size, whoever is aboard them"
+        );
+
         // Head-on, each at half the closing speed: a pair once the gap is the closing speed times the horizon, at
         // least the contact range. 720 m/s is two ships at a top speed of 360 m/s.
         foreach (double closing in new[] { 5.0, 20, 100, 200, 600, 720 })

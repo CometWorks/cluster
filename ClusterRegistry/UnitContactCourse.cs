@@ -22,7 +22,8 @@ internal static class UnitContactCourse
     /// when the owner sent none. <see cref="Crewed"/>: a ship (no static grid) that a player of its node is aboard
     /// or beside, on foot within the contact range, so it may fly off at any moment. <see cref="StaysHome"/>: a unit at
     /// home that stays there (SE-3063), so the other one of a pair of two regions comes to it.
-    /// <see cref="Manned"/>: a player is aboard, bots included.</summary>
+    /// <see cref="Manned"/>: a player is aboard, bots included. <see cref="Held"/>: a pin or a summons keeps it on its
+    /// node.</summary>
     internal readonly record struct Craft(
         UnitRestPlacement.Body Body,
         double[] Sphere,
@@ -34,7 +35,8 @@ internal static class UnitContactCourse
         int Players = 0,
         bool Crewed = false,
         bool StaysHome = false,
-        bool Manned = false
+        bool Manned = false,
+        bool Held = false
     );
 
     /// <summary>The keeper of a pair of two regions. The mover's players play across the region link from then on,
@@ -53,11 +55,18 @@ internal static class UnitContactCourse
             : UnitRestPlacement.Keeps(a, b);
 
     /// <summary>Whether <paramref name="a"/> keeps its node and <paramref name="b"/> comes to it: the rest rule's
-    /// keeper in a region; between two regions the one that stays home, else <see cref="KeepsAcross"/>.</summary>
-    internal static bool Keeps(Craft a, Craft b) =>
-        a.Region == b.Region ? UnitRestPlacement.Keeps(a.Body, b.Body)
-        : a.StaysHome != b.StaysHome ? a.StaysHome
+    /// keeper in a region; between two regions the one that stays home, else <see cref="KeepsAcross"/>. A player's ship
+    /// at <paramref name="pass"/> m/s or more takes no slower unit along (SE-3055), however small that one is: the ship
+    /// goes to its node, unless the ship is held on its own. 0: size alone counts.</summary>
+    internal static bool Keeps(Craft a, Craft b, double pass = 0) =>
+        a.Region != b.Region && a.StaysHome != b.StaysHome ? a.StaysHome
+        : Passes(b, a, pass) && !b.Held ? true
+        : Passes(a, b, pass) && !a.Held ? false
+        : a.Region == b.Region ? UnitRestPlacement.Keeps(a.Body, b.Body)
         : KeepsAcross(a.Body, a.Players, b.Body, b.Players);
+
+    private static bool Passes(Craft ship, Craft other, double pass) =>
+        pass > 0 && ship.Manned && ship.Speed >= pass && other.Speed < pass;
 
     /// <summary>The direction a unit moves in, from its place at the last pass (<paramref name="seen"/>, with the
     /// heading known then) to <paramref name="at"/>; null on first sight. A place that did not change is the same
@@ -161,13 +170,10 @@ internal static class UnitContactCourse
         }
         if (gap <= meters)
             return (Math.Max(0, gap), closing, Contact());
-        bool Passes(Craft ship, Craft other) =>
-            pass > 0
-            && ship.Manned
-            && ship.Speed >= pass
-            && other.Speed < pass
+        bool TurnsIn(Craft ship, Craft other) =>
+            Passes(ship, other, pass)
             && gap <= Math.Min(meters + steer * seconds * seconds / 2, ship.Speed * seconds);
-        if (Passes(a, b) || Passes(b, a))
+        if (TurnsIn(a, b) || TurnsIn(b, a))
             return (gap, closing, Contact());
         if (closing <= 0 || gap > closing * seconds)
             return null;
@@ -223,7 +229,7 @@ internal static class UnitContactCourse
             double horizon = regions ? regionSeconds : seconds;
             if (Course(a, b, meters, horizon, steer, top, pass) is not var (gap, closing, contact))
                 continue;
-            (Craft keeper, Craft mover) = Keeps(a, b) ? (a, b) : (b, a);
+            (Craft keeper, Craft mover) = Keeps(a, b, pass) ? (a, b) : (b, a);
             double within = (regions ? regionTakeover : takeover) + Math.Max(a.Age, b.Age);
             pairs.Add(
                 (
