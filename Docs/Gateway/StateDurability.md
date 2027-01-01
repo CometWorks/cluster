@@ -297,6 +297,8 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
     property by property, with the live state. It was shown to fail by removing one `Touch`.
   - In production, every write also audits a rotating slice of every table: stored bytes against
     the live serialisation (`CLUSTER_STORE_AUDIT_BUDGET`, default 50 rows per table).
+    A table's slice ends early after 512 KB (SE-3423): 50 unit saves are several MB, and reading and
+    serializing them after every commit filled the heap with garbage.
   - A row changed without being recorded is logged (`WARNING: registry store audit: ...`) and
     repaired by the next write.
   - `/registry/status` reports `storeAudited` and `storeAuditRepairs`.
