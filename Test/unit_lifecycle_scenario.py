@@ -43,6 +43,9 @@ Opt-in (not in the default run):
                 the bench world's grids left without a unit (a third regular node): its frame rate
                 with a unit loaded (the resting case's pad and ship) over 30 s, whether it goes dormant again once the unit is unloaded, and whether it
                 wakes before the unit's load lands (the node log's dormant= lines against marks the rig writes)
+  asleep        SE-3463, in the planet world, so run it alone: small wrecks fall asleep on the ground and keep the
+                acceleration of their last step. They count as at rest, so their units go offline without the wait
+                for offline.observeSeconds plus a minute
 
 Prints a line per check and PASS or FAIL.
 """
@@ -62,6 +65,7 @@ from datetime import datetime, timezone
 import bench as bench_module
 import scenarios_core
 from cluster import ClusterError, wait_until
+from scenarios_planet import planet_template
 
 N1, N2, WA = "node-1", "node-2", "wa-1"
 CASES = [
@@ -95,8 +99,9 @@ CONFIG = {
     "unit.saveMaxSeconds": "2",
     "offline.observeSeconds": "5",
 }
+WRECKS = 12
 # Cases run only when named in --cases.
-OPT_IN = ["dormancy"]
+OPT_IN = ["dormancy", "asleep"]
 PREFABS = {
     "npc": "C00_Builder_Hauler",
     "encounter": "GE_Ambush",
@@ -1043,6 +1048,57 @@ def case_resting(bench, case: Case) -> None:
     )
 
 
+def case_asleep(bench, case: Case) -> None:
+    """SE-3463: grids that fell asleep while resting have an offline profile, so their units unload without the wait for
+    offline.observeSeconds plus a minute."""
+    ships = node(bench, N1, f"/lifecycle-test-wrecks?count={WRECKS}", "POST")["wrecks"]
+    try:
+        wait_until(
+            lambda: not any(e["active"] for e in state(bench, ships).values()),
+            90,
+            "asleep: the ships fall asleep",
+        )
+    except ClusterError:
+        pass
+    seen = state(bench, ships)
+    keys = ("active", "speed", "spin", "acceleration", "unready")
+    case.record("ships", {s: {k: seen[s][k] for k in keys} for s in ships})
+    asleep = [s for s in ships if not seen[s]["active"]]
+    case.check(
+        "a ship fell asleep with the acceleration of its last step",
+        any(seen[s]["acceleration"] > 0.05 for s in asleep),
+        json.dumps([[seen[s]["active"], seen[s]["acceleration"]] for s in ships]),
+    )
+    case.check(
+        "no ship asleep counts as moving",
+        bool(asleep) and all(seen[s]["unready"] is None for s in asleep),
+        json.dumps([seen[s]["unready"] for s in asleep]),
+    )
+    units = sorted(set(case.units_of(ships).values()) - {0})
+    for unit in units:
+        bench.cluster.post(f"/registry/units/unload?unit={unit}")
+    start = time.monotonic()
+    left: dict[int, float] = {}
+
+    def gone():
+        table = rows(bench)
+        for unit in units:
+            if unit not in left and table.get(unit, {}).get("Offline"):
+                left[unit] = round(time.monotonic() - start, 1)
+        return len(left) == len(units)
+
+    try:
+        wait_until(gone, 120, "asleep: the units go offline")
+    except ClusterError:
+        pass
+    print(f"ASLEEP unload seconds {json.dumps(sorted(left.values()))}", flush=True)
+    case.check(
+        "the units go offline within 30 s",
+        len(left) == len(units) and max(left.values()) < 30,
+        json.dumps(left),
+    )
+
+
 def frames(bench, name: str = N1) -> dict:
     return node(bench, name, "/lifecycle-test-frames")
 
@@ -1370,6 +1426,8 @@ def case_loose(bench, case: Case) -> None:
 
 
 def run(bench, selected: list[str]) -> None:
+    if "asleep" in selected:
+        planet_template(bench)
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
     for index, name in enumerate(selected, start=1):

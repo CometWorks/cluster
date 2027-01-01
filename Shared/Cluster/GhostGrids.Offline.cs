@@ -101,9 +101,39 @@ internal static partial class GhostGrids
             {
                 Log("offline profile of unit " + pair.Key + " not prepared: " + exception.Message);
             }
+            if (!state.Ready && !state.Complete && WallMs - state.SinceMs > limitMs)
+                LogUnfinished(pair.Key, WallMs - state.SinceMs);
             if (state.Complete || WallMs - state.SinceMs > limitMs)
                 state.Ready = true;
         }
+    }
+
+    /// <summary>SE-3463: a unit parks after the whole wait with its offline profile unfinished: says what its grids
+    /// were doing, as a grid in motion or under control has no profile.</summary>
+    private static void LogUnfinished(long unit, long waitedMs)
+    {
+        string reasons;
+        try
+        {
+            reasons = string.Join(
+                ", ",
+                UnitGrids(unit)
+                    .GroupBy(grid => OfflineCompensation.Readiness(grid) ?? "ready")
+                    .Select(group => group.Key + " " + group.Count())
+            );
+        }
+        catch (Exception exception)
+        {
+            reasons = exception.Message;
+        }
+        Log(
+            "unit "
+                + unit
+                + " parks with an unfinished offline profile after "
+                + waitedMs / 1000
+                + " s, grids: "
+                + reasons
+        );
     }
 
     private sealed class ParkedUnit
