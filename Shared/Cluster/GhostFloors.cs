@@ -135,7 +135,9 @@ internal static class GhostFloors
         pose.Translation = floor;
         return new Hold
         {
-            Place = GridPlace.On(grid, pose, body.Physics.LinearVelocity),
+            // At rest on the ship, as it is held. With the speed at which the ship passed, it slid along the deck, or off
+            // it, on the ship's node.
+            Place = GridPlace.On(grid, pose, GridPlace.VelocityAt(grid, floor)),
             Node = node,
             SinceMs = Environment.TickCount64,
         };
