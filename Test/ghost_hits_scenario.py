@@ -10,7 +10,8 @@ station with a gatling turret that picks its own target. Three phases:
    damage back to its ghost.
 2. turret: node-2 builds the ghost again, then the turret is switched on, targets the ghost (it has no body in the
    Havok world) and fires. Its Target Neutrals is off and the wall belongs to an enemy, so it only fires when the new
-   ghost has its owners (SE-3437).
+   ghost has its owners (SE-3437). Before that the wall is given to the turret's owner on node-1 while node-2 shows
+   it: the turret must hold its fire. Given back, it is the enemy's again.
 3. beyond the tolerance: node-2's pose feed is held back and node-1 moves the wall 30 m sideways. The fixed gun fires at
    the ghost where node-2 still shows it; the displayed pose is 30 m from the truth, more than ghost.hitToleranceCm,
    so the true pose decides and the shots miss it: node-1 rejects every hit and the wall takes no damage.
@@ -78,6 +79,11 @@ def watch(bench, wall: int) -> None:
         60,
         "node-2 shows the wall as a ghost",
     )
+
+
+def give(bench, wall: int, owner: int) -> None:
+    node(bench, TARGET, f"/bot-ship-test-owner?grid={wall}&owner={owner}", "POST")
+    time.sleep(1.0)  # the next message of the damage feed
 
 
 def fire(bench, grid: int, seconds: float) -> None:
@@ -205,6 +211,16 @@ def run(bench) -> None:
         "node-2 drops the ghost of the wall",
     )
     watch(bench, wall)
+    give(bench, wall, gunner)
+    hits(bench, SHOOTER, reset=True)
+    fire(bench, turret, TURRET_S)
+    counters = settled(bench)
+    bench.check(
+        "own wall: the turret holds its fire",
+        counters["sent"] == 0,
+        json.dumps({"sent": counters["sent"]}),
+    )
+    give(bench, wall, target)
     phase(bench, wall, turret, "turret", TURRET_S)
 
     # Beyond the tolerance: node-2 keeps showing the wall where it was, node-1 moves it out of the line of fire.
