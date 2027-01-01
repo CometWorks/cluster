@@ -618,6 +618,13 @@ target decides for each grid, and one that can't be kept is built again alone:
   goes on. The game doesn't clear the links of `MyFixedGrids` when a grid closes, so `GroupLinks` does it when the grid
   leaves the scene, where the game empties the other groups. Left there, the closed grid's link shares its id with the new grid's, and the sweep of closed grids
   (`GroupPoolScrubber`) broke half of the new one: a NullReferenceException at a later start (SE-3407).
+- **Docked grids that are both kept.** The link between two docked connectors is a Havok constraint that only the grid of
+  the connector that made it knows. The bodies come back one grid at a time, and a constraint can't go in before both of
+  its grids are there. When the grid that knows the link came first, nobody added it later: the two stayed docked by
+  their state, one unit with nothing that held it together (SE-3458). Once all bodies are back, `HoldKept` makes each
+  link anew for the place the grids have then. Saves made before this fix can have docked grids far apart, and the game
+  docks such a pair again at the distance it finds. `FarDocks` undocks connectors that are more than 50 m apart, here
+  and whenever the game is about to connect a loaded pair, so that they become two units.
 - **Pilots.** The bodies come from the unit's state and sit down in the seats that are there.
 - **Mods' logic.** The logic of a block or grid ends and starts anew from the unit's state, as a build does it, since its
   memory is that of a copy that did nothing. All of the unit's logic ends before any starts: a mod can keep a table of

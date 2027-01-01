@@ -25,11 +25,12 @@ internal static class DockHandoverRoutes
 {
     public static void Register()
     {
-        // POST /dock-handover-test-spawn?x=&y=&z=[&static=false] - (x,y,z) is the site's spawn point, 4 m above the pit
+        // POST /dock-handover-test-spawn?x=&y=&z=[&static=false][&first=docked|geared] - (x,y,z) is the site's spawn point, 4 m above the pit
         // floor. A 7x7 base slab on the floor, static like a station pad unless static=false, carries a connector with
         // a ship above it (docked), a landing gear grid (geared), a magnetic plate grid (plate) and two loose armor
         // ships (resting, resting2); two landing gear grids stand on the rock beside it (voxelGear, voxelGear2).
-        // Nothing is linked yet: the scenario connects and locks once all rest.
+        // Nothing is linked yet: the scenario connects and locks once all rest. first= is the grid that is built
+        // first: it has the lowest entity id and becomes the root of their unit (SE-3458).
         TestRoutes.Add(
             "POST",
             "/dock-handover-test-spawn",
@@ -41,10 +42,11 @@ internal static class DockHandoverRoutes
                     TestRoutes.Double(context, "z")
                 );
                 bool isStatic = TestRoutes.Query(context, "static", "true") != "false";
+                string first = TestRoutes.Query(context, "first", "base");
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(spawn, isStatic))
+                    TestRoutes.OnGameThread(() => Spawn(spawn, isStatic, first))
                 );
             }
         );
@@ -108,6 +110,29 @@ internal static class DockHandoverRoutes
                 );
             }
         );
+        // POST /dock-connect-test?connector= - SE-3458: docks the connector with the one it faces, and is the one of the
+        // two that holds the link (the game's "master").
+        TestRoutes.Add(
+            "POST",
+            "/dock-connect-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "connector");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Dock(id)));
+            }
+        );
+        // POST /dock-far-test?ship=&base=&meters= - SE-3458: both grids are built again from their own saves, docked to
+        // each other, with the ship that far off: what a save has after the link was lost.
+        TestRoutes.Add(
+            "POST",
+            "/dock-far-test",
+            context =>
+            {
+                long[] ids = [TestRoutes.Long(context, "ship"), TestRoutes.Long(context, "base")];
+                double meters = TestRoutes.Double(context, "meters");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Apart(ids, meters)));
+            }
+        );
         // GET /dock-handover-test-state?grids=a,b,..&base= - each grid's pose, motion, connectors and gears, and its
         // pose in the base grid's frame.
         TestRoutes.Add(
@@ -126,7 +151,7 @@ internal static class DockHandoverRoutes
         );
     }
 
-    private static object Spawn(Vector3D spawn, bool isStatic)
+    private static object Spawn(Vector3D spawn, bool isStatic, string first)
     {
         Vector3D floor = spawn - new Vector3D(0, 4, 0);
         Vector3D origin = floor + new Vector3D(0, 1.45, 0);
@@ -229,8 +254,11 @@ internal static class DockHandoverRoutes
         voxelGear.Add<MyObjectBuilder_LandingGear>("LargeBlockLandingGear", 0, -2, 0).AutoLock =
             false;
 
-        MyEntity baseGrid = slab.Build(),
-            dockedGrid = docked.Build();
+        MyEntity dockedGrid = first == "docked" ? docked.Build() : null,
+            gearedGrid = first == "geared" ? geared.Build() : null,
+            baseGrid = slab.Build();
+        dockedGrid ??= docked.Build();
+        gearedGrid ??= geared.Build();
         var uranium = RichTestHarness.NewItem<MyObjectBuilder_Ingot>("Uranium");
         RichTestHarness.Fill<MyReactor>(baseGrid, (uranium, 10));
         RichTestHarness.Fill<MyReactor>(dockedGrid, (uranium, 10));
@@ -238,12 +266,56 @@ internal static class DockHandoverRoutes
         {
             @base = baseGrid.EntityId,
             docked = dockedGrid.EntityId,
-            geared = geared.Build().EntityId,
+            geared = gearedGrid.EntityId,
             plate = plate.Build().EntityId,
             resting = resting.Build().EntityId,
             resting2 = resting2.Build().EntityId,
             voxelGear = voxelGear.Build().EntityId,
             voxelGear2 = voxelGear2.Build().EntityId,
+        };
+    }
+
+    private static object Dock(long id)
+    {
+        var block = (MyShipConnector)MyEntities.GetEntityById(id);
+        if (block.m_other is { } other && !block.Connected && !block.IsMaster)
+        {
+            // The game always takes the same one of two: here the other one, as a small ship docked to a large one is.
+            block.Detach();
+            block.IsMaster = true;
+            other.IsMaster = false;
+            block.CreateConstraint(other);
+        }
+        if (block.IsMaster)
+            block.TryConnect();
+        return new { connected = block.Connected, master = block.IsMaster };
+    }
+
+    private static object Apart(long[] ids, double meters)
+    {
+        var builders = new List<MyObjectBuilder_CubeGrid>();
+        foreach (long id in ids)
+        {
+            var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+            builders.Add((MyObjectBuilder_CubeGrid)grid.GetObjectBuilder());
+        }
+        int docked = builders
+            .SelectMany(grid => grid.CubeBlocks)
+            .OfType<MyObjectBuilder_ShipConnector>()
+            .Count(block => block.ConnectedEntityId != 0);
+        MyPositionAndOrientation at = builders[0].PositionAndOrientation.Value;
+        at.Position.X += meters;
+        builders[0].PositionAndOrientation = at;
+        MyEntities.RemapObjectBuilderCollection(builders);
+        foreach (MyObjectBuilder_CubeGrid grid in builders)
+            MyEntities.CreateFromObjectBuilderAndAdd(grid, false);
+        foreach (long id in ids)
+            MyEntities.GetEntityById(id).Close();
+        return new
+        {
+            docked,
+            ship = builders[0].EntityId,
+            @base = builders[1].EntityId,
         };
     }
 
@@ -414,6 +486,9 @@ internal static class DockHandoverRoutes
                         other = ((IMyShipConnector)connector).OtherConnector?.EntityId ?? 0,
                         // False until its first UpdateOnceBeforeFrame, which re-forms a saved link before any physics step.
                         updated = connector.ConnectionStateUpdated,
+                        // SE-3458: what holds the two together is in the Havok world.
+                        held = connector.m_constraint is { InWorld: true },
+                        master = connector.IsMaster,
                     })
                     .ToArray(),
                 gears = grid.GetFatBlocks()
@@ -423,6 +498,7 @@ internal static class DockHandoverRoutes
                         block = gear.EntityId,
                         lockMode = gear.LockMode.ToString(),
                         attached = gear.GetAttachedEntity()?.EntityId ?? 0,
+                        held = ((MyLandingGear)gear).m_constraint is { InWorld: true },
                     })
                     .ToArray(),
             };

@@ -403,6 +403,7 @@ internal static partial class GhostGrids
             if (ghosts[i].BuiltFor != 0)
                 KeptView.TellUnsynced(grid);
         }
+        HoldKept(ghosts.Select(ghost => ghost.Entity).ToList());
         if (parts is { } mixed)
         {
             AddBuilt(mixed.Created);
@@ -421,6 +422,36 @@ internal static partial class GhostGrids
         ForgetCloses(unit, whole.Select(builder => builder.EntityId), whole.Length);
         SeenStamp(stamp);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+    }
+
+    /// <summary>SE-3458, game thread, all kept grids of the unit have their bodies back: docked connectors hold their grids
+    /// together again. <see cref="EnableBodies"/> can't add a link whose other grid is still out of the world, and only the
+    /// grid of the connector that made the link knows it, so nobody added it later: the two stayed docked by their state and
+    /// drifted apart. The link is made anew for the place the grids have now: they may have docked differently on the other
+    /// node. Gears lock again after this (<see cref="LandingGearRelock"/>).</summary>
+    private static void HoldKept(List<MyCubeGrid> kept)
+    {
+        if (kept.Count < 2)
+            return;
+        foreach (MyCubeGrid grid in kept)
+        foreach (MyShipConnector block in grid.GetFatBlocks<MyShipConnector>())
+            if (
+                block is { IsMaster: true, Connected: true, m_other: { } other }
+                && other.CubeGrid != grid
+                && kept.Contains(other.CubeGrid)
+            )
+                if (FarDocks.Apart(block, other))
+                    LetGoFar(block, other);
+                else
+                    Try(block, block.RecreateConstraintInternal);
+    }
+
+    private static void LetGoFar(MyShipConnector block, MyShipConnector other)
+    {
+        LetGo(block, other);
+        DropLinks(block, other);
+        DropLinks(other, block);
+        FarDocks.Undock(block, other);
     }
 
     private static void MoveTo(MyCubeGrid grid, MyObjectBuilder_CubeGrid builder)
