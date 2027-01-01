@@ -19,6 +19,8 @@ struct State {
     /// Users whose P2P session is accepted and not closed: Steam delivers only their packets.
     open: HashSet<u64>,
     closed: Vec<u64>,
+    /// A player's new connection is being set up.
+    arriving: bool,
     auth_begun: Vec<(u64, Vec<u8>)>,
     auth_ended: Vec<u64>,
     groups: Vec<(u64, u64)>,
@@ -97,6 +99,9 @@ impl SteamApi for Fake {
     }
     fn send_queue(&self, _user: u64) -> (usize, usize) {
         (self.0.lock().unwrap().queued, 0)
+    }
+    fn p2p_arriving(&self, _user: u64) -> bool {
+        self.with(|s| s.arriving)
     }
     fn begin_auth(&mut self, user: u64, ticket: &[u8]) -> i32 {
         self.with(|s| s.auth_begun.push((user, ticket.to_vec())));
@@ -316,6 +321,40 @@ fn close_keeps_the_rejoin_grace_then_ends_the_session() {
     worker.step(t2 + Duration::from_secs(29));
     assert!(fake.with(|s| s.closed.is_empty()));
     worker.step(t2 + Duration::from_secs(31));
+    assert_eq!(fake.with(|s| s.closed.clone()), vec![USER]);
+}
+
+/// SE-3394: the failure Steam reports for the old session falls into the setup of the restarted game's connection.
+#[test]
+fn a_late_failure_of_the_old_session_leaves_the_rejoin_alone() {
+    let (registry, mut worker, mailbox, fake, _shared) = setup("late-failure");
+    let t0 = Instant::now();
+    let session = join(&registry, &mut worker, &mailbox, &fake, t0);
+    mailbox.send(WorkerCmd::Disconnect { client_id: USER, session, reason: "gateway".into() });
+    worker.step(t0);
+    registry.expect(types::CLIENT_EVENT).unwrap();
+    let t1 = t0 + Duration::from_secs(15);
+    fake.with(|s| s.callbacks.push(SteamCallback::ConnectFail { user: USER, error: 4 }));
+    worker.step(t1);
+    assert!(fake.with(|s| s.closed.is_empty()), "the connection that is being set up stays");
+    fake.with(|s| s.incoming.push_back((USER, 2, game(14, b"again"))));
+    worker.step(t1 + Duration::from_secs(2));
+    registry.expect(types::JOIN_REQUEST).expect("the rejoin's login arrives");
+}
+
+/// SE-3394: the end of the rejoin grace waits for a connection that is being set up, but not forever.
+#[test]
+fn the_rejoin_grace_waits_for_a_player_who_is_connecting() {
+    let (registry, mut worker, mailbox, fake, _shared) = setup("arriving");
+    let t0 = Instant::now();
+    join(&registry, &mut worker, &mailbox, &fake, t0);
+    fake.with(|s| s.callbacks.push(SteamCallback::ConnectFail { user: USER, error: 4 }));
+    worker.step(t0);
+    fake.with(|s| s.arriving = true);
+    worker.step(t0 + Duration::from_secs(31));
+    worker.step(t0 + Duration::from_secs(59));
+    assert!(fake.with(|s| s.closed.is_empty()));
+    worker.step(t0 + Duration::from_secs(61));
     assert_eq!(fake.with(|s| s.closed.clone()), vec![USER]);
 }
 

@@ -40,6 +40,8 @@ const CHANNELS: [u8; 2] = [0, 2];
 const MAXIMUM_PACKET: usize = 1024 * 1024 + 1024;
 /// How long a detached Steam session stays open for the player to come straight back (C#).
 const REJOIN_GRACE: Duration = Duration::from_secs(30);
+/// How much longer it stays open while the returning player's connection is being set up (SE-3394).
+const ARRIVAL_LIMIT: Duration = Duration::from_secs(30);
 const PUBLISH_INTERVAL: Duration = Duration::from_secs(5);
 /// StartSessionMaintenance: Steam P2P has no disconnect event of its own.
 const SILENCE_LIMIT: Duration = Duration::from_secs(180);
@@ -278,6 +280,10 @@ pub trait SteamApi {
     fn p2p_route(&self, _user: u64) -> Option<P2pRoute> {
         None
     }
+    /// SE-3394: someone is connecting to this user's session: it has a remote address but isn't active yet.
+    fn p2p_arriving(&self, _user: u64) -> bool {
+        false
+    }
     /// EBeginAuthSessionResult; 0 is OK.
     fn begin_auth(&mut self, user: u64, ticket: &[u8]) -> i32;
     fn end_auth(&mut self, user: u64);
@@ -463,6 +469,11 @@ impl SteamApi for RealSteam {
         let state = self.networking.get_p2p_session_state(steamworks::SteamId::from_raw(user))?;
         let remote = state.remote_ip.zip(state.remote_port).map(|(ip, port)| std::net::SocketAddrV4::new(ip, port));
         Some(P2pRoute { relay: state.using_relay, remote })
+    }
+
+    fn p2p_arriving(&self, user: u64) -> bool {
+        // Towards a player who is gone, Steam connects without an address.
+        self.networking.get_p2p_session_state(steamworks::SteamId::from_raw(user)).is_some_and(|state| !state.connection_active && state.remote_ip.is_some())
     }
 
     fn begin_auth(&mut self, user: u64, ticket: &[u8]) -> i32 {
@@ -952,9 +963,13 @@ impl<A: SteamApi> SteamWorker<A> {
             }
             SteamCallback::ConnectFail { user, error } => {
                 let reason = format!("steam-session-failed: {}", p2p_error(error));
-                self.hard_close(user, &reason);
                 if let Some(pending) = self.pending_by_user.get(&user).and_then(|c| self.pending.get_mut(c)) {
                     pending.gone = true;
+                    self.hard_close(user, &reason);
+                } else if self.is_booted(user, now) {
+                    self.hard_close(user, &reason);
+                } else {
+                    self.session_failed(user, &reason, now);
                 }
                 self.drop_client(user, reason);
             }
@@ -1272,6 +1287,16 @@ impl<A: SteamApi> SteamWorker<A> {
         self.drop_client(user, detail.to_owned());
     }
 
+    /// SE-3394: Steam reports the end of a player's session about 15 s after they left. A player who restarted the game may
+    /// be connecting again by then, and closing the P2P session would end that new connection and lose its login. So it
+    /// stays open for the rejoin grace, like a detached one.
+    fn session_failed(&mut self, user: u64, reason: &str, now: Instant) {
+        self.api.end_auth(user);
+        self.p2p.entry(user).or_default().get_or_insert(now);
+        self.publish_dirty = true;
+        eprintln!("The Steam session with {user} failed, kept open for a rejoin: {reason}");
+    }
+
     /// Removes the relay session and tells C#.
     fn drop_client(&mut self, user: u64, detail: String) {
         self.stabilizer.engine.close(user);
@@ -1530,8 +1555,9 @@ impl<A: SteamApi> SteamWorker<A> {
         let expired: Vec<u64> = self
             .p2p
             .iter()
-            .filter(|(_, detached)| detached.is_some_and(|at| now.duration_since(at) >= REJOIN_GRACE))
-            .map(|(&user, _)| user)
+            .filter_map(|(&user, detached)| Some((user, now.duration_since((*detached)?))))
+            .filter(|&(user, age)| age >= REJOIN_GRACE && (age >= REJOIN_GRACE + ARRIVAL_LIMIT || !self.api.p2p_arriving(user)))
+            .map(|(user, _)| user)
             .collect();
         for user in expired {
             self.hard_close(user, "the rejoin grace expired");

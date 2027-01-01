@@ -142,6 +142,28 @@ attempt 1, 3 for 3 (the revocation leg twice, the ban leg once), where the same 
 2 before. The banned rejoin is now refused with a real `JOIN_RESULT{BannedByAdmins}` instead of a
 silent timeout, so the lane asserts that reason strictly.
 
+**A second race of the same kind (SE-3394, 2027-01-01).** The deferred close left two moments in which
+it still hit a player who was coming back. When a player leaves, Steam on the Gateway's side tries to
+reach them again and reports a failed session (`k_EP2PSessionErrorTimeout`) about 15 s later. A
+restarted game sends its first packet about 12 s after the old one ended, so its connection is often
+being set up at that moment. The Gateway closed the P2P session on the failure, and with it the new
+connection and its login. The client waited 15 s and went back to the main menu, and the Gateway never
+logged a session request. The end of the 30 s grace had the same race.
+
+Now a late failure ends the login and the relay session but keeps the P2P session open for the grace.
+At the end of the grace the Gateway waits up to 30 s more while someone is connecting, which Steam
+shows as a session that isn't active yet but has a remote address. Measured with a small program on
+Steam's P2P interface, two hosts, a clean leave and a new process after the given time, three servers
+with each rule and two rounds:
+
+| First packet after the leave | Old rule | New rule |
+|---|---|---|
+| 11.5 s | 0 of 6 connected | 6 of 6 |
+| 12.5 s | 0 of 6 | 6 of 6 |
+| 10.5, 12, 25, 27 and 28.5 s | 30 of 30 | 30 of 30 |
+
+With the first half of the change alone, 4 of 4 rejoins after 25 s failed when the grace ended.
+
 Two more defects surfaced in the same log and are fixed with it:
 
 - **A pending join was aged out of its own backlog.** `client-backlog-expired` fires when the client
