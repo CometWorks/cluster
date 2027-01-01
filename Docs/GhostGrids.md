@@ -2067,7 +2067,10 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
 - A unit with a connected client aboard who is still loading the world stays on its node (SE-3010): no grant (a
   nearer player, spread, a pin, a summons, a rest pair) and no unload. The Gateway sees the end of loading as the
   client's CLIENT_READY. The source can't hand a loading client over, so a flip ended its session and the client
-  landed in the main menu. The wait ends once the session is `CLUSTER_CLIENT_LOADING_SILENCE_SECONDS` (600) old. A
+  landed in the main menu. A grant given before the client connected is withdrawn in the next placement pass
+  (SE-3436): the target may need many seconds to get its shadow ready, and a player who reconnected meanwhile lost
+  the session at the flip. The owner simulates on, and the unit is granted again after the loading. The wait ends
+  once the session is `CLUSTER_CLIENT_LOADING_SILENCE_SECONDS` (600) old. A
   retiring node's unit waits too, for the 5 minutes the drain waits for its units (the node stays up while a client
   loads on it, SE-1448). After that the unit leaves and a client still loading aboard is reconnected.
 - A unit whose place carries a `blockedBy` (SE-2945: a plugin's offline blocker, like a running shipyard job) stays
