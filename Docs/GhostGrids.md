@@ -1439,7 +1439,10 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
 4. The parked owner drops its copy once it hears that no node owns the unit. A lost parked owner's unit is reassigned
    like any other (it never went offline), and resumes from the parked save.
 5. A load names a node at a new epoch. The node resumes the unit from the auto-save and credits the offline interval
-   with the saved profiles (the offline compensation model, `Shared/Cluster/Offline`).
+   with the saved profiles (the offline compensation model, `Shared/Cluster/Offline`). The credit compares a hash of
+   the mod files, which a node starts to calculate once it serves. A unit that loads before the hash is ready waits for it,
+   60 s at most (SE-3156). The node's log says how many of the unit's groups were credited, and names each skipped one
+   with the reason.
 
 A later save of the unit carries no profiles, so the credit applies only to the interval since the park.
 

@@ -461,7 +461,8 @@ of offline encounters goes down to its limit while a unit is called up and the G
 with `--control-address` and a LAN address of the machine as well: on loopback the Gateway asks for no token (SE-3344).
 `python Test/offline_cache_files_scenario.py` (P2-OFFLINE-CACHE-FILES, SE-3157) needs no client. A parked station must get its
 offline production on a node whose mod folder has the game's own `B5` copies in it, and none where a mod file changed. A
-profile with a content hash of the older format is credited once. About five minutes.
+profile with a content hash of the older format is credited once. The station is each time the first unit that the started
+node loads (SE-3156). About five minutes.
 
 `python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
 antennas must keep its frames under `--limit` ms.
