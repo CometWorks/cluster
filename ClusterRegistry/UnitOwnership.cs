@@ -290,7 +290,23 @@ internal sealed partial class GatewayRegistry
             Body = body,
             Sha256 = sha256,
             Received = _clock(),
+            // SE-3439: a part that is new is beside the unit it came from.
+            Place =
+                LastPlace(row.Unit)
+                ?? part.From?.Select(LastPlace).FirstOrDefault(place => place != null),
+            LoadUs = LastLoad(row.Unit),
         };
+
+    /// <summary>SE-3439: the unit's sphere [x, y, z, r] as its owner last reported it, else as its save has it.</summary>
+    private double[]? LastPlace(long unit) =>
+        _unitPlaces.TryGetValue(unit, out var seen)
+            ? [seen.Place.X, seen.Place.Y, seen.Place.Z, seen.Place.Radius]
+            : _state.UnitSaves.GetValueOrDefault(unit)?.Place;
+
+    private double LastLoad(long unit) =>
+        _unitPlaces.TryGetValue(unit, out var seen) && seen.Place.LoadUs is > 0 and var load
+            ? load
+            : _state.UnitSaves.GetValueOrDefault(unit)?.LoadUs ?? 0;
 
     /// <summary>Review finding 5: lineage is kept this long (by the node's wall time) and at most this many entries.</summary>
     private static readonly long LineageKeepTicks = TimeSpan.FromDays(30).Ticks;
@@ -703,6 +719,10 @@ internal sealed partial class GatewayRegistry
             if (!_state.UnitSavesKept.TryGetValue(unit, out UnitSaveKept? kept))
                 throw new RegistryConflictException($"no save of an ended unit {unit} is kept");
             UnitSave save = kept.Save;
+            if (!save.Readable())
+                throw new RegistryConflictException(
+                    $"the kept save of unit {unit} can't be read from the registry store"
+                );
             UnitRow row = NewUnitRow(unit, OfflineOwner);
             row.Offline = true;
             row.Sphere = save.Sphere;
@@ -853,6 +873,8 @@ internal sealed partial class GatewayRegistry
                 Bodies = bodies,
                 // SE-2939: every later save carries the unit's newest regroup lineage on (SE-2942's import).
                 Lineage = stored?.Lineage,
+                Place = LastPlace(unit),
+                LoadUs = LastLoad(unit),
             };
             DropSavesIn(_state.UnitSaves[unit]);
             if (durable)
@@ -867,11 +889,41 @@ internal sealed partial class GatewayRegistry
         return true;
     }
 
-    /// <summary>SE-2851: the unit's newest auto-save, or null.</summary>
+    /// <summary>SE-2851: the unit's newest auto-save, or null. SE-3427: a stored body is read outside the lock. Throws
+    /// <see cref="InvalidDataException"/> when the store lost it.</summary>
     internal UnitSave? UnitSaveOf(long unit)
     {
+        UnitSave? save;
         lock (_lock)
-            return _state.UnitSaves.TryGetValue(unit, out UnitSave? save) ? save : null;
+            save = _state.UnitSaves.GetValueOrDefault(unit);
+        if (save?.TryLoaded() is { } loaded)
+            return loaded;
+        // It was replaced or its row moved meanwhile, or the row is lost. Nothing moves under the lock.
+        lock (_lock)
+            return _state.UnitSaves.GetValueOrDefault(unit)?.Loaded();
+    }
+
+    /// <summary>
+    /// SE-3427: the store committed a row. The texts of an ended unit's kept save and of an offline unit's save leave
+    /// memory; a node reads them when it loads the unit. A save that moved between the two tables is found in its new row
+    /// from here on. A loaded unit's save stays, its owner replaces it within minutes and every host copies it.
+    /// </summary>
+    private void LeaveStoredTexts(string table, object key)
+    {
+        if (table == nameof(RegistryState.UnitSavesKept))
+        {
+            if (_state.UnitSavesKept.TryGetValue((long)key, out UnitSaveKept? kept))
+                kept.Save.LeaveTexts(_store.Saves, table, (long)key);
+        }
+        else if (
+            table is nameof(RegistryState.UnitSaves) or nameof(RegistryState.Units)
+            && _state.UnitSaves.TryGetValue((long)key, out UnitSave? save)
+            && (
+                save.TextsStored()
+                || _state.Units.TryGetValue((long)key, out UnitRow? row) && row.Offline
+            )
+        )
+            save.LeaveTexts(_store.Saves, nameof(RegistryState.UnitSaves), (long)key);
     }
 
     internal UnitRow? UnitOwner(long unit)
@@ -1233,6 +1285,7 @@ internal sealed partial class GatewayRegistry
     /// RegLost and RegReassign, from the lease sweep: a lost grant target returns the unit to its owner at a new epoch; a
     /// lost owner with a pending grant has its target probed; a lost owner without one gives the unit to the owner before
     /// the last flip if that node is live (decision 2), otherwise to the live regular node that owns the fewest units.
+    /// SE-3439: at a start the units loaded at the stop are divided over their region's nodes (<see cref="StartTargets"/>).
     /// </summary>
     private bool ReconcileUnits()
     {
@@ -1259,14 +1312,23 @@ internal sealed partial class GatewayRegistry
                 row.Probing = true;
                 rowChanged = true;
             }
-            if (row.Grant == null && UnitNodeLost(row.Owner) && ReassignTarget(row) is { } next)
-            {
-                SetUnitOwner(row, next, row.Next, []);
-                rowChanged = true;
-            }
             if (rowChanged)
                 TouchUnit(row);
             changed |= rowChanged;
+        }
+        // SE-3439: a start divides its units as a whole, so after every grant of a lost target is over.
+        Dictionary<long, UnitNode?> start = StartTargets();
+        foreach (UnitRow row in _state.Units.Values)
+        {
+            if (row.Offline || row.Grant != null || !UnitNodeLost(row.Owner))
+                continue;
+            if (!start.TryGetValue(row.Unit, out UnitNode? next))
+                next = ReassignTarget(row);
+            if (next == null)
+                continue;
+            SetUnitOwner(row, next, row.Next, []);
+            TouchUnit(row);
+            changed = true;
         }
         return changed;
     }
@@ -1292,10 +1354,7 @@ internal sealed partial class GatewayRegistry
     {
         if (_maintenanceId != null)
             return null;
-        if (
-            LiveUnitNode(row.Previous.Node) == row.Previous
-            && !_state.Scale.Retiring.Contains(row.Previous.Node)
-        )
+        if (PreviousTakesBack(row))
             return row.Previous;
         string? region = UnitNodeRegion(row.Owner.Node);
         bool waits = !_registeredHere.Contains(row.Owner) && StartWaitHolds();
@@ -1335,6 +1394,12 @@ internal sealed partial class GatewayRegistry
                 !waits || !_state.SpareNodes.Contains(x.Node) && UnitNodeRegion(x.Node) == region
             );
     }
+
+    /// <summary>The owner before the unit's last flip is live and may take it (decision 2, <see cref="ReassignTarget"/>).
+    /// Caller holds _lock.</summary>
+    private bool PreviousTakesBack(UnitRow row) =>
+        LiveUnitNode(row.Previous.Node) == row.Previous
+        && !_state.Scale.Retiring.Contains(row.Previous.Node);
 
     /// <summary>SE-3008: the regular node epochs registered with this Registry process, and when the first one did.
     /// Not persisted: a unit whose owner is not among them was loaded when the cluster stopped, or its node kept
@@ -1690,9 +1755,19 @@ internal sealed class UnitSaveKept
     public long EndedTicks { get; set; }
     public string Node { get; set; } = "";
     public long Epoch { get; set; }
+
+    /// <summary>With the save's texts in memory (<see cref="UnitSave.Loaded"/>).</summary>
+    internal UnitSaveKept Loaded() =>
+        new()
+        {
+            Save = Save.Loaded(),
+            EndedTicks = EndedTicks,
+            Node = Node,
+            Epoch = Epoch,
+        };
 }
 
-internal sealed class UnitSave
+internal sealed partial class UnitSave
 {
     public long Unit { get; set; }
     public string Node { get; set; } = "";
@@ -1704,11 +1779,24 @@ internal sealed class UnitSave
     public int Grids { get; set; }
 
     /// <summary>Base64 of the body.</summary>
-    public string Body { get; set; } = "";
+    [System.Text.Json.Serialization.JsonConverter(typeof(LongTextConverter))]
+    public string Body
+    {
+        get => _texts.Body ?? Loaded().Body;
+        init => _texts = _texts with { Body = value, BodyLength = value.Length };
+    }
     public string Sha256 { get; set; } = "";
 
     /// <summary>SE-2880: base64 of the offline profiles of a parked unit's final state; null on any other save.</summary>
-    public string? Profiles { get; set; }
+    [System.Text.Json.Serialization.JsonConverter(typeof(LongTextConverter))]
+    public string? Profiles
+    {
+        get =>
+            _texts is { Stored: not null, ProfilesLength: not null }
+                ? Loaded().Profiles
+                : _texts.Profiles;
+        init => _texts = _texts with { Profiles = value, ProfilesLength = value?.Length };
+    }
 
     /// <summary>SE-2880: the unit's bounding sphere [x, y, z, r] when it was parked; null on any other save.</summary>
     public double[]? Sphere { get; set; }
@@ -1732,6 +1820,11 @@ internal sealed class UnitSave
 
     /// <summary>SE-2982: the entity ids of the characters in it, when its node named them.</summary>
     public long[]? Bodies { get; set; }
+
+    /// <summary>SE-3439: the unit's sphere [x, y, z, r] and its load in us/s as its owner last reported them before this
+    /// save; a start divides the loaded units by them. Null and 0 on a save of an older version.</summary>
+    public double[]? Place { get; set; }
+    public double LoadUs { get; set; }
 }
 
 /// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>

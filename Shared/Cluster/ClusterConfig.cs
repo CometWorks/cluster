@@ -289,6 +289,9 @@ public static class ClusterConfig
         // unit.groupMoveQuietSeconds before the next one.
         ["unit.groupMoves"] = "true",
         ["unit.groupMoveQuietSeconds"] = "180",
+        // SE-3439: a start divides the units that were loaded at the stop over the regular nodes of their region, by load
+        // and size, once those nodes have registered. false: the first one that registers gets all of them.
+        ["unit.startSplit"] = "true",
         // SE-3358: a unit that was loaded on a node or moved there stays at least this long before a rule moves it for
         // load: the receiving node may have to build it again. Other reasons still move it.
         ["unit.loadMoveQuietSeconds"] = "300",

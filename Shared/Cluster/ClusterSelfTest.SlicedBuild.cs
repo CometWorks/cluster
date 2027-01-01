@@ -169,6 +169,25 @@ internal static partial class ClusterSelfTest
             return builder;
         }
 
+        // SE-3431: a ghost that nobody needs any more gets no more blocks, and nothing of it stays.
+        foreach (int steps in new[] { 0, 5 })
+        {
+            var unused = new SlicedBuild(Builder());
+            for (int i = 0; i < steps; i++)
+                Assert(!unused.Step(0), "the build is not done yet");
+            unused.Abandoned = true;
+            Assert(unused.Step(0), $"a build left after {steps} steps is done in the next one");
+            Assert(
+                unused.Slices == steps + 1 && (unused.Grid?.BlocksCount ?? 0) <= steps,
+                $"{unused.Grid?.BlocksCount} blocks in a build left after {steps} steps"
+            );
+            unused.Close();
+            Assert(
+                !MyEntityIdentifier.ExistsById(first) && !MyEntityIdentifier.ExistsById(second),
+                "a build that was left has an id in the world"
+            );
+        }
+
         var build = new SlicedBuild(Builder());
         while (!build.Step(0))
             Assert(
@@ -205,6 +224,99 @@ internal static partial class ClusterSelfTest
             Assert(again.Slices == 1, "a build with time left stopped");
             Assert(again.Register() == null, "a second grid got ids that are taken");
             Assert(MyEntities.GetEntityById(first) == grid, "the first grid lost its id");
+        }
+        finally
+        {
+            grid.Close();
+        }
+        AntennaLookupsSection();
+    }
+
+    /// <summary>On the game thread: the controller's block makes a Havok shape, which kills the node on this one.</summary>
+    private static void AntennaLookupsSection()
+    {
+        Exception failure = null;
+        using var done = new System.Threading.ManualResetEventSlim();
+        Sandbox.MySandboxGame.Static.Invoke(
+            () =>
+            {
+                try
+                {
+                    AntennaLookups();
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+                finally
+                {
+                    done.Set();
+                }
+            },
+            "self-test antenna-lookups"
+        );
+        Assert(
+            done.Wait(TimeSpan.FromSeconds(30)),
+            "the game thread did not run the section within 30 s"
+        );
+        if (failure != null)
+            throw failure;
+    }
+
+    /// <summary>SE-3398: a controller looks for the antennas once per build, and knows those behind it in the list.</summary>
+    private static void AntennaLookups()
+    {
+        const int Armor = 40;
+        var builder = new MyObjectBuilder_CubeGrid
+        {
+            EntityId = MyEntityIdentifier.AllocateId(),
+            GridSizeEnum = MyCubeSize.Large,
+            IsStatic = true,
+            PersistentFlags = MyPersistentEntityFlags2.InScene,
+            PositionAndOrientation = new MyPositionAndOrientation(
+                new Vector3D(0, 5000, -1e7),
+                Vector3.Forward,
+                Vector3.Up
+            ),
+        };
+        builder.CubeBlocks.Add(
+            new MyObjectBuilder_BroadcastController
+            {
+                SubtypeName = "LargeBlockBroadcastController",
+                Min = new Vector3I(0, 1, 0),
+            }
+        );
+        for (int i = 0; i < Armor; i++)
+            builder.CubeBlocks.Add(
+                new MyObjectBuilder_CubeBlock
+                {
+                    SubtypeName = "LargeBlockArmorBlock",
+                    Min = new Vector3I(i, 0, 0),
+                }
+            );
+        for (int i = 1; i <= 3; i++)
+            builder.CubeBlocks.Add(
+                new MyObjectBuilder_Beacon
+                {
+                    SubtypeName = "LargeBlockBeacon",
+                    Min = new Vector3I(i * 5, 1, 0),
+                }
+            );
+        int before = BroadcastAntennas.Lookups;
+        var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilder(builder, false);
+        try
+        {
+            int lookups = BroadcastAntennas.Lookups - before;
+            Assert(lookups is 1 or 2, $"{lookups} lookups for {grid.BlocksCount} blocks");
+            var controller = grid.GetFatBlocks()
+                .Select(block =>
+                    block.Components.Get<SpaceEngineers.Game.EntityComponents.Blocks.MyChatBroadcastEntityComponent>()
+                )
+                .Single(component => component != null);
+            Assert(
+                controller.m_antennas.Count == 3,
+                $"the controller knows {controller.m_antennas.Count} of 3 antennas"
+            );
         }
         finally
         {

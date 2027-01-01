@@ -34,7 +34,21 @@ internal sealed class SlicedBuild
 
     public SlicedBuild(MyObjectBuilder_CubeGrid builder) => m_builder = builder;
 
+    /// <summary>The grid a ghost is built of.</summary>
+    public long Of { get; init; }
+
+    /// <summary>SE-3431: nobody needs the grid any more. The blocks it still lacks are left out, so it is done in its next
+    /// step, and it is closed.</summary>
+    public bool Abandoned
+    {
+        get => Volatile.Read(ref m_abandoned);
+        set => Volatile.Write(ref m_abandoned, value);
+    }
+
+    private bool m_abandoned;
+
     public MyCubeGrid Grid { get; private set; }
+    public long GridId => m_builder.EntityId;
     public bool Done => Volatile.Read(ref m_done);
     public bool Started => m_thread != null;
     public int Slices { get; private set; }
@@ -85,14 +99,19 @@ internal sealed class SlicedBuild
         m_stopped.Release();
     }
 
-    /// <summary>Before each block of any grid: on the thread of a build that has had its time, wait for the next step.</summary>
-    internal static void BeforeBlock()
+    /// <summary>Before each block of any grid: on the thread of a build that has had its time, wait for the next step.
+    /// False: the block is left out.</summary>
+    internal static bool BeforeBlock()
     {
         SlicedBuild build = t_current;
-        if (build == null || Stopwatch.GetTimestamp() < build.m_until)
-            return;
-        build.m_stopped.Release();
-        build.m_go.Wait();
+        if (build == null)
+            return true;
+        if (!build.Abandoned && Stopwatch.GetTimestamp() >= build.m_until)
+        {
+            build.m_stopped.Release();
+            build.m_go.Wait();
+        }
+        return !build.Abandoned;
     }
 
     /// <summary>Game thread, when it is done: gives the entities their ids in the world. Null when one of them is taken or
@@ -124,7 +143,7 @@ internal sealed class SlicedBuild
 [HarmonyPatch(typeof(MyCubeGrid), "AddBlock", typeof(MyObjectBuilder_CubeBlock), typeof(bool))]
 internal static class SlicedBuildPatch
 {
-    private static void Prefix() => SlicedBuild.BeforeBlock();
+    private static bool Prefix() => SlicedBuild.BeforeBlock();
 }
 
 internal static partial class GhostGrids
@@ -138,6 +157,15 @@ internal static partial class GhostGrids
     {
         int at = SlicedBuilds.FindIndex(one => !one.Start && !one.Build.Started);
         SlicedBuilds.Insert(at < 0 ? SlicedBuilds.Count : at, (build, done, true));
+    }
+
+    /// <summary>SE-3431: the unit starts here, so a ghost of its grids has no use any more. The start of a large base waited
+    /// for seconds until the ghost of it that was under way was done.</summary>
+    private static void AbandonGhosts(MyObjectBuilder_CubeGrid[] grids)
+    {
+        foreach (var (build, _, start) in SlicedBuilds)
+            if (!start && Array.Exists(grids, grid => grid.EntityId == build.Of))
+                build.Abandoned = true;
     }
 
     /// <summary>Game thread: builds the grid over the next frames, then <paramref name="install"/> puts it into the world.
@@ -156,6 +184,7 @@ internal static partial class GhostGrids
             install(null);
             return;
         }
+        long of = builder.EntityId;
         GridState state;
         try
         {
@@ -168,7 +197,7 @@ internal static partial class GhostGrids
             install(null); // It fails there as well, where the caller deals with it.
             throw;
         }
-        SlicedBuild build = new(builder);
+        SlicedBuild build = new(builder) { Of = of };
         SlicedBuilds.Add((build, () => install((build, state)), false));
     }
 
@@ -198,6 +227,7 @@ internal static partial class GhostGrids
             || grids.Sum(builder => builder.CubeBlocks.Count) < BuildAheadBlocks
         )
             return false;
+        AbandonGhosts(builders);
         Dictionary<long, SlicedBuild> made = new();
         if (hold)
         {
@@ -231,6 +261,27 @@ internal static partial class GhostGrids
             $"made {made.Count} grids with {grids.Sum(grid => grid.CubeBlocks.Count)} blocks ahead: slices={made.Sum(one => one.Slices)} slicedMs={made.Sum(one => one.TotalMs):0} longestSliceMs={made.Max(one => one.LongestMs):0}"
         );
 
+    /// <summary>SE-3398: the grids of a shadow that took too long. Their builds get <c>unit.buildBudgetMs</c> a frame.</summary>
+    private static readonly HashSet<long> Hurried = new();
+
+    /// <summary>Game thread: this grid's build goes before those that nothing waits for, and gets more of each frame. False:
+    /// it has none.</summary>
+    private static bool Hurry(long grid)
+    {
+        int from = SlicedBuilds.FindIndex(one => one.Build.GridId == grid);
+        if (from < 0)
+            return false;
+        if (!Hurried.Add(grid) || SlicedBuilds[from].Build.Started)
+            return true;
+        var entry = SlicedBuilds[from];
+        SlicedBuilds.RemoveAt(from);
+        int to = SlicedBuilds.FindIndex(one =>
+            !one.Start && !one.Build.Started && !Hurried.Contains(one.Build.GridId)
+        );
+        SlicedBuilds.Insert(to < 0 ? SlicedBuilds.Count : to, entry);
+        return true;
+    }
+
     private static void TickSlicedBuilds()
     {
         if (SlicedBuilds.Count == 0)
@@ -239,7 +290,9 @@ internal static partial class GhostGrids
         ClusterRuntime.Wake(2);
         // Units that wait behind a large one get here what a frame gives them otherwise (SE-3335).
         int budget = ClusterConfig.GetInt(
-            Builds.Held && Builds.Count > 0 ? "unit.buildBudgetMs" : "ghost.buildMs"
+            Builds.Held && Builds.Count > 0 || Hurried.Count > 0
+                ? "unit.buildBudgetMs"
+                : "ghost.buildMs"
         );
         long until =
             budget <= 0
@@ -257,10 +310,15 @@ internal static partial class GhostGrids
                     return;
             }
             SlicedBuilds.RemoveAt(0);
+            Hurried.Remove(build.GridId);
             try
             {
                 if (!done())
                     build.Close();
+                if (build.Abandoned)
+                    Log(
+                        $"the ghost of grid {build.Of} was not built to its end, as its unit starts here: slices={build.Slices} slicedMs={build.TotalMs:0}"
+                    );
             }
             catch (Exception exception)
             {

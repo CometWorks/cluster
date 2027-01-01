@@ -6,7 +6,7 @@ in [GhostFlip](../GhostFlip/README.md). This model checks what happens if a snap
 
 | Action | Implementation |
 | --- | --- |
-| World | A player comes or goes, the grid changes its owner, or a node falls silent, comes back or is declared dead. `DirectGateway.NearbyGrids` selects simulated grids for each player's node. `GhostGrids.Discover` receives the latest list. A silent owner's grids stay in it until the Registry holds the node for dead (SE-3007, `DirectGateway.DiscoverGrids`). |
+| World | A player comes or goes, the grid changes its owner, or a node falls silent, comes back or is declared dead. `DirectGateway.NearbyGrids` selects simulated grids for each player's node, and for the node a body alone is about to be sent to (SE-3398, `BodiesToCome`). `GhostGrids.Discover` receives the latest list. A silent owner's grids stay in it until the Registry holds the node for dead (SE-3007, `DirectGateway.DiscoverGrids`). |
 | Start | `GhostGrids.FetchNearby` requests a snapshot only for a missing grid, and none from a silent node. |
 | Flip | A shadow, a stopped grid or a local simulation takes priority. The ownership transitions are in GhostFlip. |
 | Finish | The game thread checks the source again and checks for a local entity or shadow before installing the snapshot. |

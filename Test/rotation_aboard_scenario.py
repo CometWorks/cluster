@@ -39,6 +39,11 @@ the client becomes world-ready and is never force-reconnected,
 the ship never goes offline under a connected client (``rejoin-early``: an unload may finish before the client is let
 in), it reaches another node with the player seated in it, by a grant or by that unload, and the node closes.
 
+``--player rejoin-granted`` (SE-3436): no node is recycled. The ship is asked for by the other node, which needs some
+seconds to get ready for it (the rig drops the owner's announcements), and the client of the player who stood on it joins
+again meanwhile. Checks: the grant goes back while the client loads, the client keeps its session, and the ship goes to
+the other node with the player once the client is world-ready.
+
 ``--player seated`` (SE-3416): the client sits in a base of 3,000 blocks, and the node that takes the base builds it again
 after its stop. Its session follows at once.
 
@@ -986,6 +991,91 @@ def scenario_rejoin(bench, player: str) -> None:
     )
 
 
+def scenario_granted(bench) -> None:
+    """SE-3436: the ship was granted away just before its player reconnected (see the module's text)."""
+    api, unit = setup(bench)
+    if not api or not unit:
+        return
+    bench.check("setup: the client stands on the ship", stand_up(bench, api, unit))
+    # The owner announces again right after one that the rig dropped.
+    bench.cluster.handover_config(
+        CONFIG | {"flip.attempts": "100000", "flip.readyWaitSeconds": "0"}
+    )
+    node = owner(bench, unit)
+    other = next(
+        str(_field(r, "node"))
+        for r in nodes(bench)
+        if _field(r, "node") not in (node, "wa")
+        and str(_field(r, "state")) in ("Active", "0")
+        and str(_field(r, "role")) in ("Regular", "0")
+    )
+    character = row(bench).get("Character")
+    bench.kill_client(CLIENT_ID)
+    _poll(lambda: not session(bench), 60)
+    time.sleep(8)  # the save at the logoff
+
+    def summon() -> None:
+        bench.cluster.post(
+            f"/registry/units/summon?unit={unit}&node={other}", body="a respawn"
+        )
+
+    bench.cluster.node(node, "/unit-fault?announce=100000", "POST")
+    summon()
+    granted = rf"unit {unit} granted to {other} "
+    bench.check(
+        f"the ship is granted to {other}",
+        bool(_poll(lambda: _lines(bench, "gateway", granted), 60)),
+    )
+    bench.launch_client(CLIENT_ID)
+    begun = _poll(
+        lambda: (s := session(bench)).get("backend") and not s.get("worldReady") and s,
+        420,
+        0.2,
+    )
+    bench.check(
+        f"the client is bound to {node} and still loads the world",
+        bool(begun) and node_at(bench, (begun or {}).get("backend")) == node,
+        json.dumps(begun or {})[:300],
+    )
+    time.sleep(1.5)
+    bench.cluster.node(node, "/unit-fault?announce=0", "POST")
+    ready = _poll(lambda: (s := session(bench)).get("worldReady") and s, 420, 0.2)
+    withdrawn = _lines(
+        bench, "gateway", rf"unit {unit} grant to {other} withdrawn: a client aboard"
+    )
+    bench.check("the grant went back", bool(withdrawn), str(withdrawn)[:300])
+    bench.check(
+        "the client finished loading in its first session, with the ship on its node",
+        (ready or {}).get("connectedAt") == (begun or {}).get("connectedAt")
+        and owner(bench, unit) == node,
+        json.dumps({"session": ready, "owner": owner(bench, unit)})[:400],
+    )
+    summon()
+    moved = _poll(
+        lambda: owner(bench, unit) == other
+        and row(bench).get("Node") == other
+        and node_at(bench, session(bench).get("backend")) == other,
+        120,
+    )
+    follow = _lines(bench, "gateway", rf"character_follow client={CLIENT_ID} ")
+    bench.check(
+        f"the ship then goes to {other} with the player",
+        bool(moved) and bool(follow) and "outcome=switched" in follow[-1],
+        str(follow)[:600],
+    )
+    forced = _lines(bench, "gateway", FORCED)
+    bench.check("the client was never force-reconnected", not forced, str(forced)[:400])
+    now = row(bench)
+    bench.check(
+        "the same body is aboard the ship, alive",
+        now.get("Character") == character
+        and now.get("Carrier") == unit
+        and not now.get("Dead"),
+        json.dumps(now)[:300],
+    )
+    bench.exercised(route=f"rejoined on {node} while {unit} was granted to {other}")
+
+
 def scenario_seated(bench) -> None:
     """SE-3416: 5 of 16 clients of a rotated node failed to follow their base, which was built again after its stop."""
     api, ship = setup(bench)
@@ -1084,6 +1174,7 @@ def main() -> int:
             "offline-dead",
             "rejoin-loading",
             "rejoin-early",
+            "rejoin-granted",
         ),
         default="standing",
     )
@@ -1096,7 +1187,9 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
 
     def run(bench):
-        if args.player.startswith("rejoin"):
+        if args.player == "rejoin-granted":
+            scenario_granted(bench)
+        elif args.player.startswith("rejoin"):
             scenario_rejoin(bench, args.player)
         elif args.player == "seated":
             scenario_seated(bench)

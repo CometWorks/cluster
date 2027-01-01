@@ -326,6 +326,16 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
     private readonly Dictionary<string, byte[]> _writtenSmall = new(StringComparer.Ordinal);
     private readonly string _path;
 
+    /// <summary>SE-3427: the reader of the saves whose texts are not in memory.</summary>
+    internal StoredSaves Saves { get; }
+
+    internal StoredSaves SnapshotSaves() => StoredSaves.Snapshot(_path);
+
+    /// <summary>SE-3427: called for each tracked row a write committed. With it set, <see cref="Load{T}"/> leaves the
+    /// texts of all unit saves in the store. The tools that open a stopped registry set none and have them in memory.
+    /// </summary>
+    internal Action<string, object>? Written { get; init; }
+
     public long Commits { get; private set; }
     public long RowsWritten { get; private set; }
 
@@ -378,6 +388,10 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
 
     private readonly Dictionary<string, int> _auditCursor = new(StringComparer.Ordinal);
     private readonly Dictionary<string, object[]> _auditKeys = new(StringComparer.Ordinal);
+
+    /// <summary>Where an audit ends a table's slice, on top of its row budget: 50 unit saves are 5 MB on average, all
+    /// of it garbage after the comparison.</summary>
+    internal const int AuditBytes = 512 * 1024;
     public long AuditedRows { get; private set; }
     public long AuditRepairs { get; private set; }
 
@@ -386,6 +400,7 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
     public RegistryStore(string directory, Type stateType)
     {
         _path = Path.Combine(directory, FileName);
+        Saves = new StoredSaves(_path);
         _tracked = stateType
             .GetProperties()
             .Where(p => typeof(ITrackedCollection).IsAssignableFrom(p.PropertyType))
@@ -652,10 +667,27 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
             while (reader.Read())
             {
                 object key = collection.ParseKey(reader.GetString(0));
-                object? row = set
-                    ? null
-                    : JsonSerializer.Deserialize((byte[])reader.GetValue(1), rowType);
+                object? row;
+                try
+                {
+                    row = set
+                        ? null
+                        : JsonSerializer.Deserialize((byte[])reader.GetValue(1), rowType);
+                }
+                catch (JsonException error)
+                {
+                    throw new JsonException(
+                        $"registry.db: row {table}[{reader.GetString(0)}] is damaged: {error.Message}",
+                        error
+                    );
+                }
                 collection.LoadRow(key, row);
+                if (remember && Written != null)
+                    ((row as UnitSaveKept)?.Save ?? row as UnitSave)?.LeaveTexts(
+                        Saves,
+                        table,
+                        (long)key
+                    );
             }
             property.SetValue(state, collection);
         }
@@ -742,7 +774,7 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
             statements.Clear.ExecuteNonQuery();
             foreach (KeyValuePair<object, object?> row in collection.Rows())
             {
-                Upsert(statements, transaction, row.Key, row.Value, collection.RowType);
+                Upsert(table, transaction, row.Key, row.Value, collection.RowType);
                 rows++;
             }
         }
@@ -753,7 +785,7 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
             foreach (object key in keys)
             {
                 if (collection.TryGetRow(key, out object? row))
-                    Upsert(statements, transaction, key, row, collection.RowType);
+                    Upsert(table, transaction, key, row, collection.RowType);
                 else
                 {
                     statements.Delete.Transaction = transaction;
@@ -786,6 +818,15 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
         transaction.Commit();
         foreach ((string name, byte[] bytes) in written)
             _writtenSmall[name] = bytes;
+        if (Written != null)
+        {
+            foreach (string table in _reset)
+            foreach (var row in ((ITrackedCollection)_tracked[table].GetValue(state)!).Rows())
+                Written(table, row.Key);
+            foreach ((string table, HashSet<object> keys) in _dirty)
+            foreach (object key in keys)
+                Written(table, key);
+        }
         _dirty.Clear();
         _reset.Clear();
         _archiveOps.Clear();
@@ -795,58 +836,108 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
         RowsWritten += rows;
     }
 
-    private static void Upsert(
-        Statements statements,
+    private void Upsert(
+        string table,
         SqliteTransaction transaction,
         object key,
         object? row,
         Type rowType
     )
     {
+        byte[]? bytes;
+        try
+        {
+            bytes = rowType == typeof(bool) ? [] : Serialize(row, rowType);
+        }
+        catch (Exception error) when (error is InvalidDataException or JsonException)
+        {
+            // Its texts were only in the store and are lost (SE-3427). One save must not stop every later commit: what the
+            // store has under this key stays as it is, also in a table that is rewritten.
+            Console.WriteLine(
+                $"WARNING: registry store: {table}[{FormatKey(key)}] is not written, its save can't be read back: {error.Message}"
+            );
+            bytes = Saves.Raw(table, key);
+            if (bytes == null)
+                return;
+        }
+        Statements statements = _statements[table];
         statements.Upsert.Transaction = transaction;
         statements.Upsert.Parameters[0].Value = FormatKey(key);
-        statements.Upsert.Parameters[1].Value =
-            rowType == typeof(bool)
-                ? Array.Empty<byte>()
-                : JsonSerializer.SerializeToUtf8Bytes(row, rowType);
+        statements.Upsert.Parameters[1].Value = bytes;
         statements.Upsert.ExecuteNonQuery();
     }
+
+    /// <summary>The row's bytes. A save whose texts are stored is read once here, not once per text.</summary>
+    private static byte[] Serialize(object? row, Type rowType) =>
+        JsonSerializer.SerializeToUtf8Bytes(
+            row switch
+            {
+                UnitSave save => save.Loaded(),
+                UnitSaveKept kept => kept.Loaded(),
+                _ => row,
+            },
+            rowType
+        );
 
     /// <summary>
     /// The live safety net for change tracking (the self-test's full verifier is too expensive to run
     /// in production): compares the stored bytes of <paramref name="hot"/> rows and of the next
     /// <paramref name="budget"/> rows of every tracked table (a rotating cursor, so every row is
-    /// re-checked over time) with their live serialisation. A row that differs was changed without
+    /// re-checked over time) with their live serialisation. A table's slice ends early once it compared
+    /// <see cref="AuditBytes"/> (SE-3423). A row that differs was changed without
     /// being reported: it is logged and marked, and the next <see cref="Write"/> repairs it.
     /// Returns the rows repaired.
     /// </summary>
     public int Audit(object state, int budget, IEnumerable<(string Table, object Key)> hot)
     {
         int repaired = 0;
-        void Check(string table, ITrackedCollection collection, object key, object? row)
+        // Returns the bytes compared.
+        int Check(string table, ITrackedCollection collection, object key, object? row)
         {
             if (collection.RowType == typeof(bool))
-                return; // a set's rows carry no value
+                return 0; // a set's rows carry no value
             if (
                 _reset.Contains(table)
                 || _dirty.TryGetValue(table, out HashSet<object>? pending) && pending.Contains(key)
             )
-                return;
+                return 0;
             Statements statements = _statements[table];
             statements.Select.Transaction = null;
             statements.Select.Parameters[0].Value = FormatKey(key);
-            byte[]? stored = statements.Select.ExecuteScalar() as byte[];
-            byte[] live = JsonSerializer.SerializeToUtf8Bytes(row, collection.RowType);
             AuditedRows++;
-            if (stored != null && stored.AsSpan().SequenceEqual(live))
-                return;
+            byte[] live;
+            try
+            {
+                live = Serialize(row, collection.RowType);
+            }
+            catch (Exception error) when (error is InvalidDataException or JsonException)
+            {
+                // Its texts were only there (SE-3427): nothing to repair it with, and no reason to stop persisting.
+                Console.WriteLine(
+                    $"WARNING: registry store audit: {table}[{FormatKey(key)}] can't be read back: {error.Message}"
+                );
+                return 0;
+            }
+            bool missing,
+                same;
+            using (SqliteDataReader reader = statements.Select.ExecuteReader())
+            {
+                missing = !reader.Read();
+                // SQLite's own memory, valid until the reader moves: no copy of the stored row on the heap.
+                same =
+                    !missing
+                    && SQLitePCL.raw.sqlite3_column_blob(reader.Handle, 0).SequenceEqual(live);
+            }
+            if (same)
+                return live.Length;
             Console.WriteLine(
                 $"WARNING: registry store audit: {table}[{FormatKey(key)}] changed without being recorded"
-                    + (stored == null ? " (row missing from the store)" : "")
+                    + (missing ? " (row missing from the store)" : "")
                     + "; repairing on the next write"
             );
             Changed(table, key);
             repaired++;
+            return live.Length;
         }
         foreach ((string table, object key) in hot)
         {
@@ -865,10 +956,10 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
             if (cursor == 0 || !_auditKeys.TryGetValue(table, out object[]? keys))
                 _auditKeys[table] = keys = collection.Rows().Select(row => row.Key).ToArray();
             int end = Math.Min(keys.Length, cursor + budget);
-            for (int index = cursor; index < end; index++)
-                if (collection.TryGetRow(keys[index], out object? row))
-                    Check(table, collection, keys[index], row);
-            _auditCursor[table] = end >= keys.Length ? 0 : end;
+            for (int bytes = 0; cursor < end && bytes < AuditBytes; cursor++)
+                if (collection.TryGetRow(keys[cursor], out object? row))
+                    bytes += Check(table, collection, keys[cursor], row);
+            _auditCursor[table] = cursor >= keys.Length ? 0 : cursor;
         }
         AuditRepairs += repaired;
         return repaired;
@@ -940,6 +1031,8 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
         _archiveDelete?.Dispose();
         _stampUpsert?.Dispose();
         _stampDelete?.Dispose();
+        // Before the writer: the last connection to close folds the WAL in, which a read-only one can't.
+        Saves.Dispose();
         _db.Dispose();
         SqliteConnection.ClearAllPools();
     }
