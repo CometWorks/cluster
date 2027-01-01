@@ -1084,7 +1084,7 @@ internal static class KeepViewRoutes
             }
         );
         // GET /keep-view-settings?grid= -> {FIELD@CELL: VALUE}, as the client's probe lists them. POST with &what=build adds a
-        // light and a door, lights adds 200 lights, a number changes settings of the light, the door and a battery and
+        // light, a door, a container, a screen and a programmable block, lights adds 200 lights, a number changes them, a battery and the grid and
         // gives {FIELD@CELL: VALUE} of what differs then. blink&ms= switches all lights each second for so long.
         foreach (string verb in new[] { "GET", "POST" })
             TestRoutes.Add(
@@ -1959,7 +1959,10 @@ internal static class KeepViewRoutes
 
     /// <summary>Beside the row that <see cref="Change"/> works on and the wing of <see cref="AddTexts"/>.</summary>
     private static readonly Vector3I SettingsLight = new(-3, -1, 0),
-        SettingsDoor = new(1, 1, 3);
+        SettingsDoor = new(1, 1, 3),
+        SettingsBox = new(3, -1, 0),
+        SettingsLcd = new(3, -1, 2),
+        SettingsScreens = new(-3, -1, 2);
 
     private static object Blink(long id, bool on)
     {
@@ -1979,6 +1982,19 @@ internal static class KeepViewRoutes
         {
             Build(grid, SettingsLight, new(typeof(MyObjectBuilder_InteriorLight), "SmallLight"));
             Build(grid, SettingsDoor, new(typeof(MyObjectBuilder_Door), ""), Vector3.Up);
+            Build(
+                grid,
+                SettingsBox,
+                new(typeof(MyObjectBuilder_CargoContainer), "LargeBlockSmallContainer")
+            );
+            // It hangs on the block behind it.
+            Build(grid, SettingsLcd + Vector3I.Backward);
+            Build(grid, SettingsLcd, new(typeof(MyObjectBuilder_TextPanel), "LargeLCDPanel"));
+            Build(
+                grid,
+                SettingsScreens,
+                new(typeof(MyObjectBuilder_MyProgrammableBlock), "LargeProgrammableBlock")
+            );
         }
         else if (what == "lights")
             // Each hangs on the block beside it.
@@ -2008,6 +2024,23 @@ internal static class KeepViewRoutes
         light.CustomData = "data " + step;
         light.ShowOnHUD = step % 2 == 1;
         door.Open = step % 2 == 1;
+        MyInventory box = grid.GetCubeBlock(SettingsBox).FatBlock.GetInventory(0);
+        if (step % 2 == 1)
+            box.AddItems(100 * step, new MyObjectBuilder_Ore { SubtypeName = "Iron" });
+        else
+            box.RemoveItemsAt(0, 10 * step);
+        // As a script's WriteText does in its next update.
+        MyTextPanelComponent lcd = (
+            (MyTextPanel)grid.GetCubeBlock(SettingsLcd).FatBlock
+        ).PanelComponent;
+        lcd.m_changeTextRequest(lcd, "lcd " + step);
+        lcd.AddImagesToSelectionRequest(lcd, [step]);
+        (
+            (MyProgrammableBlock)grid.GetCubeBlock(SettingsScreens).FatBlock
+        ).MultiTextPanel.SendChangeTextRequest(0, "screen " + step);
+        grid.m_isPowerSwitchOn.Value = step % 2 == 0;
+        grid.m_dampenersEnabled.Value = step % 2 == 0;
+        grid.m_handBrakeSync.Value = step % 2 == 1;
         battery.ChargeMode =
             step % 2 == 1
                 ? Sandbox.ModAPI.Ingame.ChargeMode.Discharge

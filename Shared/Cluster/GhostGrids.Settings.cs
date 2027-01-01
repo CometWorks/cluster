@@ -8,7 +8,9 @@ using System.Threading;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
+using VRage.Game.Entity;
 using VRage.Library.Collections;
+using VRage.Network;
 using VRage.Sync;
 using VRageMath;
 
@@ -16,7 +18,8 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// SE-3228: a ghost gets the changed settings of its grid's blocks: what a player or a script sets in the terminal, the
-/// name and the custom data. Without this it had those of its snapshot until it was built again, and a player who came
+/// name and the custom data. The switches of the whole grid (power, dampeners, handbrake) are values of the cell
+/// <see cref="BlockTexts.GridCell"/> (SE-3255), and items and screens are in GhostGrids.Contents.cs. Without this it had those of its snapshot until it was built again, and a player who came
 /// to its node saw a block that was off as on.
 ///
 /// The owner notes the changed values (<see cref="SettingsQueue"/>) and sends them in the damage feed's messages. The
@@ -39,6 +42,9 @@ internal static partial class GhostGrids
     /// <summary>Set by the server only, and still needed: a client that loads an open door closes it again without.</summary>
     private const string DoorTarget = "m_syncTargetStatus";
 
+    /// <summary>A jump drive's switch, and also what it is doing.</summary>
+    private const string Recharging = "m_isRecharging";
+
     private static readonly SettingsQueue Settings = new();
 
     /// <summary>The blocks whose changes are noted. A block can come to another grid.</summary>
@@ -52,13 +58,13 @@ internal static partial class GhostGrids
     // ================================================================== source
 
     private static bool IsSetting(SyncBase value) =>
-        value.Id < NameId
+        value.Id < ScreensId
         && value.DebugName is { } name
         && (
             name == DoorTarget
             || value.GetType().GetGenericArguments() is [_, var direction]
                 && direction == typeof(SyncDirection.BothWays)
-                && !StateSyncs.Contains(name)
+                && (name == Recharging || !StateSyncs.Contains(name))
                 && !NoSettings.Contains(name)
         );
 
@@ -67,6 +73,7 @@ internal static partial class GhostGrids
     {
         if (!SettingsWatched.TryAdd(block, null))
             return;
+        WatchItems(block);
         void Changed(byte id) => NoteSetting(block, id);
         if (block is Sandbox.ModAPI.IMyTerminalBlock terminal)
         {
@@ -83,11 +90,19 @@ internal static partial class GhostGrids
         };
     }
 
+    /// <summary>Game thread, once per grid.</summary>
+    private static void WatchGridSettings(MyCubeGrid grid) =>
+        grid.SyncType.PropertyChanged += value =>
+        {
+            if (Fed.ContainsKey(grid.EntityId) && IsSetting(value))
+                Settings.Note(new(grid.EntityId, BlockTexts.GridCell, (byte)value.Id));
+        };
+
     private static void NoteSetting(MyCubeBlock block, byte id)
     {
         long grid = block.CubeGrid.EntityId;
         if (Fed.ContainsKey(grid))
-            Settings.Note(new(grid, block.Position, id));
+            QueueOf(id).Note(new(grid, block.Position, id));
     }
 
     /// <summary>Any thread: this server set the block's custom data (<see cref="CustomDataSetPatch"/>). A ghost's is only
@@ -104,30 +119,29 @@ internal static partial class GhostGrids
     private static void SendSettings()
     {
         Dictionary<long, (MemoryStream Bytes, BinaryWriter Writer)> messages = new();
-        Settings.Flush(
-            Environment.TickCount64,
-            key =>
+        Settings.Flush(Environment.TickCount64, Send);
+        Contents.Flush(Environment.TickCount64, Send);
+        int Send(SettingsQueue.Key key)
+        {
+            if (
+                !Fed.ContainsKey(key.Grid)
+                || MyEntities.GetEntityById(key.Grid)
+                    is not MyCubeGrid { MarkedForClose: false } grid
+                || IsGhost(grid)
+                || OwnerAt(grid, key.Cell) is not { } block
+                || ReadSetting(block, key.Id) is not { } value
+            )
+                return 0;
+            if (!messages.TryGetValue(key.Grid, out var message))
             {
-                if (
-                    !Fed.ContainsKey(key.Grid)
-                    || MyEntities.GetEntityById(key.Grid)
-                        is not MyCubeGrid { MarkedForClose: false } grid
-                    || IsGhost(grid)
-                    || FatAt(grid, key.Cell) is not { } block
-                    || ReadSetting(block, key.Id) is not { } value
-                )
-                    return 0;
-                if (!messages.TryGetValue(key.Grid, out var message))
-                {
-                    MemoryStream bytes = new();
-                    messages[key.Grid] = message = (bytes, new BinaryWriter(bytes));
-                }
-                long before = message.Bytes.Length;
-                WriteSetting(message.Writer, key.Cell, key.Id, value);
-                Interlocked.Increment(ref m_settingsSent);
-                return (int)(message.Bytes.Length - before);
+                MemoryStream bytes = new();
+                messages[key.Grid] = message = (bytes, new BinaryWriter(bytes));
             }
-        );
+            long before = message.Bytes.Length;
+            WriteSetting(message.Writer, key.Cell, key.Id, value);
+            Interlocked.Increment(ref m_settingsSent);
+            return (int)(message.Bytes.Length - before);
+        }
         foreach ((long id, var (bytes, _)) in messages)
         {
             Interlocked.Add(ref m_settingsBytes, bytes.Length);
@@ -147,7 +161,7 @@ internal static partial class GhostGrids
     private static void SettingsUndelivered(DamageMessage message)
     {
         foreach ((Vector3I cell, byte id, _) in SettingsOf(message.Settings))
-            Settings.Note(new(message.Grid, cell, id));
+            QueueOf(id).Note(new(message.Grid, cell, id));
     }
 
     // ================================================================== receiver
@@ -172,7 +186,7 @@ internal static partial class GhostGrids
         ghost.SettingsFrom = ghost.Source;
         foreach ((Vector3I cell, byte id, byte[] value) in SettingsOf(message.Settings))
         {
-            if (FatAt(grid, cell) is not { } block || ReadSetting(block, id) is not { } was)
+            if (OwnerAt(grid, cell) is not { } block || ReadSetting(block, id) is not { } was)
                 continue;
             if (!ghost.Settings.TryGetValue((cell, id), out FedSetting fed))
                 ghost.Settings[(cell, id)] = fed = new() { Was = was };
@@ -203,7 +217,7 @@ internal static partial class GhostGrids
             return had;
         foreach (((Vector3I cell, byte setting), FedSetting fed) in ghost.Settings)
             if (
-                FatAt(grid, cell) is { } block
+                OwnerAt(grid, cell) is { } block
                 && ReadSetting(block, setting) is { } value
                 && !value.AsSpan().SequenceEqual(fed.Was)
             )
@@ -219,7 +233,7 @@ internal static partial class GhostGrids
     {
         if (Ghosts.TryGetValue(id, out Ghost ghost) && ghost.Entity is { } grid)
             foreach ((Vector3I cell, byte setting, byte[] value) in had)
-                if (FatAt(grid, cell) is { } block)
+                if (OwnerAt(grid, cell) is { } block)
                     SetSetting(block, setting, value);
     }
 
@@ -230,8 +244,12 @@ internal static partial class GhostGrids
             ? block
             : null;
 
-    private static SyncBase SettingOf(MyCubeBlock block, byte id) =>
-        block is MySyncedBlock { SyncType: { } values }
+    /// <summary>The block with the settings of that cell, or the grid itself.</summary>
+    private static MyEntity OwnerAt(MyCubeGrid grid, Vector3I cell) =>
+        cell == BlockTexts.GridCell ? grid : FatAt(grid, cell);
+
+    private static SyncBase SettingOf(MyEntity owner, byte id) =>
+        owner is IMySyncedEntity { SyncType: { } values }
         && id < values.Properties.Count
         && values.Properties[id] is { } value
         && IsSetting(value)
@@ -239,8 +257,12 @@ internal static partial class GhostGrids
             : null;
 
     /// <summary>Null when the block has no such setting.</summary>
-    internal static byte[] ReadSetting(MyCubeBlock block, byte id)
+    internal static byte[] ReadSetting(MyEntity block, byte id)
     {
+        if (id == ItemsId)
+            return block is MyCubeBlock holder ? ReadItems(holder) : null;
+        if (id == ScreensId)
+            return block is MyCubeBlock shown ? ReadScreens(shown) : null;
         if (id >= NameId)
             return block is MyTerminalBlock terminal
                 ? Encoding.UTF8.GetBytes(
@@ -255,8 +277,18 @@ internal static partial class GhostGrids
         return Bytes(stream);
     }
 
-    internal static void SetSetting(MyCubeBlock block, byte id, byte[] bytes)
+    internal static void SetSetting(MyEntity block, byte id, byte[] bytes)
     {
+        if (id is ItemsId or ScreensId)
+        {
+            if (block is not MyCubeBlock one)
+                return;
+            if (id == ItemsId)
+                SetItems(one, bytes);
+            else
+                SetScreens(one, bytes);
+            return;
+        }
         if (id >= NameId)
         {
             if (block is not MyTerminalBlock terminal)
@@ -272,6 +304,12 @@ internal static partial class GhostGrids
             return;
         using BitStream stream = new();
         stream.ResetRead(bytes, 0, (long)bytes.Length * 8);
+        // SE-3168: the grid's own setter wakes the body up, unless the thrusters have the value already.
+        if (
+            block is MyCubeGrid { EntityThrustComponent: { } thrusters } grid
+            && ReferenceEquals(value, grid.m_dampenersEnabled)
+        )
+            thrusters.DampenersEnabled = !grid.DampenersEnabled;
         value.Serialize(stream, validate: false);
     }
 

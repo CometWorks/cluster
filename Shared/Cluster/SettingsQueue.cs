@@ -6,9 +6,9 @@ using VRageMath;
 namespace ClusterPlugin;
 
 /// <summary>SE-3228: which changed settings go to the ghosts next. A value that changed several times goes once, as it is
-/// then, and again after <see cref="ValueMs"/> at the earliest. They go in the order in which they came, as long as there
+/// then, and again after that many ms at the earliest. They go in the order in which they came, as long as there
 /// is room. <see cref="Note"/> from any thread, the rest from the game thread.</summary>
-internal sealed class SettingsQueue
+internal sealed class SettingsQueue(int valueMs = SettingsQueue.ValueMs)
 {
     internal const int ValueMs = 1000;
 
@@ -21,7 +21,7 @@ internal sealed class SettingsQueue
     private readonly ConcurrentDictionary<Key, byte> m_due = new();
     private readonly ConcurrentQueue<Key> m_line = new();
 
-    /// <summary>Sent less than <see cref="ValueMs"/> ago: they get in line when that is over.</summary>
+    /// <summary>Sent too short a time ago: they get in line when that is over.</summary>
     private readonly PriorityQueue<Key, long> m_early = new();
     private readonly Dictionary<Key, long> m_sent = new();
     private int m_room;
@@ -44,9 +44,9 @@ internal sealed class SettingsQueue
         }
         while (m_room > 0 && m_line.TryDequeue(out Key key))
         {
-            if (m_sent.TryGetValue(key, out long last) && now - last < ValueMs)
+            if (m_sent.TryGetValue(key, out long last) && now - last < valueMs)
             {
-                m_early.Enqueue(key, last + ValueMs);
+                m_early.Enqueue(key, last + valueMs);
                 continue;
             }
             // First, so that a change during the send counts as a new one.

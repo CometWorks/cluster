@@ -24,10 +24,10 @@ namespace ClusterPlugin;
 ///
 /// SE-3185: the same goes for blocks that are added, welded, painted or change their owner (GhostGrids.NewBlocks.cs).
 ///
-/// SE-3228: and for the settings of blocks (GhostGrids.Settings.cs).
+/// SE-3228: and for the settings of blocks (GhostGrids.Settings.cs), with their items and screens.
 ///
-/// Not carried: the bending of the armor (bones), inventories and the texts of screens. A ghost gets those when it is
-/// built again.
+/// Not carried: the bending of the armor (bones) and the sprites a script draws on a screen. A ghost gets the bending when
+/// it is built again.
 /// </summary>
 internal static partial class GhostGrids
 {
@@ -97,6 +97,7 @@ internal static partial class GhostGrids
             Awaited.Clear();
             Recent.Clear();
             Settings.Clear();
+            Contents.Clear();
             return;
         }
         // The damage system belongs to the session: hooked again after a reload.
@@ -189,6 +190,7 @@ internal static partial class GhostGrids
                 WatchSettings(fat);
             }
         };
+        WatchGridSettings(grid);
         foreach (MyCubeBlock block in grid.GetFatBlocks())
         {
             WatchOwner(block);

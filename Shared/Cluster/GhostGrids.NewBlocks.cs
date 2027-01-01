@@ -86,6 +86,7 @@ internal static partial class GhostGrids
         while (NewGhosts.TryDequeue(out long id))
         {
             Settings.Again(id, Environment.TickCount64 - RecentMs);
+            Contents.Again(id, Environment.TickCount64 - RecentMs);
             if (Recent.TryGetValue(id, out var cells))
                 foreach ((Vector3I cell, (long ms, Touch what)) in cells)
                     if (Environment.TickCount64 - ms < RecentMs)
@@ -94,6 +95,7 @@ internal static partial class GhostGrids
         if (m_frame % 600 != 0)
             return;
         Settings.Forget(Environment.TickCount64 - RecentMs);
+        Contents.Forget(Environment.TickCount64 - RecentMs);
         foreach (long id in Awaited.Keys)
             if (!IsAwaited(id))
                 Awaited.TryRemove(id, out _);

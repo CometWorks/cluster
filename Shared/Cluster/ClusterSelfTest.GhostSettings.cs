@@ -153,6 +153,12 @@ internal static partial class ClusterSelfTest
                 new Vector3I(1, 0, 0),
                 new Vector3I(3, 0, 0)
             );
+            GhostGrids.ContentsSelfTest(
+                grids[0],
+                grids[1],
+                new Vector3I(5, 0, 0),
+                new Vector3I(7, 0, 0)
+            );
             var (stale, ended) = GhostGrids.AsksAnewSelfTest(grids[1]);
             Assert(stale, "a shadow that stops following asks once for the settings it missed");
             Assert(ended, "a shadow that ends without a start asks for the settings it missed");
@@ -178,7 +184,7 @@ internal static partial class ClusterSelfTest
                 Vector3.Up
             ),
         };
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 8; i++)
         {
             MyObjectBuilder_CubeBlock block = i switch
             {
@@ -188,6 +194,11 @@ internal static partial class ClusterSelfTest
                     Enabled = true,
                 },
                 3 => new MyObjectBuilder_Door { SubtypeName = "" },
+                5 => new MyObjectBuilder_CargoContainer
+                {
+                    SubtypeName = "LargeBlockSmallContainer",
+                },
+                7 => new MyObjectBuilder_TextPanel { SubtypeName = "LargeLCDPanel" },
                 _ => new MyObjectBuilder_CubeBlock { SubtypeName = "LargeBlockArmorBlock" },
             };
             block.Min = new Vector3I(i, 0, 0);
@@ -198,7 +209,7 @@ internal static partial class ClusterSelfTest
         var build = new SlicedBuild(builder);
         while (!build.Step(long.MaxValue)) { }
         MyCubeGrid grid = build.Register();
-        Assert(grid?.BlocksCount == 4, $"{grid?.BlocksCount} of 4 blocks");
+        Assert(grid?.BlocksCount == 8, $"{grid?.BlocksCount} of 8 blocks");
         return grid;
     }
 }

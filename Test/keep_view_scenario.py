@@ -457,6 +457,17 @@ def pause(
     }
 
 
+# SE-3248, SE-3255: what the leg settings changes besides the blocks' own settings.
+CONTENTS = (
+    "items0@",
+    "lcd@",
+    "screen0@",
+    "m_isPowerSwitchOn@grid",
+    "m_dampenersEnabled@grid",
+    "m_handBrakeSync@grid",
+)
+
+
 class Rig:
     def __init__(self, bench, keep: str):
         self.bench, self.keep = bench, keep
@@ -3204,6 +3215,12 @@ class Rig:
             row["data"] = any(key.startswith("data@") for key in want)
             far_want = self.node(N1, f"{far_route}&what={step}", "POST")
             row["far data"] = any(key.startswith("data@") for key in far_want)
+            row["contents"] = sorted(
+                kind
+                for kind in CONTENTS
+                if any(key.startswith(kind) for key in want)
+                and any(key.startswith(kind) for key in far_want)
+            )
             row["far"] = far_wrong(far_want, 15)
             row["far detail"] = far_ghost().get("detail")
             self.pin(ship, N2)
@@ -3229,6 +3246,11 @@ class Rig:
                 f"{step}: name, data, light, door and battery are among what changed",
                 row["changed"] >= 8 and row["data"] and row["far data"],
                 json.dumps(row),
+            )
+            self.bench.check(
+                f"{step}: items, screens and the grid's switches are among them",
+                row["contents"] == sorted(CONTENTS),
+                str(row["contents"]),
             )
             self.bench.check(
                 f"{step}: node-2 and both players have them", not row["off"], str(row)
