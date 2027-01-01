@@ -37,6 +37,7 @@ BURN = 0.9  # ms in every frame
 APART = 40_000.0
 CLOSE = 3  # pairs of ships
 DOCKED = 3
+LATE = 90  # s the last node of the third start serves after it registered
 STEADY = 15  # s at full speed
 STAGGER = 8  # s
 
@@ -161,6 +162,64 @@ def dock(bench, node: str, at: list[float]) -> tuple[int, int]:
     return pair["station"], pair["ship"]
 
 
+def start_nodes(bench, label: str) -> None:
+    cluster = bench.cluster
+    cluster.start(["wa-1", NODES[0]])
+    # The stop drained the slots. A managed deployment's start plans all of them before a node registers.
+    for node in NODES:
+        slot = {"SlotKey": node, "Host": "host", "Role": "Regular"}
+        wait_until(
+            lambda: "error"
+            not in _try(
+                cluster.post,
+                "/registry/node-plan",
+                body=slot | {"Desired": "Wanted"},
+            ),
+            30,
+            f"{label}: {node} is planned",
+        )
+    bench.record(f"plan {label}", cluster.get("/registry/node-plan"))
+    for node in NODES[1:]:
+        time.sleep(STAGGER)
+        cluster.start_node(node)
+
+
+def early_join(bench, unit: int) -> dict:
+    """Once more, and the node that gets the ship of the player on foot serves last: the player asks to join before."""
+    cluster, client = bench.cluster, CLIENTS[1]
+
+    def owner() -> str:
+        rows = cluster.get("/registry/units")
+        return next(r["Owner"]["Node"] for r in rows if r["Unit"] == unit)
+
+    home = owner()
+    time.sleep(40)  # the save of the body alone
+    for other in list(bench.clients):
+        bench.kill_client(other)
+    time.sleep(15)
+    bench.check("early: the cluster stops cleanly", cluster.stop(grace=240))
+    cluster.config.node_env_by_id[home] = {
+        **cluster.config.node_env_by_id.get(home, {}),
+        "CLUSTER_TEST_SERVING_DELAY_MS": str(LATE * 1000),
+    }
+    start_nodes(bench, "early")
+    cluster.wait_ready(serving=True, nodes=[n for n in NODES if n != home])
+    log = cluster.config.root / "gateway.log"
+    bench.launch_client(client, remote_port=24159)
+    bench.attach_api(client)
+    waited = f"waiting for {home} to serve"
+    wait_until(lambda: waited in log.read_text(errors="replace"), LATE, waited)
+    cluster.wait_node_log(home, "node_state=Serving", timeout=LATE + 60)
+    bench.wait_spawned(client)
+    body = row(bench, client)
+    bench.check(
+        "early: the player on foot waits for the node of its ship and joins there",
+        owner() == home == body.get("Node"),
+        json.dumps([body, owner(), home]),
+    )
+    return {"node": body.get("Node")}
+
+
 def scenario(
     bench, ships: int, blocks: int, watch: float, clients: int, old: bool
 ) -> None:
@@ -261,24 +320,7 @@ def scenario(
         )
         bench.check(f"{label}: the cluster stops cleanly", cluster.stop(grace=240))
         start = Start(bench, dict(sizes))
-        cluster.start(["wa-1", NODES[0]])
-        # The stop drained the slots. A managed deployment's start plans all of them before a node registers.
-        for node in NODES:
-            slot = {"SlotKey": node, "Host": "host", "Role": "Regular"}
-            wait_until(
-                lambda: "error"
-                not in _try(
-                    cluster.post,
-                    "/registry/node-plan",
-                    body=slot | {"Desired": "Wanted"},
-                ),
-                30,
-                f"{label}: {node} is planned",
-            )
-        bench.record(f"plan {label}", cluster.get("/registry/node-plan"))
-        for node in NODES[1:]:
-            time.sleep(STAGGER)
-            cluster.start_node(node)
+        start_nodes(bench, label)
         cluster.wait_ready(serving=True)
         ready = round(time.monotonic() - start.began, 1)
         wait_until(
@@ -331,6 +373,8 @@ def scenario(
                 and (i == 1 or body.get("Carrier") == units[name]),
                 json.dumps([body, owner]),
             )
+    if clients == 2 and not old:
+        results["early"] = early_join(bench, units["on foot"])
     bench.exercised(**results)
 
 

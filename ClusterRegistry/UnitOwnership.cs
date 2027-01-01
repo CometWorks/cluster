@@ -290,7 +290,23 @@ internal sealed partial class GatewayRegistry
             Body = body,
             Sha256 = sha256,
             Received = _clock(),
+            // SE-3439: a part that is new is beside the unit it came from.
+            Place =
+                LastPlace(row.Unit)
+                ?? part.From?.Select(LastPlace).FirstOrDefault(place => place != null),
+            LoadUs = LastLoad(row.Unit),
         };
+
+    /// <summary>SE-3439: the unit's sphere [x, y, z, r] as its owner last reported it, else as its save has it.</summary>
+    private double[]? LastPlace(long unit) =>
+        _unitPlaces.TryGetValue(unit, out var seen)
+            ? [seen.Place.X, seen.Place.Y, seen.Place.Z, seen.Place.Radius]
+            : _state.UnitSaves.GetValueOrDefault(unit)?.Place;
+
+    private double LastLoad(long unit) =>
+        _unitPlaces.TryGetValue(unit, out var seen) && seen.Place.LoadUs is > 0 and var load
+            ? load
+            : _state.UnitSaves.GetValueOrDefault(unit)?.LoadUs ?? 0;
 
     /// <summary>Review finding 5: lineage is kept this long (by the node's wall time) and at most this many entries.</summary>
     private static readonly long LineageKeepTicks = TimeSpan.FromDays(30).Ticks;
@@ -853,10 +869,8 @@ internal sealed partial class GatewayRegistry
                 Bodies = bodies,
                 // SE-2939: every later save carries the unit's newest regroup lineage on (SE-2942's import).
                 Lineage = stored?.Lineage,
-                Place = _unitPlaces.TryGetValue(unit, out var seen)
-                    ? [seen.Place.X, seen.Place.Y, seen.Place.Z, seen.Place.Radius]
-                    : stored?.Place,
-                LoadUs = seen.Place is { LoadUs: > 0 and var load } ? load : stored?.LoadUs ?? 0,
+                Place = LastPlace(unit),
+                LoadUs = LastLoad(unit),
             };
             DropSavesIn(_state.UnitSaves[unit]);
             if (durable)

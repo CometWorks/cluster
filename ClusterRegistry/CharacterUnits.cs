@@ -788,20 +788,25 @@ internal sealed partial class GatewayRegistry
             && _state.CharacterSaves.TryGetValue(client, out CharacterSave? save)
             && save.Character == row.Character
         )
+        {
+            // SE-3439: a start may give the ship the body stood beside to another node than before.
+            UnitRow? near = _state.Units.GetValueOrDefault(save.Near) is { Offline: false } unit
+                ? unit
+                : null;
             LoadSavedBody(
                 client,
                 row,
                 save,
-                BodyUnheard(client, UnresumedUnit(row), nowMs),
-                // SE-3439: a start may give the ship the body stood beside to another node than before.
+                BodyUnheard(client, UnresumedUnit(row), nowMs)
+                    ?? (near == null ? null : UnitBesideNotReady(client, near, nowMs)),
                 CharacterLoadNode(
-                    _state.Units.GetValueOrDefault(save.Near) is { Offline: false } near
-                    && LiveUnitNode(near.Owner.Node) != null
+                    near != null && LiveUnitNode(near.Owner.Node) == near.Owner
                         ? near.Owner.Node
                         : row.Node,
                     client
                 )
             );
+        }
         Console.WriteLine(
             $"Client {client} character on {node} was not reported for {lostHoldMs / 1000:F0} s and its node is gone; the join falls back to the default backend"
         );
@@ -850,6 +855,24 @@ internal sealed partial class GatewayRegistry
         throw new RegistryBusyException(
             $"Client {client} character: loading its saved body on {load}"
         );
+    }
+
+    /// <summary>SE-3439: why a body alone can't be loaded beside its unit yet, or null. The nodes of a start begin to serve
+    /// at different times: loaded on the first that serves, the body was away from its ship. It waits while the start
+    /// has no owner for the unit, then for the owner to serve, for <c>character.joinBuildSeconds</c> from the join's
+    /// first ask.</summary>
+    private string? UnitBesideNotReady(ulong client, UnitRow unit, long nowMs)
+    {
+        string what = $"the body was beside unit {unit.Unit}: waiting for ";
+        if (LiveUnitNode(unit.Owner.Node) != unit.Owner)
+            return StartWaitHolds() ? what + "its next owner" : null;
+        return
+            RoutableNode(0, unit.Owner.Node) == null
+            && StillAwaited(client, unit)
+            && nowMs - _characterAwaits[client].SinceMs
+                < HoldMs("character.joinBuildSeconds", CharacterJoinBuildWait)
+            ? what + $"{unit.Owner.Node} to serve"
+            : null;
     }
 
     /// <summary>A unit the row's lost node still owns, or null: the body may have been aboard it.</summary>

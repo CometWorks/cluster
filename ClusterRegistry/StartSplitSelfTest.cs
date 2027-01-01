@@ -228,26 +228,126 @@ internal static partial class SelfTest
                     ),
                 "a later sweep changes no owner: " + Owners(bed)
             );
-            bed.Pass(GatewayRegistry.CharacterLostNodeHold);
+        }
+        // The players on foot join while one of the nodes doesn't serve yet. Those beside a unit of the other node load with
+        // it, and the rest wait for theirs, for character.joinBuildSeconds at most.
+        foreach (string slow in new[] { "one", "two" })
+        foreach (bool comes in new[] { true, false })
+        {
+            using UnitBed bed = Stopped();
+            Restart(bed);
+            Start(bed, "one");
+            Start(bed, "two");
+            string[] owners = Owners(bed).Split(' ');
+            bool serves = false;
+            void Beat()
+            {
+                bed.Pass(TimeSpan.FromSeconds(3));
+                foreach (string node in new[] { "one", "two" })
+                    if (node == slow && !serves)
+                        bed.Registry.Heartbeat(node, bed.Nodes[node].Epoch, serving: false);
+                    else
+                        bed.Beat(
+                            node,
+                            [
+                                .. Enumerable
+                                    .Range(1, Units)
+                                    .Where(i => owners[i - 1] == node)
+                                    .Select(i => new UnitReport(
+                                        Unit(i),
+                                        UnitReport.Sim,
+                                        bed.Registry.UnitOwner(Unit(i))!.Epoch,
+                                        Place: new UnitPlace(i * 10000, 0, 0, 10, false)
+                                    )),
+                            ]
+                        );
+            }
             string last = "";
-            // The first try notes the owners, the second finds them unchanged after a heartbeat of every node.
-            for (int join = 0; join < 2; join++, bed.Pass(TimeSpan.FromSeconds(3)))
-            for (int i = 1; i <= Units; i++)
-                try
+            string Loads()
+            {
+                for (int join = 0; join < 4; join++)
                 {
-                    bed.Registry.ResolveClientRoute(Player(i));
+                    Beat();
+                    for (int i = 1; i <= Units; i++)
+                        try
+                        {
+                            bed.Registry.ResolveClientRoute(Player(i));
+                        }
+                        catch (RegistryBusyException busy)
+                        {
+                            last = busy.Message;
+                        }
                 }
-                catch (RegistryBusyException busy)
-                {
-                    last = busy.Message;
-                }
-            string loads = string.Join(
-                " ",
-                bed.Registry.CharacterLoadsDue().OrderBy(x => x.Client).Select(x => x.Node)
+                return string.Join(
+                    " ",
+                    bed.Registry.CharacterLoadsDue()
+                        .OrderBy(x => x.Client)
+                        .Select(x => $"{x.Client - Player(0)}:{x.Node}")
+                );
+            }
+            string Expected(Func<string, bool> of, string? on = null) =>
+                string.Join(
+                    " ",
+                    Enumerable
+                        .Range(1, Units)
+                        .Where(i => of(owners[i - 1]))
+                        .Select(i => $"{i}:{on ?? owners[i - 1]}")
+                );
+            bed.Pass(GatewayRegistry.CharacterLostNodeHold);
+            string loads = Loads();
+            Check(
+                loads == Expected(node => node != slow),
+                $"{slow} doesn't serve: only the players beside the other node's units load: {loads} ({last})"
+            );
+            serves = comes;
+            if (!comes)
+                bed.Pass(TimeSpan.FromSeconds(60));
+            loads = Loads();
+            Check(
+                loads
+                    == Expected(
+                        node => node == slow,
+                        comes ? null
+                            : slow == "one" ? "two"
+                            : "one"
+                    ),
+                $"{slow} {(comes ? "serves: the others load there" : "never serves: the others load elsewhere")}: {loads} ({last})"
+            );
+        }
+        // An undock right before an unclean stop: both parts have a place, and the old one its load.
+        using (UnitBed bed = Stopped())
+        {
+            bed.Registry.RegroupUnits(
+                "one",
+                bed.Nodes["one"].Epoch,
+                new UnitRegroup(
+                    [
+                        new(
+                            Unit(1),
+                            1,
+                            DateTime.UtcNow.Ticks,
+                            DateTime.UtcNow.Ticks,
+                            1,
+                            "AQ==",
+                            [Unit(1)]
+                        ),
+                        new(
+                            9950,
+                            0,
+                            DateTime.UtcNow.Ticks,
+                            DateTime.UtcNow.Ticks,
+                            1,
+                            "AQ==",
+                            [Unit(1)]
+                        ),
+                    ],
+                    []
+                )
             );
             Check(
-                loads == string.Join(" ", owners),
-                $"each player on foot is loaded with the unit beside it: {loads} ({last})"
+                bed.Registry.UnitSaveOf(Unit(1)) is { Place: [10000, 0, 0, 10], LoadUs: 100000 }
+                    && bed.Registry.UnitSaveOf(9950) is { Place: [10000, 0, 0, 10], LoadUs: 0 },
+                "the saves of a regroup have a place"
             );
         }
         // The second node never comes: the deadline.
