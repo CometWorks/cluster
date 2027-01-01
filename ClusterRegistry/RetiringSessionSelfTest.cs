@@ -845,6 +845,37 @@ internal static partial class SelfTest
                     $"late-arrival: {route} with \"{body}\" {(answered ? "waited for" : "gave up on")} a late answer"
                 );
         }
+        // A node that fell silent, or whose epoch is over, isn't waited for.
+        foreach (string end in new[] { "silent", "closed" })
+        {
+            using var other = new UnitsOnlyGatewayBed(TimeSpan.FromSeconds(1));
+            other.Answer = _ =>
+            {
+                Thread.Sleep(5000);
+                return (200, "{}");
+            };
+            ((HttpClient)other.Field("_http")!).Timeout = TimeSpan.FromMilliseconds(300);
+            NodeRegistration gone = other.Registry.Nodes().Single(x => x.Node == "one");
+            other.Registry.Heartbeat(gone.Node, gone.Epoch, serving: true);
+            var call = (Task)other.Call("PostNode", gone, "character-arrive?client=501", "body")!;
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            // While it is heard from, it is waited for.
+            while (!call.IsCompleted && waited.ElapsedMilliseconds < 2000)
+            {
+                other.Registry.Heartbeat(gone.Node, gone.Epoch, serving: true);
+                Thread.Sleep(100);
+            }
+            bool early = call.IsCompleted;
+            if (end == "closed")
+                other.Registry.CloseNode(gone.Node, gone.Epoch);
+            int limit = end == "closed" ? 800 : 2000;
+            if (early || !SpinWait.SpinUntil(() => call.IsCompleted, limit))
+                throw new InvalidOperationException(
+                    $"late-arrival: {(early ? "gave up on a node that was heard from" : $"still waits for a {end} node")}"
+                );
+            if (call.Exception?.InnerException is not TimeoutException)
+                throw new InvalidOperationException($"late-arrival, {end}: {call.Exception}");
+        }
         // The node holds an arrival for 20 s.
         if (DirectGateway.ArrivalTimeout < TimeSpan.FromSeconds(25))
             throw new InvalidOperationException(

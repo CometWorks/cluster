@@ -41,7 +41,7 @@ internal static partial class SelfTest
         /// <summary>Runs before a node's answer to GET /cluster/partitions.</summary>
         public Action? Reporting;
 
-        public UnitsOnlyGatewayBed()
+        public UnitsOnlyGatewayBed(TimeSpan? lease = null)
         {
             Console.SetOut(TextWriter.Null);
             int control = FreeTcpPort();
@@ -57,7 +57,7 @@ internal static partial class SelfTest
                 null,
                 null,
                 Path.Combine(m_directory, "registry"),
-                TimeSpan.FromMinutes(10),
+                lease ?? TimeSpan.FromMinutes(10),
                 Admission,
                 null,
                 []

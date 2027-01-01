@@ -1171,8 +1171,8 @@ internal sealed partial class DirectGateway
             route.StartsWith("character-arrive?", StringComparison.Ordinal)
             || route.StartsWith("character-bind?", StringComparison.Ordinal)
                 && !string.IsNullOrEmpty(body);
-        using CancellationTokenSource ended = arrival ? new(ArrivalTimeout) : new();
-        try
+        using var ended = new CancellationTokenSource();
+        async Task<JsonElement> Post()
         {
             using HttpResponseMessage response = await (arrival ? _viewHttp : _http).PostAsync(
                 NodeUrl(node, route),
@@ -1181,13 +1181,37 @@ internal sealed partial class DirectGateway
             );
             return await AnswerOf(node, route, response, ended.Token);
         }
+        Task<JsonElement> call = Post();
+        if (!arrival)
+            return await call;
+        var watch = Stopwatch.StartNew();
+        await Task.WhenAny(call, Task.Delay(_http.Timeout));
+        // A node that is gone or silent gets no longer than for any other call: the move counts among MaxBodySends, and a
+        // maintenance pause waits for it.
+        while (!call.IsCompleted && watch.Elapsed < ArrivalTimeout && Heard())
+            await Task.WhenAny(call, Task.Delay(250));
+        if (!call.IsCompleted)
+            ended.Cancel();
+        try
+        {
+            return await call;
+        }
         catch (OperationCanceledException late) when (ended.IsCancellationRequested)
         {
             throw new TimeoutException(
-                $"{node.Node} /cluster/{route.Split('?')[0]} didn't answer in {ArrivalTimeout.TotalSeconds:0} s",
+                $"{node.Node} /cluster/{route.Split('?')[0]} didn't answer in {watch.ElapsedMilliseconds} ms",
                 late
             );
         }
+        bool Heard() =>
+            _registry!
+                .Nodes()
+                .Any(x =>
+                    x.Node == node.Node
+                    && x.Epoch == node.Epoch
+                    && x.State == NodeState.Active
+                    && DateTimeOffset.UtcNow - x.Heard < _registry.LeaseTtl
+                );
     }
 
     /// <summary>SE-3431: a node that still builds the ship a body stands on answers once the ship runs, after 20 s at most
