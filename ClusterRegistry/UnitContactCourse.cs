@@ -21,7 +21,8 @@ internal static class UnitContactCourse
     /// players are aboard. Its body holds its boxes: each grid's while it rests, their union while it moves, none
     /// when the owner sent none. <see cref="Crewed"/>: a ship (no static grid) that a player of its node is aboard
     /// or beside, on foot within the contact range, so it may fly off at any moment. <see cref="StaysHome"/>: a unit at
-    /// home that stays there (SE-3063), so the other one of a pair of two regions comes to it.</summary>
+    /// home that stays there (SE-3063), so the other one of a pair of two regions comes to it.
+    /// <see cref="Manned"/>: a player is aboard, bots included.</summary>
     internal readonly record struct Craft(
         UnitRestPlacement.Body Body,
         double[] Sphere,
@@ -32,7 +33,8 @@ internal static class UnitContactCourse
         double Speed = 0,
         int Players = 0,
         bool Crewed = false,
-        bool StaysHome = false
+        bool StaysHome = false,
+        bool Manned = false
     );
 
     /// <summary>The keeper of a pair of two regions. The mover's players play across the region link from then on,
@@ -110,6 +112,10 @@ internal static class UnitContactCourse
     /// one flying straight at it. The closing speed counts up to <paramref name="top"/>, twice the world's top
     /// speed, which bounds the distance a wrong report can pair units at.
     ///
+    /// A player's ship at <paramref name="pass"/> m/s or more takes no slower unit to its node (SE-3055), so the two are a
+    /// pair whatever the ship's heading while it can turn in within <paramref name="seconds"/>: at the gap the contact
+    /// range and the steering cover by then, and not beyond what it flies in that time. 0: no such pairs.
+    ///
     /// The seconds until they touch come from the best shape the owners report: the boxes on straight courses
     /// (<see cref="BoxContact"/>, 0 when two overlap now). Without boxes it is the spheres' gap over the closing
     /// speed, and 0 when the spheres overlap, since a sphere says nothing about what is inside it.
@@ -120,7 +126,8 @@ internal static class UnitContactCourse
         double meters,
         double seconds,
         double steer = 0,
-        double top = double.MaxValue
+        double top = double.MaxValue,
+        double pass = 0
     )
     {
         if (!a.Moving && !b.Moving)
@@ -154,6 +161,14 @@ internal static class UnitContactCourse
         }
         if (gap <= meters)
             return (Math.Max(0, gap), closing, Contact());
+        bool Passes(Craft ship, Craft other) =>
+            pass > 0
+            && ship.Manned
+            && ship.Speed >= pass
+            && other.Speed < pass
+            && gap <= Math.Min(meters + steer * seconds * seconds / 2, ship.Speed * seconds);
+        if (Passes(a, b) || Passes(b, a))
+            return (gap, closing, Contact());
         if (closing <= 0 || gap > closing * seconds)
             return null;
         double time = approach / (vx * vx + vy * vy + vz * vz);
@@ -189,7 +204,8 @@ internal static class UnitContactCourse
         double regionSeconds = 0,
         double regionTakeover = 0,
         bool atRest = false,
-        Func<Craft, Craft, bool>? anchored = null
+        Func<Craft, Craft, bool>? anchored = null,
+        double pass = 0
     )
     {
         // ponytail: every moving unit is compared with every loaded unit. A sweep along X, like
@@ -205,7 +221,7 @@ internal static class UnitContactCourse
             if (i == j || b.Moving && j < i || regions && regionSeconds <= 0)
                 continue;
             double horizon = regions ? regionSeconds : seconds;
-            if (Course(a, b, meters, horizon, steer, top) is not var (gap, closing, contact))
+            if (Course(a, b, meters, horizon, steer, top, pass) is not var (gap, closing, contact))
                 continue;
             (Craft keeper, Craft mover) = Keeps(a, b) ? (a, b) : (b, a);
             double within = (regions ? regionTakeover : takeover) + Math.Max(a.Age, b.Age);
@@ -223,7 +239,10 @@ internal static class UnitContactCourse
                             closing >= wait && contact > 0 && contact < within
                         )
                     ),
-                    gap <= meters ? 0 : gap / closing
+                    // A ship that isn't closing in may still turn in at its own speed.
+                    gap <= meters
+                        ? 0
+                        : gap / (closing > 0 ? closing : Math.Max(a.Speed, b.Speed))
                 )
             );
         }

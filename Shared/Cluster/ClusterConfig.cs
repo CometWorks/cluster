@@ -277,7 +277,7 @@ public static class ClusterConfig
         // SE-2913: a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit (SE-2899).
         ["unit.fastMps"] = "500",
         // SE-3055: a player at this speed or more only passes: it takes no unit that is slower than this away from its
-        // node. 0: every player does.
+        // node, and its ship goes to the node of one it flies close to. 0: every player takes units.
         ["unit.passMps"] = "30",
         // SE-2917: a player's node sends units away only while its measured sim load is over unit.nodeLoadUs, to a
         // node that stays at 85% of it, and only when a unit's load over unit.moveHorizonSeconds pays for the move's

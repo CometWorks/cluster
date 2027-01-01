@@ -2101,7 +2101,10 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   its ghosts meanwhile. This covers stations, parked ships and ships at work near a base, whoever owns them. The player
   still loads offline units and keeps loaded ones from unloading, and gets the unit once it slows down near it. A unit
   that is as fast, like a drone beside the player's ship, goes with the player as before. A ship about to dock or hit
-  something comes to that unit's node by the contact course, and a retiring node's units leave it whoever is near. On
+  something comes to that unit's node by the contact course, and so does one that flies close to it, whatever its
+  heading. Nothing brings a player on foot or a ship held by a pin or a summons there, so a unit still comes to those
+  from as far as they fly in `unit.contactSeconds`. A retiring node's units leave it whoever is near. Without the
+  contact course (`unit.contactSeconds` 0) this rule is off. On
   a live cluster, placement moved static bases 2,525 times in 7 hours, and 543 of these moves took a base back to a
   node it had left less than a minute before. Self-test `unit-placement`, rig `Test/flyover_scenario.py`.
 
@@ -2247,7 +2250,10 @@ fast, are a pair when at least one of them moves (its owner reports `unit.restSp
 - the gap between their spheres is at most `unit.contactMeters` (50 m), whatever their headings, or
 - they close in, the gap is at most their closing speed times `unit.contactSeconds` (7 s, 0 turns the rule off), and
   on straight courses their spheres come within `unit.contactMeters` plus the steering margin at the closest point
-  of approach.
+  of approach, or
+- one is a ship with a player aboard at `unit.passMps` (30 m/s) or more, the other is slower than that, and the gap is
+  at most 295 m (`unit.contactMeters` plus the steering margin at 7 s) and no more than the ship flies in 7 s, whatever
+  its heading (SE-3055): such a ship takes no base to its node, so it goes to the base's.
 
 The closing speed is the pair's own: the relative velocity along the line between the two centers, with no speed
 assumed for the world. The owners report a speed and no heading, so placement takes a unit's heading from its last
@@ -3141,7 +3147,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away; how long a node is over `unit.nodeLoadUs` before a group or a unit kept loaded with nobody near moves; how long such a unit is on a slow node before it is paused |
 | `unit.loadMoveQuietSeconds` | 300 | a unit that was loaded on a node or moved there isn't moved for load again for this long (SE-3358; Registry). One moved for load doesn't go back in that time for a player who is only nearer (SE-3364) |
 | `unit.fastMps` | 500 | a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit |
-| `unit.passMps` | 30 | a player at this speed (m/s) or more takes no slower unit away from its node; 0: every player does (Registry) |
+| `unit.passMps` | 30 | a player at this speed (m/s) or more takes no slower unit away from its node, except on foot or in a held ship within `unit.contactSeconds`; its ship goes to the node of a unit it flies close to. 0: every player takes units (Registry) |
 | `unit.nodeLoadUs` | 600000 | a player's node sends units away only while its measured sim load is over this, us/s |
 | `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |
 | `unit.moveHorizonSeconds` | 120 | a unit moves only when its load over this many seconds pays for the move |

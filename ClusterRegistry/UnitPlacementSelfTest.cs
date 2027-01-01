@@ -170,7 +170,8 @@ internal static partial class SelfTest
         DirectGateway.UnitDecision Pass(
             UnitPlace place,
             DirectGateway.PlayerPlace[] players,
-            bool retiring = false
+            bool retiring = false,
+            double reach = 0
         ) =>
             DirectGateway.DecideUnit(
                 PlacedRow(),
@@ -182,8 +183,15 @@ internal static partial class SelfTest
                 null,
                 idle,
                 retiring,
-                passMps: 30
+                passMps: 30,
+                passReach: reach
             );
+        DirectGateway.PlayerPlace Aboard(double gap, bool held = false) =>
+            Player("two", gap, 80) with
+            {
+                Aboard = true,
+                Held = held,
+            };
         UnitAssert(
             Decide(PlacedRow(), here, [Player("two", 700, 80)]).Move
                 == DirectGateway.UnitMove.Grant,
@@ -197,6 +205,25 @@ internal static partial class SelfTest
             Pass(here, [Player("one", 400), Player("two", 700, 80)]).Move
                 == DirectGateway.UnitMove.None,
             "SE-3055: a passing player takes no base from the player who is there"
+        );
+        // 80 m/s * 7 s = 560 m.
+        UnitAssert(
+            Pass(here, [Player("two", 400, 80)], reach: 7)
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "SE-3055: the base comes to one on foot who may be there in 7 s"
+        );
+        UnitAssert(
+            Pass(here, [Player("two", 700, 80)], reach: 7).Move == DirectGateway.UnitMove.None,
+            "SE-3055: not from farther away"
+        );
+        UnitAssert(
+            Pass(here, [Aboard(400)], reach: 7).Move == DirectGateway.UnitMove.None,
+            "SE-3055: a ship goes to the base instead, by the contact course"
+        );
+        UnitAssert(
+            Pass(here, [Aboard(400, held: true)], reach: 7)
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "SE-3055: the base comes to a ship that is held on its node"
         );
         UnitAssert(
             Pass(here with { Speed = 8 }, [Player("two", 700, 80)]).Move

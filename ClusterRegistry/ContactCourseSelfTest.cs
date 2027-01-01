@@ -72,6 +72,51 @@ internal static partial class SelfTest
                     .Select(pair => $"{pair.Mover.Unit}>{pair.Keeper.Unit}")
             );
 
+        // SE-3055: a player's ship at unit.passMps (30) or more is a pair while it can turn in: within 50 m + 5 m/s2 * 36 s2
+        // = 230 m, and within what it flies in 6 s. The base is static and keeps its node.
+        static string Near(
+            double gap,
+            double speed,
+            bool manned = true,
+            double pass = 30,
+            double other = 0
+        ) =>
+            string.Join(
+                " ",
+                UnitContactCourse
+                    .Pairs(
+                        [
+                            Craft(1, "one", 0, vy: other, isStatic: other == 0),
+                            Craft(2, "two", gap + 20, vy: speed) with
+                            {
+                                Manned = manned,
+                            },
+                        ],
+                        50,
+                        6,
+                        steer: 10,
+                        takeover: 2.5,
+                        wait: 15,
+                        pass: pass
+                    )
+                    .Select(pair =>
+                        $"{pair.Mover.Unit}>{pair.Keeper.Unit}{(pair.Course is { Late: true } ? " late" : "")}"
+                    )
+            );
+        Check(
+            Near(200, 60) == "2>1",
+            "a fast ship beside a base goes to its node: " + Near(200, 60)
+        );
+        Check(Near(200, 60, pass: 0) == "", "not without the limit, where the base comes to it");
+        Check(Near(240, 60) == "", "not from farther than it can turn in");
+        Check(Near(200, 31) == "", "nor from farther than it flies in that time");
+        Check(Near(200, 29) == "", "a slow ship gets the base by the nearest-player rule");
+        Check(
+            Near(200, 60, manned: false) == "",
+            "a ship without a player pulls nothing and goes nowhere"
+        );
+        Check(Near(200, 60, other: 60) == "", "two fast units side by side stay as they are");
+
         // Head-on, each at half the closing speed: a pair once the gap is the closing speed times the horizon, at
         // least the contact range. 720 m/s is two ships at a top speed of 360 m/s.
         foreach (double closing in new[] { 5.0, 20, 100, 200, 600, 720 })
