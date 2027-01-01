@@ -222,6 +222,7 @@ internal static partial class GhostGrids
                 Interlocked.Decrement(ref m_starting);
             }
         }
+        AbandonGhosts(builders);
         HoldAll(unit, anew, () => ToStart(unit, epoch), Done);
         Resuming.Add(unit);
         Interlocked.Increment(ref m_starting);
