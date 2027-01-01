@@ -219,15 +219,16 @@ def case_flyby(bench, x: float) -> None:
 def fly_swarm(
     bench, name: str, x: float
 ) -> tuple[list[Craft], list[tuple[float, int]]]:
-    """A ship on node-1 and one on node-2, 900 m apart, and four of node-2 that fly back and forth between them. The two
-    have the lower ids, so each keeps its node against the four. Returns the ships and the grants, as (seconds since the
+    """A ship on node-1 and one on node-2, 900 m apart, and four that fly back and forth between them. The four come from
+    the node whose ship has the higher id: then both have lower ids than the four and keep their nodes against them. Returns the ships and the grants, as (seconds since the
     start, unit)."""
     ends = [
         Craft(bench, N1, (x, 0, 0), static=False),
         Craft(bench, N2, (x + 900, 0, 0), static=False),
     ]
+    home = N1 if ends[0].grid > ends[1].grid else N2
     shuttles = [
-        Craft(bench, N2, (x + 700, y, 0), static=False) for y in (70, -70, 140, -140)
+        Craft(bench, home, (x + 700, y, 0), static=False) for y in (70, -70, 140, -140)
     ]
     ships = ends + shuttles
     units = "|".join(str(ship.grid) for ship in ships)
