@@ -6047,11 +6047,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         HttpListenerContext context,
         int status,
         object value,
-        bool redact = true
+        bool redact = true,
+        bool gzip = false
     )
     {
         context.Response.StatusCode = status;
         context.Response.ContentType = "application/json";
+        if (gzip)
+            context.Response.AddHeader("Content-Encoding", "gzip");
         try
         {
             // Small bodies (nearly every call) go out with a Content-Length in one write; only a body that
@@ -6060,11 +6063,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // reports each online player's character home synchronously every 5 s, so 16-18 players cost a
             // 700-900 ms hitch every 5 s on every node (w32 2026-09-25 06:07 on, sim down to 0.32x).
             using var body = new SpillToChunkedStream(context.Response);
-            JsonSerializer.Serialize(
-                body,
-                value,
-                redact ? RedactingJson : JsonSerializerOptions.Default
-            );
+            JsonSerializerOptions options = redact ? RedactingJson : JsonSerializerOptions.Default;
+            if (gzip)
+                using (var zip = new GZipStream(body, CompressionLevel.Fastest, leaveOpen: true))
+                    JsonSerializer.Serialize(zip, value, options);
+            else
+                JsonSerializer.Serialize(body, value, options);
             body.Complete();
             context.Response.Close();
         }

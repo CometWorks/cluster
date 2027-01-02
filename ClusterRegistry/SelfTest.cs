@@ -7344,6 +7344,13 @@ internal static partial class SelfTest
                 }
                 if (context.Request.Url!.AbsolutePath == "/big")
                     DirectGateway.WriteJson(context, 200, big);
+                else if (context.Request.Url.AbsolutePath is "/zipped" or "/zipped-small")
+                    DirectGateway.WriteJson(
+                        context,
+                        200,
+                        context.Request.Url.AbsolutePath == "/zipped" ? big : new { stored = true },
+                        gzip: true
+                    );
                 else
                     DirectGateway.WriteJson(context, 200, new { stored = true, version = 42L });
             }
@@ -7379,6 +7386,23 @@ internal static partial class SelfTest
                 bigBody.Length > SpillBytes()
                     && bigBody == System.Text.Json.JsonSerializer.Serialize(big)
             );
+            // SE-3081: the unit index goes gzipped to a node that asks for it.
+            using var unzipping = new HttpClient(
+                new HttpClientHandler
+                {
+                    AutomaticDecompression = System.Net.DecompressionMethods.GZip,
+                }
+            );
+            string Unzipped(string path) =>
+                unzipping.GetStringAsync($"http://127.0.0.1:{port}{path}").GetAwaiter().GetResult();
+            Assert(Unzipped("/zipped") == bigBody);
+            Assert(Unzipped("/zipped-small") == "{\"stored\":true}");
+            int zippedBytes = client
+                .GetByteArrayAsync($"http://127.0.0.1:{port}/zipped")
+                .GetAwaiter()
+                .GetResult()
+                .Length;
+            Assert(zippedBytes < bigBody.Length / 3);
         }
         finally
         {

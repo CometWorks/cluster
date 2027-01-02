@@ -23,7 +23,7 @@ internal sealed partial class GatewayRegistry
         StringComparer.OrdinalIgnoreCase
     );
 
-    /// <summary>The size of the last index built, the byte budget's estimate of the next.</summary>
+    /// <summary>What the last index took over the link, the byte budget's estimate of the next.</summary>
     private long _unitIndexBytes = 64 * 1024;
 
     /// <summary>Caller holds _lock. Whether <paramref name="host"/> is due an index copy.</summary>

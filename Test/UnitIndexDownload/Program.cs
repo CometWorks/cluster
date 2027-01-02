@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using ClusterPlugin;
@@ -22,6 +23,11 @@ for (int frame = 0; text.Length < 32 << 20; frame += 7)
         .Append(",\"Ticks\":166667}");
 byte[] index = Encoding.UTF8.GetBytes(text.Append("],\"Units\":[],\"Characters\":[]}").ToString());
 text = null;
+var packed = new MemoryStream();
+using (var zip = new GZipStream(packed, CompressionLevel.Fastest, leaveOpen: true))
+    zip.Write(index);
+byte[] zipped = packed.ToArray();
+packed = null;
 
 int port = Random.Shared.Next(40000, 60000);
 string root = $"http://127.0.0.1:{port}/";
@@ -38,6 +44,17 @@ _ = Task.Run(async () =>
             Stream body = context.Response.OutputStream;
             switch (context.Request.Url!.AbsolutePath)
             {
+                case "/zipped":
+                case "/zipcut":
+                    if (context.Request.Headers["Accept-Encoding"]?.Contains("gzip") != true)
+                        break;
+                    context.Response.AddHeader("Content-Encoding", "gzip");
+                    await body.WriteAsync(
+                        context.Request.Url.AbsolutePath == "/zipped"
+                            ? zipped
+                            : zipped.AsMemory(0, zipped.Length / 2)
+                    );
+                    break;
                 case "/index":
                     // In pieces: the listener copies each write, and the checks count this process's allocations.
                     for (int at = 0; at < index.Length; at += 65536)
@@ -87,6 +104,24 @@ try
         allocated < 32,
         $"5 copies of a {index.Length >> 20} MB index allocated {allocated} MB (limit 32)"
     );
+    if (!old)
+    {
+        copy = UnitIndexDownload.ToFile(client, root + "zipped", file);
+        Check(
+            copy == (27096066, zipped.Length) && zipped.Length < index.Length / 3,
+            $"gzipped, {copy.Bytes >> 10} of {index.Length >> 10} KB came over the link"
+        );
+        Check(
+            File.ReadAllBytes(file).AsSpan().SequenceEqual(index),
+            "the file of a gzipped index is plain"
+        );
+        Check(
+            Throws<InvalidDataException>(() =>
+                UnitIndexDownload.ToFile(client, root + "zipcut", file)
+            ),
+            "a cut-off gzipped index is refused"
+        );
+    }
     Check(kept < 8, $"{kept} MB more on the heap after a full collection (limit 8)");
 
     Check(

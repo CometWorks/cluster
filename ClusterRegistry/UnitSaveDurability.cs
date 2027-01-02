@@ -155,7 +155,7 @@ internal sealed partial class GatewayRegistry
                 _unitCopyBudgets[host] = budget;
                 return null;
             }
-            // The unit index first: it is small, and a host that holds copies without it can't rebuild the rows.
+            // The unit index first: a host that holds copies without it can't rebuild the rows.
             if (
                 UnitIndexDue(host, now)
                 && !(
