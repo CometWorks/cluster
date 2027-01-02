@@ -111,7 +111,10 @@ def run(bench) -> None:
     # No grid counts as at rest, so the ship joins the station by its connector only, not by resting next to it
     # (SE-2939's rest join), and the merge happens when the rig docks it.
     bench.record(
-        "config", bench.cluster.handover_config({**CONFIG, "unit.restSpeedCms": "0"})
+        "config",
+        bench.cluster.handover_config(
+            {**CONFIG, "unit.restSpeedCms": "0", "unit.looseMps": "0"}
+        ),
     )
 
     # loose: a unit with adopted loose entities

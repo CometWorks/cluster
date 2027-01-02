@@ -14,7 +14,8 @@ namespace ClusterRegistry;
 internal static class UnitRestPlacement
 {
     /// <summary>A unit for the rest rule: its node ("" offline), its world box [minX, minY, minZ, maxX, maxY, maxZ] (the
-    /// union), each grid's box, whether it is at rest and whether it holds a static grid.</summary>
+    /// union), each grid's box, whether it is at rest (to a node a loose grid
+    /// is, <c>unit.looseMps</c>) and whether it holds a static grid.</summary>
     internal readonly record struct Body(
         long Unit,
         string Node,

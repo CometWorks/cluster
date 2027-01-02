@@ -399,8 +399,8 @@ internal static partial class GhostGrids
 
     /// <summary>
     /// Game thread: <paramref name="components"/> joined by <see cref="UnitRegroupPlanner.RestLinked"/>: grids at rest
-    /// within <c>unit.restJoinMeters</c> of each other, and grids of one unit within <c>unit.restLeaveMeters</c>. A unit
-    /// grid or new grid found near one in play is taken in with its physical group; a group with a grid in no unit (the
+    /// or loose (<see cref="GridLoose"/>) within <c>unit.restJoinMeters</c> of each other, and grids of one unit within
+    /// <c>unit.restLeaveMeters</c>. A unit grid or new grid found near one in play is taken in with its physical group; a group with a grid in no unit (the
     /// lobby station) is left out.
     /// </summary>
     private static List<IReadOnlyCollection<long>> RestJoin(
@@ -422,7 +422,7 @@ internal static partial class GhostGrids
             atRest.TryGetValue(component, out bool known)
                 ? known
                 : atRest[component] = components[component]
-                    .All(id => GridAtRest(byId[id], restSpeed));
+                    .All(id => GridAtRest(byId[id], restSpeed) || GridLoose(byId[id]));
         HashSet<long> isNew = UnitService.NewGrids().ToHashSet();
         Queue<long> todo = new Queue<long>(componentOf.Keys);
         List<(long, long)> links = new List<(long, long)>();
