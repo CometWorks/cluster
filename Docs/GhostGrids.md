@@ -390,6 +390,34 @@ player's grinder pit for hours, and every takeover was refused. So one of them s
 `pushOut` in `GET /cluster/unit-flips` has the units at it, how many got out and how often there was no way, and the
 longest frame.
 
+**Back to the front of the wall (SE-3526).** The way out needs a refused takeover. A ship can also end up in a grid that
+the same node simulates, and there is none then. Two ways in are known:
+
+- It flew at a station of another node and passed through the station's walls as a ghost. By the time one node got both,
+  it was inside, touched nothing, and the takeover went through. In a closed station it stayed there.
+- It hit the station without Havok's continuous collision detection, which the game switches off for grids in contact
+  when physics is overloaded. Thin blocks, such as magnetic plates, went through the glass. Havok then holds the plate
+  from behind and the hull from the front, and full thrust doesn't free the ship. In a safe zone no block breaks that
+  would.
+
+Such a ship goes back to the front of the wall (`Shared/Cluster/GhostGrids.PutBack.cs`, `WayBack.cs`):
+
+- A ship faster than `ghost.putBackMps`, or the ghost of one, is watched for 30 s, or until it is at rest. Its place is
+  noted ten times a second.
+- When its ghost gets real, and every second after that, rays follow the way of each of its cells from place to place.
+  A cell that ends up behind a standing grid went through a wall. One that dipped into the wall and came out again, or
+  went around its edge, did not. Doors don't count, as they may have been open.
+- The ship goes back along its own way, in one step, to the nearest place in front of that wall where it is clear of
+  every grid. It is at rest there. It can't get to a place it has not been at or could not have stopped at.
+- It stays where it is while it is locked or docked to something outside the ship, while somebody stands where it would
+  go, and when that would take it out of a safe zone that holds it or deeper into one. A ship that flew all the way
+  through is left alone.
+- Of a ship with more than 2,000 cells only every second cell is looked at, every third above 4,000, and so on. A single
+  plate of such a ship can be missed.
+
+`putBack` in `GET /cluster/unit-flips` has the ships watched, those put back, those that fit nowhere on their way or had
+a safe zone in the way, and the time it took. `Test/arrival_scenario.py` is the test.
+
 **No start with blocks missing (SE-3116).** The game doesn't build a block whose entity id is taken and tells nobody.
 A ghost older than a split still has the blocks of the parts, so the parts started on its node without their cargo
 containers, lights and batteries, and the next save kept it that way. Now (`Shared/Cluster/GhostGrids.BlockIds.cs`):
@@ -3212,6 +3240,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
 | `ghost.softWallMps` | 0 | above 0 (15 is the speed it was written for), a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts and the overlap guard alone holds a takeover |
 | `ghost.pushOutMps` | 1 | m/s at which a unit at rest inside a grid of another node slides out of it once its takeover was refused for that (SE-3484, see "The way out" in "The flip"); `0` = it stays there |
+| `ghost.putBackMps` | 10 | a ship that was faster than this, in m/s, and went through a wall of a standing grid is put back in front of it (SE-3526, see "Back to the front of the wall" in "The flip"); `0` = it stays there |
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
@@ -3322,7 +3351,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-character-feed?source=` | viewer, peer | a batch of character samples (binary: the version, then each record with its kind and length) |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
-| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), the announcements held and end markers refused for a unit inside a grid (`overlapHolds`, `overlapRefusals`, SE-3029) with the shape tests run for them (`overlapShapeTests`), the owner's announcements answered `overlap` and not counted (`heldAnnouncements`), the announcements held and end markers refused as a grid there has blocks of the unit (`idHolds`, `idRefusals`, SE-3116), the ghosts dropped for that and refreshed (`idGhostsDropped`, `idGhostsRefreshed`), the shadow states that waited for a player to leave (`leaveHolds`), the refused units resumed in place or built again (`resumesInPlace`, `refusedResumesRebuilt`), the wall of ghosts (`softWall`), the units that slide out of a ghost (`pushOut`, SE-3484), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), the announcements held and end markers refused for a unit inside a grid (`overlapHolds`, `overlapRefusals`, SE-3029) with the shape tests run for them (`overlapShapeTests`), the owner's announcements answered `overlap` and not counted (`heldAnnouncements`), the announcements held and end markers refused as a grid there has blocks of the unit (`idHolds`, `idRefusals`, SE-3116), the ghosts dropped for that and refreshed (`idGhostsDropped`, `idGhostsRefreshed`), the shadow states that waited for a player to leave (`leaveHolds`), the refused units resumed in place or built again (`resumesInPlace`, `refusedResumesRebuilt`), the wall of ghosts (`softWall`), the units that slide out of a ghost (`pushOut`, SE-3484), the ships put back in front of a wall (`putBack`, SE-3526), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant, or with `overlap` while the unit would be inside a grid simulated there at T (SE-3029), then with `givesWay` when this unit is the one to slide out (SE-3484) |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |

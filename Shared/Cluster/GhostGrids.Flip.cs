@@ -418,6 +418,7 @@ internal static partial class GhostGrids
     {
         Step("soft wall", TickWall);
         Step("push out", () => TickPushes(nowMs));
+        Step("put back", () => TickPutBack(nowMs));
         Step("parked units", TickParked);
         Step("offline profiles", () => TickPreparing(nowMs));
         Step("unit places", () => TickPlaces(nowMs));
@@ -2859,6 +2860,7 @@ internal static partial class GhostGrids
             offline = OfflineStatus(),
             softWall = WallStatus(reset),
             pushOut = PushStatus(reset),
+            putBack = BackStatus(reset),
         };
         if (reset)
         {

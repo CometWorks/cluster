@@ -46,6 +46,7 @@ public class Plugin : IPlugin
         PenetrationProbeRoutes.Update(); // SE-2906
         TrashArrivalWatch.Update(); // SE-2961
         DroneHubRoutes.Update(); // SE-3363
+        ArrivalTestRoutes.Update(); // SE-3526 ships under way to a station
         VoxelFlipWatch.Update(); // SE-2849 the rock at a flip
         KeepViewRoutes.Update(); // SE-3007 a ship that docks as it arrives
         FlightTestRoutes.Update(); // SE-3050 where a flying ship is

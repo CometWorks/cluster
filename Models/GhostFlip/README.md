@@ -245,6 +245,7 @@ Where the code differs from the model:
   version. So is the slide out of a ghost after a "held" answer (`GhostGrids.PushOut.cs`, SE-3484): a
   unit on its way out is announced a few seconds later, and in the model an `Announce` can come as
   late as it likes.
+  The ship that is put back in front of a wall (`GhostGrids.PutBack.cs`, SE-3526) is moved by the node that simulates it.
 
 ## Properties
 
