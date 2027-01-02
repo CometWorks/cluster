@@ -1325,6 +1325,13 @@ public static class ReplicationClientViewPatch
             _ => true,
         };
 
+    /// <summary>The grid is streamed to the client, and its data is not taken yet: what changes until then is in it.</summary>
+    internal static bool StreamQueued(IMyStateGroup group, Endpoint endpoint) =>
+        group is MyStreamingEntityStateGroup<MyCubeGridReplicable> { m_clientStreamData: { } all }
+        && all.TryGetValue(endpoint, out var data)
+        && !data.CreatingData
+        && data.ObjectData == null;
+
     /// <summary>The grid's data was taken for the client, and not all of it is out.</summary>
     internal static bool StreamUnderWay(IMyStateGroup group, Endpoint endpoint) =>
         group is MyStreamingEntityStateGroup<MyCubeGridReplicable> { m_clientStreamData: { } all }

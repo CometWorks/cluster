@@ -351,6 +351,12 @@ attempt to take the occupied seat, leaving it, a rebuild of the ghost, `ghostCha
 ship over with its pilot and giving it back, the pilot moving to node-2 and back, a logout in the seat, an NPC pilot,
 a death in the seat and a gun fired at the pilot. `--off` runs it with the key off from the start,
 `--crowd` measures 30 seated NPCs on the viewer.
+`python Test/hidden_grid_scenario.py` (P2-HIDDEN-GRID, SE-3498) checks that a client shows a ship and its pilot when
+node-2 takes the ship over while it is still queued for that client: also with the ship's data on its way, with the
+pilot out of the seat by then, for a client that has just logged in, and when the client gets everything in one frame.
+`--render` adds a screenshot of each round. It uses `Test/watch_view.py`, which any scenario with a client that runs
+`KeepViewProbe` can call: it compares the grids and characters a node sent a client with what the client has, where they
+are, whether they are drawn and who sits where.
 `CONVERT_SOURCE_BUILD=OLD python Test/old_build_return_scenario.py [--stop clean|kill]` (P2-OLD-BUILD-RETURN, SE-3067)
 answers whether a release can be rolled back without a backup: the old build makes a world, the build under test plays on
 in it, and the old build starts on what that saved. It compares every grid field by field, and the accounts, contracts,
@@ -364,6 +370,13 @@ node-2 and, as the control, from node-1: a blast of a set size, a rocket 3 m bes
 at 10 m. It checks that node-1 has one explosion each time and that the health lost is what the game takes for it. It
 also checks the friendly fire rules, that `explosion.relay` off costs no health, who gets a kill, and that a shell
 flies on through a ghost.
+
+`python Test/seat_seen_scenario.py --arms loading --rounds 24 --hitch 1000` (P2-SEAT-SEEN, SE-3497) has node-2 take over
+a ship with its pilot while the second client still waits for it, and looks at the ship on that client: the pilot is in
+the seat, and nobody stands outside. The client's game stands still for a second at a time, so the pilot and the ship
+arrive in one frame. `--arms split` splits the pilot's seat off the ship, and that piece changes nodes there and back
+with the pilot aboard. The other arms have the pilot board, leave and change nodes, with the delay of a far player's
+line (`--delay`) if wanted.
 
 The same drain with players: `rotation_aboard_scenario.py --idle-ships 12` recycles the node under a player standing on
 a ship, and `SE2943_IDLE_SHIPS=12` adds idle ships to the `rotate` case of `P2-UNITS-ONLY-REGION` on the two-region rig.

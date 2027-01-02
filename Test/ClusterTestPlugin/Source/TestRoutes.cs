@@ -108,6 +108,7 @@ internal static class TestRoutes
         UnitLifecycleTestRoutes.Register(); // SE-2939 grids made by the game's own paths, and their units
         StayHomeDeclaration.Register(); // SE-3063 grids that stay in the home region
         PilotTestRoutes.Register(); // SE-3032 a ship of seats and who sits in them
+        WatchRoutes.Register(); // SE-3498 what a client was sent
         OverlapTestRoutes.Register(); // SE-3029 a seated body and rows of thin blocks for the takeover guard
         IdentityListHold.Register(); // SE-2849 the identity list late at a starting node
         BlueprintTestRoutes.Register(); // T-0401 parked ship pastes (Visitor Ion) for the Add bench

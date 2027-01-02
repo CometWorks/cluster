@@ -43,7 +43,7 @@ namespace KeepViewProbe;
 /// screen for more than 60 ms; step: how far it then jumped), raze (the server took blocks off a grid) and load (a
 /// grid's data is there, and the client starts to build it), both with the frame; hit and integrity (what the server says
 /// of a block, with the block's integrity here before it). Safe zones, floating objects and
-/// bags: <see cref="LooseObjects"/>.
+/// bags: <see cref="LooseObjects"/>. All grids and characters at once, on request: <see cref="WatchView"/>.
 /// </summary>
 public class Plugin : IPlugin
 {
@@ -526,6 +526,7 @@ public class Plugin : IPlugin
         if (now >= nextState)
         {
             nextState = now + 250;
+            WatchView.Answer(path, NetworkObjects().Values);
             stateRound++;
             foreach (MyCubeGrid grid in grids.Values)
                 if (grid.CubeBlocks.Count < 400 || stateRound % 16 == 0)

@@ -3934,8 +3934,9 @@ class Rig:
 
     def pilot_first(self) -> None:
         """SE-3341: B sits in a ship on node-2. Node-1 has sent A the body of B, but nothing of the ship yet, as in the
-        first second after a login; the test holds the ship back. Then A changes to node-2. Nothing of node-1's copy of B
-        may stay at A, and A sees the ship and B in it."""
+        first second after a login; the test holds the ship back once its data is taken (before that, B's body waits for
+        it: SE-3498). Then A changes to node-2. Nothing of node-1's copy of B may stay at A, and A sees the ship and B in
+        it."""
         ship, probe = self.ship["grid"], self.probes[A]
         self.sit()
         if self.owner(ship) != N1:
@@ -3950,7 +3951,7 @@ class Rig:
         )
         grid, seat = made["grid"], made["blocks"]["seat"]
         hold = f"/stream-test-hold?client={A}&entity={grid}"
-        self.node(N1, hold, "POST")
+        self.node(N1, f"{hold}&taken=true", "POST")
         state: dict = {}
 
         def again() -> int:
@@ -3977,6 +3978,12 @@ class Rig:
 
         try:
             wait_until(lambda: grid in self.grids(N1), 60, "node-1 shows the ship", 0.1)
+            wait_until(
+                lambda: self.node(N1, hold)["heldSends"],
+                30,
+                "node-1 took the ship's data for A",
+                0.1,
+            )
             self.node(N2, f"/keep-view-seat?client={B}&block={seat}", "POST")
             first = bool(_poll(body_first, 30, interval=0.2))
             shown = grid in probe.grids()
@@ -4019,7 +4026,7 @@ class Rig:
     def loose_body(self) -> None:
         """A sits in a ship of node-2. B is on node-1, which has just built its copy of that ship with a stand-in for A in
         the seat. B's game gets the small body before the ship, and B changes to node-2 then: the ship is taken from B,
-        and the body has to go as well. The test holds the ship's data back for B, so each round makes the case.
+        and the body has to go as well. The test holds the ship's data back for B once it is taken, so each round makes the case.
         CLUSTER_TEST_KEEP_ROUNDS: how many rounds."""
         bench, rows = self.bench, []
         ship, rest, probe = self.ship["grid"], self.rest["grid"], self.probes[B]
@@ -4041,8 +4048,16 @@ class Rig:
                 "POST",
             )
             grid = made["grid"]
-            self.node(N1, f"/stream-test-hold?client={B}&entity={grid}", "POST")
+            hold = f"/stream-test-hold?client={B}&entity={grid}"
+            self.node(N1, f"{hold}&taken=true", "POST")
             wait_until(lambda: self.owner(grid) == N2, 30, "it is a unit", 0.05)
+            # Before its data is taken, the body waits for the ship (SE-3498).
+            wait_until(
+                lambda: self.node(N1, hold)["heldSends"],
+                30,
+                "node-1 took the ship's data for B",
+                0.1,
+            )
             # The stock game's HUD throws when its player sits in a grid that it is still building.
             wait_until(lambda: grid in self.probes[A].grids(), 30, "A has the ship")
             time.sleep(1)

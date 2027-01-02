@@ -993,7 +993,8 @@ internal static partial class KeptView
             ReleaseSeats(clientId, created);
         }
         else if (replicable is MyCharacterReplicable { Instance: { } pilot })
-            return SeatInKeptGrid(server, replicable, pilot, client, view);
+            return WaitsForGrid(server, replicable, pilot, client)
+                || SeatInKeptGrid(server, replicable, pilot, client, view);
         return false;
 
         void Collide(uint id)
@@ -1378,6 +1379,32 @@ internal static partial class KeptView
     }
 
     /// <summary>
+    /// SE-3498: a seated body whose grid is still queued for the client goes out with the grid's data or right after it, as
+    /// the game does it. Announced before that as "the pilot of that seat", a body that leaves the seat before the data
+    /// is taken would be missing for good: the client doesn't find it in the seat, and the server waits for its answer.
+    /// </summary>
+    private static bool WaitsForGrid(
+        MyReplicationServer server,
+        IMyReplicable replicable,
+        MyCharacter pilot,
+        MyClient client
+    ) =>
+        !m_standing
+        && pilot.Parent is MyCockpit
+        && client.State.CharacterReplicable != replicable
+        && replicable.GetParent() is MyCubeGridReplicable grid
+        && client.Replicables.ContainsKey(grid)
+        && IsQueued(server, grid, client);
+
+    /// <summary>The grid's data is still to be taken for the client, with everything in it at that time. Not so for a part
+    /// of a split grid: the client makes that itself.</summary>
+    private static bool IsQueued(MyReplicationServer server, IMyReplicable grid, MyClient client) =>
+        server.m_replicableGroups.TryGetValue(grid, out List<IMyStateGroup> groups)
+        && groups.Any(group =>
+            ReplicationClientViewPatch.StreamQueued(group, client.State.EndpointId)
+        );
+
+    /// <summary>
     /// A pilot in a grid the client kept. The game sends a seated body as "the pilot of that seat", because the grid's
     /// stream brought the body along; here no stream did. It goes out as a body of its own that stands at the seat, and
     /// the seat's own event puts it in once the client has it (<see cref="TickBodies"/>).
@@ -1411,15 +1438,25 @@ internal static partial class KeptView
         return true;
     }
 
-    /// <summary>Game thread: the pilots of <paramref name="grid"/>, until now a ghost, are about to sit down in it. No
-    /// client that has the grid got them with it.</summary>
+    /// <summary>Game thread: the pilots of <paramref name="grid"/>, until now a ghost, are about to sit down in it. A
+    /// client whose copy was taken before this got the grid without them. SE-3498: a grid still queued for a client goes
+    /// out with its pilots inside. If they came as bodies of their own too, a client that gets both in one frame would
+    /// refuse the grid for the duplicate id, and never show it.</summary>
     internal static void PilotsToCome(MyCubeGrid grid)
     {
         if (!Enabled || MyExternalReplicable.FindByObject(grid) is not IMyReplicable root)
             return;
-        foreach (MyClient client in Server().m_clientStates.Values)
-            if (client.Replicables.ContainsKey(root))
-                ViewOf(client.State.EndpointId.Id.Value).Kept.Add(grid.EntityId);
+        MyReplicationServer server = Server();
+        foreach (MyClient client in server.m_clientStates.Values)
+        {
+            if (!client.Replicables.ContainsKey(root))
+                continue;
+            // Also for a queued grid: a client that logged in on this node has no view yet, and Claim only asks
+            // WaitsForGrid for one that has.
+            View view = ViewOf(client.State.EndpointId.Id.Value);
+            if (!IsQueued(server, root, client))
+                view.Kept.Add(grid.EntityId);
+        }
     }
 
     private static bool m_standing;

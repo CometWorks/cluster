@@ -35,6 +35,7 @@ from scenarios_planet import CLIENT2_ID, CLIENT_ID, _poll, _start_client, _try
 A, B = CLIENT_ID, CLIENT2_ID
 N1, N2 = "node-1", "node-2"
 SITE = (2_000_000.0, 50_000.0, 2_000_000.0)
+CARGO = 0  # containers under the ship's seats, for a ship as large as a real one
 CONFIG = {
     # The bodies and units stay where the scenario puts them: B stands beside another node's ship on purpose.
     "character.hopMeters": "0",
@@ -227,7 +228,7 @@ def setup(bench) -> Rig:
     rig.ship = node(
         bench,
         N1,
-        f"/pilot-test-ship?x={x}&y={y}&z={z}&owner={rows[A].get('Identity') or 0}",
+        f"/pilot-test-ship?x={x}&y={y}&z={z}&owner={rows[A].get('Identity') or 0}&cargo={CARGO}",
         "POST",
     )
     unit = wait_until(

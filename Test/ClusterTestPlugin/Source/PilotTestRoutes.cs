@@ -7,9 +7,12 @@ using System.Threading;
 using ClusterPlugin;
 using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Multiplayer;
+using Sandbox.Game.Replication;
+using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
@@ -17,16 +20,22 @@ using VRage.Game.Entity;
 using VRage.Network;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
+using VRage.Replication;
 using VRageMath;
 
 namespace ClusterTestPlugin;
 
 /// <summary>
 /// SE-3032 rig (Test/ghost_pilot_scenario.py), the pilot in a ghost's seat.
-/// <c>POST /pilot-test-ship?x=&amp;y=&amp;z=&amp;owner=</c> spawns a ship with an open cockpit, a fighter cockpit, a
-/// passenger seat and a cryo chamber in a row along world -X, all facing +Z;
+/// <c>POST /pilot-test-ship?x=&amp;y=&amp;z=&amp;owner=[&amp;cargo=0]</c> spawns a ship with an open cockpit, a fighter cockpit, a
+/// passenger seat and a cryo chamber in a row along world -X, all facing +Z, on top of that many cargo containers;
 /// <c>POST /pilot-test-seat?client=&amp;block=</c> seats a player's body as the game does;
 /// <c>POST /pilot-test-leave?block=</c> takes the pilot out, <c>POST /pilot-test-kill?block=</c> kills it in the seat;
+/// <c>POST /pilot-test-reload?client=&amp;grid=</c>, on the node with the ghost: the client loses the ghost and is sent it
+/// again, and its turn to be written for that client comes once this node has taken the grid over, as with a ship that
+/// comes into view just then behind others that are still loading;
+/// <c>POST /pilot-test-split?client=&amp;block=</c> takes the floor away on both sides of the seat, so that the seat's
+/// cell splits off, and tells the grid the seat is in now and whether the client has that grid without a stream;
 /// <c>GET /pilot-test-seats?grid=</c> shows who sits in the grid here.
 /// </summary>
 internal static class PilotTestRoutes
@@ -52,7 +61,12 @@ internal static class PilotTestRoutes
                     TestRoutes.Double(context, "z")
                 );
                 long owner = TestRoutes.Long(context, "owner");
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Ship(at, owner)));
+                int cargo = int.Parse(TestRoutes.Query(context, "cargo", "0"));
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Ship(at, owner, cargo))
+                );
             }
         );
         // GET /pilot-test-ticks[?reset=true] -> {frames, pilotUs, maxPilotUs, standingFrames, solidFrames}: the time of
@@ -148,6 +162,34 @@ internal static class PilotTestRoutes
         );
         TestRoutes.Add(
             "POST",
+            "/pilot-test-reload",
+            context =>
+            {
+                ulong client = (ulong)TestRoutes.Long(context, "client");
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => LateGrid.Reload(client, grid))
+                );
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/pilot-test-split",
+            context =>
+            {
+                ulong client = (ulong)TestRoutes.Long(context, "client");
+                long block = TestRoutes.Long(context, "block");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Split(client, Cockpit(block)))
+                );
+            }
+        );
+        TestRoutes.Add(
+            "POST",
             "/pilot-test-kill",
             context =>
             {
@@ -178,7 +220,28 @@ internal static class PilotTestRoutes
         MyEntities.GetEntityById(id) as MyCockpit
         ?? throw new InvalidOperationException("No seat " + id + " on this node");
 
-    private static object Ship(Vector3D at, long owner)
+    private static object Split(ulong clientId, MyCockpit seat)
+    {
+        MyCubeGrid grid = seat.CubeGrid;
+        foreach (int side in new[] { -1, 1 })
+            if (grid.GetCubeBlock(seat.Position + new Vector3I(side, -1, 0)) is { } floor)
+                grid.RazeBlock(floor.Position);
+        var server = (MyReplicationServer)MyMultiplayer.Static.ReplicationLayer;
+        MyClient client = server.m_clientStates.Values.First(x =>
+            x.State.EndpointId.Id.Value == clientId
+        );
+        var replicable = (MyCubeGridReplicable)MyExternalReplicable.FindByObject(seat.CubeGrid);
+        return new
+        {
+            grid = seat.CubeGrid.EntityId,
+            has = client.Replicables.TryGetValue(replicable, out var data) && !data.IsPending,
+            streamed = replicable.m_streamingGroup.m_clientStreamData?.ContainsKey(
+                client.State.EndpointId
+            ) ?? false,
+        };
+    }
+
+    private static object Ship(Vector3D at, long owner, int cargo)
     {
         var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
         builder.GridSizeEnum = MyCubeSize.Large;
@@ -192,9 +255,9 @@ internal static class PilotTestRoutes
             Vector3D.Up
         );
         builder.DisplayName = "se3032-pilot-ship";
-        void Add(MyObjectBuilder_CubeBlock block, int x, int y)
+        void Add(MyObjectBuilder_CubeBlock block, int x, int y, int z = 0)
         {
-            block.Min = new SerializableVector3I(x, y, 0);
+            block.Min = new SerializableVector3I(x, y, z);
             block.Owner = block.BuiltBy = owner;
             block.ShareMode = MyOwnershipShareModeEnum.All;
             builder.CubeBlocks.Add(block);
@@ -226,6 +289,15 @@ internal static class PilotTestRoutes
         battery.Enabled = true;
         // Behind and below the seats' row, out of the view from the front.
         Add(battery, 2 * SeatTypes.Length - 1, -1);
+        for (int i = 0; i < cargo; i++)
+            Add(
+                MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CargoContainer>(
+                    "LargeBlockSmallContainer"
+                ),
+                i % 8,
+                -2 - i / 64,
+                i / 8 % 8
+            );
         if (MyEntities.CreateFromObjectBuilderAndAdd(builder, false) is not MyCubeGrid grid)
             throw new InvalidOperationException("The ship was not created");
         return Seats(grid.EntityId);
@@ -476,5 +548,50 @@ internal static class PhaseTimer
         if (reset)
             Slots.Clear();
         return result;
+    }
+}
+
+/// <summary>SE-3497: a ghost that a client is still waiting for when this node takes the grid over.</summary>
+internal static class LateGrid
+{
+    private static long s_grid;
+    private static bool s_patched;
+    internal static int Held;
+
+    internal static object Reload(ulong clientId, long id)
+    {
+        if (MyEntities.GetEntityById(id) is not MyCubeGrid grid || !GhostGrids.IsGhost(grid))
+            throw new InvalidOperationException("No ghost of that grid here");
+        if (!s_patched)
+            new Harmony("ClusterTestPlugin.LateGrid").Patch(
+                AccessTools.Method(typeof(MyCubeGridReplicable), "Serialize"),
+                prefix: new HarmonyMethod(typeof(LateGrid), nameof(Turn))
+            );
+        s_patched = true;
+        s_grid = id;
+        var server = (MyReplicationServer)MyMultiplayer.Static.ReplicationLayer;
+        MyClient client = server.m_clientStates.Values.First(x =>
+            x.State.EndpointId.Id.Value == clientId
+        );
+        var replicable = (IMyReplicable)MyExternalReplicable.FindByObject(grid);
+        bool had = client.Replicables.ContainsKey(replicable);
+        server.RemoveForClient(replicable, client, true);
+        server.RefreshReplicable(replicable, client.State.EndpointId, client, true);
+        return new
+        {
+            had,
+            has = client.Replicables.ContainsKey(replicable),
+            heldBefore = Held,
+        };
+    }
+
+    /// <summary>False: not this grid's turn yet, the group asks again with its next packet.</summary>
+    private static bool Turn(MyCubeGridReplicable __instance, Endpoint forClient)
+    {
+        if (__instance.Instance.EntityId != s_grid || !GhostGrids.IsGhost(__instance.Instance))
+            return true;
+        __instance.m_streamingGroup.m_clientStreamData[forClient].CreatingData = false;
+        Held++;
+        return false;
     }
 }
