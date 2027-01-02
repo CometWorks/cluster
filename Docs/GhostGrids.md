@@ -1539,6 +1539,7 @@ The cluster services see units (SE-2941):
   switches itself on and looks for others. So the receiver's tick does both, as often as for a proxy near this node's
   units (`antenna.proxyScanNearMultiplier`). The antenna graph says whether an antenna is on, since a ghost has no
   power system of its own. After a flip an antenna stays as it was until the new node has reported it, for 20 s at most.
+  A ghost's antenna has the radius from the graph, too.
 
   A ghost's laser antenna stays out of the antenna system, and its proxy stays beside the ghost: the far end of a link
   reads the link's state from the graph, which it does for a proxy only. The proxy counts as an antenna of the ghost's

@@ -45,6 +45,29 @@ internal static class AntennaStationRoutes
                 );
             }
         );
+        // POST /antenna-station-radius?grid=&radius= -> {antennas}: the radius of its radio antennas, as the terminal sets it
+        TestRoutes.Add(
+            "POST",
+            "/antenna-station-radius",
+            context =>
+            {
+                long grid = long.Parse(TestRoutes.Query(context, "grid", "0"));
+                float radius = (float)TestRoutes.Double(context, "radius");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyRadioAntenna[] antennas = ((MyCubeGrid)MyEntities.GetEntityById(grid))
+                            .GetFatBlocks<MyRadioAntenna>()
+                            .ToArray();
+                        foreach (MyRadioAntenna antenna in antennas)
+                            ((Sandbox.ModAPI.Ingame.IMyRadioAntenna)antenna).Radius = radius;
+                        return (object)new { antennas = antennas.Length };
+                    })
+                );
+            }
+        );
         // GET /antenna-station-state -> how many of the stations and their blocks are here and work, and the frame counter
         TestRoutes.Add(
             "GET",

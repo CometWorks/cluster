@@ -16,7 +16,7 @@ namespace ClusterPlugin;
 /// as often as for a proxy antenna near this node's units.
 ///
 /// Whether an antenna is on comes from the antenna graph, where its node lists only those that work and broadcast: a
-/// ghost has no power system of its own.
+/// ghost has no power system of its own. Its radius comes from there as well.
 ///
 /// A laser antenna of a ghost stays out of the antenna system. Its state machine doesn't run here, and the far end of
 /// its link needs the facts the graph has (<see cref="ClusterLaserLink"/>), which it gets for a proxy only. So the laser
@@ -24,8 +24,9 @@ namespace ClusterPlugin;
 /// </summary>
 internal static partial class GhostGrids
 {
-    /// <summary>How long (ms) an antenna that isn't in the graph stays as it was after its unit left this node: the graph
-    /// lacks it from this node's last report until the new node's first.</summary>
+    /// <summary>How long (ms) at most an antenna that isn't in the graph stays as it was after its unit left this node: the
+    /// graph lacks it from this node's last report until the new node's first. Once the new node has listed it, it is off
+    /// when it isn't in the graph.</summary>
     private const long AntennaHandoverMs = 20_000;
 
     private static readonly List<MyDataReceiver> m_ghostReceivers = new();
@@ -47,11 +48,20 @@ internal static partial class GhostGrids
             // The antenna of a character in a seat is the character's.
             if (broadcaster.Entity is not MyCubeBlock block)
                 continue;
-            bool? on = AntennaGraphService.IsOn(block.EntityId, out bool elsewhere);
-            if (on == null && leaving)
+            bool? on = AntennaGraphService.IsOn(
+                block.EntityId,
+                out bool elsewhere,
+                out float? radius
+            );
+            if (elsewhere && leaving)
+                ghost.AntennasListed.Add(block.EntityId);
+            if (on == null && leaving && !ghost.AntennasListed.Contains(block.EntityId))
                 on = broadcaster is MyRadioBroadcaster { Enabled: true };
             if (broadcaster is MyRadioBroadcaster own)
+            {
+                own.BroadcastRadius = radius ?? own.BroadcastRadius;
                 own.Enabled = on == true;
+            }
             else if (block is MyLaserAntenna laser && (elsewhere || !leaving))
                 LeaveAntennaSystem(laser, broadcaster);
             if (broadcaster.Receiver is not { } receiver)

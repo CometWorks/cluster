@@ -9,8 +9,9 @@ WA + node-1 + node-2, no client. Stations of one owner, 800 m apart, with radio 
 
 Node-1 has the relay and the dish as proxy antennas first, then as ghosts. The ship has to reach the far station through the
 relay and the laser station the end through the dish all the time, and somebody on the ghost of the relay both of its
-neighbors. An antenna that is switched off on node-2 relays nothing, also on its ghost. The same when the relay was on
-node-1 for a while and left a ghost there, and the laser link holds when the ghost of the dish goes.
+neighbors. An antenna that is switched off on node-2 relays nothing, also on its ghost, and one with a smaller radius only
+that far. The same when the relay was on node-1 for a while and left a ghost there, and the laser link holds when the ghost
+of the dish goes.
 
 Each answer is the game's own (GET /antenna-links) and has to stay right for --hold seconds. Prints a line per check and
 PASS or FAIL.
@@ -76,7 +77,11 @@ def scenario(bench, hold: int) -> None:
         return node(N1, f"/antenna-links?grid={grid}&owner={owner}")
 
     def check(
-        label: str, grid: int, there: set[int], gone: set[int] = frozenset()
+        label: str,
+        grid: int,
+        there: set[int],
+        gone: set[int] = frozenset(),
+        settle: int = SETTLE,
     ) -> None:
         seen: dict = {}
 
@@ -90,7 +95,7 @@ def scenario(bench, hold: int) -> None:
 
         started, ok = time.time(), False
         try:
-            wait_until(right, SETTLE, label)
+            wait_until(right, settle, label)
             seen["after"] = round(time.time() - started, 1)
             ok = True
             until = time.time() + hold
@@ -116,6 +121,9 @@ def scenario(bench, hold: int) -> None:
         query = f"grid={grid}&enabled={str(on).lower()}"
         node(N2, f"/igc-test-antenna?{query}", "POST")
 
+    def radius(grid: int, metres: int) -> None:
+        node(N2, f"/antenna-station-radius?grid={grid}&radius={metres}", "POST")
+
     def move(unit: int, source: str, target: str) -> None:
         bench.cluster.post(f"/registry/units/grant?unit={unit}&target={target}")
         time.sleep(3)  # the shadow and one delta
@@ -130,6 +138,10 @@ def scenario(bench, hold: int) -> None:
     check("radio: ghost, its antenna is off", ship, set(), {relay, far})
     antenna(relay, True)
     check("radio: ghost, its antenna is on again", ship, {relay, far})
+    radius(relay, 300)
+    check("radio: ghost, its radius is too small", ship, set(), {far})
+    radius(relay, 1000)
+    check("radio: ghost, its radius is large again", ship, {relay, far})
     move(relay, N2, N1)
     check("radio: the relay came to this node", ship, {relay, far})
     move(relay, N1, N2)
@@ -138,6 +150,15 @@ def scenario(bench, hold: int) -> None:
     check("radio: the ghost it left, its antenna is off", ship, set(), {relay, far})
     antenna(relay, True)
     check("radio: the ghost it left, its antenna is on again", ship, {relay, far})
+    move(relay, N2, N1)
+    check("radio: the relay came again", ship, {relay, far})
+    move(relay, N1, N2)
+    time.sleep(2)
+    antenna(relay, False)
+    # Two reports and two publishes of the antenna graph take up to 12 s, the hold after a move alone 20 s.
+    check("radio: off right after the move", ship, set(), {relay, far}, settle=14)
+    antenna(relay, True)
+    check("radio: on again after that", ship, {relay, far})
 
     node(N1, f"/igc-test-laser-connect?grid={source}&target={target_laser}", "POST")
     node(N2, f"/igc-test-laser-connect?grid={target}&target={source_laser}", "POST")

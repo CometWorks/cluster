@@ -146,13 +146,15 @@ public static class AntennaGraphService
     }
 
     private static AntennaGraphEntry[] m_onOf;
-    private static readonly Dictionary<long, string> m_on = new Dictionary<long, string>();
+    private static readonly Dictionary<long, AntennaGraphEntry> m_on =
+        new Dictionary<long, AntennaGraphEntry>();
 
     /// <summary>
     /// SE-3479, game thread: true when the graph has the antenna, which its node reports only while it works and broadcasts;
-    /// null when it doesn't. <paramref name="elsewhere"/>: another node reported it.
+    /// null when it doesn't. <paramref name="elsewhere"/>: another node reported it, a radio antenna with this
+    /// <paramref name="radius"/>.
     /// </summary>
-    internal static bool? IsOn(long antennaId, out bool elsewhere)
+    internal static bool? IsOn(long antennaId, out bool elsewhere, out float? radius)
     {
         AntennaGraphEntry[] entries = Entries();
         if (!ReferenceEquals(entries, m_onOf))
@@ -160,10 +162,15 @@ public static class AntennaGraphService
             m_onOf = entries;
             m_on.Clear();
             foreach (AntennaGraphEntry entry in entries)
-                m_on[entry.AntennaEntityId] = entry.Origin;
+                m_on[entry.AntennaEntityId] = entry;
         }
-        bool on = m_on.TryGetValue(antennaId, out string origin);
-        elsewhere = on && origin != Node;
+        bool on = m_on.TryGetValue(antennaId, out AntennaGraphEntry found);
+        elsewhere = on && found.Origin != Node;
+        // Parsed already, when the graph was applied.
+        radius =
+            elsewhere && !found.IsLaser
+                ? AntennaGraphCodec.ReadBuilderShared(found).BroadcastRadius
+                : null;
         return on ? true : null;
     }
 

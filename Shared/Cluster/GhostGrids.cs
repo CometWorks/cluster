@@ -116,6 +116,9 @@ internal static partial class GhostGrids
 
         /// <summary>SE-3479: the entity whose antennas were switched last. A new one is due at once.</summary>
         public MyCubeGrid AntennasOf;
+
+        /// <summary>SE-3479: the antennas the unit's new node has listed since it left this one.</summary>
+        public readonly HashSet<long> AntennasListed = new();
         public int Moves;
 
         /// <summary>The wall time of the pose the entity was last moved to: a shot at it hit the grid as it was then
