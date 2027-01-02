@@ -21,6 +21,8 @@ the station come later than the station: what that costs). With --single the hop
 The station leg with node-2 in another region, 220 ms of round trip away:
 
     CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py --bed netns --delay on P2-INVENTORY-VIEW-REGION
+
+CLUSTER_TEST_INVENTORY="--legs hop,hop_seated --rounds 8" runs other legs there.
 """
 
 from __future__ import annotations
@@ -752,7 +754,8 @@ def region(bench) -> None:
     bench.check("runs on the two-region rig with the delay on", ready)
     if not ready:
         return
-    args = arguments(["--legs", "station,late", "--rounds", "4"])
+    words = os.environ.get("CLUSTER_TEST_INVENTORY", "--legs station,late --rounds 4")
+    args = arguments(words.split())
     scenario(args, build())(bench)
 
 
