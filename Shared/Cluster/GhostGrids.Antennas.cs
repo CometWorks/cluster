@@ -94,7 +94,8 @@ internal static partial class GhostGrids
     }
 
     /// <summary>A laser antenna turns and links again on its new node, which takes seconds. Until then the one here holds the
-    /// link. The first report from there still has the state from before the move.</summary>
+    /// link. The first report from there still has the state from before the move. An antenna that links again is never idle
+    /// and keeps its target: otherwise somebody has ended the link.</summary>
     private static bool HoldsLink(
         Ghost ghost,
         MyLaserAntenna laser,
@@ -103,6 +104,14 @@ internal static partial class GhostGrids
     )
     {
         if (ghost.LeftMs == 0 || laser.State != MyLaserAntenna.StateEnum.connected)
+            return false;
+        if (
+            elsewhere != null
+            && (
+                elsewhere.LaserState == (byte)MyLaserAntenna.StateEnum.idle
+                || elsewhere.LaserTargetId != (laser.TargetId ?? 0)
+            )
+        )
             return false;
         bool linked =
             elsewhere == null

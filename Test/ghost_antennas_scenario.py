@@ -180,6 +180,22 @@ def scenario(bench, hold: int) -> None:
             N2: node(N2, f"/igc-test-laser-status?grid={target}"),
         },
     )
+    move(target, N2, N1)
+    check("laser: the dish came again", source, {target, end})
+    move(target, N1, N2)
+    time.sleep(2)
+    node(N2, f"/igc-test-laser-idle?grid={target}", "POST")
+    # As fast as the antenna graph, not after the 30 s the link is held for at most.
+    check(
+        "laser: disconnected right after the move",
+        source,
+        set(),
+        {target, end},
+        settle=14,
+    )
+    node(N1, f"/igc-test-laser-connect?grid={source}&target={target_laser}", "POST")
+    node(N2, f"/igc-test-laser-connect?grid={target}&target={source_laser}", "POST")
+    check("laser: connected again after that", source, {target, end})
     antenna(target, False)
     check("laser: the dish is off", source, set(), {target, end})
 
