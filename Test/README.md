@@ -74,6 +74,14 @@ records them on 16 threads through `EntityEventRegistryPatch.Recording` while th
 and closes listeners of its own, replays them on the game thread, and prints PASS when nothing threw,
 no worker wrote the registry and every listener is registered. About a second, no game process.
 
+The oxygen of a copy made while a grid's rooms are rebuilt (SE-3460):
+`dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/OxygenRooms/OxygenRoomsChecks.csproj`
+runs the game's own room code on 3,000 random layouts of rooms, in space and in thin air, and adds or removes walls.
+It copies during the rebuild, loads the copy as the grid's new node does, and compares every cell with a copy made
+after the rebuild. It prints PASS when no oxygen is lost or doubled and no copy waited on a grid without oxygen
+aboard. The rooms from before, unchecked, are the known positive. Four more cases cover a grid that grows around its
+old corner and a vent that goes on filling a room during the rebuild. A few seconds, no game process.
+
 The text of a definition id asked for by many threads at once (SE-3155):
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/DefinitionIdText/DefinitionIdTextChecks.csproj`
 applies `MyDefinitionIdPatch` and has 8 threads read 20,000 new ids. With `-- game` it runs on the game's own cache
@@ -125,6 +133,7 @@ a ghost; it prints the stream's bytes per second and both sides' game-thread cos
 SE-2852) flips such a station from node-1 to node-2 once per GhostFlip scenario: lost announcement and ack, an ack after
 T, the link cut before T, after the stop and before "started", each node killed, and two flips with the Registry's
 answers delayed. `next-grant` (SE-3444) flips the unit again after a takeover that failed once the owner had stopped.
+`shadow-leftover` (SE-3446) does so while the target still has an open question about the failed one.
 Its SE-2880 cases unload the station (offline, nobody simulates it, then loaded on node-2 with the
 offline interval credited), have the offer refused by a grant, and kill node-1 while it is parked. Its SE-2881 case
 turns placement on with no player connected and checks that the Gateway unloads the idle station. Its SE-3029 cases
@@ -229,11 +238,19 @@ start the node of the ship serves late, and the player on foot, who asks to join
 comes nearer. The station stays away while the player is 300 m from it, comes when the player stands at it, where the
 player's grinder has to work, and comes after the quiet time otherwise.
 
-`python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
-the test station spawned as a dynamic grid and pushed at a set velocity. The first three cases have no client. A ship of node-2 flies at a station
+`python Test/flyover_scenario.py` (P2-FLYOVER, SE-3055) needs one client. The player's ship is pushed past a base of another
+node at 80 m/s: no station, parked ship or working ship of the base may change its node. Without the rule (`unit.passMps`
+0) units of the base go along, and with it the base still comes to a player who slows down beside it. About six minutes.
+`python Test/near_pass_scenario.py` (P2-NEAR-PASS, SE-3055), one client: the same with a big ship, whose path comes within
+150 m of a small parked ship and 260 m of a station. The ship goes to their node and they stay. About five minutes.
+
+`python Test/unit_contact_scenario.py [--cases base,headon,flyby,swarm,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
+the test station spawned as a dynamic grid and pushed at a set velocity. The first four cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a
 contact course and one node simulates both while the gap between their spheres is still open. A ship that passes the
-station 600 m to the side, beyond a pilot's reach at that speed, stays on its node. `rest` and `dock` have two
+station 600 m to the side, beyond a pilot's reach at that speed, stays on its node. `swarm` (SE-3476) flies four ships back and forth between one
+ship of each node: with `unit.contactSwarm=false` they change nodes at each end, with the default all six come onto one
+node and stay. `rest` and `dock` have two
 clients: one seated in its ship, the other on foot beside a station of the other node, 12 m from the ship. With
 `unit.contactAtRest=false` the two units stay on two nodes; with the default one of them is granted as parked before
 anything moves, and the ship pushed at the station at 3 m/s is stopped by it. `--cases rider` runs alone: the ship is
@@ -311,6 +328,10 @@ pins the station to its node, each press is refused and the player is told that 
 generated asteroid go offline and are loaded on the other node, twice, then flip with their grids built again, then come
 back from a clean restart. After each start they are locked to the same body and have not moved, and a ship whose gear
 was unlocked is still unlocked.
+`python Test/room_copy_scenario.py` (P2-ROOM-COPY, SE-3460) needs no client. Blocks are added to a ship all the time
+while it goes to the other node and back, so that it is copied during the rebuilds of its rooms. A sealed room keeps
+its oxygen over each change, and a room whose last wall block was placed just before the first one is airtight and
+empty on the new node.
 `python Test/retiring_body_scenario.py --body aboard` (P2-RETIRING-BODY, SE-3095) logs a client off on the deck of its
 ship and recycles the ship's node. The node has to close once the ship and the body are gone from it, not after the
 drain's patience of 5 minutes. With `--removed --login 30` the body is removed while the player is away, and the login
@@ -458,8 +479,26 @@ stall; once the node has started, the Registry closes it for a step of 70 s.
 spawns NPC grids with the record MES writes. Two nodes ask for places in the same cube of space at once, and the cleanup
 of offline encounters goes down to its limit while a unit is called up and the Gateway is killed. A few minutes. Run it
 with `--control-address` and a LAN address of the machine as well: on loopback the Gateway asks for no token (SE-3344).
+`python Test/offline_cache_files_scenario.py` (P2-OFFLINE-CACHE-FILES, SE-3157) needs no client. A parked station must get its
+offline production on a node whose mod folder has the game's own `B5` copies in it, and none where a mod file changed. A
+profile with a content hash of the older format is credited once. The station is each time the first unit that the started
+node loads (SE-3156). About five minutes.
+
 `python Test/unit_antennas_scenario.py [--units 300]` (SE-2849) needs no client. A node with hundreds of units that have
 antennas must keep its frames under `--limit` ms.
+
+`python Test/docked_return_scenario.py` (P2-DOCKED-RETURN, SE-3458) needs no client. A ship docked to a base, one locked
+to it by a gear and one by a magnetic plate go to the other node and back, twice, with each grid as the unit's root in
+turn. After every start all are locked and their links are in the physics world, and at the end they move with the base.
+A link that leaves the physics world comes back, and a ship 500 m from what it is locked to lets go. A pair that a save
+has docked 5 km apart undocks and becomes two units. `chain` adds a third ship docked on top of the docked one and has
+the node keep all grids, build only the third ship again, or only the base. `undocked` undocks the ship on node-2 right
+before the unit goes home, and it has to stay undocked. `stale` has pairs whose lock is there but whose link is not, and
+nothing may be thrown when they are loaded, when the base's body enters a physics world anew and when the base becomes a
+station. `jump` has the base jump with its docked ship, also with the link lost or the two far apart. `fast` flies the
+unit at 100 m/s through four node changes and a load from a save, and it has to stay docked. `P2-DOCKED-RETURN-REGION`
+runs `chain` across a region border on the multi-region rig: `CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py
+--bed netns --delay on P2-DOCKED-RETURN-REGION`.
 
 `python Test/docked_names_scenario.py` (P2-DOCKED-NAMES, SE-3292) has one client. Three drones are docked to a platform
 on each node when the player logs in. Once undocked, each has to have a row of its own in the remote access list.

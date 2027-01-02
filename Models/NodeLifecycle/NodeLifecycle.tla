@@ -303,6 +303,18 @@ BeatTimeout(n) ==
                    recheck, link>>
     /\ UNCHANGED Budgets
 
+\* SE-3452: a Gateway that exits closes its listener, which answers a request on an open connection
+\* with a 404 of its own. The node took it for a refusal. TRUE: before the fix. Since then it is no
+\* answer, as in BeatTimeout.
+ClosingFences == FALSE
+ClosingAnswer(n) ==
+    /\ ClosingFences
+    /\ proc[n] \in Registered /\ mode[n] # "frozen" /\ link[n] /\ ~gwUp
+    /\ proc' = [proc EXCEPT ![n] = "Exiting"]
+    /\ UNCHANGED <<rnode, urow, gwUp, stall, backoff, epoch, live, resuming, hold, quiet, mode,
+                   recheck, link>>
+    /\ UNCHANGED Budgets
+
 -----------------------------------------------------------------------------
 (* The Registry's sweep and its other verdicts *)
 
@@ -560,7 +572,7 @@ NodeHolds(n) == UnitResumed(n) \/ Exit(n) \/ Kill(n) \/ Crash(n)
 
 NodeNext(n) ==
     \/ Spawn(n) \/ SpawnFail(n) \/ BackoffElapsed(n) \/ Register(n)
-    \/ PBeat(n) \/ LBeat(n) \/ BeatTimeout(n)
+    \/ PBeat(n) \/ LBeat(n) \/ BeatTimeout(n) \/ ClosingAnswer(n)
     \/ StallKill(n) \/ CloseNode(n)
     \/ MarkEmpty(n) \/ MarkEmptyLost(n) \/ FinalSaveUnit(n)
     \/ Freeze(n) \/ BeatStick(n) \/ GameStall(n) \/ RunOn(n) \/ LinkCut(n) \/ LinkRestore(n)
@@ -658,6 +670,12 @@ RegistryKnowsLive ==
 
 \* S7. At most one node simulates the unit.
 OneSimulating == Cardinality({n \in Nodes : Simulating(n)}) <= 1
+
+\* S10. Only the Registry's own refusal ends a node: its incarnation is no longer accepted, or it
+\* reported Empty and the Registry does not have it as Closed.
+OnlyRefusedFenced ==
+    [][\A n \in Nodes : (proc[n] \in Registered /\ proc'[n] = "Exiting")
+          => gwUp /\ (Refused(n) \/ rnode[n].state # "Closed")]_vars
 
 \* S9. A node that never lost its link, never froze or stuck and was not stall-killed is not
 \* declared Dead: a long pass in the Registry does not kill the nodes whose heartbeats waited

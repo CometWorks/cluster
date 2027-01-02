@@ -66,6 +66,8 @@ reach may come at once (`Touch`), that a player who stays near gets it in the en
 | `NoReach.cfg` | the exception for a player in reach | `Touch` |
 | `NoEnd.cfg` | the end of the wait | `NearGets` |
 
-Not modeled: contact courses, pins, summonses and retiring nodes, which move the unit whatever this rule says.
+Not modeled: contact courses (see [ContactSwarm](../ContactSwarm/README.md)), pins, summonses and retiring nodes, which move the unit whatever this rule says.
+Nor the player's speed: a ship at `unit.passMps` or more goes to the unit's node instead of getting the unit (SE-3055).
+The player here is slower than that.
 
 Run `Models/check.sh KeepRunning`. The guarded runs have 560,663 and 118 distinct states.

@@ -97,7 +97,8 @@ internal sealed class UnitNodeState
     public long FlipGrant { get; private set; }
     public string FlipTarget { get; private set; }
 
-    /// <summary>A stopped source or a shadow without an end marker asks the Registry (set by the flip).</summary>
+    /// <summary>A stopped source or a shadow without an end marker asks the Registry (set by the flip).
+    /// A shadow's question is about its grant and ends with it.</summary>
     public bool Query { get; set; }
 
     /// <summary>A grant given back after the last announcement went unanswered, repeated until a newer message.</summary>
@@ -198,6 +199,9 @@ internal sealed class UnitNodeState
             return false;
         if (!(Role == Ghost || Role == Shadow && (Epoch < grant || Epoch == grant && held < stamp)))
             return false;
+        // SE-3446: a question about an older grant would end this one.
+        if (Epoch != grant)
+            Query = false;
         Role = Shadow;
         Epoch = grant;
         return true;

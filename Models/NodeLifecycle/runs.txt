@@ -13,5 +13,7 @@ UnitsFixedLive.cfg      NodeLifecycle.tla pass                         ci
 UnitsLostEmptyBefore.cfg NodeLifecycle.tla violates:DeadProcessEnds     ci
 UnitsLostEmpty.cfg      NodeLifecycle.tla pass                         ci
 UnitsLostEmptySafe.cfg  NodeLifecycle.tla pass                         ci
+UnitsGatewaySwapBefore.cfg NodeLifecycle.tla violates:OnlyRefusedFenced ci
+UnitsGatewaySwap.cfg    NodeLifecycle.tla pass                         ci
 UnitsStallLive.cfg      NodeLifecycle.tla pass                         manual
 UnitsFixedLarge.cfg     NodeLifecycle.tla pass                         manual
