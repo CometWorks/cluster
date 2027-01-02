@@ -155,6 +155,7 @@ internal static partial class ClusterSelfTest
         ("returned-pilot", ReturnedPilot), // SE-2849
         ("new-body-parts", NewBodyParts), // SE-3258
         ("seat-beside-zone", SeatBesideZone), // SE-3261
+        ("closed-pilot-antennas", ClosedPilotAntennas), // SE-3254
     };
 
     /// <summary>
