@@ -4,7 +4,7 @@
     <RepoId>CometWorks/cluster-inventory-probe</RepoId>
     <FriendlyName>Inventory probe</FriendlyName>
     <Author>CometWorks</Author>
-    <Tooltip>Reads and changes inventories on a client or a server (inventory_view_scenario.py)</Tooltip>
+    <Tooltip>Reads and changes inventories on a client or a server (inventory_view_scenario.py, floor_load_scenario.py)</Tooltip>
     <Runtimes>CoreCLR</Runtimes>
     <SourceDirectories>
         <Directory>Source</Directory>

@@ -236,6 +236,13 @@ start the node of the ship serves late, and the player on foot, who asks to join
 comes nearer. The station stays away while the player is 300 m from it, comes when the player stands at it, where the
 player's grinder has to work, and comes after the quiet time otherwise.
 
+`python Test/floor_load_scenario.py [--legs NAME,...] [--rounds 3] [--slabs 6000] [--speed 0] [--single]` (P2-FLOOR-LOAD,
+DIS-296) puts a player on foot onto a base in 1 g that the client, or the body's node, hasn't loaded yet: after a jump from
+60 km away, a respawn, a login and node changes. A round fails when the body gets 2 m below the deck on the client or a
+node. The legs `other` and `early` need `character.ghostFloorSeconds` (SE-3189). Not in the suite: a round takes up to 3
+minutes. `--speed 20` with `arrive_hop` fails on some rounds, and `arrive` shows the same on a single server: the client
+gets the flying ship late, turns the jetpack on, and the ship leaves the player behind.
+
 `python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
 the test station spawned as a dynamic grid and pushed at a set velocity. The first three cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a

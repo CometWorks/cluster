@@ -55,6 +55,8 @@ public class Plugin : IPlugin
 
     public void Update()
     {
+        if (s_watch != null && MySession.Static?.Ready == true)
+            Watch();
         if (s_churn.Count != 0 && ++s_frame % 6 == 0)
             Churn();
         string path = Path.Combine(MyFileSystem.UserDataPath ?? "", "inventory-probe");
@@ -259,12 +261,136 @@ public class Plugin : IPlugin
             case "sit":
                 ((MyCockpit)Entity(args[1])).AttachPilot(Player(args[0]).Character, 0);
                 return Done(true);
+            // ship GRID SPEED: the grid flies off along X at that speed.
+            case "ship":
+            {
+                var ship = (MyCubeGrid)Entity(args[0]);
+                if (ship.IsStatic)
+                    ship.OnConvertToDynamic();
+                ship.Physics.LinearVelocity = new Vector3((float)Number(args[1]), 0, 0);
+                return Done(!ship.IsStatic);
+            }
+            // aboard STEAMID GRID X Y Z: the body there, from the grid's middle, with the grid's speed.
+            case "aboard":
+            {
+                MyCharacter body = Player(args[0]).Character;
+                MyEntity deck = Entity(args[1]);
+                body.PositionComp.SetPosition(
+                    deck.PositionComp.GetPosition()
+                        + new Vector3D(Number(args[2]), Number(args[3]), Number(args[4]))
+                );
+                if (body.Physics != null)
+                    body.Physics.LinearVelocity = deck.Physics?.LinearVelocity ?? Vector3.Zero;
+                return Done(body.Parent == null);
+            }
+            // walk WHO: on foot, without the jetpack.
+            case "walk":
+                (
+                    args[0] == "me" ? MySession.Static.LocalCharacter : Player(args[0]).Character
+                )?.JetpackComp?.TurnOnJetpack(false);
+                return Done(true);
+            // watch WHO GRID Y: from now on how high the body is above Y, each frame. watched: that, and what was missing.
+            case "watch":
+                s_watch = new Watched
+                {
+                    Who = args[0],
+                    Grid = long.Parse(args[1]),
+                    Top = Number(args[2]),
+                };
+                return Done(true);
+            case "watched":
+                return s_watch == null ? "{}" : s_watch.ToString();
             case "stand":
                 (Player(args[0]).Character.Parent as MyCockpit)?.RemovePilot();
                 return Done(true);
             default:
                 throw new ArgumentException("unknown command " + command);
         }
+    }
+
+    private sealed class Watched
+    {
+        public string Who;
+        public long Grid;
+        public double Top,
+            Last,
+            Lowest = double.MaxValue;
+        public int Frames,
+            NoBody,
+            NoGrid,
+            NoPhysics,
+            Below,
+            BelowNoGrid,
+            Jetpack,
+            Seated,
+            Off;
+        public double Farthest;
+        public readonly List<string> Path = new();
+
+        public override string ToString() =>
+            FormattableString.Invariant(
+                $"{{\"lowest\":{(Lowest == double.MaxValue ? 0 : Lowest):0.00},\"last\":{Last:0.00},\"frames\":{Frames},\"noBody\":{NoBody},\"noGrid\":{NoGrid},\"noPhysics\":{NoPhysics},\"below\":{Below},\"belowNoGrid\":{BelowNoGrid},\"jetpack\":{Jetpack},\"seated\":{Seated},\"off\":{Off},\"farthest\":{Farthest:0.0},\"path\":[{string.Join(",", Path)}]}}"
+            );
+    }
+
+    private static Watched s_watch;
+
+    private static void Watch()
+    {
+        Watched w = s_watch;
+        w.Frames++;
+        MyCharacter body =
+            w.Who == "me"
+                ? MySession.Static.LocalCharacter
+                : MySession
+                    .Static.Players.GetOnlinePlayers()
+                    .FirstOrDefault(p => p.Id.SteamId == ulong.Parse(w.Who.TrimStart('@')))
+                    ?.Character;
+        bool grid =
+            MyEntities.TryGetEntityById(w.Grid, out MyEntity floor) && !floor.MarkedForClose;
+        bool solid = grid && floor.Physics?.IsInWorld == true;
+        if (!grid)
+            w.NoGrid++;
+        else if (!solid)
+            w.NoPhysics++;
+        if (body == null || body.MarkedForClose || body.IsDead)
+        {
+            w.NoBody++;
+            return;
+        }
+        if (body.Parent != null)
+        {
+            w.Seated++;
+            return;
+        }
+        w.Last = body.PositionComp.GetPosition().Y - w.Top;
+        w.Lowest = Math.Min(w.Lowest, w.Last);
+        if (body.JetpackRunning)
+            w.Jetpack++;
+        if (w.Last < -0.3)
+        {
+            w.Below++;
+            if (!solid)
+                w.BelowNoGrid++;
+        }
+        Vector3D off = grid
+            ? body.PositionComp.GetPosition() - floor.PositionComp.GetPosition()
+            : Vector3D.Zero;
+        if (solid)
+        {
+            // Where this side has the body, seen from the deck it stands on.
+            double aside = Math.Sqrt(off.X * off.X + off.Z * off.Z);
+            w.Farthest = Math.Max(w.Farthest, aside);
+            if (aside > 14)
+                w.Off++;
+        }
+        if (w.Frames % 15 != 0 || w.Path.Count >= 400)
+            return;
+        w.Path.Add(
+            FormattableString.Invariant(
+                $"[{w.Frames},{w.Last:0.0},{off.X:0.0},{off.Z:0.0},{(solid ? 1 : 0)},{(body.JetpackRunning ? 1 : 0)}]"
+            )
+        );
     }
 
     private static void Churn()
