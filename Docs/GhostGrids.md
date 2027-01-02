@@ -874,10 +874,14 @@ blocks (`GridBlocks.Show`): otherwise a block that was taken off and built again
 missing on its screen. A client that has seen the ghost all along gets everything a newer ghost has.
 
 Seated pilots go to the client as standing bodies, and the seat's event puts them in: the game itself expects a pilot to
-come with the stream of its grid. The event waits up to 15 s until the client has confirmed the seat as well: the game
-drops an event of a block that it hasn't given to the client, and the player would stand there for good. A player's own standing body stays if its floor stays. Another player's body often
-becomes another entity (a body on one node, a puppet on the other); the client keeps the old one for up to 3 s until it
-has the new one.
+come with the stream of its grid. This is not for a client the grid is still queued for (`KeptView.IsQueued`, SE-3498):
+its data goes out later, with the pilots inside. Sent alone as well, a pilot could reach the client in the same frame as
+the grid. The client then refuses the whole grid for the duplicate id and reports it as loaded. So a pilot of a queued
+grid isn't sent until the grid's data is taken, and as a standing body if it has left the seat by then. The event waits
+up to 15 s until the client has confirmed the seat as well: the game drops an event of a block that it hasn't given to
+the client, and the player would stand there for good. A player's own standing body stays if its floor stays. Another
+player's body often becomes another entity (a body on one node, a puppet on the other); the client keeps the old one for
+up to 3 s until it has the new one.
 
 A client's packets name the entity it sees the world from. If the target doesn't accept it as the player's, for example
 the cockpit of a grid that was built a moment ago, the game has no position for the client and destroys everything on it

@@ -1182,6 +1182,12 @@ internal static partial class ClusterSelfTest
         // SE-3139: whether the client can be showing it, so that the next node is to remove it.
         bool Shows(IMyReplicable obj) => KeptView.SentWhole(server, client, endpoint, obj);
 
+        // SE-3498: whether the object's data, with what is in it by then, is still to be taken.
+        bool Queued(IMyReplicable obj) =>
+            server
+                .m_replicableGroups[obj]
+                .Any(group => ReplicationClientViewPatch.StreamQueued(group, endpoint));
+
         void Streams<T>(IMyReplicable obj, int bytes, int parts)
             where T : IMyStreamableReplicable
         {
@@ -1190,7 +1196,9 @@ internal static partial class ClusterSelfTest
             Assert(!Takes(obj), what + "nothing is sent, the message is about an earlier copy");
             Assert(!Shows(obj), what + "nothing is sent, so the client can't be showing it");
             var data = group.m_clientStreamData[endpoint];
+            Assert(Queued(obj) == obj is MyCubeGridReplicable, what + "a grid is queued");
             data.CreatingData = true;
+            Assert(!Queued(obj), what + "not queued while the stream is being written");
             Assert(!Takes(obj), what + "the stream is being written");
             byte[] content = new byte[bytes];
             new Random(1).NextBytes(content);
@@ -1208,6 +1216,7 @@ internal static partial class ClusterSelfTest
                 data.LastSent = null;
             }
             Assert(Takes(obj), what + "all is sent and answered");
+            Assert(!Queued(obj), what + "not queued once it was sent");
             Assert(Shows(obj), what + "all is sent, the client may be showing it");
             foreach (var part in data.SendPackets.Values.ToArray())
                 data.FailedIncompletePackets.Add(part);
@@ -1230,6 +1239,7 @@ internal static partial class ClusterSelfTest
 
         var split = new MyCubeGridReplicable();
         Add<MyCubeGridReplicable>(split, sends: false);
+        Assert(!Queued(split), "a part of a split grid is never queued");
         Assert(Takes(split), "a grid that isn't streamed");
         var body = new MyCharacterReplicable();
         client.Replicables[body] = new MyReplicableClientData();
