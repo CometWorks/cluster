@@ -127,12 +127,13 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
   shared node channel reset that link for all its players. The client whose send hit the limit
   might have contributed only one packet. The relay reports capacity resets as `QueueOverflow`
   and logs the channel backlog, attempted frame size and whether the frame carries global state.
-  A reliable packet that stays unacknowledged for 10 seconds reports `ReliableStall`, and 30 seconds
-  of silence report `Timeout`.
-- Node links allow 65,536 datagrams per channel and count the 10 seconds from a packet's first
-  transmission. A channel carries 64 packets per round trip whatever their size, about 420 messages
-  a second at 140 ms, and a large grid means one small reliable message per replicated block and its
-  confirmation from the client. The queue for such a grid can take most of a minute while it moves.
+  A reliable packet that stays unacknowledged for 10 seconds after its first transmission reports
+  `ReliableStall`, and 30 seconds of silence report `Timeout`. Time in the queue doesn't count, so a
+  player on a slow line stays connected while the queue moves.
+- Node links allow 65,536 datagrams per channel. A channel carries 64 packets per round trip whatever
+  their size, about 420 messages a second at 140 ms, and a large grid means one small reliable message
+  per replicated block and its confirmation from the client. The queue for such a grid can take most
+  of a minute while it moves.
 - Standing conditions (`backlogOverflow`, `backlogExpired`, `ackBacklog`) are re-reported at most once
   a second while they hold, because C# may legitimately ignore one: a join still waiting for its
   ticket verdict is exempt from the age bound (`Credential == null`).
@@ -219,6 +220,10 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
   with limits of 8,192 packets and 16 MiB. Steam does not expose individual packet ages.
 - Steam sends the host-left notice once even when the gameplay send queue has failed. The
   stabilizer still numbers it on negotiated links.
+- gateway-rs accepts a client's P2P session request at once and sends the `JoinRequest` with the client's first packet,
+  which is its login. Steam can take 5 s or more to set up the connection, and the 5 s a session has to log in must not
+  include that ([SE-1993](https://tasks.cometworks.se/tasks/SE-1993)). A connection that never sends is closed after the
+  rejoin grace.
 - The session enters TicketPending with no node: C# sends `SteamAuth begin` when CLIENT_CONNECTED
   arrives, then admits or rejects on `SteamEvent`, exactly as with the in-process frontend.
 - `Disconnect` ends the auth session and the relay session (`disconnected` follows) but leaves the

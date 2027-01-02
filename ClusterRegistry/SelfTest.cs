@@ -98,6 +98,7 @@ internal static partial class SelfTest
         ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
         ("retiring-bodyless", TestRetiringBodyless),
         ("retiring-offline-body", TestRetiringOfflineBody),
+        ("retiring-body-receiver", TestRetiringBodyReceiver), // SE-3445
         ("character-hop-refused", TestCharacterHopRefused),
         ("character-hop-wakes", TestCharacterHopWakes),
         ("retiring-bodyless-again", TestRetiringBodylessAgain),
@@ -120,6 +121,8 @@ internal static partial class SelfTest
         ("contact-course-regions", TestContactCourseRegions), // SE-3026
         ("contact-course-at-rest", TestContactCourseAtRest), // SE-3026
         ("contact-course-held", TestContactCourseHeld), // SE-3026
+        ("contact-swarm", TestContactSwarm), // SE-3476
+        ("contact-swarm-passing", TestContactSwarmPassing), // SE-3476, SE-3055
         ("rider-in-transit", TestRiderInTransit), // SE-3026
         ("region-on-foot", TestRegionOnFoot), // SE-3026
         ("start-wait", TestStartWait), // SE-3008
@@ -322,6 +325,7 @@ internal static partial class SelfTest
         ("unit-decision-handled", TestUnitDecisionHandled),
         ("unit-query", TestUnitQuery),
         ("unit-query-probes", TestUnitQueryProbes),
+        ("unit-query-outdated", TestUnitQueryOutdated),
         ("unit-answer-started", TestUnitAnswerStarted),
         ("unit-answer-refused", TestUnitAnswerRefused),
         ("unit-answer-owner-lost", TestUnitAnswerOwnerLost),

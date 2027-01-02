@@ -82,6 +82,7 @@ from scenarios_region_storage import SCENARIOS_REGION_STORAGE  # noqa: E402
 from scenarios_region_hangar import SCENARIOS_REGION_HANGAR  # noqa: E402
 from scenarios_region_homes import SCENARIOS_REGION_HOMES  # noqa: E402
 from scenarios_region_gridbackups import SCENARIOS_REGION_GRIDBACKUPS  # noqa: E402
+from docked_return_scenario import SCENARIOS_DOCKED_RETURN  # noqa: E402
 from stay_home_scenario import SCENARIOS_STAY_HOME  # noqa: E402
 from scenarios_region_link_loss import SCENARIOS_REGION_LINK_LOSS  # noqa: E402
 from units_only_region_scenario import SCENARIOS_UNITS_ONLY_REGION  # noqa: E402
@@ -178,6 +179,7 @@ SCENARIOS = {
     **SCENARIOS_UNITS_ONLY_REGION,
     **SCENARIOS_UNIT_CONTACT_REGION,
     **SCENARIOS_LARGE_MOVE,
+    **SCENARIOS_DOCKED_RETURN,
     **SCENARIOS_FLIGHT,
     **SCENARIOS_REGROUP_ANSWER,
     **SCENARIOS_REGION_WINDOW_CRASH,

@@ -40,6 +40,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              A's node (ask for it; it only counts)
   fresh      a grid of 6,000 blocks appears just before A changes its node: it stays on the screen (SE-3200, ask for it)
   pilot_first  a pilot is at A before its ship when A changes its node: nothing of it is left (SE-3341, ask for it)
+  ghost_floor  A walks in 1 g from a ship of its own node onto one that node-2 simulates, and is then put onto it,
+             at rest and at 30 m/s (SE-3189, SE-3071, ask for it)
   moving     A sits in the ship, which drifts at 2 m/s, five times there and back: the pause as both clients see it
              (ask for it)
   refused    node-1's end marker never arrives and it takes the ship back, A seated in it: at once, and after the client
@@ -170,6 +172,7 @@ ON_REQUEST = (
     "broken_hop",
     "remote",
     "passes",
+    "ghost_floor",
     "wall",
     "scripts",
     "moving",
@@ -202,6 +205,12 @@ ON_REQUEST = (
 )
 # A value that a plugin keeps on a grid and reads there each time (Octahedron's cleanup rules).
 PLUGIN_KEY = "6b2e8f14-3c7a-4d95-b1e0-7f4a2c9d5e31"
+# More client plugins, by the XML in their checkouts: /path/BugfixesClient.xml,...
+CLIENT_PLUGINS = tuple(
+    Path(each)
+    for each in os.environ.get("CLUSTER_TEST_KEEP_CLIENT_PLUGINS", "").split(",")
+    if each
+)
 # What a check leaves out, with its ticket.
 EARLY_ANSWER = "SE-3226, the answer to an older packet of the same number counts for this change, which got lost"
 
@@ -1946,6 +1955,91 @@ class Rig:
         self.bench.check(
             "passes: node-1 kept the pilot who came back with the ship", len(kept) == 1
         )
+
+    def ghost_floor(self) -> None:
+        """A is on node-1, the deck on node-2. On node-1 nothing stands on it by itself."""
+        bench, api = self.bench, self.bench.apis[A]
+        x, y, z = self.ship["at"]
+        y -= 700  # clear of what "remote" leaves
+        self.follow(A, N1)
+        # The deck leaves for node-2 before the perch is there: side by side on one node they would become one unit.
+        deck = self.spawn("deck", (x + 17.7, y, z), gravity=True)["grid"]
+        self.pin(deck, N2)
+        perch = self.spawn("perch", (x, y, z))["grid"]
+
+        def step(how: str, act: Callable[[], None], done: Callable[[dict], bool]):
+            self.stand(A, perch, x=6.5, z=5)
+            self.follow(A, N1)
+            wait_until(
+                lambda: deck in self.probes[A].grids(), 60, "A sees the deck", 0.5
+            )
+            lowest, hopped, begin = math.inf, None, time.time()
+            settled = math.inf  # when A has been on the ship's node for 3 s
+            row: dict = {}
+            act()
+            try:
+                while time.time() < min(begin + 15, settled):
+                    at = (_try(_character, api) or {}).get("position")
+                    if at:
+                        # From the middle of the deck, whose top is at 1.25 m
+                        row = {"x": at[0] - x - 17.7, "y": at[1] - y}
+                        lowest = min(lowest, row["y"])
+                    if hopped is None and self.session(A) == N2:
+                        hopped = round(time.time() - begin, 2)
+                    if hopped and settled == math.inf and done(row):
+                        api.clear_input_state()
+                        settled = time.time() + 3
+                    time.sleep(0.1)
+            finally:
+                api.clear_input_state()
+            stands = _poll(lambda: self.body(A).get("Carrier") == deck, 10)
+            time.sleep(2)
+            health = (_try(_character, api) or {}).get("health")
+            result = {
+                "how": how,
+                "lowest": round(lowest, 2),
+                "hoppedAfter": hopped,
+                "stands": bool(stands),
+                "end": {key: round(value, 2) for key, value in row.items()},
+                "health": health,
+            }
+            bench.record(f"ghost-floor-{how}", result)
+            print("GHOSTFLOOR " + json.dumps(result), flush=True)
+            bench.check(
+                f"ghost_floor: A {how} onto the deck of another node and stays on it",
+                # A's screen shows the way to a moving deck as a slide, which can dip.
+                (lowest > 0.75 or "mps" in how)
+                and abs(row.get("y", 0) - 1.25) < 0.3
+                and hopped is not None
+                and stands
+                and done(row)
+                and health == 100,
+                json.dumps(result),
+            )
+
+        def walk() -> None:
+            api.character_look_at(x + 17.7, y + 2.8, z + 5)
+            api.set_input_state(keys=["W"], mode="override")
+
+        def put(height: float = 1.4) -> None:
+            body = self.body(A)["Character"]
+            path = f"/test-position?entity={body}&relativeTo={deck}&x=0&y={height}&z=5"
+            self.node(N1, path, "POST")
+
+        step("walks", walk, lambda row: row.get("x", -99) > -6)
+        step("is put", put, lambda row: abs(row.get("x", -99)) < 2)
+        # Some 12 m/s when it gets to the deck: below the speed that hurts
+        step("falls", lambda: put(9), lambda row: abs(row.get("x", -99)) < 2)
+        # Away from the perch. Only the height counts: the deck is somewhere else by the time A is measured.
+        push = f"/shadow-test-push?grids={deck}&mps="
+
+        def put_moving() -> None:
+            self.node(N2, push + "30", "POST")
+            time.sleep(2)  # node-1 has its motion
+            put()
+
+        step("is put at 30 mps", put_moving, lambda row: "x" in row)
+        self.node(N2, push + "0", "POST")
 
     def region(self) -> None:
         """SE-3074: node-2 and node-3 are in one region and the Gateway is in another one (the two-region rig with
@@ -4882,16 +4976,15 @@ class Rig:
             and (_character(api) or {}).get("state") == "sitting",
             json.dumps({"before": before, "after": after, "left": left})[:400],
         )
-        # Its client may still show the other grid's controls. The player leaves them with the use key.
-        shown = take()
-        if shown:
-            api.key("F")
+        # SE-3187: by itself. The use key is for the legs after this one.
         freed = _poll(lambda: not take(), 20)
-        bench.record("remote-left", {"shown": shown, "freed": bool(freed)})
+        if not freed:
+            api.key("F")
+        bench.record("remote-left", {"freed": bool(freed), "now": answer})
         bench.check(
-            "remote: A gets back to its own controls",
+            "remote: A gets its own controls back by itself",
             freed and (_character(api) or {}).get("state") == "sitting",
-            json.dumps({"shown": shown, "now": answer}),
+            json.dumps({"now": answer}),
         )
         self.pin(ship, N1)
         self.follow(A, N1)
@@ -5503,7 +5596,7 @@ def run(bench, keep: str, legs: list[str]) -> None:
     if {"crew", "frames_crew"} & set(legs):
         rig.clients += [C, D]
     for number, client in enumerate(rig.clients):
-        bench.launch_client(client, 24158 + number, dev_plugins=(PROBE,))
+        bench.launch_client(client, 24158 + number, dev_plugins=(PROBE, *CLIENT_PLUGINS))
     for client in rig.clients:
         bench.attach_api(client)
         bench.wait_spawned(client)

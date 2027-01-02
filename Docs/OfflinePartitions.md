@@ -355,7 +355,8 @@ ownership-fenced heartbeats carry `remoteUsers`. Sweep/offline admission, balanc
 pulls respect it; conflicting pulls return `remote-use`. Co-location is allowed to end a remote
 session when the spatial invariant requires moving that content. A client is placed on its body's
 partition, never on the remote grid it steers, and the source releases a departing remote control
-before the handover closes it, so the client is back in its body (DIS-0205, `P2-WA-RC-HOME`). No Plan B client reattachment was
+before the handover closes it, so the client is back in its body (DIS-0205, `P2-WA-RC-HOME`). The same happens when the
+player's own ship or body leaves and the steered grid stays (SE-3187, leg `remote` of `P2-KEEP-VIEW`). No Plan B client reattachment was
 introduced.
 
 The existing GPS proxy/point-back fixes on main were retained. An explicit id/GPS connection queues

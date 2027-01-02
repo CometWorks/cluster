@@ -118,6 +118,7 @@ internal static partial class ClusterSelfTest
         ("mod-channel-v1", ModChannelV1Rules),
         ("npc-census", NpcCensusRules),
         ("registry-token", RegistryToken),
+        ("closing-listener", ClosingListener),
         ("keep-loaded", KeepLoadedRules),
         ("wreck-cleanup", WreckCleanupRules),
         ("meteor-lifetime", MeteorLifetimeRules),

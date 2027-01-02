@@ -98,7 +98,8 @@ internal static partial class SelfTest
             double simAfter = 1,
             int seconds = 225,
             bool kept = false,
-            UnitPlace? walker = null
+            UnitPlace? walker = null,
+            string passMps = "0"
         )
         {
             (int moves, _, string log) = ReplayLoadMoves(
@@ -123,7 +124,8 @@ internal static partial class SelfTest
                     }
                     scene.Places[ship] = nearer(second);
                 },
-                kept
+                kept,
+                passMps
             );
             return (moves, log);
         }
@@ -187,6 +189,23 @@ internal static partial class SelfTest
         check(moves == 2, $"on foot 60 m away, the base comes: {moves} moves\n{log}");
         (moves, log) = Replay(_ => At(500, speed: 100), onFoot: true);
         check(moves == 2, $"on a jetpack 5 s away, it comes too: {moves} moves\n{log}");
+        // SE-3055: with unit.passMps one on foot gets the base within 7 s of it, and farther away only once they slow down.
+        (moves, log) = Replay(_ => At(500, speed: 100), onFoot: true, passMps: "30");
+        check(moves == 2, $"on a jetpack 5 s away with unit.passMps: {moves} moves\n{log}");
+        (moves, log) = Replay(_ => At(900, speed: 100), onFoot: true, passMps: "30");
+        check(moves == 1, $"on a jetpack 9 s away with unit.passMps: {moves} moves\n{log}");
+        (moves, log) = Replay(
+            second => second < 180 ? At(900, speed: 100) : At(60, speed: 5),
+            onFoot: true,
+            passMps: "30"
+        );
+        check(moves == 2, $"it comes once they slow down: {moves} moves\n{log}");
+        // SE-3055: a player's ship circling the base goes to it, and the base stays.
+        (moves, log) = Replay(Circling, passMps: "30");
+        check(
+            moves == 1 && log.Contains($"unit {ship} granted to two"),
+            $"a ship circling the base 250 m away at 100 m/s: {moves} moves\n{log}"
+        );
         // Circling the base 250 m away at 100 m/s: it may be there in 2.5 s, the one on foot 30 m away in 3 s.
         static UnitPlace Circling(int second)
         {
@@ -232,7 +251,8 @@ internal static partial class SelfTest
         int visitorAt,
         int seconds,
         Action<int, LoadScene>? play = null,
-        bool kept = false
+        bool kept = false,
+        string passMps = "0"
     )
     {
         using var bed = new UnitBed();
@@ -245,6 +265,8 @@ internal static partial class SelfTest
                 ["unit.loadMoveQuietSeconds"] = quiet,
                 // A slow node is found out in 10 s.
                 ["unit.keepWindowSeconds"] = "20",
+                // 0: a fast player takes units too, so the rule under test is the one that keeps the base away.
+                ["unit.passMps"] = passMps,
             }
         );
         // The base is parked at [10, 20, 30] with a radius of 40 m.

@@ -450,7 +450,8 @@ internal static partial class CharacterUnits
                 body.PositionComp.GetPosition(),
                 speed,
                 speed >= fastMps,
-                save
+                save,
+                floorNode: GhostFloors.Of(body.EntityId)?.Node
             );
         }
 
@@ -521,7 +522,8 @@ internal static partial class CharacterUnits
         double speed,
         bool fast,
         string body = null,
-        long sentAt = 0
+        long sentAt = 0,
+        string floorNode = null
     ) =>
         new
         {
@@ -540,6 +542,7 @@ internal static partial class CharacterUnits
             Fast = fast,
             Body = body,
             SentAt = sentAt,
+            FloorNode = floorNode,
         };
 
     /// <summary>The Steam id of a real player's identity (its first serial), else null.</summary>
@@ -599,6 +602,9 @@ internal static partial class CharacterUnits
         }
         if (FloorOf(body, boxes) is var floor and not 0)
             return floor;
+        // SE-3071: next to its own ship on another node's station, it stands on the station.
+        if (GhostFloors.Of(body.EntityId) != null)
+            return 0;
         Vector3D position = body.PositionComp.GetPosition();
         foreach ((long unit, BoundingBoxD box) in boxes)
             if (box.Contains(position) == ContainmentType.Contains)
@@ -662,6 +668,18 @@ internal static partial class CharacterUnits
             .Select(seat => seat.Pilot is MyCharacter pilot ? RiderOf(pilot) : null)
             .OfType<Rider>()
             .ToList();
+
+    /// <summary>Game thread, before the client leaves this node (SE-3187): a player who flies another grid by remote
+    /// control gets its own controls back. The next node starts it in its own seat or body, and only this release tells
+    /// its client so: without it the client goes on showing the other grid's controls, and steering does nothing.</summary>
+    private static void ReleaseRemote(ulong client)
+    {
+        if (
+            MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(client, 0)) is
+            { Controller.ControlledEntity: MyRemoteControl remote }
+        )
+            remote.ForceReleaseControl();
+    }
 
     /// <summary>
     /// Game thread, at T, before the unit's grids turn into ghosts (<see cref="GhostGrids"/> StopUnitNow): every body
@@ -747,7 +765,10 @@ internal static partial class CharacterUnits
                 Try("control release", remote, remote.ForceReleaseControl);
 
         foreach (Rider pilot in pilots)
+        {
+            Try("remote control release", pilot.Body, () => ReleaseRemote(pilot.Client));
             Take(pilot, seated: true);
+        }
         List<BoundingBoxD> boxes = grids
             .Select(grid => grid.PositionComp.WorldAABB.GetInflated(StandMeters))
             .ToList();
@@ -764,6 +785,8 @@ internal static partial class CharacterUnits
                         !standing.MarkedForClose
                         // SE-3032: a ghost character is another node's body.
                         && !GhostCharacters.IsGhost(standing)
+                        // SE-3189: it stands on another node's ship and is about to hop there.
+                        && GhostFloors.Of(standing.EntityId) == null
                         && boxes.Any(box =>
                             box.Contains(standing.PositionComp.GetPosition())
                             == ContainmentType.Contains
@@ -772,7 +795,10 @@ internal static partial class CharacterUnits
                         && (FloorOf(standing, live) is var floor && (floor == 0 || floor == unit))
                         && RiderOf(standing) is Rider rider
                     )
+                    {
+                        Try("remote control release", standing, () => ReleaseRemote(rider.Client));
                         Take(rider, seated: false);
+                    }
                 }
             );
         foreach (SentBody body in sent)
@@ -1281,12 +1307,17 @@ internal static partial class CharacterUnits
                         || body.Parent != null
                     )
                         return false;
+                    ReleaseRemote(client);
+                    // SE-3189: on the floor of another node's ship it stays there, as a body does that leaves with its unit.
+                    GridPlace floor = GhostFloors.Of(body.EntityId)?.Place;
                     Sent[client] = new SentBody
                     {
                         Client = client,
                         Identity = player.Identity.IdentityId,
                         Character = body.EntityId,
                         Target = target,
+                        Pose = floor == null ? null : body.WorldMatrix,
+                        Place = floor,
                         Online = true,
                         Controlled = body.EntityId,
                         SentMs = WallMs,
@@ -1722,6 +1753,8 @@ internal static partial class CharacterUnits
         bool online =
             players.GetPlayerById(new MyPlayer.PlayerId(client, 0)) is MyPlayer owner
             && owner.Character == body;
+        if (online)
+            ReleaseRemote(client);
         SentBody entry = new SentBody
         {
             Client = client,

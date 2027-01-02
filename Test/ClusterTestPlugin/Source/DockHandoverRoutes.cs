@@ -25,11 +25,14 @@ internal static class DockHandoverRoutes
 {
     public static void Register()
     {
-        // POST /dock-handover-test-spawn?x=&y=&z=[&static=false] - (x,y,z) is the site's spawn point, 4 m above the pit
+        // POST /dock-handover-test-spawn?x=&y=&z=[&static=false][&first=docked|geared]
+        // [&tail=true] - (x,y,z) is the site's spawn point, 4 m above the pit
         // floor. A 7x7 base slab on the floor, static like a station pad unless static=false, carries a connector with
         // a ship above it (docked), a landing gear grid (geared), a magnetic plate grid (plate) and two loose armor
         // ships (resting, resting2); two landing gear grids stand on the rock beside it (voxelGear, voxelGear2).
-        // Nothing is linked yet: the scenario connects and locks once all rest.
+        // Nothing is linked yet: the scenario connects and locks once all rest. first= is the grid that is built
+        // first: it has the lowest entity id and becomes the root of their unit (SE-3458). tail= puts a third ship on a
+        // connector on top of the docked one.
         TestRoutes.Add(
             "POST",
             "/dock-handover-test-spawn",
@@ -41,10 +44,12 @@ internal static class DockHandoverRoutes
                     TestRoutes.Double(context, "z")
                 );
                 bool isStatic = TestRoutes.Query(context, "static", "true") != "false";
+                string first = TestRoutes.Query(context, "first", "base");
+                bool tail = TestRoutes.Query(context, "tail", "") == "true";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(spawn, isStatic))
+                    TestRoutes.OnGameThread(() => Spawn(spawn, isStatic, first, tail))
                 );
             }
         );
@@ -108,6 +113,182 @@ internal static class DockHandoverRoutes
                 );
             }
         );
+        // POST /dock-connect-test?connector= - SE-3458: docks the connector with the one it faces, and is the one of the
+        // two that holds the link (the game's "master").
+        TestRoutes.Add(
+            "POST",
+            "/dock-connect-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "connector");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Dock(id)));
+            }
+        );
+        // POST /dock-far-test?ship=&base=&meters= - SE-3458: both grids are built again from their own saves, docked to
+        // each other, with the ship that far off: what a save has after the link was lost.
+        TestRoutes.Add(
+            "POST",
+            "/dock-far-test",
+            context =>
+            {
+                long[] ids = [TestRoutes.Long(context, "ship"), TestRoutes.Long(context, "base")];
+                double meters = TestRoutes.Double(context, "meters");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Apart(ids, meters)));
+            }
+        );
+        // POST /dock-break-test?grid=&meters= - SE-3458: the links of the grid's docked connectors and locked gears leave
+        // the Havok world, as the fault left them, and the grid moves that far along X. Its grid's body still lists a lost
+        // link and adds it when it comes into a Havok world again. The move can do that too, and the link would pull the
+        // grid back before the node's check sees the two apart, so a grid that is moved loses it from the list as well.
+        TestRoutes.Add(
+            "POST",
+            "/dock-break-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                double meters = TestRoutes.Double(context, "meters");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Break(id, meters)));
+            }
+        );
+        // POST /dock-unlock-test?connector= - SE-3458: undocks it, as a player's unlock does.
+        TestRoutes.Add(
+            "POST",
+            "/dock-unlock-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "connector");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var block = (MyShipConnector)MyEntities.GetEntityById(id);
+                        block.TryDisconnect();
+                        return new { connected = block.Connected };
+                    })
+                );
+            }
+        );
+        // POST /dock-reenter-test?grid= - SE-3458: the grid's body leaves its Havok world and comes back, as when the game
+        // moves it to another one in flight.
+        TestRoutes.Add(
+            "POST",
+            "/dock-reenter-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyPhysicsBody body = ((MyCubeGrid)MyEntities.GetEntityById(id)).Physics;
+                        (Havok.HkWorld world, ulong cluster) = (
+                            body.HavokWorld,
+                            body.ClusterObjectID
+                        );
+                        body.Deactivate(world);
+                        body.Activate(world, cluster);
+                        return new { entered = body.IsInWorld };
+                    })
+                );
+            }
+        );
+        // POST /dock-jump-test?grid=&meters= - SE-3458: the end of a jump, 10 s of charging left out: the grid and all that
+        // is docked to it go that far along Z.
+        TestRoutes.Add(
+            "POST",
+            "/dock-jump-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                double meters = TestRoutes.Double(context, "meters");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        MatrixD to = grid.WorldMatrix;
+                        to.Translation += new Vector3D(0, 0, meters);
+                        grid.Teleport(to);
+                        return new { position = V(grid.WorldMatrix.Translation) };
+                    })
+                );
+            }
+        );
+        // POST /dock-speed-test?grids=a,b,..&speed= - SE-3458: all of them fly down from one frame on, away from the
+        // loose ships on the base, and no gear comes off.
+        TestRoutes.Add(
+            "POST",
+            "/dock-speed-test",
+            context =>
+            {
+                string[] ids = TestRoutes.Query(context, "grids").Split(',');
+                var speed = new Vector3(0, -(float)TestRoutes.Double(context, "speed"), 0);
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        foreach (string id in ids)
+                            ((MyCubeGrid)MyEntities.GetEntityById(long.Parse(id)))
+                                .Physics
+                                .LinearVelocity = speed;
+                        return new { grids = ids.Length };
+                    })
+                );
+            }
+        );
+        // POST /dock-check-cost-test?rounds= - SE-3458: what the unit pass' check of all locks costs on this node, in
+        // microseconds.
+        TestRoutes.Add(
+            "POST",
+            "/dock-check-cost-test",
+            context =>
+            {
+                int rounds = (int)TestRoutes.Long(context, "rounds");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => CheckCost(rounds)));
+            }
+        );
+        // POST /dock-outdated-test?grid= - SE-3458: the kept ghost of the grid counts as outdated, so the start of its unit
+        // builds it again between the others.
+        TestRoutes.Add(
+            "POST",
+            "/dock-outdated-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        ClusterPlugin.GhostGrids.Ghosts[id].Stale = "test";
+                        return new { outdated = id };
+                    })
+                );
+            }
+        );
+        // POST /dock-convert-test?grid= - SE-3458: "Convert to station", which makes the grid's physics anew.
+        TestRoutes.Add(
+            "POST",
+            "/dock-convert-test",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        grid.ConvertToStatic();
+                        return new { isStatic = grid.IsStatic };
+                    })
+                );
+            }
+        );
         // GET /dock-handover-test-state?grids=a,b,..&base= - each grid's pose, motion, connectors and gears, and its
         // pose in the base grid's frame.
         TestRoutes.Add(
@@ -126,7 +307,7 @@ internal static class DockHandoverRoutes
         );
     }
 
-    private static object Spawn(Vector3D spawn, bool isStatic)
+    private static object Spawn(Vector3D spawn, bool isStatic, string first, bool tail)
     {
         Vector3D floor = spawn - new Vector3D(0, 4, 0);
         Vector3D origin = floor + new Vector3D(0, 1.45, 0);
@@ -166,6 +347,31 @@ internal static class DockHandoverRoutes
         // A seat for the client: the live report was a player in his docked miner.
         docked.Armor(1, 1, 0);
         docked.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", 1, 2, 0);
+        RichTestHarness.GridBuilder third = null;
+        if (tail)
+        {
+            docked.Add<MyObjectBuilder_ShipConnector>(
+                "Connector",
+                0,
+                3,
+                0,
+                Facing(Base6Directions.Direction.Up)
+            );
+            third = new RichTestHarness.GridBuilder(
+                "se3458-tail",
+                origin + new Vector3D(0, 15.6, 0),
+                0
+            );
+            third.Add<MyObjectBuilder_ShipConnector>(
+                "Connector",
+                0,
+                0,
+                0,
+                Facing(Base6Directions.Direction.Down)
+            );
+            third.Armor(0, 1, 0);
+            third.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 0, 2, 0);
+        }
 
         // The gear (1x2x3) hangs under a row of armor; its lock face is its bottom.
         var geared = new RichTestHarness.GridBuilder(
@@ -229,21 +435,135 @@ internal static class DockHandoverRoutes
         voxelGear.Add<MyObjectBuilder_LandingGear>("LargeBlockLandingGear", 0, -2, 0).AutoLock =
             false;
 
-        MyEntity baseGrid = slab.Build(),
-            dockedGrid = docked.Build();
+        MyEntity dockedGrid = first == "docked" ? docked.Build() : null,
+            gearedGrid = first == "geared" ? geared.Build() : null,
+            baseGrid = slab.Build();
+        dockedGrid ??= docked.Build();
+        gearedGrid ??= geared.Build();
         var uranium = RichTestHarness.NewItem<MyObjectBuilder_Ingot>("Uranium");
         RichTestHarness.Fill<MyReactor>(baseGrid, (uranium, 10));
         RichTestHarness.Fill<MyReactor>(dockedGrid, (uranium, 10));
+        MyEntity tailGrid = third?.Build();
+        if (tailGrid != null)
+            RichTestHarness.Fill<MyReactor>(tailGrid, (uranium, 10));
         return new
         {
             @base = baseGrid.EntityId,
             docked = dockedGrid.EntityId,
-            geared = geared.Build().EntityId,
+            tail = tailGrid?.EntityId ?? 0,
+            geared = gearedGrid.EntityId,
             plate = plate.Build().EntityId,
             resting = resting.Build().EntityId,
             resting2 = resting2.Build().EntityId,
             voxelGear = voxelGear.Build().EntityId,
             voxelGear2 = voxelGear2.Build().EntityId,
+        };
+    }
+
+    private static object Dock(long id)
+    {
+        var block = (MyShipConnector)MyEntities.GetEntityById(id);
+        if (block.m_other is { } other && !block.Connected && !block.IsMaster)
+        {
+            // The game always takes the same one of two: here the other one, as a small ship docked to a large one is.
+            block.Detach();
+            block.IsMaster = true;
+            other.IsMaster = false;
+            block.CreateConstraint(other);
+        }
+        if (block.IsMaster)
+            block.TryConnect();
+        return new { connected = block.Connected, master = block.IsMaster };
+    }
+
+    private static object Break(long id, double meters)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        var links = grid.GetFatBlocks<MyShipConnector>()
+            .Select(block => block.m_constraint)
+            .Concat(grid.GetFatBlocks<MyLandingGear>().Select(gear => gear.m_constraint))
+            .Where(link => link is { InWorld: true })
+            .ToList();
+        foreach (Havok.HkConstraint link in links)
+        {
+            grid.Physics.HavokWorld.RemoveConstraint(link);
+            if (meters != 0)
+                foreach (Havok.HkRigidBody body in new[] { link.RigidBodyA, link.RigidBodyB })
+                    (body.UserObject as MyPhysicsBody)?.m_constraints.Remove(link);
+        }
+        if (meters != 0)
+            grid.PositionComp.SetPosition(
+                grid.PositionComp.GetPosition() + new Vector3D(meters, 0, 0)
+            );
+        return new { broken = links.Count };
+    }
+
+    private static object CheckCost(int rounds)
+    {
+        List<MyCubeGrid> grids = MyEntities
+            .GetEntities()
+            .OfType<MyCubeGrid>()
+            .Where(grid => !grid.MarkedForClose && !ClusterPlugin.GhostGrids.IsGhost(grid))
+            .ToList();
+        // By name: the tests also run on packages from before the check.
+        var check =
+            HarmonyLib
+                .AccessTools.Method(typeof(ClusterPlugin.GhostGrids), "CheckLocks")
+                ?.CreateDelegate<Action<List<MyCubeGrid>>>()
+            ?? throw new InvalidOperationException("This package has no CheckLocks");
+        var times = new List<double>(rounds);
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        int collections = GC.CollectionCount(0);
+        for (int i = 0; i < rounds; i++)
+        {
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            check(grids);
+            times.Add(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMicroseconds);
+        }
+        bytes = (GC.GetAllocatedBytesForCurrentThread() - bytes) / rounds;
+        collections = GC.CollectionCount(0) - collections;
+        double first = times[0];
+        times.Sort();
+        return new
+        {
+            grids = grids.Count,
+            locks = grids.Sum(grid =>
+                MyCubeGridGroups.Static.Physical.GetNode(grid)?.ChildLinks.Count ?? 0
+            ),
+            first,
+            median = times[rounds / 2],
+            second = times[^2],
+            longest = times[^1],
+            bytes,
+            collections,
+        };
+    }
+
+    private static object Apart(long[] ids, double meters)
+    {
+        var builders = new List<MyObjectBuilder_CubeGrid>();
+        foreach (long id in ids)
+        {
+            var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+            builders.Add((MyObjectBuilder_CubeGrid)grid.GetObjectBuilder());
+        }
+        int docked = builders
+            .SelectMany(grid => grid.CubeBlocks)
+            .OfType<MyObjectBuilder_ShipConnector>()
+            .Count(block => block.ConnectedEntityId != 0);
+        MyPositionAndOrientation at = builders[0].PositionAndOrientation.Value;
+        at.Position.X += meters;
+        builders[0].PositionAndOrientation = at;
+        MyEntities.RemapObjectBuilderCollection(builders);
+        foreach (MyObjectBuilder_CubeGrid grid in builders)
+            MyEntities.CreateFromObjectBuilderAndAdd(grid, false);
+        foreach (long id in ids)
+            MyEntities.GetEntityById(id).Close();
+        return new
+        {
+            docked,
+            ship = builders[0].EntityId,
+            @base = builders[1].EntityId,
         };
     }
 
@@ -414,6 +734,9 @@ internal static class DockHandoverRoutes
                         other = ((IMyShipConnector)connector).OtherConnector?.EntityId ?? 0,
                         // False until its first UpdateOnceBeforeFrame, which re-forms a saved link before any physics step.
                         updated = connector.ConnectionStateUpdated,
+                        // SE-3458: what holds the two together is in the Havok world.
+                        held = connector.m_constraint is { InWorld: true },
+                        master = connector.IsMaster,
                     })
                     .ToArray(),
                 gears = grid.GetFatBlocks()
@@ -423,6 +746,7 @@ internal static class DockHandoverRoutes
                         block = gear.EntityId,
                         lockMode = gear.LockMode.ToString(),
                         attached = gear.GetAttachedEntity()?.EntityId ?? 0,
+                        held = ((MyLandingGear)gear).m_constraint is { InWorld: true },
                     })
                     .ToArray(),
             };

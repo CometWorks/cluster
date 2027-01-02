@@ -554,7 +554,13 @@ foreach (
         "older or same state refused",
         !shadow.OnDelta(4, 101, 101) && !shadow.OnDelta(4, 99, 101)
     );
-    Check("a later grant replaces it", shadow.OnDelta(5, 50, 101) && shadow.Epoch == 5);
+    shadow.Query = true;
+    Check(
+        "its question stays with a state of its grant",
+        shadow.OnDelta(4, 102, 101) && shadow.Query
+    );
+    Check("a later grant replaces it", shadow.OnDelta(5, 50, 102) && shadow.Epoch == 5);
+    Check("the question about the older grant is gone (SE-3446)", !shadow.Query);
     Check("an earlier grant is refused", !shadow.OnDelta(4, 200, 50));
     shadow.OnProbe(5);
     Check("refused grant takes no state", !shadow.OnDelta(5, 300, 50));

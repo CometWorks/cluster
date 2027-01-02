@@ -222,27 +222,64 @@ fn game(message_id: u8, tail: &[u8]) -> Vec<u8> {
 
 const USER: u64 = 76_561_198_000_000_001;
 
-/// Session request, join, accept: returns the relay session number.
+/// A client connects: its session request and its first packet, the login.
+fn connect(fake: &Fake) {
+    fake.with(|s| {
+        s.callbacks.push(SteamCallback::SessionRequest(USER));
+        s.incoming.push_back((USER, 2, game(14, b"ticket")));
+    });
+}
+
+/// Session request, login, accept: returns the relay session number.
 fn join(registry: &Registry, worker: &mut SteamWorker<Fake>, mailbox: &Mailbox<WorkerCmd>, fake: &Fake, now: Instant) -> u64 {
-    fake.with(|s| s.callbacks.push(SteamCallback::SessionRequest(USER)));
+    let accepted = fake.with(|s| s.accepted.len());
+    connect(fake);
     worker.step(now);
     let (correlation, request) = registry.expect(types::JOIN_REQUEST).expect("JoinRequest");
     assert_eq!(request["service"], "Steam");
     assert_eq!(request["clientId"], USER);
     assert_eq!(request["remote"], format!("steam:{USER}"));
     assert_eq!(correlation & 0xFF, 3, "the correlation names the Steam worker");
-    // CLIENT_CONNECTED arrives before C# has answered: it waits, in order.
-    let accepted = fake.with(|s| s.accepted.len());
-    fake.with(|s| s.incoming.push_back((USER, 2, game(14, b"ticket"))));
-    worker.step(now);
-    assert_eq!(fake.with(|s| s.accepted.len()), accepted, "P2P is accepted only on C#'s answer");
+    assert_eq!(request["login"], true);
+    assert_eq!(fake.with(|s| s.accepted.len()), accepted + 1, "P2P is accepted at once: Steam hands over nothing before");
     mailbox.send(WorkerCmd::JoinAnswer { correlation, answer: JoinAnswer { decision: "accept".into(), reason: None } });
     worker.step(now);
-    assert_eq!(fake.with(|s| s.accepted.len()), accepted + 1);
     worker.step(now);
     let (_, message) = registry.expect(types::CLIENT_MESSAGE).expect("the queued CLIENT_CONNECTED reaches C#");
     assert_eq!(message["messageId"], 14);
     request["session"].as_u64().unwrap()
+}
+
+/// SE-1993: Steam can take 5 s and more to set up a connection, and C# gives a session 5 s to log in. Live since
+/// 2026-12-24, about 180 joins ended that way. The session opens with the first packet, so the setup doesn't count.
+#[test]
+fn the_session_opens_with_the_first_packet() {
+    let (registry, mut worker, _mailbox, fake, _shared) = setup("slow-connect");
+    let t0 = Instant::now();
+    fake.with(|s| s.callbacks.push(SteamCallback::SessionRequest(USER)));
+    worker.step(t0);
+    assert_eq!(fake.with(|s| s.accepted.clone()), vec![USER], "the connection can be set up");
+    worker.step(t0 + Duration::from_secs(12));
+    assert!(registry.expect(types::JOIN_REQUEST).is_none(), "C# hears nothing of a client that has not sent yet");
+    fake.with(|s| s.incoming.push_back((USER, 2, game(14, b"ticket"))));
+    worker.step(t0 + Duration::from_secs(12));
+    let (_, request) = registry.expect(types::JOIN_REQUEST).expect("the login opens the session");
+    assert_eq!((request["login"].as_bool(), request["waitedMs"].as_u64()), (Some(true), Some(0)));
+}
+
+/// SE-1993: a client that requests a session and never sends leaves nothing open.
+#[test]
+fn a_connection_without_a_packet_is_closed_after_the_rejoin_grace() {
+    let (registry, mut worker, _mailbox, fake, _shared) = setup("no-packet");
+    let t0 = Instant::now();
+    fake.with(|s| s.callbacks.push(SteamCallback::SessionRequest(USER)));
+    worker.step(t0);
+    worker.step(t0 + REJOIN_GRACE - Duration::from_secs(1));
+    assert!(fake.with(|s| s.closed.is_empty()));
+    worker.step(t0 + REJOIN_GRACE + Duration::from_secs(1));
+    assert_eq!(fake.with(|s| s.closed.clone()), vec![USER]);
+    assert!(registry.expect(types::JOIN_REQUEST).is_none());
+    assert!(worker.p2p.is_empty() && worker.requested.is_empty());
 }
 
 #[test]
@@ -488,7 +525,7 @@ fn boot_closes_the_session_and_refuses_the_client_for_the_block() {
     // After the block the reconnector's join is a normal one.
     let t2 = t0 + Duration::from_secs(11);
     fake.with(|s| s.open.remove(&USER));
-    fake.with(|s| s.callbacks.push(SteamCallback::SessionRequest(USER)));
+    connect(&fake);
     worker.step(t2);
     registry.expect(types::JOIN_REQUEST).expect("a join after the block asks C#");
 }
@@ -497,13 +534,12 @@ fn boot_closes_the_session_and_refuses_the_client_for_the_block() {
 fn refused_failed_silent_and_ipc_loss() {
     let (registry, mut worker, mailbox, fake, _shared) = setup("ends");
     let now = Instant::now();
-    // C# refuses: P2P is closed and nothing was accepted.
-    fake.with(|s| s.callbacks.push(SteamCallback::SessionRequest(USER)));
+    // C# refuses: P2P is closed.
+    connect(&fake);
     worker.step(now);
     let (correlation, _) = registry.expect(types::JOIN_REQUEST).unwrap();
     mailbox.send(WorkerCmd::JoinAnswer { correlation, answer: JoinAnswer { decision: "reject".into(), reason: Some("closed".into()) } });
     worker.step(now);
-    assert!(fake.with(|s| s.accepted.is_empty()));
     assert_eq!(fake.with(|s| s.closed.clone()), vec![USER]);
 
     // Steam reports the P2P session failed: C# hears `disconnected`.
@@ -572,7 +608,7 @@ fn publish_names_players_and_counts_the_rest_as_bots() {
 fn a_late_accept_of_a_superseded_ask_admits_the_client() {
     let (registry, mut worker, mailbox, fake, shared) = setup("late-accept");
     let t0 = Instant::now();
-    fake.with(|s| s.callbacks.push(SteamCallback::SessionRequest(USER)));
+    connect(&fake);
     worker.step(t0);
     let (first, request) = registry.expect(types::JOIN_REQUEST).unwrap();
     let session = request["session"].as_u64().unwrap();
@@ -597,7 +633,7 @@ fn a_late_accept_of_a_superseded_ask_admits_the_client() {
 fn a_late_accept_after_the_join_was_refused_releases_the_registry_session() {
     let (registry, mut worker, mailbox, fake, _shared) = setup("refused-accept");
     let t0 = Instant::now();
-    fake.with(|s| s.callbacks.push(SteamCallback::SessionRequest(USER)));
+    connect(&fake);
     worker.step(t0);
     let (first, request) = registry.expect(types::JOIN_REQUEST).unwrap();
     let session = request["session"].as_u64().unwrap();
@@ -634,7 +670,7 @@ fn a_held_join_keeps_the_login_for_the_accept() {
     worker.step(t0);
     let (mut correlation, request) = registry.expect(types::JOIN_REQUEST).unwrap();
     let session = request["session"].as_u64().unwrap();
-    assert_eq!((request["login"].as_bool(), request["waitedMs"].as_u64()), (Some(false), Some(0)));
+    assert_eq!((request["login"].as_bool(), request["waitedMs"].as_u64()), (Some(false), Some(0))); // channel 0 is read first
     // Held for 25 s, re-asked every second.
     for second in 0..25u64 {
         let now = t0 + Duration::from_secs(second);
@@ -662,7 +698,7 @@ fn a_held_join_keeps_the_login_for_the_accept() {
     worker.step(accepted);
     let (_, message) = registry.expect(types::CLIENT_MESSAGE).expect("the held join's CLIENT_CONNECTED reaches C# with the accept");
     assert_eq!((message["messageId"].as_u64(), message["session"].as_u64()), (Some(14), Some(session)));
-    assert_eq!(fake.with(|s| s.accepted.clone()), vec![USER], "accepted once, at the first hold");
+    assert_eq!(fake.with(|s| s.accepted.clone()), vec![USER], "accepted once, at the session request");
     assert!(fake.with(|s| s.closed.is_empty()));
     assert_eq!(shared.owner(USER), Some(Owner { worker: 3, session }));
 }

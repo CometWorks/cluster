@@ -1,9 +1,9 @@
 """SE-3026: two units of different nodes on a contact course come onto one node before they touch.
 
-    python Test/unit_contact_scenario.py [--cases base,headon,flyby,rest,dock|rider|remote]   (Test/'s virtualenv, host.env done)
+    python Test/unit_contact_scenario.py [--cases base,headon,flyby,swarm,rest,dock|rider|remote]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2. A ship is the test station spawned as a dynamic grid (ShadowTestHarness, static=0), a unit of
-its node, pushed with /ghost-hit-test-velocity; nothing steers it. Placement is on. The first three cases have no
+its node, pushed with /ghost-hit-test-velocity; nothing steers it. Placement is on. The first four cases have no
 client and no player is near, so only the contact course rule moves a unit:
 
   base     a station on node-1 and a ship on node-2 flying at it at 90 m/s from 1.5 km: the Gateway grants the ship to
@@ -11,6 +11,10 @@ client and no player is near, so only the contact course rule moves a unit:
   headon   a ship on each node, 2 km apart, flying at each other at 50 m/s each: one is granted to the other's node,
            and both run on one node while the gap is still open
   flyby    a ship on node-2 passes the station of node-1 at 90 m/s, 600 m to the side: no grant, node-2 keeps it
+
+  swarm    a ship on each node, 900 m apart, and four more that fly back and forth between them for 90 s (SE-3476). With
+           unit.contactSwarm=false the four change nodes at each end, which is what every build before this one did; with
+           the default all six come onto one node, each moves once at most, and then none moves again
 
 The last two have two clients and no unit moves until the case says so. Client 1 sits in the ship it spawned at.
 A station is spawned on the other node, about 12 m from that ship, with client 2 on foot beside it: a player of the
@@ -53,7 +57,7 @@ from scenarios_core import _enter_nearest_cockpit, _lines
 from scenarios_wa_ops import _client_identity
 
 N1, N2 = "node-1", "node-2"
-CASES = ["base", "headon", "flyby", "rest", "dock"]
+CASES = ["base", "headon", "flyby", "swarm", "rest", "dock"]
 ALONE = ["rider", "remote"]  # places the two clients differently
 RIDER_ROUNDS = 10
 RIDER_OFF_ROUNDS = int(os.environ.get("UNIT_RIDER_OFF_ROUNDS", "10"))
@@ -69,6 +73,7 @@ CONFIG = {
     "unit.summonSeconds": "10",
 }
 SPEED = 90
+SWARM_SECONDS = 90
 HEADON_SPEED = 50
 TAKEOVER_SECONDS = 60
 
@@ -208,6 +213,78 @@ def case_flyby(bench, x: float) -> None:
     lines = course_lines(bench, ship, station) + course_lines(bench, station, ship)
     bench.check(
         "flyby: no grant on a contact course", not lines, "; ".join(lines)[:300]
+    )
+
+
+def fly_swarm(
+    bench, name: str, x: float
+) -> tuple[list[Craft], list[tuple[float, int]]]:
+    """A ship on node-1 and one on node-2, 900 m apart, and four that fly back and forth between them. The four come from
+    the node whose ship has the higher id: then both have lower ids than the four and keep their nodes against them. Returns the ships and the grants, as (seconds since the
+    start, unit)."""
+    ends = [
+        Craft(bench, N1, (x, 0, 0), static=False),
+        Craft(bench, N2, (x + 900, 0, 0), static=False),
+    ]
+    home = N1 if ends[0].grid > ends[1].grid else N2
+    shuttles = [
+        Craft(bench, home, (x + 700, y, 0), static=False) for y in (70, -70, 140, -140)
+    ]
+    ships = ends + shuttles
+    units = "|".join(str(ship.grid) for ship in ships)
+    ways = {ship.grid: -1 for ship in ships}
+    grants: list[tuple[float, int]] = []
+    begin = time.monotonic()
+    while (now := time.monotonic() - begin) < SWARM_SECONDS:
+        for ship in ships:
+            try:
+                if (owner := ship.owner()) is None:
+                    continue
+                if ship in ends:
+                    speed = 5 if int(now / 5) % 2 else -5
+                else:
+                    along = ship.center(owner)[0] - x
+                    if along < 150 or along > 750:
+                        ways[ship.grid] = 1 if along < 150 else -1
+                    speed = 45 * ways[ship.grid]
+                # A new node may start the ship with the speed it had: push it every time.
+                ship.push(owner, speed)
+            except Exception:  # noqa: BLE001 - it left that node in between
+                pass
+        lines = _lines(bench, "gateway", rf"unit ({units}) granted to ")
+        grants += [
+            (round(now, 1), int(line.split(" unit ")[1].split()[0]))
+            for line in lines[len(grants) :]
+        ]
+        time.sleep(0.3)
+    for ship in ships:
+        if (owner := ship.owner()) is not None:
+            ship.push(owner, 0)
+    print(f"SWARM {name} " + json.dumps(grants), flush=True)
+    return ships, grants
+
+
+def case_swarm(bench, x: float) -> None:
+    bench.cluster.handover_config({"unit.contactSwarm": "false"})
+    _, before = fly_swarm(bench, "off", x)
+    bench.cluster.handover_config({"unit.contactSwarm": None})
+    ships, after = fly_swarm(bench, "on", x + 8000)
+    bench.check(
+        "swarm: with unit.contactSwarm=false the ships keep changing nodes",
+        len(before) > 8 and before[-1][0] > SWARM_SECONDS / 2,
+        f"{len(before)} moves, last at {before[-1][0] if before else 0} s",
+    )
+    counts = [sum(unit == ship.grid for _, unit in after) for ship in ships]
+    bench.check(
+        "swarm: each ship moves once at most and none after half the time",
+        bool(after) and max(counts) == 1 and after[-1][0] < SWARM_SECONDS / 2,
+        f"{len(after)} moves: {after}",
+    )
+    owners = {ship.owner() for ship in ships}
+    bench.check(
+        "swarm: one node has all ships",
+        len(owners) == 1 and None not in owners,
+        f"{owners}",
     )
 
 

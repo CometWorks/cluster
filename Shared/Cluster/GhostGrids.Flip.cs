@@ -1970,7 +1970,7 @@ internal static partial class GhostGrids
                                 grid => grid.EntityId,
                                 grid => (VRage.ObjectBuilders.MyObjectBuilder_EntityBase)grid
                             );
-                            OfflineCompensation.Apply(
+                            int groups = OfflineCompensation.Apply(
                                 entities,
                                 [(saved.Profiles, entities.Keys.ToHashSet())],
                                 wake
@@ -1978,8 +1978,13 @@ internal static partial class GhostGrids
                             builders = builders
                                 .Select(grid => (MyObjectBuilder_CubeGrid)entities[grid.EntityId])
                                 .ToArray();
-                            credited = " (offline interval credited)";
-                            Interlocked.Increment(ref m_unitCredits);
+                            // SE-3156: a skipped group was logged as credited, too.
+                            credited =
+                                groups > 0
+                                    ? $" (offline interval credited, {groups} groups)"
+                                    : " (no offline credit)";
+                            if (groups > 0)
+                                Interlocked.Increment(ref m_unitCredits);
                         }
                         catch (Exception exception)
                         {
