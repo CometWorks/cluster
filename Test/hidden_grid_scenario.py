@@ -1,6 +1,6 @@
 """SE-3498: every grid and character a node sends to a client is shown there, also when the node takes it over meanwhile.
 
-    python Test/hidden_grid_scenario.py [--rounds 5] [--arms plain,queued,taken,left,jam]
+    python Test/hidden_grid_scenario.py [--rounds 5] [--arms plain,queued,taken,left,fresh,jam]
     (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2, two stock clients. A sits in a ship. B goes 30 km away and comes back, which makes its node send
@@ -11,6 +11,7 @@ plain     all on node-1
 queued    B is on node-2. The ship waits in node-2's queue for B's client until node-2 has taken it over with A aboard
 taken     as queued, but the ship's data was written before the takeover, without A, and is on its way until after it
 left      as queued, and A leaves the seat before the ship goes out
+fresh     as left, and B has just logged in on node-2: that node took nothing over for its client yet
 jam       as queued, and B's client stands still from before the takeover: it gets all of it in one frame. With the
           pilot sent both alone and inside the ship, the client refuses the ship
 meet      not a default: B comes near while node-2 takes the ship over, --step seconds later in each of --steps rounds
@@ -50,12 +51,20 @@ class Round:
         self.grid = rig.ship["grid"]
         self.block = rig.seat("LargeBlockCockpitSeat")["block"]
         self.home = N1 if arm == "plain" else N2
+        self.up_first = arm in ("left", "fresh")
         self.unit = _unit_of(self.bench, N1, self.grid)
 
     def b_to(self, dy: float) -> None:
         x, y, z = SITE
         at = f"x={x - 5}&y={y + 2 + dy}&z={z + 8}"
         node(self.bench, self.home, f"/teleport?client={B}&{at}", "POST")
+
+    def b_logs_in_again(self) -> None:
+        self.bench.kill_client(B)
+        time.sleep(3)
+        self.rig.api_b = start_b(self.bench, B, 24159)
+        self.bench.wait_spawned(B)
+        time.sleep(3)
 
     def begin_takeover(self) -> None:
         """Until node-2 has the ship's shadow. That can take seconds, the rest takes less than one."""
@@ -92,7 +101,7 @@ class Round:
                 path = self.probe.path
                 path.with_name(path.name + ".freeze").write_text(str(ARGS.jam))
             _move_unit(self.bench, self.unit, N2)
-            if self.arm == "left":
+            if self.up_first:
                 self.a_leaves()
                 time.sleep(1)
         finally:
@@ -102,6 +111,8 @@ class Round:
         self.b_to(FAR)
         if not _poll(lambda: self.grid not in self.probe.grids(), 30, interval=0.1):
             raise RuntimeError("B's client still has the ship 30 km away")
+        if self.arm == "fresh":
+            self.b_logs_in_again()
         time.sleep(1)
         if self.arm == "plain":
             self.b_to(0)
@@ -118,11 +129,11 @@ class Round:
         row = {"round": self.number, "differences": self.differences()}
         if not row["differences"]:
             steps = (("up", self.a_leaves), ("down", self.a_sits))
-            for name, step in steps[self.arm == "left" :]:
+            for name, step in steps[self.up_first :]:
                 step()
                 time.sleep(1.5)
                 row["differences"] += [f"{name}: {x}" for x in self.differences()]
-        elif self.arm == "left":
+        elif self.up_first:
             self.a_sits()
         if ARGS.render:
             self.rig.look(self.block)
@@ -186,7 +197,7 @@ def main() -> int:
     parser.add_argument(
         "--arms",
         type=lambda text: text.split(","),
-        default=["plain", "queued", "taken", "left", "jam"],
+        default=["plain", "queued", "taken", "left", "fresh", "jam"],
     )
     parser.add_argument("--step", type=float, default=0.1)
     parser.add_argument("--steps", type=int, default=12)

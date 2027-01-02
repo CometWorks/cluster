@@ -351,11 +351,12 @@ attempt to take the occupied seat, leaving it, a rebuild of the ghost, `ghostCha
 ship over with its pilot and giving it back, the pilot moving to node-2 and back, a logout in the seat, an NPC pilot,
 a death in the seat and a gun fired at the pilot. `--off` runs it with the key off from the start,
 `--crowd` measures 30 seated NPCs on the viewer.
-`python Test/hidden_grid_scenario.py` (P2-HIDDEN-GRID, SE-3498) checks that a client shows a ship and its pilot when node-2
-takes the ship over while it is still queued for that client: also with the ship's data on its way, with the pilot out of
-the seat by then, and when the client gets everything in one frame. `--render` adds a screenshot of each round. It uses
-`Test/watch_view.py`, which any scenario with a client that runs `KeepViewProbe` can call: it compares the grids and
-characters a node sent a client with what the client has, where they are, whether they are drawn and who sits where.
+`python Test/hidden_grid_scenario.py` (P2-HIDDEN-GRID, SE-3498) checks that a client shows a ship and its pilot when
+node-2 takes the ship over while it is still queued for that client: also with the ship's data on its way, with the
+pilot out of the seat by then, for a client that has just logged in, and when the client gets everything in one frame.
+`--render` adds a screenshot of each round. It uses `Test/watch_view.py`, which any scenario with a client that runs
+`KeepViewProbe` can call: it compares the grids and characters a node sent a client with what the client has, where they
+are, whether they are drawn and who sits where.
 `CONVERT_SOURCE_BUILD=OLD python Test/old_build_return_scenario.py [--stop clean|kill]` (P2-OLD-BUILD-RETURN, SE-3067)
 answers whether a release can be rolled back without a backup: the old build makes a world, the build under test plays on
 in it, and the old build starts on what that saved. It compares every grid field by field, and the accounts, contracts,

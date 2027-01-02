@@ -1448,8 +1448,15 @@ internal static partial class KeptView
             return;
         MyReplicationServer server = Server();
         foreach (MyClient client in server.m_clientStates.Values)
-            if (client.Replicables.ContainsKey(root) && !IsQueued(server, root, client))
-                ViewOf(client.State.EndpointId.Id.Value).Kept.Add(grid.EntityId);
+        {
+            if (!client.Replicables.ContainsKey(root))
+                continue;
+            // Also for a queued grid: a client that logged in on this node has no view yet, and Claim only asks
+            // WaitsForGrid for one that has.
+            View view = ViewOf(client.State.EndpointId.Id.Value);
+            if (!IsQueued(server, root, client))
+                view.Kept.Add(grid.EntityId);
+        }
     }
 
     private static bool m_standing;
