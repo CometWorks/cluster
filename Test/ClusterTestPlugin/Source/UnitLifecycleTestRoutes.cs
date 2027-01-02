@@ -36,7 +36,8 @@ namespace ClusterTestPlugin;
 /// <c>GET /lifecycle-test-loose?x=&amp;y=&amp;z=&amp;radius=</c> show the unit, the partition and the physical group
 /// of each entity, and the loose entities, bodies and grids near a point with the unit that adopted them.
 /// <c>POST /lifecycle-test-rest</c> spawns a pad with a gravity generator and a small ship that comes to rest on it
-/// unlocked; <c>POST /lifecycle-test-move?grid=&amp;dx=&amp;dy=&amp;dz=</c> teleports a grid by an offset and stops it.
+/// unlocked; <c>POST /lifecycle-test-wrecks?count=</c> drops small wrecks on the planet, 200 m apart;
+/// <c>POST /lifecycle-test-move?grid=&amp;dx=&amp;dy=&amp;dz=</c> teleports a grid by an offset and stops it.
 /// </summary>
 internal static class UnitLifecycleTestRoutes
 {
@@ -125,6 +126,15 @@ internal static class UnitLifecycleTestRoutes
             {
                 Vector3D at = Point(context);
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Rest(at)));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/lifecycle-test-wrecks",
+            context =>
+            {
+                int count = (int)TestRoutes.Long(context, "count");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Wrecks(count)));
             }
         );
         TestRoutes.Add(
@@ -601,6 +611,34 @@ internal static class UnitLifecycleTestRoutes
         };
     }
 
+    /// <summary>SE-3463: small unpowered wrecks 2 m above the ground. A planet's gravity lets a body fall asleep; the field
+    /// of a gravity generator pushes it every frame.</summary>
+    private static object Wrecks(int count)
+    {
+        MyPlanet planet =
+            MyEntities.GetEntities().OfType<MyPlanet>().FirstOrDefault()
+            ?? throw new InvalidOperationException("No planet");
+        Vector3D center = planet.PositionComp.GetPosition();
+        var wrecks = new List<long>();
+        for (int i = 0; i < count; i++)
+        {
+            Vector3D above =
+                center + new Vector3D(200 * (i % 4), planet.MaximumRadius, 200 * (i / 4));
+            Vector3D ground = planet.GetClosestSurfacePointGlobal(above);
+            var wreck = new RichTestHarness.GridBuilder(
+                "se3463-wreck",
+                ground + Vector3D.Normalize(ground - center) * 2,
+                0
+            );
+            wreck.Builder.GridSizeEnum = MyCubeSize.Small;
+            for (int x = -1; x <= 1; x++)
+            for (int z = -1; z <= 1; z++)
+                wreck.Armor(x, 0, z, "SmallBlockArmorBlock");
+            wrecks.Add(((MyCubeGrid)wreck.Build()).EntityId);
+        }
+        return new { wrecks };
+    }
+
     /// <summary>Moves a grid by an offset and stops it, as a teleport does.</summary>
     private static object Move(long gridId, Vector3D by)
     {
@@ -697,6 +735,11 @@ internal static class UnitLifecycleTestRoutes
                 },
             speed = entity?.Physics?.LinearVelocity.Length() ?? 0f,
             spin = entity?.Physics?.AngularVelocity.Length() ?? 0f,
+            active = entity?.Physics?.IsActive ?? false,
+            acceleration = entity?.Physics?.LinearAcceleration.Length() ?? 0f,
+            unready = entity is MyCubeGrid { Physics: not null } body
+                ? OfflineCompensation.Readiness(body)
+                : null,
             unit,
             unitGrids = unit != 0 ? UnitService.GridIdsOf(unit) : Array.Empty<long>(),
             isNew = UnitService.NewGrids().Contains(id),

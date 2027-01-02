@@ -2051,6 +2051,8 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   offer and the owner thaws the unit from its parked state. Only the unload placement asked for an idle unit is
   withdrawn: a retiring node's unit and an administrator's unload (`POST /registry/units/unload`) still leave,
   except with a connected player aboard (SE-3019, below).
+  A grid that moves or is controlled has no profile: its unit parks without one after `offline.observeSeconds` plus
+  a minute, and the node logs what its grids were doing ("parks with an unfinished offline profile", SE-3463).
   Between `unit.wakeMeters` and 1.5 times that, a pending unload goes on, so a player at the edge causes no flapping.
   Placement remembers which unloads it asked for in memory; after a Gateway restart a pending unload completes.
   Self-test `unit-keep`, rig `Test/unit_keep_scenario.py`.
