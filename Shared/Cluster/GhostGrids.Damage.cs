@@ -8,6 +8,7 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.GameSystems;
 using Sandbox.Game.Replication;
+using VRage.Game;
 using VRage.Game.ModAPI;
 using VRage.Network;
 using VRageMath;
@@ -369,6 +370,7 @@ internal static partial class GhostGrids
             grid.SendRemovedBlocks();
             grid.Physics?.AddDirtyArea(min, max);
         }
+        bool gone = shown.Count > 0;
         bool built = ShowBuilt(ghost, grid, message.Built);
         // By now the ghost has the new blocks as well, with the state of their builders.
         int index = 0;
@@ -387,31 +389,69 @@ internal static partial class GhostGrids
                 same++;
                 continue;
             }
-            // The owner: a block that becomes functional would get another one.
-            if (integrity < block.Integrity)
-                block.SetIntegrity_Server(build, integrity, MyIntegrityChangeEnum.Damage, 0);
-            else
-                block.SetIntegrity_Server(
-                    build,
-                    integrity,
-                    MyIntegrityChangeEnum.Repair,
-                    block.OwnerId
-                );
+            ShowIntegrity(block, build, integrity);
+            ghost.Hit.Add(block.Position);
             shown.Add(block.Position);
         }
         KeptView.Shown(grid, shown);
         List<Vector3I> looks = ShowLooks(grid, message.Looks);
         KeptView.Shown(grid, looks);
-        // SE-2916: the ghost no longer shows the builder it remembers. A repeated message changes nothing.
-        if (built || shown.Count + looks.Count > 0)
-        {
-            ghost.State = null;
-            ghost.Revision++;
-        }
+        // SE-2916: the ghost no longer shows the builder it remembers. A repeated message changes nothing. SE-3414: with
+        // other integrity alone it still does, but for those cells.
+        if (built || gone || looks.Count > 0)
+            ghost.Changed();
         Interlocked.Add(ref m_damageCellsReceived, cells / 3);
         Interlocked.Add(ref m_damageCellsApplied, shown.Count);
         Interlocked.Add(ref m_damageCellsSame, same);
         return null;
+    }
+
+    /// <summary>Game thread: the integrity of a ghost's block, which the game sends to the clients.</summary>
+    private static void ShowIntegrity(MySlimBlock block, float build, float integrity)
+    {
+        // The owner: a block that becomes functional would get another one.
+        if (integrity < block.Integrity)
+            block.SetIntegrity_Server(build, integrity, MyIntegrityChangeEnum.Damage, 0);
+        else
+            block.SetIntegrity_Server(
+                build,
+                integrity,
+                MyIntegrityChangeEnum.Repair,
+                block.OwnerId
+            );
+    }
+
+    /// <summary>SE-3414, game thread: the integrity of the blocks that changed from the state the ghost shows to the next
+    /// one, and of those the feed changed meanwhile.</summary>
+    private static void FollowIntegrity(
+        Ghost ghost,
+        GridState next,
+        List<MyObjectBuilder_CubeBlock> changed
+    )
+    {
+        MyCubeGrid grid = ghost.Entity;
+        List<Vector3I> shown = new();
+        void Follow(MySlimBlock block, MyObjectBuilder_CubeBlock saved)
+        {
+            // As MyComponentStack takes them from a builder.
+            float build = block.MaxIntegrity * saved.BuildPercent;
+            float integrity = block.MaxIntegrity * saved.IntegrityPercent;
+            if (block.BuildIntegrity == build && block.Integrity == integrity)
+                return;
+            ShowIntegrity(block, build, integrity);
+            shown.Add(block.Position);
+        }
+        foreach (MyObjectBuilder_CubeBlock saved in changed)
+            if (grid.GetCubeBlock(saved.Min) is { } block)
+                Follow(block, saved);
+        foreach (Vector3I cell in ghost.Hit)
+            if (
+                grid.GetCubeBlock(cell) is { } block
+                && next.Blocks.TryGetValue(BlockKey(block), out byte[] bytes)
+            )
+                Follow(block, ReadBlock(bytes));
+        ghost.Hit.Clear();
+        KeptView.Shown(grid, shown);
     }
 
     /// <summary>

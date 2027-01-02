@@ -23,6 +23,7 @@ using VRage.Library.Collections;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
 using VRage.Serialization;
+using VRageMath;
 
 namespace ClusterPlugin;
 
@@ -79,12 +80,13 @@ internal static partial class GhostGrids
 
     /// <summary>A block's key: its entity id, or for a block without one (armor) its position, marked by the sign bit.</summary>
     internal static long BlockKey(MyObjectBuilder_CubeBlock block) =>
-        block.EntityId != 0
-            ? block.EntityId
-            : long.MinValue
-                | ((long)(ushort)block.Min.X << 32)
-                | ((long)(ushort)block.Min.Y << 16)
-                | (ushort)block.Min.Z;
+        block.EntityId != 0 ? block.EntityId : BlockKey((Vector3I)block.Min);
+
+    private static long BlockKey(MySlimBlock block) =>
+        block.FatBlock is { EntityId: not 0 } fat ? fat.EntityId : BlockKey(block.Min);
+
+    private static long BlockKey(Vector3I min) =>
+        long.MinValue | ((long)(ushort)min.X << 32) | ((long)(ushort)min.Y << 16) | (ushort)min.Z;
 
     private static byte[] Bytes(BitStream stream)
     {
@@ -1890,6 +1892,7 @@ internal static partial class GhostGrids
                     ? stale
                     : PatchCause(
                         grid,
+                        next,
                         () =>
                             done?.Change
                             ?? CompareSent(
@@ -2152,7 +2155,12 @@ internal static partial class GhostGrids
     /// has to be rebuilt. The pose is left to the ghost feed: a shadow is placed where the source's movement predicts.
     /// </summary>
     /// <param name="partly">Some of the change may have been applied.</param>
-    private static string PatchCause(long grid, Func<GridChange> compare, out bool partly)
+    private static string PatchCause(
+        long grid,
+        GridState next,
+        Func<GridChange> compare,
+        out bool partly
+    )
     {
         partly = false;
         if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Entity == null || ghost.Unit == 0)
@@ -2162,6 +2170,7 @@ internal static partial class GhostGrids
             return change.Cause;
         if (change.LiveStorage)
             SetStorage(ghost.Entity, change.Right);
+        FollowIntegrity(ghost, next, change.Integrity);
         if (change.Paths.Count == 0)
             return null;
         try
@@ -2184,6 +2193,9 @@ internal static partial class GhostGrids
         public MyObjectBuilder_CubeGrid Left,
             Right;
         public List<string> Paths = new();
+
+        /// <summary>SE-3414: the blocks, as they are in the new state, whose integrity or build level changed. In no path.</summary>
+        public List<MyObjectBuilder_CubeBlock> Integrity = new();
 
         /// <summary>A value of <c>flip.liveStorageKeys</c> changed, which is in no path.</summary>
         public bool LiveStorage;
@@ -2220,13 +2232,26 @@ internal static partial class GhostGrids
         List<MyObjectBuilder_CubeBlock> before = new(),
             after = new(),
             armorBefore = new(),
-            armorAfter = new();
+            armorAfter = new(),
+            integrity = new();
         foreach ((long key, byte[] bytes) in changed)
         {
             if (!old.Blocks.TryGetValue(key, out byte[] was))
                 return new() { Cause = "block added" };
-            (key < 0 ? armorBefore : before).Add(ReadBlock(was));
-            (key < 0 ? armorAfter : after).Add(ReadBlock(bytes));
+            MyObjectBuilder_CubeBlock one = ReadBlock(was),
+                other = ReadBlock(bytes);
+            // Armor has no id for a path to name, so this goes beside the paths for all of them.
+            if (
+                one.IntegrityPercent != other.IntegrityPercent
+                || one.BuildPercent != other.BuildPercent
+            )
+            {
+                integrity.Add(other);
+                one.IntegrityPercent = other.IntegrityPercent;
+                one.BuildPercent = other.BuildPercent;
+            }
+            (key < 0 ? armorBefore : before).Add(one);
+            (key < 0 ? armorAfter : after).Add(other);
         }
         MyObjectBuilder_CubeGrid left = ReadHeader(old.Header),
             right = ReadHeader(next.Header);
@@ -2242,7 +2267,7 @@ internal static partial class GhostGrids
                 return new() { Cause = "armor block" };
         }
         if (!headerChanged && before.Count == 0)
-            return new();
+            return new() { Integrity = integrity };
         left.CubeBlocks = before;
         right.CubeBlocks = after;
         // SE-3377: the blueprints are looked at only when nothing else decides.
@@ -2280,6 +2305,7 @@ internal static partial class GhostGrids
             Left = left,
             Right = right,
             Paths = paths,
+            Integrity = integrity,
             LiveStorage = liveStorage,
         };
     }

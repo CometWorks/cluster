@@ -109,13 +109,24 @@ flip (SE-2852) starts from.
   `shadow.intervalMs`. After `flip.readyWaitSeconds` these builds go first and get `unit.buildBudgetMs` of each frame
   instead of `ghost.buildMs`. After twice that time, or when none is under way, the rest is built at once, with a warning
   in the log (SE-3398: a ship of 10,000 blocks was started again from its first block and froze the node for 8 s). A change no
-  applier covers (a block added or removed, damage, a changed armor block) no longer builds the grid again: its ghost
+  applier covers (a block added or removed, a painted armor block) no longer builds the grid again: its ghost
   stays as it is, and the end marker builds the grid once from the unit's state. Before that a ship of 70 grids held up
   its next node for up to 6.8 s, twice, since the announcements went unanswered and the flip was abandoned.
   With `unit.startOverFrames` a ghost that the end marker would build again is built anew here too, over several frames
   while the owner simulates on, and counts as missing until then (SE-2848, `RenewCause`): one that shows an outdated state,
   and one that this node simulated before and that has a piston, a locked landing gear or a safe zone block. Once per
-  grid and grant, so a block that changes all the time doesn't hold the flip.
+  grid and grant, so a block that changes all the time doesn't hold the flip, and a second time when the ghost lost or got
+  blocks or was painted after that build and before its first state (SE-3414, `BuildsPerGrant`). That second build is for a
+  ghost that changed once: if it changed in more than one message of the feed (`Ghost.Changes`), as under fire, it would be
+  outdated again by the end of that build, whose last frame takes 3 s with 33,000 blocks, and the start builds the grid
+  anyway. A second build that is under way then ends there (`BuildsOnceMore`, `AbandonGhost`). Under slow fire a second build
+  can still be made, when only one message came before it and none during it.
+  A base that loses one block after the other goes on with such a ghost: the count of its blocks doesn't build it again
+  while its first state is on the way (`AwaitsShadow`), and that state is taken although the ghost changed since.
+- **Integrity.** The integrity and build level of a block, armor included, are set in place (SE-3414, `FollowIntegrity`).
+  The damage feed can set them on a ghost before the unit's state does. The ghost then still shows its known state but for
+  those cells (`Ghost.Hit`), which the next state sets. So a base that is shot at, welded or ground during its move isn't
+  built again for that. Bent armor and a changed construction stockpile still wait for the end marker.
 - **Guard.** A state is taken only as the model's `OnDelta` allows (`UnitNodeState.OnDelta`): for a grant newer than
   any it refused or saw decided, and newer than the state it holds. The target answers 409 to anything else, and the
   owner's next state is a snapshot.
@@ -652,7 +663,8 @@ target decides for each grid, and one that can't be kept is built again alone:
 
 **What a base changes all the time** (SE-3358). A live base moved twice, and most of its grids that were built again
 have causes that follow in place now (`DeltaAppliers`): the radius of an antenna or a beacon, a searchlight that turns, a tank that
-stockpiles, a sensor that detects something, and a block with a maintenance panel. The sensor's toolbar isn't used when
+stockpiles, a sensor that detects something, and a block with a maintenance panel. So does a door that someone opens or
+closes (SE-3414). The sensor's toolbar isn't used when
 the value arrives, since the node that simulated the grid has done that. A change to one component of a block, such as
 its custom data, no longer needs an applier for the others.
 
@@ -671,7 +683,7 @@ final state and never ran, so nothing on it starts anew.
 
 - A load holds all grids of a unit of 2,000 blocks or more.
 - At a move the shadow phase has built anew what would not be kept (`RenewCause`). That includes a ghost
-  that got damage, repairs or new blocks, because nobody knows what it shows. What changed after that, or is not
+  that lost or got blocks or was painted, because nobody knows what it shows. What changed after that, or is not
   ready after `flip.readyWaitSeconds`, is built after the end marker: over several frames from 500 blocks on, else at
   once. The unit stands still meanwhile, 0.5 s for 13,000 blocks on the test host, and counts as resuming, as a unit
   does that loads: no place and no bodies are reported. The node lets the bodies and clients that follow the unit wait
@@ -3183,7 +3195,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.keepViewSeconds` | 10 | what the target doesn't have after this long is removed from the client, unless the Registry still lists it nearby (SE-3141) |
 | `flip.directView` | true | between two nodes of a region other than the Gateway's, the source sends the state of a player's view straight to the target (SE-3074); false: it goes through the Gateway. Works live, read by the source at each change |
 | `flip.carryLoose` | true | the floating objects and bags near a unit go with it in a flip (see "Keeping the client's view"); false: they stay on the old node and the players who leave lose them. Works live, and only between two nodes that both have it on |
-| `flip.keepParts` | true | a unit starts from its shadow grid by grid (SE-3168, see "Keeping the entity"); `false`, or `flip.keepView` off: a unit of several grids, with a pilot or with a mod's logic is built again as a whole, and so is a grid on which a thruster's override, a gyro, a light, a rotor's speed, a battery's mode, a hydrogen engine's fuel or a sound block changed. Set through `PUT /admin/v1/handover-config`, works at once, without a restart. Only the value on the node that starts the unit counts, for each start, so nodes that have different values for a moment do no harm. Not while a node of 0.4.44 or older runs: a node refuses the whole document when it doesn't know a key |
+| `flip.keepParts` | true | a unit starts from its shadow grid by grid (SE-3168, see "Keeping the entity"); `false`, or `flip.keepView` off: a unit of several grids, with a pilot or with a mod's logic is built again as a whole, and so is a grid on which a thruster's override, a gyro, a light, a rotor's speed, a battery's mode, a hydrogen engine's fuel, a sound block or a door changed. Set through `PUT /admin/v1/handover-config`, works at once, without a restart. Only the value on the node that starts the unit counts, for each start, so nodes that have different values for a moment do no harm. Not while a node of 0.4.44 or older runs: a node refuses the whole document when it doesn't know a key |
 | `flip.liveStorageKeys` | Octahedron's cleanup rules and wreck timer | mod storage keys (GUIDs, a comma list) whose plugins read the value from the grid or block each time (SE-3074, see "Grid by grid"): a change of one is applied to the shadow in place. Any other key's change builds the grid again at the start. Only with `flip.keepParts`. Add a key only when its mod keeps no copy of the value, and not while a node that doesn't know this setting runs: it refuses the whole document |
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
 | `ghost.softWallMps` | 0 | above 0 (15 is the speed it was written for), a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts and the overlap guard alone holds a takeover |

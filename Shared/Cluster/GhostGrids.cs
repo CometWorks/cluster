@@ -99,9 +99,24 @@ internal static partial class GhostGrids
         /// <summary>SE-2848: the entity was simulated here before it became a ghost.</summary>
         public bool Ran;
 
-        /// <summary>SE-2848: the grant whose shadow it was built for. Once each: a block that changes all the time must not
-        /// hold the flip.</summary>
+        /// <summary>SE-2848: the grant whose shadow it was built for. A few times each (<see cref="BuildsPerGrant"/>): a
+        /// block that changes all the time must not hold the flip.</summary>
         public long BuiltFor;
+
+        /// <summary>SE-3414: how often it was built for that grant.</summary>
+        public int Builds;
+
+        /// <summary>SE-3414: how often since its build blocks of it were lost, added or painted: once per message, however
+        /// many blocks that had.</summary>
+        public int Changes;
+
+        /// <summary>It no longer shows the builder it remembers (SE-2916).</summary>
+        public void Changed()
+        {
+            State = null;
+            Revision++;
+            Changes++;
+        }
 
         /// <summary>It has more blocks than its grid.</summary>
         public bool TooMany;
@@ -138,6 +153,10 @@ internal static partial class GhostGrids
 
         /// <summary>SE-3007: the cells the source's damage changed here lately, and when (ms).</summary>
         public readonly List<(long At, Vector3I Cell)> Damaged = new();
+
+        /// <summary>SE-3414: the cells whose integrity isn't that of <see cref="State"/> any more: damage or repairs came
+        /// since. The next state sets it.</summary>
+        public readonly HashSet<Vector3I> Hit = new();
 
         /// <summary>SE-2916: bumped by every change to the ghost's blocks; a state encoded for an older revision is
         /// dropped.</summary>
@@ -951,7 +970,9 @@ internal static partial class GhostGrids
             : keep && unit == 0 && detail == Detail.Full && KeepEntity ? Encode(builder)
             : null;
         ghost.Stale = null;
+        ghost.Hit.Clear();
         ghost.Revision++;
+        ghost.Changes = 0;
         if (sliced == null)
             Prepare(builder, keepIds: keep);
         // SE-3033: a ghost that moves is built where its feed puts it now, not where the snapshot was taken: a client's

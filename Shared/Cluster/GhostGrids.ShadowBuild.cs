@@ -38,6 +38,14 @@ internal static partial class GhostGrids
 
     private const int ShadowBuildRetryMs = 1000;
 
+    private const int BuildsPerGrant = 2;
+
+    /// <summary>SE-3414: whether a ghost that was built for the grant and changed since is built once more. Not one that
+    /// keeps changing, like a base under fire: it would have changed again by the end of that build, and the long frame
+    /// at its end (3 s with 33,000 blocks) would be for nothing, as the start builds the grid anyway.</summary>
+    private static bool BuildsOnceMore(Ghost ghost) =>
+        ghost.Builds < BuildsPerGrant && ghost.Changes < 2;
+
     /// <summary>The stale mark of a ghost built anew for the grant: it shows the state it was built from.</summary>
     private const string Renewed = "renewed";
 
@@ -73,9 +81,18 @@ internal static partial class GhostGrids
             {
                 // Nobody may be near it here, and the others take their time.
                 Ghosts[grid].LastNear = now;
+                // It kept changing during its second build, which has no use any more. The first one goes on: its cause may
+                // be missing here, as a state isn't compared while another grid of the unit is built.
+                if (Ghosts[grid].BuiltFor == message.Grant && ShadowBuilds.ContainsKey(grid))
+                    AbandonGhost(grid);
                 // It was built while the handler thread compared the state with what stood here before. The owner sends
-                // the state again, else the comparison would take a long frame.
-                if (changed.Count >= AheadBlocks && worked?.Revision != Ghosts[grid].Revision)
+                // the state again, else the comparison would take a long frame. SE-3414: nothing is compared with a ghost
+                // that lost blocks, and one that loses them all the time would never be as it was.
+                if (
+                    changed.Count >= AheadBlocks
+                    && Ghosts[grid].State != null
+                    && worked?.Revision != Ghosts[grid].Revision
+                )
                 {
                     missing++;
                     under = true;
@@ -168,13 +185,20 @@ internal static partial class GhostGrids
         if (
             !StartsOverFrames
             || !Ghosts.TryGetValue(grid, out Ghost ghost)
-            || ghost.BuiltFor == grant
             || ghost.Entity is not { MarkedForClose: false } entity
         )
             return null;
+        // SE-3414: new, lost or painted blocks since that build.
+        if (ghost.BuiltFor == grant)
+            return
+                ghost.State == null
+                && (ghost.Unit == 0 || ghost.Stale == Renewed)
+                && BuildsOnceMore(ghost)
+                ? "its builder is unknown"
+                : null;
         return ghost.Stale
             ?? change
-            // Damage, repairs or new blocks came since: the first state can't be compared with it.
+            // New, lost or painted blocks came since: the first state can't be compared with it.
             ?? (ghost.Unit == 0 && ghost.State == null ? "its builder is unknown" : null)
             ?? (
                 ghost.Ran
@@ -187,6 +211,31 @@ internal static partial class GhostGrids
                     : null
             );
     }
+
+    internal static void BuildsOnceMoreSelfTest()
+    {
+        static void Check(bool ok, string what)
+        {
+            if (!ok)
+                throw new Exception("second build of a ghost: " + what);
+        }
+        Ghost ghost = new() { Builds = 1, State = Next(null, [1], [], []) };
+        ghost.Changed();
+        Check(ghost.State == null, "after a change it doesn't show its builder any more");
+        Check(BuildsOnceMore(ghost), "changed once since its build: it is built once more");
+        ghost.Changed();
+        Check(!BuildsOnceMore(ghost), "changed again: the start builds it");
+        (ghost.Builds, ghost.Changes) = (2, 1);
+        Check(!BuildsOnceMore(ghost), "no third build");
+    }
+
+    /// <summary>SE-3414, game thread: a shadow is on its way for the grant this ghost was built for. Its states tell which
+    /// blocks are gone.</summary>
+    private static bool AwaitsShadow(Ghost ghost, long now) =>
+        ghost.BuiltFor != 0
+        && ShadowWaits.Values.Any(wait =>
+            wait.Grant == ghost.BuiltFor && now - wait.Since < 2 * ReadyWaitMs
+        );
 
     private static bool HasFullGhost(long grid) =>
         Ghosts.TryGetValue(grid, out Ghost ghost)
@@ -371,11 +420,17 @@ internal static partial class GhostGrids
         if (
             sliced?.Item1.Abandoned == true
             || Simulated(grid)
-            || renews && (!UnitService.MayShadow(unit, grant) || Ghosts[grid].BuiltFor == grant)
+            || renews
+                && (
+                    !UnitService.MayShadow(unit, grant)
+                    || Ghosts[grid].BuiltFor == grant && RenewCause(grant, grid, null) == null
+                )
         )
             return false;
         try
         {
+            int builds =
+                renews && Ghosts[grid].BuiltFor == grant ? Math.Max(1, Ghosts[grid].Builds) : 0;
             bool shadowed = renews && Ghosts[grid].Unit == unit;
             if (renews)
                 Undock([builder]);
@@ -394,6 +449,7 @@ internal static partial class GhostGrids
             if (shadowed)
                 Ghosts[grid].Stale = Renewed;
             Ghosts[grid].BuiltFor = grant;
+            Ghosts[grid].Builds = builds + 1;
             Ghosts[grid].Discovered = true;
             Ghosts[grid].LastNear = Environment.TickCount64;
             Watched[grid] = source;

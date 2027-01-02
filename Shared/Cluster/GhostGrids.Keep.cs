@@ -40,7 +40,7 @@ namespace ClusterPlugin;
 ///   Havok world at the final pose and velocities and into the update lists, the scripts made again with
 ///   the memory that came along (ScriptMemory), or from their storage.
 ///
-/// A change the appliers don't cover (a block added or removed, an armor block, damage) still builds the grid again, and
+/// A change the appliers don't cover (a block added or removed, painted or bent armor) still builds the grid again, and
 /// so does a start the in-place path refuses (<see cref="PartCause"/>, with <c>flip.keepParts</c> off
 /// <see cref="InPlaceCause"/>), like a locked landing gear or connector.
 /// </summary>
@@ -244,7 +244,12 @@ internal static partial class GhostGrids
         Ghosts[grid.EntityId].Unit = grid.EntityId;
         var (header, blocks, removed) = Difference(old, next);
         if (
-            PatchCause(grid.EntityId, () => Compare(old, next, header, blocks, removed), out _) is
+            PatchCause(
+                grid.EntityId,
+                next,
+                () => Compare(old, next, header, blocks, removed),
+                out _
+            ) is
             { } cause
         )
             throw new Exception("the shadow didn't take the change: " + cause);

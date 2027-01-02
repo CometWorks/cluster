@@ -140,6 +140,9 @@ internal static class DeltaClassifier
         "IsStockpiling",
         "IsActive",
         "IsSurvivalModeForced",
+        // SE-3414: a door that someone opens or closes; the sliding door calls it State.
+        "Open",
+        "State",
     };
 
     /// <summary>SE-3168: what is applied in place only with <c>flip.keepParts</c>. Without it the grid is built again, as
@@ -172,6 +175,8 @@ internal static class DeltaClassifier
         "IsStockpiling",
         "IsActive",
         "IsSurvivalModeForced",
+        "Open",
+        "State",
     };
 
     internal static bool NeedsParts(string path) =>

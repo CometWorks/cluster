@@ -2,6 +2,7 @@ using System.Linq;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Cube;
 using Sandbox.ModAPI;
 using VRage;
 using VRage.Game;
@@ -60,10 +61,10 @@ internal static class ProjectorBaseRoutes
                 );
             }
         );
-        // POST /projector-base-damage?grid=: a scratch on a container, which no shadow can take in place.
+        // POST /projector-base-paint?grid=: another color for a container, which no shadow can take in place.
         TestRoutes.Add(
             "POST",
-            "/projector-base-damage",
+            "/projector-base-paint",
             context =>
             {
                 long id = TestRoutes.Long(context, "grid");
@@ -73,17 +74,64 @@ internal static class ProjectorBaseRoutes
                     TestRoutes.OnGameThread(() =>
                     {
                         var grid = MyEntities.GetEntityById(id) as MyCubeGrid;
-                        bool hit = grid?.Physics is { Enabled: true };
-                        if (hit)
-                            grid.GetFatBlocks<MyCargoContainer>()
+                        bool painted = grid?.Physics is { Enabled: true };
+                        if (painted)
+                        {
+                            MySlimBlock block = grid.GetFatBlocks<MyCargoContainer>()
                                 .First()
-                                .SlimBlock.DoDamage(
-                                    5f,
-                                    MyDamageType.Grind,
+                                .SlimBlock;
+                            float hue = block.ColorMaskHSV.X < 0.5f ? 0.7f : 0.2f;
+                            grid.SkinBlocks(
+                                block.Position,
+                                block.Position,
+                                new Vector3(hue, 0.5f, 0.2f),
+                                null,
+                                false
+                            );
+                        }
+                        return new { painted };
+                    })
+                );
+            }
+        );
+        // POST /projector-base-damage?grid=&armor=&destroy=: a scratch on a container, and with armor=true on the armor block
+        // that has the most left. destroy=true: the armor block with the fewest neighbors is destroyed instead, and
+        // never one that holds the grid together.
+        TestRoutes.Add(
+            "POST",
+            "/projector-base-damage",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                bool armor = context.Request.QueryString["armor"] == "true";
+                bool destroy = context.Request.QueryString["destroy"] == "true";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = MyEntities.GetEntityById(id) as MyCubeGrid;
+                        bool hit = grid?.Physics is { Enabled: true };
+                        if (hit && destroy)
+                            grid.GetBlocks()
+                                .Where(block => block.FatBlock == null)
+                                .OrderBy(block => block.Neighbours.Count)
+                                .First(block => !grid.WillRemoveBlockSplitGrid(block))
+                                .DoDamage(
+                                    1e6f,
+                                    MyDamageType.Bullet,
                                     sync: false,
                                     hitInfo: null,
                                     attackerId: 0
                                 );
+                        else if (hit)
+                            Scratch(grid.GetFatBlocks<MyCargoContainer>().First().SlimBlock);
+                        if (hit && armor && !destroy)
+                            Scratch(
+                                grid.GetBlocks()
+                                    .Where(block => block.FatBlock == null)
+                                    .MaxBy(block => block.Integrity)
+                            );
                         return new { hit };
                     })
                 );
@@ -100,6 +148,9 @@ internal static class ProjectorBaseRoutes
             }
         );
     }
+
+    private static void Scratch(MySlimBlock block) =>
+        block.DoDamage(5f, MyDamageType.Grind, sync: false, hitInfo: null, attackerId: 0);
 
     private static object Spawn(Vector3D at, int blocks, int projectors, int blueprint)
     {

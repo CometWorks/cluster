@@ -9,7 +9,7 @@ P2-LARGE-MOVE-REGION runs it between two regions, over a link with a delay and a
         .venv/bin/python multiregion/rig.py --bed netns --delay on P2-LARGE-MOVE-REGION
 
 WA + node-1 + node-2, no client; node-2 answers as if it were --delay ms (round trip) away. Every state of the base costs the
-target seconds to compare: a container of it is scratched twice a second, which a shadow can't take in place, so it is compared
+target seconds to compare: a container of it is painted twice a second, which a shadow can't take in place, so it is compared
 with what the shadow shows, and a projector gives its blueprint new ids whenever it is registered. Each base goes there
 and back with flip.auto, as placement does, and a grant that failed is given again at once.
 
@@ -59,8 +59,8 @@ class Probe(threading.Thread):
             time.sleep(0.2)
 
 
-class Scratches(threading.Thread):
-    """Damages the base a little twice a second, on whichever node simulates it."""
+class Painter(threading.Thread):
+    """Paints a container of the base twice a second, on whichever node simulates it."""
 
     def __init__(self, bench, grid: int):
         super().__init__(daemon=True)
@@ -73,7 +73,7 @@ class Scratches(threading.Thread):
                     node(
                         self.bench,
                         name,
-                        f"/projector-base-damage?grid={self.grid}",
+                        f"/projector-base-paint?grid={self.grid}",
                         "POST",
                     )
                 except Exception:  # noqa: BLE001 - the next one comes in half a second
@@ -194,8 +194,8 @@ def there_and_back(bench, args, index: int) -> list[dict]:
     def state(name: str) -> dict:
         return node(bench, name, f"/projector-base-state?grid={grid}")
 
-    scratches = Scratches(bench, grid)
-    scratches.start()
+    painter = Painter(bench, grid)
+    painter.start()
     result = []
     for at in (N1, N2):
         label = f"base {index + 1} {'there' if at == N1 else 'back'}"
@@ -226,8 +226,8 @@ def there_and_back(bench, args, index: int) -> list[dict]:
                 cost["stoodMs"] <= args.limit,
                 json.dumps(cost),
             )
-    scratches.on = False
-    scratches.join()
+    painter.on = False
+    painter.join()
     if index + 1 < args.bases and cost["moved"]:
         bench.cluster.post(f"/registry/units/unload?unit={grid}")
     return result
