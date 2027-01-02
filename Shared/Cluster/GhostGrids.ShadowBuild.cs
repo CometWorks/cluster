@@ -40,6 +40,12 @@ internal static partial class GhostGrids
 
     private const int BuildsPerGrant = 2;
 
+    /// <summary>SE-3414: whether a ghost that was built for the grant and changed since is built once more. Not one that
+    /// keeps changing, like a base under fire: it would have changed again by the end of that build, and the long frame
+    /// at its end (3 s with 33,000 blocks) would be for nothing, as the start builds the grid anyway.</summary>
+    private static bool BuildsOnceMore(Ghost ghost) =>
+        ghost.Builds < BuildsPerGrant && ghost.Changes < 2;
+
     /// <summary>The stale mark of a ghost built anew for the grant: it shows the state it was built from.</summary>
     private const string Renewed = "renewed";
 
@@ -75,6 +81,9 @@ internal static partial class GhostGrids
             {
                 // Nobody may be near it here, and the others take their time.
                 Ghosts[grid].LastNear = now;
+                // It kept changing during its second build, which has no use any more.
+                if (ShadowBuilds.ContainsKey(grid))
+                    AbandonGhost(grid);
                 // It was built while the handler thread compared the state with what stood here before. The owner sends
                 // the state again, else the comparison would take a long frame. SE-3414: nothing is compared with a ghost
                 // that lost blocks, and one that loses them all the time would never be as it was.
@@ -178,12 +187,12 @@ internal static partial class GhostGrids
             || ghost.Entity is not { MarkedForClose: false } entity
         )
             return null;
-        // SE-3414: new, lost or painted blocks since that build. Not without end: a base under fire has to move as well.
+        // SE-3414: new, lost or painted blocks since that build.
         if (ghost.BuiltFor == grant)
             return
                 ghost.State == null
                 && (ghost.Unit == 0 || ghost.Stale == Renewed)
-                && ghost.Builds < BuildsPerGrant
+                && BuildsOnceMore(ghost)
                 ? "its builder is unknown"
                 : null;
         return ghost.Stale
@@ -200,6 +209,23 @@ internal static partial class GhostGrids
                     ? "it ran here"
                     : null
             );
+    }
+
+    internal static void BuildsOnceMoreSelfTest()
+    {
+        static void Check(bool ok, string what)
+        {
+            if (!ok)
+                throw new Exception("second build of a ghost: " + what);
+        }
+        Ghost ghost = new() { Builds = 1, State = Next(null, [1], [], []) };
+        ghost.Changed();
+        Check(ghost.State == null, "after a change it doesn't show its builder any more");
+        Check(BuildsOnceMore(ghost), "changed once since its build: it is built once more");
+        ghost.Changed();
+        Check(!BuildsOnceMore(ghost), "changed again: the start builds it");
+        (ghost.Builds, ghost.Changes) = (2, 1);
+        Check(!BuildsOnceMore(ghost), "no third build");
     }
 
     /// <summary>SE-3414, game thread: a shadow is on its way for the grant this ghost was built for. Its states tell which

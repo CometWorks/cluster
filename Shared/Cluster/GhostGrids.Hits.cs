@@ -289,10 +289,7 @@ internal static partial class GhostGrids
         // SE-2916: the ghost no longer shows the builder it remembers. SE-3414: with other integrity alone it still does,
         // but for those cells.
         if (answer.Changes?.Any(change => change.Destroyed) == true)
-        {
-            ghost.State = null;
-            ghost.Revision++;
-        }
+            ghost.Changed();
         foreach (HitChange change in answer.Changes ?? Array.Empty<HitChange>())
         {
             Vector3I cell = new Vector3I(change.Block[0], change.Block[1], change.Block[2]);

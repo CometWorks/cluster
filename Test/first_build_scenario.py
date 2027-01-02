@@ -29,8 +29,8 @@ ToolCore welders and blocks of two owners has a ship of a sixth of its size dock
          state and the ghost differ: the ghost is built once at most before the stop, and no grid after it (SE-3414)
   lost   the base loses a block before the other node builds its ghost again, and one more right after that build, before the
          first state. The ghost is built a second time while the base still runs, and no grid after the stop (SE-3414)
-  fire   as hurt, but each hit destroys a block: the ghost is built twice at most before the stop, and the other node does
-         not wait for a moment without a hit (SE-3414)
+  fire   as hurt, but each hit destroys a block: the ghost is built once before the stop, as a second build would be
+         outdated again by its end, and the other node does not wait for a moment without a hit (SE-3414)
 
 --expect old is for a build without the change: the base must be whole there too, but the tool case expects a rebuild.
 The last line starts with FIRST-BUILD and has the numbers as JSON.
@@ -526,8 +526,8 @@ class Base:
             counted = [x[:300] for x in lines if f"grid {self.grid} has" in x and "built again" in x]
             self.check(f"{label}: no build for the count of blocks", not counted, counted)
             self.check(
-                f"{label}: the ghost is built twice at most before the stop",
-                len(built) <= 2 + len(again),
+                f"{label}: the ghost is built once at most before the stop",
+                len(built) <= 1 + len(again),
                 built,
             )
         elif not old:

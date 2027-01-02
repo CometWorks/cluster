@@ -128,6 +128,7 @@ internal static partial class ClusterSelfTest
         ToolRules();
         HandlerRules();
         GhostGrids.OutdatedShadowSelfTest();
+        GhostGrids.BuildsOnceMoreSelfTest();
         GhostGrids.ShadowTurnsSelfTest();
         GhostGrids.BlueprintSelfTest();
         GhostGrids.SumSelfTest();

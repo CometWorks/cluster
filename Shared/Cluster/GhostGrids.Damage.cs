@@ -399,10 +399,7 @@ internal static partial class GhostGrids
         // SE-2916: the ghost no longer shows the builder it remembers. A repeated message changes nothing. SE-3414: with
         // other integrity alone it still does, but for those cells.
         if (built || gone || looks.Count > 0)
-        {
-            ghost.State = null;
-            ghost.Revision++;
-        }
+            ghost.Changed();
         Interlocked.Add(ref m_damageCellsReceived, cells / 3);
         Interlocked.Add(ref m_damageCellsApplied, shown.Count);
         Interlocked.Add(ref m_damageCellsSame, same);

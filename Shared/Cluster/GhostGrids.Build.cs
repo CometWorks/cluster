@@ -163,8 +163,14 @@ internal static partial class GhostGrids
     /// for seconds until the ghost of it that was under way was done.</summary>
     private static void AbandonGhosts(MyObjectBuilder_CubeGrid[] grids)
     {
+        foreach (MyObjectBuilder_CubeGrid grid in grids)
+            AbandonGhost(grid.EntityId);
+    }
+
+    private static void AbandonGhost(long grid)
+    {
         foreach (var (build, _, start) in SlicedBuilds)
-            if (!start && Array.Exists(grids, grid => grid.EntityId == build.Of))
+            if (!start && build.Of == grid)
                 build.Abandoned = true;
     }
 
@@ -317,7 +323,7 @@ internal static partial class GhostGrids
                     build.Close();
                 if (build.Abandoned)
                     Log(
-                        $"the ghost of grid {build.Of} was not built to its end, as its unit starts here: slices={build.Slices} slicedMs={build.TotalMs:0}"
+                        $"the ghost of grid {build.Of} was not built to its end, it has no use any more: slices={build.Slices} slicedMs={build.TotalMs:0}"
                     );
             }
             catch (Exception exception)

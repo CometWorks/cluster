@@ -105,6 +105,18 @@ internal static partial class GhostGrids
         /// <summary>SE-3414: how often it was built for that grant.</summary>
         public int Builds;
 
+        /// <summary>SE-3414: how often since its build blocks of it were lost, added or painted: once per message, however
+        /// many blocks that had.</summary>
+        public int Changes;
+
+        /// <summary>It no longer shows the builder it remembers (SE-2916).</summary>
+        public void Changed()
+        {
+            State = null;
+            Revision++;
+            Changes++;
+        }
+
         /// <summary>It has more blocks than its grid.</summary>
         public bool TooMany;
 
@@ -927,6 +939,7 @@ internal static partial class GhostGrids
         ghost.Stale = null;
         ghost.Hit.Clear();
         ghost.Revision++;
+        ghost.Changes = 0;
         if (sliced == null)
             Prepare(builder, keepIds: keep);
         // SE-3033: a ghost that moves is built where its feed puts it now, not where the snapshot was taken: a client's

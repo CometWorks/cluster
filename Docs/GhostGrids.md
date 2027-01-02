@@ -115,7 +115,11 @@ flip (SE-2852) starts from.
   while the owner simulates on, and counts as missing until then (SE-2848, `RenewCause`): one that shows an outdated state,
   and one that this node simulated before and that has a piston, a locked landing gear or a safe zone block. Once per
   grid and grant, so a block that changes all the time doesn't hold the flip, and a second time when the ghost lost or got
-  blocks or was painted after that build and before its first state (SE-3414, `BuildsPerGrant`).
+  blocks or was painted after that build and before its first state (SE-3414, `BuildsPerGrant`). That second build is for a
+  ghost that changed once: if it changed in more than one message of the feed (`Ghost.Changes`), as under fire, it would be
+  outdated again by the end of that build, whose last frame takes 3 s with 33,000 blocks, and the start builds the grid
+  anyway. A second build that is under way then ends there (`BuildsOnceMore`, `AbandonGhost`). Under slow fire a second build
+  can still be made, when only one message came before it and none during it.
   A base that loses one block after the other goes on with such a ghost: the count of its blocks doesn't build it again
   while its first state is on the way (`AwaitsShadow`), and that state is taken although the ghost changed since.
 - **Integrity.** The integrity and build level of a block, armor included, are set in place (SE-3414, `FollowIntegrity`).
