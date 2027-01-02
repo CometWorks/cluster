@@ -821,16 +821,9 @@ internal static partial class KeptView
         MyClient client
     )
     {
-        if (client?.State == null)
+        if (Views.Count == 0 || client?.State == null)
             return false;
         ulong clientId = client.State.EndpointId.Id.Value;
-        // SE-3497: a puppet is for every client to wait for its grid, also for one that logged in on this node.
-        if (
-            Enabled
-            && replicable is MyCharacterReplicable { Instance: { } puppet }
-            && GhostCharacters.IsPilot(puppet)
-        )
-            ViewOf(clientId);
         if (
             !Views.TryGetValue(clientId, out View view)
             // The game's own checks (AddForClient): it does nothing for these.
@@ -1475,12 +1468,20 @@ internal static partial class KeptView
     /// <summary>SE-3497, game thread: the data of a ghost grid is being written for a client without the puppet in one of
     /// its seats. True: the puppet goes to that client as a body of its own (<see cref="SeatInKeptGrid"/>). False while
     /// views aren't kept: then it has to be in the data.</summary>
-    internal static bool PilotLeftOut(MyCubeGrid grid)
+    internal static bool PilotLeftOut(MyCubeGrid grid, MyCharacter puppet)
     {
         if (!Enabled)
             return false;
-        ViewOf(MyReplicationLayer.CurrentSerializationDestinationEndpoint.Id.Value)
-            .Kept.Add(grid.EntityId);
+        ulong clientId = MyReplicationLayer.CurrentSerializationDestinationEndpoint.Id.Value;
+        View view = ViewOf(clientId);
+        view.Kept.Add(grid.EntityId);
+        // It stood at the seat while the grid was queued, so the client has it already and isn't given it again.
+        if (
+            TryClient(Server(), clientId, out MyClient client)
+            && MyExternalReplicable.FindByObject(puppet) is IMyReplicable body
+            && client.Replicables.ContainsKey(body)
+        )
+            view.Seating[body] = 0;
         return true;
     }
 

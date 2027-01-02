@@ -2015,9 +2015,10 @@ beds and cryo chambers.
   no power and uses no oxygen. The seat reads occupied, so nobody else can take it on the viewer.
 - The data of a ghost grid that goes to a client has no puppets in it (`KeptView.PilotLeftOut`, SE-3497). Each follows as
   a standing body that the seat's event puts in, like the pilots of a grid the client kept. The client holds that event
-  until it has loaded the seat, so the pilot sits down in the frame the ship appears. Inside the data, a puppet
-  that closed while the client still loaded the grid stayed there for good: the client had nothing to remove yet, and
-  the real pilot who took the seat put the puppet onto its feet beside the ship.
+  until it has loaded the seat, so the pilot sits down in the frame the ship appears. A puppet built while the grid is
+  queued for the client is there before the grid's data, standing at the seat: it gets the event once the client has
+  confirmed the seat. Inside the data, a puppet that closed while the client still loaded the grid stayed there for good:
+  the client had nothing to remove yet, and the real pilot who took the seat put the puppet onto its feet beside the ship.
 - When no client has the ghost yet, the puppet sits in the frame it is built. Otherwise it first stands at the seat
   until every client that has the grid has the puppet too, at most `ghostCharacter.pilotAttachMs`. The step for each
   seat is decided in `GhostSeatPlan.cs`, which `Test/GhostGrids` checks without the game.

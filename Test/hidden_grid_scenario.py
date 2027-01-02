@@ -1,7 +1,7 @@
 """SE-3498: every grid and character a node sends to a client is shown there, also when the node takes it over meanwhile.
 
     python Test/hidden_grid_scenario.py [--rounds 5]
-        [--arms plain,ghost,freshghost,queued,taken,standin,left,fresh,jam]
+        [--arms plain,ghost,freshghost,boards,freshboards,boardstaken,queued,taken,standin,freshstandin,left,fresh,jam]
     (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2, two stock clients. A sits in a ship. B goes 30 km away and comes back, which makes its node send
@@ -11,10 +11,14 @@ seat and after A has sat down again.
 plain     all on node-1
 ghost     B is on node-2, which shows the ship of node-1 with a stand-in pilot
 freshghost as ghost, and B has just logged in on node-2
+boards    as ghost, but the seat is empty at first: A sits down while the ship waits in node-2's queue for B's client
+freshboards as boards, and B has just logged in on node-2
+boardstaken as boards, but A sits down once the ship's data is written, while it is on its way
 queued    B is on node-2. The ship waits in node-2's queue for B's client until node-2 has taken it over with A aboard
 taken     as queued, but the ship's data was written before the takeover, without A, and is on its way until after it
 standin   as taken, but the ghost's stand-in pilot sat in the ship when its data was written, and the ship's blocks become
           ready on B's client a frame after the ship, as happens now and then (SE-3497). It must be gone once A sits
+freshstandin as standin, and B has just logged in on node-2
 left      as queued, and A leaves the seat before the ship goes out
 fresh     as left, and B has just logged in on node-2: that node took nothing over for its client yet
 jam       as queued, and B's client stands still from before the takeover: it gets all of it in one frame. With the
@@ -42,11 +46,19 @@ from watch_view import differences
 ARGS = argparse.Namespace()
 FAR = 30_000
 LEFTOVER: set[str] = set()
+BOARDS = ("boards", "freshboards", "boardstaken")
+STANDINS = ("standin", "freshstandin")
+GHOSTS = ("ghost", "freshghost", *BOARDS)
 
 
 def start_b(bench, client, port, **_):
     plugins = (PROBE, *ARGS.client_plugin)
     return bench.start_client(client, port, render=ARGS.render, dev_plugins=plugins)
+
+
+def late_blocks(probe: Probe, arm: str) -> None:
+    late = probe.path.with_name(probe.path.name + ".late")
+    late.write_text(str(int(arm in STANDINS)))
 
 
 class Round:
@@ -57,7 +69,7 @@ class Round:
         self.block = rig.seat("LargeBlockCockpitSeat")["block"]
         self.up_first = arm in ("left", "fresh")
         # Where the ship is simulated once B has it, and B's node.
-        self.home = N1 if arm in ("plain", "ghost", "freshghost") else N2
+        self.home = N1 if arm in ("plain", *GHOSTS) else N2
         self.view = N1 if arm == "plain" else N2
         self.unit = _unit_of(self.bench, N1, self.grid)
 
@@ -71,6 +83,8 @@ class Round:
         time.sleep(3)
         self.rig.api_b = start_b(self.bench, B, 24159)
         self.bench.wait_spawned(B)
+        # The new client knows nothing of what the one before it was told.
+        late_blocks(self.probe, self.arm)
         time.sleep(3)
 
     def begin_takeover(self) -> None:
@@ -92,7 +106,7 @@ class Round:
 
     def queued(self) -> None:
         hold = f"/stream-test-hold?client={B}&entity={self.grid}"
-        taken = "&taken=true" if self.arm == "taken" else ""
+        taken = "&taken=true" if self.arm in ("taken", "boardstaken") else ""
         node(self.bench, N2, hold + taken, "POST")
         try:
             self.b_to(0)
@@ -103,7 +117,14 @@ class Round:
             )
             if not in_view:
                 raise RuntimeError("node-2 never queued the ship for B")
-            if self.arm == "standin":
+            if self.arm in BOARDS:
+                if taken:
+                    self.wait_taken(hold)
+                self.a_sits()
+                self.wait_stand_in(True)
+                time.sleep(1)
+                return
+            if self.arm in STANDINS:
                 self.take_with_stand_in(hold)
             self.begin_takeover()
             if self.arm == "jam":
@@ -116,25 +137,34 @@ class Round:
         finally:
             node(self.bench, N2, "/stream-test-release", "POST")
 
-    def take_with_stand_in(self, hold: str) -> None:
+    def wait_stand_in(self, sits: bool) -> None:
         def seated() -> bool:
             seats = node(self.bench, N2, "/ghost-characters")["pilots"]["seats"]
             return any(seat["grid"] == self.grid and seat["seated"] for seat in seats)
 
-        if not _poll(seated, 30, interval=0.1):
-            raise RuntimeError("no stand-in pilot sat down in node-2's ghost")
-        node(self.bench, N2, hold + "&taken=true", "POST")
+        if not _poll(lambda: seated() == sits, 30, interval=0.05):
+            raise RuntimeError(f"node-2's stand-in pilot: seated is not {sits}")
+
+    def wait_taken(self, hold: str) -> None:
         if not _poll(
             lambda: node(self.bench, N2, hold)["heldSends"] > 0, 30, interval=0.1
         ):
             raise RuntimeError("node-2 never took the ship's data")
 
+    def take_with_stand_in(self, hold: str) -> None:
+        self.wait_stand_in(True)
+        node(self.bench, N2, hold + "&taken=true", "POST")
+        self.wait_taken(hold)
+
     def run(self) -> dict:
         self.b_to(FAR)
         if not _poll(lambda: self.grid not in self.probe.grids(), 30, interval=0.1):
             raise RuntimeError("B's client still has the ship 30 km away")
-        if self.arm in ("fresh", "freshghost"):
+        if self.arm.startswith("fresh"):
             self.b_logs_in_again()
+        if self.arm in BOARDS:
+            self.a_leaves()
+            self.wait_stand_in(False)
         time.sleep(1)
         if self.arm in ("plain", "ghost", "freshghost"):
             self.b_to(0)
@@ -215,8 +245,7 @@ def run(bench) -> None:
     probe = Probe(bench.clients[B].data / "keep-view-probe.jsonl")
     rig.sit(rig.seat("LargeBlockCockpitSeat")["block"])
     for arm in ARGS.arms:
-        late = probe.path.with_name(probe.path.name + ".late")
-        late.write_text(str(int(arm == "standin")))
+        late_blocks(probe, arm)
         if arm != "plain" and rig.station_node() != N2:
             rig.move_station(N2)
         rows = [Round(rig, probe, arm, number).run() for number in range(ARGS.rounds)]
@@ -243,9 +272,10 @@ def main() -> int:
             "plain",
             "ghost",
             "freshghost",
+            *BOARDS,
             "queued",
             "taken",
-            "standin",
+            *STANDINS,
             "left",
             "fresh",
             "jam",

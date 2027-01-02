@@ -417,6 +417,9 @@ public class Plugin : IPlugin
             .Split(' ', StringSplitOptions.RemoveEmptyEntries)
             .Select(each => double.Parse(each, System.Globalization.CultureInfo.InvariantCulture))
             .ToArray();
+        // Created, but not written yet.
+        if (numbers.Length == 0)
+            return null;
         File.Delete(path + suffix);
         return numbers;
     }

@@ -25,7 +25,7 @@ internal static class GhostPilotBuilderPatch
             && __result is MyObjectBuilder_Cockpit { Pilot: null } builder
             && __instance.m_pilot is { MarkedForClose: false } pilot
             && GhostCharacters.IsPilot(pilot)
-            && !KeptView.PilotLeftOut(__instance.CubeGrid)
+            && !KeptView.PilotLeftOut(__instance.CubeGrid, pilot)
         )
             builder.Pilot = (MyObjectBuilder_Character)pilot.GetObjectBuilder(copy);
     }
