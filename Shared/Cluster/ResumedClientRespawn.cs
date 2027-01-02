@@ -21,9 +21,19 @@ public static class ResumedClientRespawn
     /// <summary>How long a resumed player without a character has to respawn before the reconnect.</summary>
     internal static double CheckSeconds = ReadSeconds("CLUSTER_RESUME_RESPAWN_SECONDS", 60);
 
-    public static void Install() =>
+    public static void Install()
+    {
+        DirectTransportNodeLinkPatch.ClientHeld = ResumedClientView.Held;
         DirectTransportNodeLinkPatch.ClientResumed = client =>
-            MySandboxGame.Static?.Invoke(() => Resumed(client), "ClusterPlugin resumed respawn");
+            MySandboxGame.Static?.Invoke(
+                () =>
+                {
+                    Resumed(client);
+                    ResumedClientView.Resumed(client);
+                },
+                "ClusterPlugin resumed respawn"
+            );
+    }
 
     private static bool HasNoLiveCharacter(ulong client, out MyPlayer player)
     {

@@ -5,7 +5,10 @@ using System.Threading;
 using HarmonyLib;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Replication;
+using Sandbox.Game.Replication.StateGroups;
 using VRage.Network;
 using VRage.Replication;
 
@@ -32,11 +35,16 @@ internal static class StreamHoldRoutes
     private static long m_heldSends;
     private static bool m_patched;
     private static bool m_taken;
+    private static bool m_lose;
 
     public static void Register()
     {
         // POST /stream-test-hold?client=&entity=[&taken=true] - arm: the stream of grid `entity` to client `client` is
         // held. taken: only once the node has taken the grid's data for it, so the client gets the grid as it was then.
+        // With &lose=1 the next stream is lost instead, once: the node takes it for sent, as for a stream that went out
+        // on a dead link, and the client keeps the grid pending (P2-REGION-LINK-HOLD). It then disarms itself.
+        // With &fill=N the grid's programmable block gets a script of N random characters (3/4 of that compressed), so
+        // the stream takes as long as that of a big base.
         TestRoutes.Add(
             "POST",
             "/stream-test-hold",
@@ -48,6 +56,11 @@ internal static class StreamHoldRoutes
                 );
                 long grid = TestRoutes.Long(context, "entity");
                 bool taken = TestRoutes.Query(context, "taken", "false") == "true";
+                bool lose = TestRoutes.Query(context, "lose", "0") == "1";
+                int fill = int.Parse(
+                    TestRoutes.Query(context, "fill", "0"),
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
                 TestRoutes.Json(
                     context,
                     200,
@@ -55,7 +68,10 @@ internal static class StreamHoldRoutes
                     {
                         EnsurePatched();
                         m_taken = taken;
+                        if (fill > 0)
+                            Fill(grid, fill);
                         m_client = client;
+                        m_lose = lose;
                         Interlocked.Exchange(ref m_heldSends, 0);
                         Interlocked.Exchange(ref m_grid, grid);
                         Plugin.Log($"stream-test-hold armed client={client} grid={grid} (T-0396)");
@@ -97,6 +113,19 @@ internal static class StreamHoldRoutes
                 );
             }
         );
+        // GET /stream-test-pending?client= - every root this node waits for the client's answer about.
+        TestRoutes.Add(
+            "GET",
+            "/stream-test-pending",
+            context =>
+            {
+                ulong client = ulong.Parse(
+                    TestRoutes.Query(context, "client"),
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => PendingRoots(client)));
+            }
+        );
         // GET /stream-test-hold?client=&entity=&character= - what this node's replication server holds for the
         // client: the grid's and the character's view entries (inView / pending / streaming), whether the
         // character replicable is a child of the grid's, and the network ids of the character's whole subtree
@@ -122,6 +151,45 @@ internal static class StreamHoldRoutes
                     TestRoutes.OnGameThread(() => State(client, grid, character))
                 );
             }
+        );
+    }
+
+    private static object PendingRoots(ulong clientId)
+    {
+        Endpoint endpoint = new Endpoint(new EndpointId(clientId), 0);
+        if (
+            MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || !server.m_clientStates.TryGetValue(endpoint, out MyClient client)
+        )
+            return new { found = false };
+        return new
+        {
+            found = true,
+            counter = client.PendingReplicables,
+            inView = client.Replicables.Count,
+            position = client.State.Position?.ToString(),
+            pending = client
+                .Replicables.Where(entry => entry.Value.IsPending && entry.Key.GetParent() == null)
+                .Select(entry => new
+                {
+                    id = server.GetNetworkIdByObject(entry.Key).Value,
+                    type = entry.Key.GetType().Name,
+                    entity = (entry.Key as IMyEntityReplicable)?.EntityId,
+                    streaming = entry.Value.IsStreaming,
+                })
+                .ToArray(),
+        };
+    }
+
+    private static void Fill(long gridId, int characters)
+    {
+        if (!MyEntities.TryGetEntityById(gridId, out MyCubeGrid grid))
+            throw new KeyNotFoundException("No grid " + gridId);
+        byte[] noise = new byte[characters / 4 * 3];
+        new Random(1).NextBytes(noise);
+        // The field, not ProgramData: that one compiles the script.
+        grid.GetFatBlocks<MyProgrammableBlock>().First().m_programData = Convert.ToBase64String(
+            noise
         );
     }
 
@@ -158,6 +226,24 @@ internal static class StreamHoldRoutes
                 == MyStreamProcessingState.None
         )
             return true;
+        if (m_lose)
+        {
+            // What the group holds once the client's acknowledgment covers every part (OnAck).
+            if (
+                entry.Group is not MyStreamingEntityStateGroup<MyCubeGridReplicable> stream
+                || !stream.m_clientStreamData.TryGetValue(client.State.EndpointId, out var data)
+                || data.CreatingData
+            )
+                return true;
+            data.ObjectData = Array.Empty<byte>();
+            data.RemainingBits = 0;
+            data.Incomplete = false;
+            data.Dirty = false;
+            Interlocked.Increment(ref m_heldSends);
+            Interlocked.Exchange(ref m_grid, 0);
+            Plugin.Log($"stream-test-hold lost the stream client={m_client} grid={grid}");
+            return false;
+        }
         // Not sent: keep it scheduled, as the dirty group would be after a send that wrote nothing.
         Interlocked.Increment(ref m_heldSends);
         __instance.ScheduleStateGroupSync(client, entry, __instance.SyncFrameCounter);

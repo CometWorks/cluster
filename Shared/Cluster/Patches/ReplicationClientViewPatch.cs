@@ -572,6 +572,7 @@ public static class ReplicationClientViewPatch
     /// <summary>The id is the source's and need not resolve on this node, so the packet is written by hand; it is what RemoveForClient sends.</summary>
     internal static void SendDestroy(MyReplicationServer server, Endpoint endpoint, uint networkId)
     {
+        ResumedClientView.Removing(server, endpoint.Id, networkId);
         var packet = server.m_callback.GetBitStreamPacketData();
         packet.Stream.WriteNetworkId(new NetworkId(networkId));
         server.m_callback.SendReplicationDestroy(packet, new List<EndpointId> { endpoint.Id });
@@ -802,7 +803,7 @@ public static class ReplicationClientViewPatch
     /// <summary>The client whose view is being emptied here right now: it has to hear these destroys (KeptView).</summary>
     internal static MyClient Pruning { get; private set; }
 
-    private static string Describe(IMyReplicable replicable) =>
+    internal static string Describe(IMyReplicable replicable) =>
         replicable.GetType().Name
         + (replicable is IMyEntityReplicable entity ? "/" + entity.EntityId : "")
         + (
