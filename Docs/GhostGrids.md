@@ -1544,7 +1544,8 @@ The cluster services see units (SE-2941):
   A ghost's laser antenna stays out of the antenna system, and its proxy stays beside the ghost: the far end of a link
   reads the link's state from the graph, which it does for a proxy only. The proxy counts as an antenna of the ghost's
   grid, so a connection that comes in by laser goes on by radio. Closing a ghost leaves the proxy alone.
-  After a flip the laser antenna that was here holds its link until the new node reports it as linked again.
+  After a flip the laser antenna that was here holds its link for 12 s, and then until the new node
+  reports it as linked again, for 30 s at most.
 
   A player's suit antenna relays nothing on other nodes yet.
 - Plugin views (SE-2891, SE-2995). `LocateEntity` of the PluginSdk answers per entity on the node:

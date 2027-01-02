@@ -28,7 +28,8 @@ internal static partial class GhostGrids
     /// graph lacks it from this node's last report until the new node's first. Once the new node has listed it, it is off
     /// when it isn't in the graph. The new node reports it at once and the authority publishes every 5 s, so this is enough
     /// for two of them.</summary>
-    private const long AntennaHandoverMs = 12_000;
+    private const long AntennaHandoverMs = 12_000,
+        LaserHoldMs = 30_000;
 
     private static readonly List<MyDataReceiver> m_ghostReceivers = new();
 
@@ -63,7 +64,7 @@ internal static partial class GhostGrids
                         .BroadcastRadius;
                 own.Enabled = on == true;
             }
-            else if (block is MyLaserAntenna laser && (!leaving || TakesOver(laser, elsewhere)))
+            else if (block is MyLaserAntenna laser && !HoldsLink(ghost, laser, leaving, elsewhere))
                 LeaveAntennaSystem(laser, broadcaster);
             if (broadcaster.Receiver is not { } receiver)
                 continue;
@@ -92,15 +93,23 @@ internal static partial class GhostGrids
                 JoinLaserProxy(far);
     }
 
-    /// <summary>A laser antenna links again on its new node, which takes seconds. Until then the one here holds the
-    /// link.</summary>
-    private static bool TakesOver(MyLaserAntenna laser, AntennaGraphEntry elsewhere) =>
-        elsewhere != null
-        && (
-            laser.State != MyLaserAntenna.StateEnum.connected
+    /// <summary>A laser antenna turns and links again on its new node, which takes seconds. Until then the one here holds the
+    /// link. The first report from there still has the state from before the move.</summary>
+    private static bool HoldsLink(
+        Ghost ghost,
+        MyLaserAntenna laser,
+        bool leaving,
+        AntennaGraphEntry elsewhere
+    )
+    {
+        if (ghost.LeftMs == 0 || laser.State != MyLaserAntenna.StateEnum.connected)
+            return false;
+        bool linked =
+            elsewhere == null
             || elsewhere.LaserState == (byte)MyLaserAntenna.StateEnum.connected
-                && elsewhere.LaserRotationFinished
-        );
+                && elsewhere.LaserRotationFinished;
+        return leaving || !linked && Environment.TickCount64 - ghost.LeftMs < LaserHoldMs;
+    }
 
     /// <summary>The laser antenna was simulated here. Its proxy takes its place once the graph has it from the new node.</summary>
     private static void LeaveAntennaSystem(MyLaserAntenna laser, MyDataBroadcaster broadcaster)
