@@ -115,6 +115,9 @@ public class Plugin : IPlugin
             Write("freeze", $",\"ms\":{freeze[0]}");
             System.Threading.Thread.Sleep((int)freeze[0]);
         }
+        // PATH.late, "1": a grid's blocks become ready a frame after it. "0": as the game does it.
+        if (Numbers(".late") is { } lateBlocks)
+            LateBlocksPatch.On = lateBlocks[0] == 1;
         // PATH.mute, "1": the client no longer says what it has loaded. "0": it says all of it now. "2": it never says it, as
         // when loading fails, but does so again for what comes from now on. "0 MS": all of it now, but the cockpits that much
         // later.
@@ -578,6 +581,22 @@ public class Plugin : IPlugin
     }
 
     public void Dispose() { }
+}
+
+/// <summary>SE-3497: the game takes what its loading thread has finished until there is nothing more at that moment. So the
+/// blocks of a new grid become ready in the grid's frame or, now and then, in the next one, when the grid has put its
+/// pilots into their seats. Here it is always the next one.</summary>
+[HarmonyPatch(typeof(MyEntityCreationThread), nameof(MyEntityCreationThread.ConsumeResult))]
+internal static class LateBlocksPatch
+{
+    internal static bool On;
+    private static int grids;
+
+    private static void Prefix() =>
+        grids = On ? MyEntities.GetEntities().OfType<MyCubeGrid>().Count() : 0;
+
+    private static void Postfix(ref bool __result) =>
+        __result &= !On || MyEntities.GetEntities().OfType<MyCubeGrid>().Count() <= grids;
 }
 
 [HarmonyPatch(typeof(MyReplicationClient), nameof(MyReplicationClient.OnServerStateSync))]

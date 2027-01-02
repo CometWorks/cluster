@@ -8,7 +8,8 @@ one       ship and B on node-1 from the start: what the game does without a node
 arrived   the ship comes from node-1 to node-2 with A aboard, node-2 takes over the ghost B already has, and A gets up
           and sits down again there
 loading   node-2 takes the ghost over while B still waits for it, then A gets up and sits down. With --hitch B's game
-          stands still over and over, so that the ship and its pilot reach B in the same frame
+          stands still over and over, so that the ship and its pilot reach B in the same frame. It starts with A and the ship on
+          node-1, so not after arrived
 split     A's seat splits off the ship on node-2, so B has that piece without ever having been sent it. The piece goes to
           node-1 and back with A aboard, and A gets up and sits down after each
 soak      --minutes of boarding, leaving, node changes and ghosts sent again, in random order
@@ -341,6 +342,8 @@ def main() -> int:
         "--arms", type=lambda text: text.split(","), default=["one", "arrived"]
     )
     parser.parse_args(namespace=ARGS)
+    if {"arrived", "loading"} <= set(ARGS.arms):
+        parser.error("arrived leaves A on node-2, run loading on its own")
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-seat-seen")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)

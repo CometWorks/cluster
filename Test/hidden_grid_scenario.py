@@ -1,6 +1,7 @@
 """SE-3498: every grid and character a node sends to a client is shown there, also when the node takes it over meanwhile.
 
-    python Test/hidden_grid_scenario.py [--rounds 5] [--arms plain,queued,taken,left,fresh,jam]
+    python Test/hidden_grid_scenario.py [--rounds 5]
+        [--arms plain,ghost,freshghost,queued,taken,standin,left,fresh,jam]
     (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2, two stock clients. A sits in a ship. B goes 30 km away and comes back, which makes its node send
@@ -8,8 +9,12 @@ it the ship. Then watch_view.py compares what B's client shows with what its nod
 seat and after A has sat down again.
 
 plain     all on node-1
+ghost     B is on node-2, which shows the ship of node-1 with a stand-in pilot
+freshghost as ghost, and B has just logged in on node-2
 queued    B is on node-2. The ship waits in node-2's queue for B's client until node-2 has taken it over with A aboard
 taken     as queued, but the ship's data was written before the takeover, without A, and is on its way until after it
+standin   as taken, but the ghost's stand-in pilot sat in the ship when its data was written, and the ship's blocks become
+          ready on B's client a frame after the ship, as happens now and then (SE-3497). It must be gone once A sits
 left      as queued, and A leaves the seat before the ship goes out
 fresh     as left, and B has just logged in on node-2: that node took nothing over for its client yet
 jam       as queued, and B's client stands still from before the takeover: it gets all of it in one frame. With the
@@ -50,14 +55,16 @@ class Round:
         self.arm, self.number = arm, number
         self.grid = rig.ship["grid"]
         self.block = rig.seat("LargeBlockCockpitSeat")["block"]
-        self.home = N1 if arm == "plain" else N2
         self.up_first = arm in ("left", "fresh")
+        # Where the ship is simulated once B has it, and B's node.
+        self.home = N1 if arm in ("plain", "ghost", "freshghost") else N2
+        self.view = N1 if arm == "plain" else N2
         self.unit = _unit_of(self.bench, N1, self.grid)
 
     def b_to(self, dy: float) -> None:
         x, y, z = SITE
         at = f"x={x - 5}&y={y + 2 + dy}&z={z + 8}"
-        node(self.bench, self.home, f"/teleport?client={B}&{at}", "POST")
+        node(self.bench, self.view, f"/teleport?client={B}&{at}", "POST")
 
     def b_logs_in_again(self) -> None:
         self.bench.kill_client(B)
@@ -96,6 +103,8 @@ class Round:
             )
             if not in_view:
                 raise RuntimeError("node-2 never queued the ship for B")
+            if self.arm == "standin":
+                self.take_with_stand_in(hold)
             self.begin_takeover()
             if self.arm == "jam":
                 path = self.probe.path
@@ -107,14 +116,27 @@ class Round:
         finally:
             node(self.bench, N2, "/stream-test-release", "POST")
 
+    def take_with_stand_in(self, hold: str) -> None:
+        def seated() -> bool:
+            seats = node(self.bench, N2, "/ghost-characters")["pilots"]["seats"]
+            return any(seat["grid"] == self.grid and seat["seated"] for seat in seats)
+
+        if not _poll(seated, 30, interval=0.1):
+            raise RuntimeError("no stand-in pilot sat down in node-2's ghost")
+        node(self.bench, N2, hold + "&taken=true", "POST")
+        if not _poll(
+            lambda: node(self.bench, N2, hold)["heldSends"] > 0, 30, interval=0.1
+        ):
+            raise RuntimeError("node-2 never took the ship's data")
+
     def run(self) -> dict:
         self.b_to(FAR)
         if not _poll(lambda: self.grid not in self.probe.grids(), 30, interval=0.1):
             raise RuntimeError("B's client still has the ship 30 km away")
-        if self.arm == "fresh":
+        if self.arm in ("fresh", "freshghost"):
             self.b_logs_in_again()
         time.sleep(1)
-        if self.arm == "plain":
+        if self.arm in ("plain", "ghost", "freshghost"):
             self.b_to(0)
         elif self.arm == "meet":
             self.begin_takeover()
@@ -126,7 +148,11 @@ class Round:
         # A refused ship never comes into the scene: the comparison says so.
         _poll(lambda: self.grid in self.probe.grids(), 10, interval=0.2)
         time.sleep(1.5)
-        row = {"round": self.number, "differences": self.differences()}
+        row = {
+            "round": self.number,
+            "differences": self.differences(),
+            "pilot": self.pilot_times(),
+        }
         if not row["differences"]:
             steps = (("up", self.a_leaves), ("down", self.a_sits))
             for name, step in steps[self.up_first :]:
@@ -141,7 +167,8 @@ class Round:
             state = "wrong" if row["differences"] else "right"
             self.bench.screenshot(B, f"{self.arm}-{self.number}-{state}")
         print(
-            f"  {self.arm} {self.number}: {row['differences'] or 'right'}", flush=True
+            f"  {self.arm} {self.number}: {row['differences'] or 'right'} {row['pilot']}",
+            flush=True,
         )
         if row["differences"] and ARGS.again:
             # What the player can do about it: go out of sight of the ship and come back.
@@ -157,16 +184,29 @@ class Round:
             _move_unit(self.bench, self.unit, N1)
         return row
 
+    def pilot_times(self) -> dict:
+        """When the first figure stood on B's screen and when one sat, in ms after the ship came into the scene."""
+        events = self.probe.events()
+        ship = [e["t"] for e in events if e["e"] == "grid+" and e["id"] == self.grid]
+        if not ship:
+            return {}
+        gone = [e["t"] for e in events if e["e"] == "grid-" and e["id"] == self.grid]
+        near = [
+            (e["t"] - ship[-1], bool(e.get("parent")))
+            for e in events
+            if e["e"] == "person+" and e["t"] > max(gone, default=0)
+        ]
+        return {
+            "stood": next((ms for ms, sits in near if not sits), None),
+            "sat": next((ms for ms, sits in near if sits), None),
+        }
+
     def differences(self) -> list[str]:
-        """Without the stand-in pilots that `taken` can leave on the client for good: that is SE-3497."""
-        found = differences(self.bench, self.home, B, self.probe)
-        if self.arm == "taken":
-            LEFTOVER.update(
-                text
-                for text in found
-                if text.startswith("character") and text.endswith("only on the client")
-            )
-        return [text for text in found if text not in LEFTOVER]
+        """A stand-in pilot left on the client (SE-3497) stays there for good: it counts for the round it came in."""
+        found = differences(self.bench, self.view, B, self.probe)
+        new = [text for text in found if text not in LEFTOVER]
+        LEFTOVER.update(text for text in new if text.endswith("only on the client"))
+        return new
 
 
 def run(bench) -> None:
@@ -175,6 +215,8 @@ def run(bench) -> None:
     probe = Probe(bench.clients[B].data / "keep-view-probe.jsonl")
     rig.sit(rig.seat("LargeBlockCockpitSeat")["block"])
     for arm in ARGS.arms:
+        late = probe.path.with_name(probe.path.name + ".late")
+        late.write_text(str(int(arm == "standin")))
         if arm != "plain" and rig.station_node() != N2:
             rig.move_station(N2)
         rows = [Round(rig, probe, arm, number).run() for number in range(ARGS.rounds)]
@@ -187,7 +229,7 @@ def run(bench) -> None:
             json.dumps(wrong[:2])[:1500],
         )
     bench.record("leftover-stand-ins", sorted(LEFTOVER))
-    print(f"stand-in pilots left on B's client (SE-3497): {len(LEFTOVER)}")
+    print(f"left on B's client for good: {len(LEFTOVER)}")
     bench.exercised(ship=rig.ship["grid"], arms=ARGS.arms)
 
 
@@ -197,7 +239,17 @@ def main() -> int:
     parser.add_argument(
         "--arms",
         type=lambda text: text.split(","),
-        default=["plain", "queued", "taken", "left", "fresh", "jam"],
+        default=[
+            "plain",
+            "ghost",
+            "freshghost",
+            "queued",
+            "taken",
+            "standin",
+            "left",
+            "fresh",
+            "jam",
+        ],
     )
     parser.add_argument("--step", type=float, default=0.1)
     parser.add_argument("--steps", type=int, default=12)

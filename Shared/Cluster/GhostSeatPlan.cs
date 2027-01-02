@@ -64,7 +64,8 @@ internal static class GhostSeatPlan
             return f.Fetching ? Step.Wait : Step.Fetch;
         if (!f.HasPuppet)
             return Step.Build;
-        // A client attaches a pilot only if it has the character as an entity, or gets it inside the grid's builder.
+        // A client attaches a pilot only if it has the character as an entity. One that still loads the grid gets both
+        // (KeptView.PilotLeftOut).
         if (!f.ClientsHaveGrid || f.ClientsHavePuppet || (f.Standing && f.StoodMs >= f.MaxStandMs))
             return Step.Attach;
         return f.Standing ? Step.Wait : Step.Stand;
