@@ -113,6 +113,12 @@ internal static partial class GhostGrids
         public long Left;
         public long LeftMs;
         public int Phase;
+
+        /// <summary>SE-3479: the entity whose antennas were switched last. A new one is due at once.</summary>
+        public MyCubeGrid AntennasOf;
+
+        /// <summary>SE-3479: the antennas the unit's new node has listed since it left this one.</summary>
+        public readonly HashSet<long> AntennasListed = new();
         public int Moves;
 
         /// <summary>The wall time of the pose the entity was last moved to: a shot at it hit the grid as it was then
@@ -182,6 +188,7 @@ internal static partial class GhostGrids
     private static int m_shellEvery;
     private static int m_poseFrames;
     private static int m_childrenEvery;
+    private static int m_antennaFrames;
     private static double m_maxAge;
     private static long m_sampled;
     private static double m_fullRange;
@@ -403,6 +410,8 @@ internal static partial class GhostGrids
         {
             m_poseFrames = Math.Max(1, ClusterConfig.GetInt("ghost.poseFrames"));
             m_childrenEvery = Math.Max(1, ClusterConfig.GetInt("ghost.childrenEvery"));
+            m_antennaFrames =
+                10 * Math.Max(1, ClusterConfig.GetInt("antenna.proxyScanNearMultiplier"));
             m_shellEvery = Math.Max(1, ClusterConfig.GetInt("ghost.shellPoseFrames"));
             m_maxAge = ClusterConfig.GetInt("ghost.maxExtrapolationMs") / 1000.0;
             m_sampled = ClusterConfig.GetLong("ghost.sampleGrid");
@@ -453,6 +462,7 @@ internal static partial class GhostGrids
                     ghost.PlayerMs = Environment.TickCount64;
                 else if (evaluate && ghost.Auto && !ghost.Rebuilding)
                     Reconsider(ghost);
+                TickAntennas(ghost);
                 if (!ghost.HasPose || ghost.Placed)
                     continue;
                 bool rest = ghost.Pose.AtRest;

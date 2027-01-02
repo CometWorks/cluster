@@ -91,6 +91,19 @@ public static class MyLaserAntennaPatch
     }
 
     /// <summary>
+    /// SE-3479: vanilla takes whatever is registered under its id out of the antenna system. The laser antenna of a ghost isn't
+    /// registered, its proxy is: closing the ghost would end the link that goes through the proxy.
+    /// </summary>
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(MyLaserAntenna.OnClosed))]
+    private static bool OnClosedPrefix(MyLaserAntenna __instance) =>
+        ClusterLaserLink.Peer == null
+        || GhostGrids.IsRegisteredLaser(
+            __instance.EntityId,
+            __instance.Components.Get<Sandbox.Game.Entities.MyDataBroadcaster>()
+        );
+
+    /// <summary>
     /// The state machine. Both proxy branches sit right after <c>laserById = GetLaserById(m_targetId.Value)</c>
     /// in the <c>contact_Rec</c> and <c>connected</c> cases - the only two GetLaserById calls in the method.
     /// After each one the transpiler inserts <c>if (StateMachineHook(laserById, this)) break;</c>, where

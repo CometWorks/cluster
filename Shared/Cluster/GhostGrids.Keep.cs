@@ -398,6 +398,7 @@ internal static partial class GhostGrids
                 )
                     DeltaAppliers.ResumeTimer(timer, saved);
             }
+            StartAntennas(grid);
             if (!ghosts[i].Ran)
                 FirstStart(grid);
             if (ghosts[i].BuiltFor != 0)

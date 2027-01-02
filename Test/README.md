@@ -464,6 +464,10 @@ antennas must keep its frames under `--limit` ms.
 `python Test/docked_names_scenario.py` (P2-DOCKED-NAMES, SE-3292) has one client. Three drones are docked to a platform
 on each node when the player logs in. Once undocked, each has to have a row of its own in the remote access list.
 
+`python Test/ghost_antennas_scenario.py` (P2-GHOST-ANTENNAS, SE-3479) needs no client and takes a few minutes. Stations of
+one node reach each other through a grid of the other node, by radio and by laser, while that grid is there as proxy
+antennas, as a ghost, and as the ghost it left after a node change. An antenna that is switched off relays nothing.
+
 `python Test/plugin_stop_scenario.py [--rounds N]` (P2-PLUGIN-STOP, SE-3353) needs no client. The test plugin listens to
 `ServerControl.Terminating` with a handler that is quick, needs 3 s or hangs. A recycled node and every process of a
 stopping cluster call it before the final save, wait for it, and leave a hanging one behind at the limit. Its record
