@@ -163,10 +163,15 @@ internal static class UnitRegroupPlanner
         || (aUnit != 0 && aUnit == bUnit && gap <= leaveMeters);
 
     /// <summary>DIS-0296: whether a moving grid counts as at rest for <see cref="RestLinked"/>: gravity pulls it, it is
-    /// slower than <paramref name="looseMps"/> (0: none counts) and neither thrusters nor a pilot move it
+    /// slower than <paramref name="looseMps"/> (0: none counts) and neither thrusters, wheels nor a pilot move it
     /// (<paramref name="driven"/>, asked last, since it looks through the grid's blocks).</summary>
     internal static bool Loose(double speed, double looseMps, double gravity, Func<bool> driven) =>
         speed < looseMps && gravity > 0.1 && !driven();
+
+    /// <summary>DIS-0296: how long loose grids wait to join after a regroup that took <paramref name="captureMs"/> of the
+    /// game thread: pieces that keep coming cost about 2% of it, and none waits longer than 10 s.</summary>
+    internal static long LooseJoinPauseMs(double captureMs) =>
+        (long)Math.Min(10_000, 50 * captureMs);
 
     /// <summary>The gap between two axis-aligned boxes given as min and max corners; 0 when they touch or
     /// overlap.</summary>

@@ -342,8 +342,9 @@ public static class ClusterConfig
         ["unit.restJoinMeters"] = "1",
         ["unit.restLeaveMeters"] = "5",
         ["unit.restSpeedCms"] = "50",
-        // DIS-0296: a grid in natural gravity slower than this, with no working thruster and nobody steering it, counts as
-        // at rest, so a piece tumbling in a base's pit is in the base's unit (GhostGrids.GridLoose). 0: off.
+        // DIS-0296: a grid in natural gravity slower than this, with no working thruster or wheel suspension and nobody
+        // steering it, counts as at rest, so a piece tumbling in a base's pit is in the base's unit
+        // (GhostGrids.GridLoose). 0: off.
         ["unit.looseMps"] = "15",
         // SE-2943: an offline unit loads with at most this many units it rests on or that rest on it, the nearest first
         // (placement, UnitRestPlacement.Neighbors).

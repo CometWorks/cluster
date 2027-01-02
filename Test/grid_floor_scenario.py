@@ -16,6 +16,8 @@ on the node that simulates them. One that gets more than two meters below the fl
   stir         the pieces get a push every half second while the base goes to the other node, as in a running pit
   follow       the same, and each piece that is a unit of its own is moved in the same pass, as for a player who arrives
   idle         the pieces get their pushes, nobody is near, and placement unloads all of it; then all of it loads again
+  grind        all at rest, and two more pieces a second come into the pit, tumble and are closed 2 s later, as in a
+               grinder pit, while the base goes to the other node and back; each move must be done in 60 s
 
 toss_hop, toss_reload, split and drop run only when named, since their grids do fall: a base of another node has no
 physics here, and a grid that comes from above is no part of the base's unit yet. In stir, follow and idle a piece that
@@ -51,6 +53,7 @@ CASES = [
     "stir",
     "follow",
     "idle",
+    "grind",
 ]
 # These grids fall, see above.
 FALLING = {"toss_hop", "toss_reload", "split", "drop"}
@@ -284,13 +287,16 @@ class Rig:
         )
 
     def clear(self, grids) -> None:
+        self.close(grids)
+        time.sleep(3)
+
+    def close(self, grids) -> None:
         for name in (N1, N2):
             for grid in grids:
                 try:
                     node(self.bench, name, f"/lifecycle-test-close?grid={grid}", "POST")
                 except Exception:  # noqa: BLE001 - the other node has it
                     pass
-        time.sleep(3)
 
     def rest(self, grids) -> None:
         """All of them lie still and are in the base's unit."""
@@ -442,6 +448,69 @@ class Rig:
         for unit in rows(self.bench):
             if unit != self.unit:
                 pin(self.bench, unit, "")
+        return grids
+
+    def grind(self, stop: threading.Event) -> None:
+        """New pieces where the base is simulated, each gone 2 s later."""
+        alive: list[tuple[float, int]] = []
+        while not stop.wait(0.5):
+            try:
+                x = self.chance.choice([-2, 1]) * BLOCK
+                grid = self.spawn(
+                    self.home_now, "piece", x, (2 - DEPTH) * BLOCK + 4, 1.5 * BLOCK
+                )
+                alive.append((time.monotonic(), grid))
+                self.ground += 1
+                for _, piece in alive:
+                    node(
+                        self.bench,
+                        self.home_now,
+                        f"/fast-test-velocity?entity={piece}&vx=1&vy=4&vz=-1",
+                        "POST",
+                    )
+            except Exception:  # noqa: BLE001 - one of them is changing its node
+                pass
+            while alive and time.monotonic() - alive[0][0] > 2:
+                self.close([alive.pop(0)[1]])
+        self.close([grid for _, grid in alive])
+
+    def lifecycle(self, name: str) -> dict:
+        return node(self.bench, name, f"/lifecycle-test-state?ids={self.base}")[
+            "lifecycle"
+        ]
+
+    def case_grind(self) -> list[int]:
+        grids = self.resting()
+        self.home_now, self.ground = self.home, 0
+        stop = threading.Event()
+        pit = threading.Thread(target=self.grind, args=(stop,), daemon=True)
+        pit.start()
+        try:
+            time.sleep(3)
+            before = self.lifecycle(self.home)["changed"]
+            time.sleep(20)
+            saves = self.lifecycle(self.home)["changed"] - before
+            for _ in range(2):
+                source, began = self.home, time.monotonic()
+                before = self.lifecycle(source)["grantsGivenBack"]
+                self.pin(self.other)
+                wait_until(
+                    self.settled, 60, f"the base is on {self.home}", interval=0.2
+                )
+                took = round(time.monotonic() - began, 1)
+                self.home_now = self.home
+                back = self.lifecycle(source)["grantsGivenBack"] - before
+                print(
+                    f"GRIND moved in {took} s, grants given back {back}, units changed in 20 s {saves}",
+                    flush=True,
+                )
+                time.sleep(6)
+        finally:
+            stop.set()
+            pit.join(20)
+        self.bench.check(
+            "grind: the pit had pieces", self.ground > 40, str(self.ground)
+        )
         return grids
 
     def check_apart(self, case: str, apart: int) -> None:

@@ -86,8 +86,8 @@ internal static partial class GhostGrids
         || physics.LinearVelocity.Length() < restSpeed && physics.AngularVelocity.Length() < 0.05;
 
     /// <summary>DIS-0296: a grid that only the grids around it hold up: in natural gravity, slower than
-    /// <c>unit.looseMps</c>, with no working thruster and nobody steering it, like a piece tumbling in a grinder pit.
-    /// It counts as at rest for <see cref="RestJoin"/> and placement. As a unit of its own it changed nodes or loaded
+    /// <c>unit.looseMps</c>, with no working thruster or wheel suspension and nobody steering it, like a piece tumbling in a
+    /// grinder pit. It counts as at rest for <see cref="RestJoin"/> and placement. As a unit of its own it changed nodes or loaded
     /// apart from the base, and fell through the base until both were on one node.</summary>
     private static bool GridLoose(MyCubeGrid grid) =>
         UnitRegroupPlanner.Loose(
@@ -99,6 +99,7 @@ internal static partial class GhostGrids
             () =>
                 grid.GridSystems?.ControlSystem?.IsControlled == true
                 || grid.GetFatBlocks<MyThrust>().Any(thrust => thrust.IsWorking)
+                || grid.GetFatBlocks<MyMotorSuspension>().Any(wheel => wheel.IsWorking)
         );
 
     private static readonly ConcurrentDictionary<long, UnitPlace> Places = new();

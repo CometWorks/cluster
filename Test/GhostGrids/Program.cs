@@ -896,6 +896,13 @@ foreach (
         ""
     );
     Check(
+        "loose grids wait 50 times what the last regroup took, 10 s at most",
+        UnitRegroupPlanner.LooseJoinPauseMs(0) == 0
+            && UnitRegroupPlanner.LooseJoinPauseMs(20) == 1000
+            && UnitRegroupPlanner.LooseJoinPauseMs(900) == 10_000,
+        ""
+    );
+    Check(
         "box gap: touching is 0, apart along x is the distance",
         UnitRegroupPlanner.BoxGap((0, 0, 0), (2, 2, 2), (2, 0, 0), (3, 1, 1)) == 0
             && UnitRegroupPlanner.BoxGap((0, 0, 0), (2, 2, 2), (5, 0, 0), (6, 1, 1)) == 3,

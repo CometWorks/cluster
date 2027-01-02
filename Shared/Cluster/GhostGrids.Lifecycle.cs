@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Net.Http;
@@ -126,6 +127,9 @@ internal static partial class GhostGrids
     private static long m_unitsChanged;
     private static long m_unitsEnded;
     private static long m_grantsGivenBack;
+
+    /// <summary>DIS-0296: no loose grid joins a unit before this (<see cref="LooseJoinWaits"/>).</summary>
+    private static long m_looseJoinsFromMs;
     private static string m_lastRegroupError;
 
     /// <summary>Game thread, every frame (<see cref="Tick"/>): grids added from now on are checked for a unit.</summary>
@@ -344,6 +348,7 @@ internal static partial class GhostGrids
         // any unit save), with the loose entities each adopted.
         long stamp = NextStamp();
         long wall = DateTime.UtcNow.Ticks;
+        long captureStarted = Stopwatch.GetTimestamp();
         var parts =
             new List<(
                 long Unit,
@@ -372,6 +377,11 @@ internal static partial class GhostGrids
                 )
             );
         }
+        m_looseJoinsFromMs =
+            Environment.TickCount64
+            + UnitRegroupPlanner.LooseJoinPauseMs(
+                (Stopwatch.GetTimestamp() - captureStarted) * 1000.0 / Stopwatch.Frequency
+            );
         foreach (long unit in plan.Touched.Concat(plan.Created))
             Regrouping[unit] = true;
         Volatile.Write(ref m_regrouping, 1);
@@ -400,8 +410,9 @@ internal static partial class GhostGrids
     /// <summary>
     /// Game thread: <paramref name="components"/> joined by <see cref="UnitRegroupPlanner.RestLinked"/>: grids at rest
     /// or loose (<see cref="GridLoose"/>) within <c>unit.restJoinMeters</c> of each other, and grids of one unit within
-    /// <c>unit.restLeaveMeters</c>. A unit grid or new grid found near one in play is taken in with its physical group; a group with a grid in no unit (the
-    /// lobby station) is left out.
+    /// <c>unit.restLeaveMeters</c>. A unit grid or new grid found near one in play is taken in with its physical group; a
+    /// group with a grid in no unit (the lobby station) is left out, and so is a new loose grid that may not join yet
+    /// (<see cref="LooseJoinWaits"/>).
     /// </summary>
     private static List<IReadOnlyCollection<long>> RestJoin(
         List<IReadOnlyCollection<long>> components,
@@ -418,11 +429,18 @@ internal static partial class GhostGrids
             foreach (long id in components[i])
                 componentOf[id] = i;
         Dictionary<int, bool> atRest = new Dictionary<int, bool>();
+        Dictionary<int, bool> orLoose = new Dictionary<int, bool>();
         bool AtRest(int component) =>
             atRest.TryGetValue(component, out bool known)
                 ? known
                 : atRest[component] = components[component]
+                    .All(id => GridAtRest(byId[id], restSpeed));
+        bool OrLoose(int component) =>
+            orLoose.TryGetValue(component, out bool known)
+                ? known
+                : orLoose[component] = components[component]
                     .All(id => GridAtRest(byId[id], restSpeed) || GridLoose(byId[id]));
+        HashSet<long> waiting = new HashSet<long>();
         HashSet<long> isNew = UnitService.NewGrids().ToHashSet();
         Queue<long> todo = new Queue<long>(componentOf.Keys);
         List<(long, long)> links = new List<(long, long)>();
@@ -482,22 +500,50 @@ internal static partial class GhostGrids
                     (near.Min.X, near.Min.Y, near.Min.Z),
                     (near.Max.X, near.Max.Y, near.Max.Z)
                 );
-                if (
+                long unitA = label.GetValueOrDefault(grid.EntityId),
+                    unitB = label.GetValueOrDefault(other.EntityId);
+                bool Linked(Func<int, bool> still) =>
                     UnitRegroupPlanner.RestLinked(
                         gap,
-                        AtRest(a),
-                        AtRest(b),
-                        label.GetValueOrDefault(grid.EntityId),
-                        label.GetValueOrDefault(other.EntityId),
+                        still(a),
+                        still(b),
+                        unitA,
+                        unitB,
                         join,
                         leave
-                    )
-                )
-                    links.Add((grid.EntityId, other.EntityId));
+                    );
+                if (!Linked(AtRest))
+                {
+                    if (!Linked(OrLoose))
+                        continue;
+                    if (LooseJoinWaits(unitA) || LooseJoinWaits(unitB))
+                    {
+                        waiting.Add(unitA == 0 ? grid.EntityId : other.EntityId);
+                        continue;
+                    }
+                }
+                links.Add((grid.EntityId, other.EntityId));
             }
         }
-        return links.Count == 0 ? components : UnitRegroupPlanner.Join(components, links);
+        if (links.Count > 0)
+            components = UnitRegroupPlanner.Join(components, links);
+        // As a unit of its own for these seconds, a piece with a lower id than the base would give its id to the base's
+        // unit later, and the unit would change once more when the piece is ground up.
+        if (waiting.Count > 0)
+            components.RemoveAll(component =>
+                component.Any(waiting.Contains) && !component.Any(label.ContainsKey)
+            );
+        return components;
     }
+
+    /// <summary>DIS-0296: whether a loose grid may not join this unit yet. A join changes the unit, so the owner would give
+    /// a pending grant back, and a pit that keeps grinding would hold its base on the node. And a join saves the unit on
+    /// the game thread, so they pause after one (<see cref="UnitRegroupPlanner.LooseJoinPauseMs"/>). The final pass waits
+    /// for nothing: it saves every grid.</summary>
+    private static bool LooseJoinWaits(long unit) =>
+        unit != 0
+        && Volatile.Read(ref m_finalPass) == 0
+        && (Environment.TickCount64 < m_looseJoinsFromMs || UnitService.FlipOf(unit).Grant != 0);
 
     private static MyCubeGrid LiveGrid(long id) =>
         MyEntities.GetEntityById(id) is MyCubeGrid grid
