@@ -1260,6 +1260,63 @@ foreach (
         Moving(Other(-0.5), a) == Moving(a, Other(-0.5))
     );
 
+    // SE-3484: the way out of a grid of another node (PushSearch).
+    Vector3D[] ways =
+    [
+        Vector3D.Left,
+        Vector3D.Right,
+        Vector3D.Down,
+        Vector3D.Up,
+        Vector3D.Forward,
+        Vector3D.Backward,
+    ];
+    PushSearch.Obstacle Part(UnitOverlap.Body body, bool ghost = false) =>
+        new(
+            body,
+            new BoundingBoxD(
+                ((Vector3D)body.Min - 0.5) * body.CellSize + body.World.Translation,
+                ((Vector3D)body.Max + 0.5) * body.CellSize + body.World.Translation
+            ),
+            ghost
+        );
+    PushSearch.Result Way(
+        IEnumerable<PushSearch.Obstacle> others,
+        IEnumerable<BoundingBoxD>? zones = null,
+        IEnumerable<PushSearch.Obstacle>? unit = null
+    ) => new PushSearch(unit ?? [Part(a)], others, zones ?? [], ways, 0.05f).Run();
+    // Ships of 7.5 m, so 5 m inside a ghost to the right of it means out to the left after 5 m.
+    PushSearch.Obstacle inGhost = Part(Other(-5), ghost: true);
+    Check(
+        "push-out: the shortest way",
+        Way([inGhost]) is { Meters: 5 } shortest && shortest.Way == Vector3D.Left,
+        Way([inGhost]).ToString()
+    );
+    PushSearch.Obstacle wall = Part(Grid(large, At(1000 - 8), ship));
+    Check("push-out: not into a real grid", Way([inGhost, wall]).Way != Vector3D.Left);
+    PushSearch.Obstacle ghostWall = Part(Grid(large, At(1000 - 8), ship), ghost: true);
+    Check("push-out: not through another ghost", Way([inGhost, ghostWall]).Way != Vector3D.Left);
+    PushSearch.Obstacle thin = Part(Grid(small, At(1000 - 7, 0, 0), [new Vector3I(0)]));
+    Check("push-out: nor through a single small block", Way([inGhost, thin]).Way != Vector3D.Left);
+    PushSearch.Obstacle touched = Part(Grid(large, At(1000, 0, 7.4), ship));
+    Check(
+        "push-out: a grid it lies on does not hold it",
+        Way([inGhost, touched]) is { Meters: 5 } along && along.Way == Vector3D.Left
+    );
+    BoundingBoxD zone = new(new Vector3D(980, -5, -5), new Vector3D(995, 5, 5));
+    Check("push-out: not into a safe zone", Way([inGhost], [zone]).Way != Vector3D.Left);
+    Check(
+        "push-out: every grid of the unit gets out",
+        Way([inGhost], unit: [Part(a), Part(Grid(large, At(1000, 7.5), ship))])
+            is { Meters: 5 } both
+            && both.Way == Vector3D.Left
+    );
+    PushSearch.Obstacle[] cage =
+    [
+        inGhost,
+        .. ways.Select(way => Part(Grid(large, At(1000 + way.X * 8, way.Y * 8, way.Z * 8), ship))),
+    ];
+    Check("push-out: no way at all", Way(cage).Meters == 0);
+
     // A corner of a ship turned 45 degrees pokes into the other's side: no corner of the other is inside it.
     MatrixD turned = MatrixD.CreateRotationZ(Math.PI / 4);
     turned.Translation = new Vector3D(1000 + 3.75 + 3.75 * Math.Sqrt(2) - 1, 0, 0);

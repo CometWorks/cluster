@@ -109,6 +109,7 @@ internal static class TestRoutes
         StayHomeDeclaration.Register(); // SE-3063 grids that stay in the home region
         PilotTestRoutes.Register(); // SE-3032 a ship of seats and who sits in them
         OverlapTestRoutes.Register(); // SE-3029 a seated body and rows of thin blocks for the takeover guard
+        PitTestRoutes.Register(); // SE-3484 a pit, a floor and ships in it
         IdentityListHold.Register(); // SE-2849 the identity list late at a starting node
         BlueprintTestRoutes.Register(); // T-0401 parked ship pastes (Visitor Ion) for the Add bench
         BlockCoverageHarness.Register(); // SE1-0163 one fixture per vanilla functional block type

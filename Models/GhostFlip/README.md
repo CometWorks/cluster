@@ -242,7 +242,9 @@ Where the code differs from the model:
 - A refused group resumes on the source as any frozen one (`OnDecision`). That the code reuses
   the entity it kept (`GhostGrids.ResumeInPlace`) and that the source keeps slow groups out of
   ghosts (`GhostGrids.Wall.cs`) is below the model: neither changes who simulates or from which
-  version.
+  version. So is the slide out of a ghost after a "held" answer (`GhostGrids.PushOut.cs`, SE-3484): a
+  unit on its way out is announced a few seconds later, and in the model an `Announce` can come as
+  late as it likes.
 
 ## Properties
 

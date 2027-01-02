@@ -220,6 +220,9 @@ CASES = [
     "inside-fly-out",
     "wall-stop",
     "wall-eject",
+    "push-ship",
+    "push-deep",
+    "push-arriving",
     "placement-idle",
 ]
 # These need node control, under which the other cases can't restart their nodes: one per run.
@@ -1753,7 +1756,11 @@ def case_trash_debris(bench, case: Case) -> None:
 
 # SE-3029: the unit's station and the one on node-2 are dynamic and at rest. With the default join gap the unit pass
 # would merge the two into one unit as soon as they are on one node and touch.
-OVERLAP_CONFIG = {"unit.restJoinMeters": "0"}
+OVERLAP_CONFIG = {
+    "unit.restJoinMeters": "0",
+    # SE-3484: these cases are about ships that stay inside.
+    "ghost.pushOutMps": "0",
+}
 # --red: the switch that turns each case's fix off. The case then fails at the checks its description names.
 RED = False
 RED_CONFIG = {
@@ -1764,6 +1771,9 @@ RED_CONFIG = {
     "inside-fly-out": {"flip.overlapGuard": "false"},
     "wall-stop": {"ghost.softWallMps": "0"},
     "wall-eject": {"ghost.softWallMps": "0"},
+    "push-ship": {"ghost.pushOutMps": "0"},
+    "push-deep": {"ghost.pushOutMps": "0"},
+    "push-arriving": {"ghost.pushOutMps": "0"},
 }
 # The unit's armor row is 16 blocks along +x from its origin, and so is the second station's: with the second one
 # this far along +x, their end faces are 12 m apart.
@@ -2894,6 +2904,93 @@ def wall_eject(bench, case: Case) -> None:
     case.runs_on(N2, before)
 
 
+def pushed(bench, case: Case, dx: float, dy: float, dz: float, arriving: bool) -> None:
+    """SE-3484: the unit rests inside a static station of node-2 and slides out. ``arriving``: the station is granted to
+    the unit's node."""
+    other = obstacle(bench, case, dx, dy, dz, static=True)
+    pilot = take_seat(bench, case)
+    full = {case.grid: blocks(bench, N1, case.grid), other: blocks(bench, N2, other)}
+    start = entity(bench, N1, case.grid)["position"]
+    fixed = entity(bench, N2, other)["position"]
+    moved, source, target = (other, N2, N1) if arriving else (case.grid, N1, N2)
+    if arriving:
+        wait_until(
+            lambda: any(
+                r["Unit"] == other for r in bench.cluster.get("/registry/units")
+            ),
+            30,
+            f"{case.name}: the station is a unit",
+        )
+    ghosted(bench, case, other)
+    grant = bench.cluster.post(f"/registry/units/grant?unit={moved}&target={target}")[
+        "grant"
+    ]
+    wait_until(
+        lambda: units(bench, target, moved)["epoch"] == grant,
+        30,
+        f"{case.name}: the shadow of the grant",
+    )
+    time.sleep(1)
+    asked = time.time()
+    node(bench, source, f"/unit-flip?unit={moved}", "POST")
+    fastest = 0.0
+    taken = None
+    # flip.overlapWaitSeconds is 30.
+    while time.time() - asked < 40:
+        here = station(bench, target, moved)
+        if here.get("present") and not here.get("ghost"):
+            taken = round(time.time() - asked, 1)
+            break
+        fastest = max(fastest, entity(bench, N1, case.grid)["speed"])
+        time.sleep(0.1)
+    time.sleep(5)
+    owner = N1 if arriving or taken is None else N2
+    at = entity(bench, owner, case.grid)
+    now = {
+        case.grid: blocks(bench, owner, case.grid),
+        other: blocks(bench, target if arriving and taken is not None else N2, other),
+    }
+    sits = seat(bench, owner, case.grid)
+    fixed_now = entity(bench, target if arriving and taken is not None else N2, other)[
+        "position"
+    ]
+    shift = [round(b - a, 2) for a, b in zip(start, at["position"])]
+    print(
+        "PUSH",
+        json.dumps(
+            {
+                "case": case.name,
+                "takenAfter": taken,
+                "blocks": [list(full.values()), list(now.values())],
+                "shift": shift,
+                "fastest": round(fastest, 2),
+                "speedAfter": at["speed"],
+                "seat": sits,
+            }
+        ),
+        flush=True,
+    )
+    case.check("both are on one node", taken is not None, str(taken))
+    case.check("no block lost", now == full, json.dumps([full, now]))
+    case.check("the pilot is in its seat", sits["seated"] == 1 and sits["beside"] == 0)
+    case.check("the station did not move", fixed_now == fixed, str([fixed, fixed_now]))
+    case.check("it rests", at["speed"] < 0.1, str(at["speed"]))
+
+
+def push_case(dx: float, dy: float, dz: float, arriving: bool = False):
+    return lambda bench, case: with_overlap_config(
+        bench,
+        case,
+        lambda: pushed(bench, case, dx, dy, dz, arriving),
+        **{"ghost.pushOutMps": "1"},
+    )
+
+
+case_push_ship = push_case(1.0, 0.6, 0.4)
+case_push_deep = push_case(7.5, 2.5, 0.0)
+case_push_arriving = push_case(1.0, 0.6, 0.4, arriving=True)
+
+
 def case_placement_idle(bench, case: Case) -> None:
     bench.cluster.handover_config({"unit.placement": "true", "unit.idleSeconds": "5"})
     try:
@@ -3316,6 +3413,7 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
                         "inside-",
                         "shared-",
                         "wall-",
+                        "push-",
                         "start-",
                         "connector-",
                     )
@@ -3398,7 +3496,7 @@ def main() -> int:
     parser.add_argument(
         "--red",
         action="store_true",
-        help="SE-3029 red arms: run the overlap, wall and seat cases with their fix switched off",
+        help="red arms: run the overlap, wall, seat and push cases with their fix switched off",
     )
     args = parser.parse_args()
     RED = args.red
