@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
+using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.GameSystems;
@@ -21,9 +22,10 @@ namespace ClusterPlugin;
 /// never one with a static grid, else the one with fewer blocks.
 ///
 /// The way is the shortest straight one that ends clear of every grid. On it the unit enters no grid it is not in
-/// already, no safe zone it is not fully inside of, and never goes down in natural gravity (<see cref="PushSearch"/>, on a
-/// worker thread with a copy of the cells near the unit). Terrain is not looked at: a unit that something holds gives up after
-/// <see cref="PushTries"/> ways. While a body that is in no seat is near the unit's path, the unit does not move.
+/// already, stays in the safe zones that hold it, goes no deeper into another one, and never goes down in natural
+/// gravity (<see cref="PushSearch"/>, on a worker thread with a copy of the cells near the unit). Terrain is not looked
+/// at: a unit that something holds gives up after <see cref="PushTries"/> ways. While a body that is in no seat is near
+/// the unit's path, the unit does not move.
 /// A unit that was not taken over in natural gravity is lowered back to where it was, so that it does not fall.
 /// </summary>
 internal static partial class GhostGrids
@@ -48,11 +50,11 @@ internal static partial class GhostGrids
 
         /// <summary>Waiting: at rest since, or in the future: paused until.</summary>
         public long SinceMs;
+        public PushSearch Finder;
         public Task<PushSearch.Result> Search;
 
-        /// <summary>The pose of every grid and the zones the search knew about.</summary>
+        /// <summary>The place of every grid the search knew about.</summary>
         public Dictionary<long, Vector3D> Known;
-        public HashSet<long> ZonesInside;
         public Vector3D Start;
         public Vector3D Way;
         public double Meters;
@@ -71,6 +73,9 @@ internal static partial class GhostGrids
     private const int PushLookMs = 100;
     private const int PushTries = 3;
     private const int PushPauseMs = 300_000;
+
+    /// <summary>Meters a slide may be off its straight way at the edge of a safe zone.</summary>
+    private const double PushZoneSlack = 0.2;
 
     /// <summary>A unit no refusal was heard of for this long is forgotten.</summary>
     private const int PushForgetMs = 5000;
@@ -232,28 +237,20 @@ internal static partial class GhostGrids
                     new PushSearch.Obstacle(
                         CellsOf(other),
                         other.PositionComp.WorldAABB,
-                        IsGhost(other)
+                        IsGhost(other),
+                        other.EntityId
                     )
                 );
-        push.ZonesInside = new HashSet<long>();
-        List<BoundingBoxD> zones = new();
-        foreach (MySafeZone zone in MySessionComponentSafeZones.SafeZones)
-            if (!zone.Enabled || zone.MarkedForClose)
-                continue;
-            else if (Holds(zone, box))
-                push.ZonesInside.Add(zone.EntityId);
-            else
-                zones.Add(zone.PositionComp.WorldAABB);
         Vector3D down = (Vector3D)
             MyGravityProviderSystem.CalculateNaturalGravityInPoint(box.Center);
-        PushSearch search = new(
+        push.Finder = new PushSearch(
             grids.Select(grid => new PushSearch.Obstacle(
                 CellsOf(grid),
                 grid.PositionComp.WorldAABB,
                 false
             )),
             others,
-            zones,
+            ZonesNear(reach),
             Shifts()
                 .Select(way => (Vector3D)way)
                 .Where(way =>
@@ -265,7 +262,7 @@ internal static partial class GhostGrids
         push.Start = grids[0].PositionComp.GetPosition();
         push.Asked = false;
         push.Phase = PushPhase.Searching;
-        push.Search = Task.Run(search.Run);
+        push.Search = Task.Run(push.Finder.Run);
     }
 
     /// <summary>A copy of the grid's blocks for the worker thread, which builds the cell lookup from it.</summary>
@@ -287,8 +284,27 @@ internal static partial class GhostGrids
         };
     }
 
-    private static bool Holds(MySafeZone zone, BoundingBoxD box) =>
-        Enumerable.Range(0, 8).All(corner => zone.Contains(box.GetCorner(corner)));
+    private static List<(long, PushSearch.Zone)> ZonesNear(BoundingBoxD box) =>
+        MySessionComponentSafeZones
+            .SafeZones.Where(zone =>
+                zone.Enabled && !zone.MarkedForClose && zone.PositionComp.WorldAABB.Intersects(box)
+            )
+            .Select(zone =>
+            {
+                bool sphere = zone.Shape == MySafeZoneShape.Sphere;
+                MatrixD world = zone.WorldMatrix;
+                if (!sphere)
+                    world.Translation = zone.PositionComp.WorldAABB.Center;
+                return (
+                    zone.EntityId,
+                    new PushSearch.Zone(
+                        world,
+                        sphere ? Vector3D.Zero : (Vector3D)zone.PositionComp.LocalAABB.HalfExtents,
+                        sphere ? zone.Radius : 0
+                    )
+                );
+            })
+            .ToList();
 
     private static bool TakeWay(long unit, Push push, List<MyCubeGrid> grids, long nowMs, int mps)
     {
@@ -318,10 +334,15 @@ internal static partial class GhostGrids
         push.UntilMs = nowMs + TimeFor(push.Meters, mps);
         push.LastLookMs = 0;
         Log(
-            $"unit {unit} slides out of another node's grid: {push.Meters:F1} m along {push.Way.ToString("F2")} ({found.Tests} tests, {found.Ms} ms)"
+            $"unit {unit} slides out of {string.Join(", ", push.Finder.In.Select(GhostLabel))}: {push.Meters:F1} m along {push.Way.ToString("F2")} ({found.Tests} tests, {found.Ms} ms)"
         );
         return true;
     }
+
+    private static string GhostLabel(long grid) =>
+        ByEntity.TryGetValue(grid, out Ghost ghost)
+            ? $"grid {ghost.SourceGrid} of {ghost.Source}"
+            : $"grid {grid}";
 
     private static long TimeFor(double meters, int mps) => 2000 + (long)(meters / mps * 2000);
 
@@ -366,7 +387,8 @@ internal static partial class GhostGrids
         if (nowMs - push.LastLookMs >= PushLookMs)
         {
             push.LastLookMs = nowMs;
-            push.InTheWay = SomethingAhead(push, grids, heading);
+            double left = back ? gone : push.Meters - gone;
+            push.InTheWay = SomethingAhead(push, grids, heading * Math.Min(left, 1));
             if (push.InTheWay)
                 // Waiting costs no time of the way.
                 push.UntilMs += PushLookMs;
@@ -430,14 +452,16 @@ internal static partial class GhostGrids
         );
         if (BodyNear(ahead.GetInflated(0.5)))
             return true;
-        foreach (MySafeZone zone in MySessionComponentSafeZones.SafeZones)
-            if (
-                zone.Enabled
-                && !push.ZonesInside.Contains(zone.EntityId)
-                && zone.PositionComp.WorldAABB.Intersects(ahead)
-                && !zone.PositionComp.WorldAABB.Intersects(box)
+        // All zones within reach of the start, as the way back is held to the same limits.
+        Vector3D moved = grids[0].PositionComp.GetPosition() - push.Start;
+        if (
+            push.Finder.ZoneInTheWay(
+                ZonesNear(box.GetInflated(PushSearch.Reach)),
+                moved + heading,
+                PushZoneSlack
             )
-                return true;
+        )
+            return true;
         List<MyEntity> near = new();
         MyEntities.GetTopMostEntitiesInBox(ref ahead, near);
         foreach (MyEntity entity in near)

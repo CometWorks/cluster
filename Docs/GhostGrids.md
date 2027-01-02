@@ -375,7 +375,9 @@ player's grinder pit for hours, and every takeover was refused. So one of them s
   an older version ignores the field, and the units stay as they are.
 - After a second at rest, a worker thread looks for the shortest straight way that ends clear of every grid
   (`PushSearch`, in 26 directions, up to 30 m). The unit passes only through the ghosts it is in already. It enters no
-  other grid, real or ghost, and no safe zone that it isn't fully inside of, and never goes down in natural gravity.
+  other grid, real or ghost, and never goes down in natural gravity.
+- A grid that is wholly in a safe zone stays wholly in it. One that is outside doesn't go in, and one that is partly in
+  goes no deeper. A unit that can't get out under these rules stays where it is.
 - The unit slides at `ghost.pushOutMps` and stops there for 10 s. The takeover waits for that stop, so the unit
   doesn't drift on after it. One that was not taken over by then is lowered back in natural gravity, so that it
   doesn't fall.

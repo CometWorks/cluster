@@ -380,6 +380,7 @@ into a grinder pit of node-2 on the Earth fixture and checks that they slide out
 small and large ones, several at once, a large pit, one on thrusters, one that its autopilot holds in place, one with a
 rotor, a docked pair, and one with a player in it (that case starts a client). Others have to stay: somebody stands
 beside the ship or comes near while it slides, node-2 never takes it, or its landing gear is locked to the ground.
+Three cases check that a ship keeps to the safe zone it is in, and that one partly in a zone still gets out.
 `--arm stay` shows the behavior before the change, and `--arm force` what a takeover inside the pit does.
 
 The SE-3069 cases (suite row `P2-START-BODIES`) start a ship in place on node-2 and check that its blocks' bodies are

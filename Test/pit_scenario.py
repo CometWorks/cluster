@@ -19,6 +19,9 @@ flipped; as long as it did not get there, its next grant follows when the last o
   player     a player sits in the ship: still seated, unhurt and on node-2 after it
   person     somebody stands beside the ship: it does not move
   zone       a safe zone right above the pit: the ship does not enter it
+  inside     a ship in a safe zone hardly larger than itself: it stays in the zone
+  in-large   a ship in a larger safe zone: it gets out of the pit and stays in the zone
+  half-in    a ship that is partly in a safe zone: it gets out
   returned   node-2 never takes the ship over: it is lowered to where it was and not dropped
   walk-in    somebody comes beside the ship while it slides: it stops, and doesn't come down on them
   held       a ship whose landing gear is locked to the ground: it gives up after three ways and stays locked
@@ -83,6 +86,15 @@ CASES = {
     "player": {"ships": [(0.0, DRONE)], "player": True},
     "person": {"ships": [(0.0, SMALL)], "person": True, "stays": True},
     "zone": {"ships": [(0.0, SMALL)], "zone": True},
+    "inside": {
+        "ships": [(0.0, DRONE)],
+        "depth": 6.0,
+        "pit": {"half": 7, "layers": 3, "walls": 0},
+        "holds": (0.0, 3.0, 10),
+        "stays": True,
+    },
+    "in-large": {"ships": [(0.0, DRONE)], "holds": (0.0, 3.0, 25)},
+    "half-in": {"ships": [(0.0, DRONE)], "holds": (11.0, 2.0, 10), "partly": True},
     "returned": {"ships": [(0.0, DRONE)], "stays": True, "fault": True},
     "walk-in": {"ships": [(0.0, DRONE)], "stays": True, "walk": True},
     "held": {"gear": True, "stays": True, "seconds": 75},
@@ -159,10 +171,12 @@ def on_planet(bench, site: Site, index: int, case: dict) -> tuple[dict, list[dic
     held = 0
     if case.get("gear"):
         # Not every slope gives the gear a hold.
-        for dz in (40.0, 80.0, 120.0, 160.0, 200.0):
+        for dz in range(40, 640, 40):
             at = site.at(x, dz)
             if held := spawn_locked(bench, at, "held"):
                 break
+        else:
+            raise RuntimeError("no slope here gives the landing gear a hold")
     depth = case.get("depth", 1.0)
     pit = post(
         bench,
@@ -173,6 +187,23 @@ def on_planet(bench, site: Site, index: int, case: dict) -> tuple[dict, list[dic
     )
     if held:
         return pit, [{"grid": held}]
+    if case.get("holds"):
+        # There before the ship, and open to everybody: one that isn't throws the ship out.
+        right, up, radius = case["holds"]
+        middle = case["middle"] = [at[0] + right, at[1] + up, at[2]]
+        route = "/block-test-admin-safezone"
+        zone = post(bench, N1, route, middle, op="create")["zone"]
+        post(
+            bench,
+            N1,
+            route,
+            op="update",
+            id=zone,
+            radius=radius,
+            allowed="All",
+            open="true",
+        )
+        time.sleep(3)
     made = []
     for dx, (sx, sy, sz) in case["ships"]:
         level = at[1] if "up" in case else site.at(x + dx, 0.0)[1]
@@ -194,6 +225,13 @@ def on_planet(bench, site: Site, index: int, case: dict) -> tuple[dict, list[dic
             )
         )
     return pit, made
+
+
+def reach(bench, name: str, grid: int, case: dict) -> float:
+    """How far the ship's farthest corner is from the middle of the case's safe zone."""
+    x, y, z = case["middle"]
+    path = f"/pit-test-reach?grid={grid}&x={x}&y={y}&z={z}"
+    return node(bench, name, path)["meters"]
 
 
 def run_case(bench, site: Site, index: int, name: str, arm: str) -> None:
@@ -266,6 +304,8 @@ def run_case(bench, site: Site, index: int, name: str, arm: str) -> None:
     start = [entity(bench, N1, ship["grid"]) for ship in ships]
     health = (_character(api) or {}).get("health") if case.get("player") else None
     failed = flips(bench, N1)["pushOut"]["failed"]
+    farthest = reach(bench, N1, ships[0]["grid"], case) if case.get("holds") else 0.0
+    before = farthest
     asked = time.time()
     taken: list[float | None] = [None] * len(ships)
     flipped: dict[int, int] = {}
@@ -286,6 +326,8 @@ def run_case(bench, site: Site, index: int, name: str, arm: str) -> None:
             fastest = max(fastest, now.get("speed", 0))
             if "position" in now:
                 highest = max(highest, now["position"][1] - start[i]["position"][1])
+            if case.get("holds"):
+                farthest = max(farthest, reach(bench, N1, grid, case))
             if case.get("keep"):
                 kept = post(bench, N1, "/pit-test-station-keep", grid=grid)["on"]
             if case.get("walk") and highest > 1.5 and not walked:
@@ -384,6 +426,18 @@ def run_case(bench, site: Site, index: int, name: str, arm: str) -> None:
         bench.check(f"{name}: the gear is still locked", locked(state))
         gave_up = flips(bench, N1)["pushOut"]["failed"] - failed
         bench.check(f"{name}: it gave up once", gave_up == 1, str(gave_up))
+    if case.get("holds"):
+        radius = case["holds"][2]
+        owner = N2 if taken[0] is not None else N1
+        farthest = max(farthest, reach(bench, owner, ships[0]["grid"], case))
+        reached = f"{before:.2f} -> {farthest:.2f} m of {radius}"
+        if case.get("partly"):
+            bench.check(
+                f"{name}: it began partly in the zone", before > radius, reached
+            )
+        else:
+            bench.check(f"{name}: it began in the zone", before < radius, reached)
+            bench.check(f"{name}: it never left the zone", farthest < radius, reached)
     if case.get("zone"):
         bench.check(f"{name}: below the zone", highest < 1.0, f"{highest:.2f} m up")
     same = blocks(bench, N2, pit["grid"])
@@ -433,7 +487,20 @@ def scenario_of(selected: list[str], arm: str):
 
 #: The suite's run: without the client and the cases that only repeat others.
 p2_pit = scenario_of(
-    ["small", "drone", "two", "big", "hover", "rotor", "person", "returned"], "push"
+    [
+        "small",
+        "drone",
+        "two",
+        "big",
+        "hover",
+        "rotor",
+        "person",
+        "returned",
+        "inside",
+        "in-large",
+        "half-in",
+    ],
+    "push",
 )
 SCENARIOS_PIT = {
     "P2-PIT": (

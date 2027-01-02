@@ -1287,9 +1287,16 @@ foreach (
         );
     PushSearch.Result Way(
         IEnumerable<PushSearch.Obstacle> others,
-        IEnumerable<BoundingBoxD>? zones = null,
+        IEnumerable<PushSearch.Zone>? zones = null,
         IEnumerable<PushSearch.Obstacle>? unit = null
-    ) => new PushSearch(unit ?? [Part(a)], others, zones ?? [], ways, 0.05f).Run();
+    ) =>
+        new PushSearch(
+            unit ?? [Part(a)],
+            others,
+            (zones ?? []).Select((zone, i) => ((long)i, zone)),
+            ways,
+            0.05f
+        ).Run();
     // Ships of 7.5 m, so 5 m inside a ghost to the right of it means out to the left after 5 m.
     PushSearch.Obstacle inGhost = Part(Other(-5), ghost: true);
     Check(
@@ -1308,8 +1315,52 @@ foreach (
         "push-out: a grid it lies on does not hold it",
         Way([inGhost, touched]) is { Meters: 5 } along && along.Way == Vector3D.Left
     );
-    BoundingBoxD zone = new(new Vector3D(980, -5, -5), new Vector3D(995, 5, 5));
-    Check("push-out: not into a safe zone", Way([inGhost], [zone]).Way != Vector3D.Left);
+    PushSearch.Zone Sphere(double x, double radius, double y = 0) =>
+        new(At(1000 + x, y), default, radius);
+    PushSearch.Zone Cube(double x, double half) => new(At(1000 + x), new Vector3D(half), 0);
+    // The ship reaches 3.75 m from 1000 to each side, and its corners 6.5 m.
+    foreach (
+        var (name, round) in new (string, Func<double, double, PushSearch.Zone>)[]
+        {
+            ("round", (x, size) => Sphere(x, size)),
+            ("square", Cube),
+        }
+    )
+    {
+        Check(
+            $"push-out: not into a {name} safe zone",
+            Way([inGhost], [round(-12, 6)]).Way != Vector3D.Left
+        );
+        Check(
+            $"push-out: a {name} zone that holds the ship keeps it",
+            Way([inGhost], [round(0, 7)]).Meters == 0,
+            Way([inGhost], [round(0, 7)]).ToString()
+        );
+        Check(
+            $"push-out: within a large {name} zone it gets out",
+            Way([inGhost], [round(0, 20)]) is { Meters: 5 } within && within.Way == Vector3D.Left
+        );
+        Check(
+            $"push-out: partly in a {name} zone, it leaves that",
+            Way([inGhost], [round(8, 7)]) is { Meters: 5 } leaves && leaves.Way == Vector3D.Left
+        );
+        Check(
+            $"push-out: partly in a {name} zone, it goes no deeper",
+            Way([inGhost], [round(-8, 7)]) is { Meters: > 0 } other && other.Way != Vector3D.Left
+        );
+    }
+    MatrixD slanted = MatrixD.CreateRotationZ(Math.PI / 4);
+    slanted.Translation = At(1000).Translation;
+    Check(
+        "push-out: a turned box zone keeps the ship, too",
+        Way([inGhost], [new PushSearch.Zone(slanted, new Vector3D(7), 0)]).Meters == 0
+            && Way([inGhost], [new PushSearch.Zone(slanted, new Vector3D(12), 0)]).Meters == 5
+    );
+    Check(
+        "push-out: a zone keeps each grid of the unit it holds",
+        Way([inGhost], [Sphere(0, 7)], [Part(a), Part(Grid(large, At(1000, 7.5), ship))]).Meters
+            == 0
+    );
     Check(
         "push-out: every grid of the unit gets out",
         Way([inGhost], unit: [Part(a), Part(Grid(large, At(1000, 7.5), ship))])

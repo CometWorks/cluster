@@ -19,7 +19,8 @@ namespace ClusterTestPlugin;
 /// (<c>pilot=false</c>: an empty one). With thrust it has batteries, a gyro, a remote control and atmospheric thrusters
 /// in all directions, and its dampeners are on.
 /// <c>POST /pit-test-station-keep?grid=</c> has the autopilot of its remote
-/// control hold it where it is.
+/// control hold it where it is. <c>GET /pit-test-reach?grid=&amp;x=&amp;y=&amp;z=</c> has the meters from there to the
+/// farthest block corner of the grid.
 /// </summary>
 internal static class PitTestRoutes
 {
@@ -54,6 +55,20 @@ internal static class PitTestRoutes
             {
                 long grid = TestRoutes.Long(context, "grid");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => StationKeep(grid)));
+            }
+        );
+        TestRoutes.Add(
+            "GET",
+            "/pit-test-reach",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                Vector3D from = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Reach(id, from)));
             }
         );
     }
@@ -191,6 +206,25 @@ internal static class PitTestRoutes
         autopilot.SetCollisionAvoidance(false);
         autopilot.SetAutoPilotEnabled(true);
         return new { on = autopilot.IsAutoPilotEnabled, working = remote.IsWorking };
+    }
+
+    private static object Reach(long id, Vector3D from)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        double most = 0;
+        foreach (var block in grid.GetBlocks())
+        {
+            BoundingBoxD box = new(
+                ((Vector3D)block.Min - 0.5) * grid.GridSize,
+                ((Vector3D)block.Max + 0.5) * grid.GridSize
+            );
+            for (int i = 0; i < 8; i++)
+                most = Math.Max(
+                    most,
+                    (Vector3D.Transform(box.GetCorner(i), grid.WorldMatrix) - from).Length()
+                );
+        }
+        return new { meters = most };
     }
 
     private static object Made(MyCubeGrid grid) =>
