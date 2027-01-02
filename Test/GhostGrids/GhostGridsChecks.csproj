@@ -20,6 +20,7 @@
     <Compile Include="../../Shared/Cluster/UnitNodeState.cs" Link="UnitNodeState.cs" />
     <Compile Include="../../Shared/Cluster/UnitOverlap.cs" Link="UnitOverlap.cs" />
     <Compile Include="../../Shared/Cluster/PushSearch.cs" Link="PushSearch.cs" />
+    <Compile Include="../../Shared/Cluster/WayBack.cs" Link="WayBack.cs" />
     <Compile Include="../../Shared/Cluster/UnitServiceRegroup.cs" Link="UnitServiceRegroup.cs" />
     <Compile Include="../../Shared/Cluster/WeaponRelay.cs" Link="WeaponRelay.cs" />
     <Reference Include="VRage.Math" HintPath="$(Dedicated64Dir)VRage.Math.dll" />

@@ -1965,6 +1965,116 @@ foreach (
     );
 }
 
+// SE-3526: where a ship that went through a wall goes back to (WayBack). It flies along X; a place is free
+// unless it is in one of the walls.
+{
+    string Back(double stuck, double[] places, params (double From, double To)[] walls)
+    {
+        WayBack way = new();
+        foreach (double x in places)
+            way.Add(MatrixD.CreateTranslation(x, 0, 0), 0);
+        way.Passed(
+            MatrixD.CreateTranslation(stuck, 0, 0),
+            [Vector3D.Zero],
+            (_, _) => true,
+            (from, to) =>
+                walls.Any(wall =>
+                    from.X < wall.From && to.X > wall.From || from.X > wall.To && to.X < wall.To
+                ),
+            _ => true
+        );
+        return
+            way.Find(
+                new Vector3D(stuck, 0, 0),
+                by => !walls.Any(wall => stuck + by.X >= wall.From && stuck + by.X <= wall.To)
+            )
+                is { } move
+            ? (stuck + move.X).ToString("F2", System.Globalization.CultureInfo.InvariantCulture)
+            : "none";
+    }
+
+    Check("way back: close to the wall it is stuck in", Back(10, [0, 5], (8.1, 12)) == "8.00");
+    Check(
+        "way back: in front of the first wall, not between two",
+        Back(10, [0, 2], (4.1, 5), (8, 12)) == "4.00"
+    );
+    Check(
+        "way back: an older place when it doesn't fit at the newest",
+        Back(10, [0, 7], (6, 12)) == "5.75"
+    );
+    Check(
+        "way back: out of a closed room it got into",
+        Back(10, [0, 2, 7, 9], (4.1, 5), (12, 13)) == "4.00"
+    );
+    // A wall from the origin along X, without thickness, and a ship at each of the places in turn.
+    bool Behind(params (double X, double Y)[] places) => IsBehind(true, places);
+    bool IsBehind(bool solid, params (double X, double Y)[] places)
+    {
+        WayBack way = new();
+        foreach ((double x, double y) in places[..^1])
+            way.Add(MatrixD.CreateTranslation(x, y, 0), 0);
+        return way.Passed(
+            MatrixD.CreateTranslation(places[^1].X, places[^1].Y, 0),
+            [Vector3D.Zero],
+            (_, _) => true,
+            (from, to) =>
+                from.Y * to.Y < 0 && from.X + (to.X - from.X) * from.Y / (from.Y - to.Y) > 0,
+            _ => solid
+        );
+    }
+
+    Check("way back: behind a wall", Behind((5, 9), (5, 3), (5, -3)));
+    Check("way back: behind a wall and on along it", Behind((5, 9), (5, 3), (5, -3), (20, -3)));
+    Check("way back: it dipped into the wall", !Behind((5, 9), (5, 3), (5, -1), (5, 2)));
+    Check(
+        "way back: around the end of the wall",
+        !Behind((5, 9), (5, 3), (-4, 1), (-4, -3), (5, -3))
+    );
+    Check(
+        "way back: it dipped into the wall and went around its end",
+        !Behind((5, 9), (5, 3), (5, -1), (5, 2), (-4, 1), (-4, -3), (5, -3))
+    );
+    {
+        WayBack way = new();
+        for (int i = 0; i < 10; i++)
+            way.Add(MatrixD.CreateTranslation(i * 2, 0, 0), i * 100);
+        way.ForgetBefore(700);
+        Check("way back: forgets what is older", way.Count == 3);
+    }
+    Check(
+        "way back: an empty corner of a wheel's cell is behind the wall",
+        !IsBehind(false, (5, 9), (5, 3), (5, -3))
+    );
+    {
+        // At 100 m/s, ten looks a second.
+        int Kept(double step, long ms = 100)
+        {
+            WayBack way = new();
+            for (int i = 0; i < 3; i++)
+            {
+                way.Seen(new Vector3D(i * 10, 0, 0), i * 100, 100);
+                way.Add(MatrixD.CreateTranslation(i * 10, 0, 0), i * 100);
+            }
+            way.Seen(new Vector3D(20 + step, 0, 0), 200 + ms, 100);
+            return way.Count;
+        }
+        Check("way back: a ship at full speed keeps its places", Kept(10) == 3);
+        Check("way back: also when the frames catch up", Kept(10, 20) == 3);
+        Check("way back: also after a server lag", Kept(50, 500) == 3);
+        Check("way back: a ship that jumped has none", Kept(9000) == 0);
+    }
+    Check("way back: none without a place", Back(10, [], (8, 12)) == "none");
+    Check("way back: none when it fits nowhere", Back(10, [0, 5], (-1, 12)) == "none");
+    Check(
+        "way back: old places are dropped",
+        Back(100, [.. Enumerable.Range(0, 40).Select(i => i * 2.0)], (1, 200)) == "none"
+    );
+    Check(
+        "way back: a ship that hovers keeps its older place",
+        Back(10, [0, 6, 6.1, 6.2, 6.3], (6.05, 12)) == "6.00"
+    );
+}
+
 // SE-3029: which resting bodies stay awake because a moving one may be in their island (RestIslands).
 {
     // Boxes of 10 m in a row along X, by the gaps between them.
