@@ -1434,6 +1434,12 @@ internal static partial class KeptView
             m_standing = false;
         }
         view.Seating[replicable] = 0;
+        // A client that still loads the seat keeps its events until then: the pilot sits in the frame the seat comes in.
+        if (
+            MyExternalReplicable.FindByObject(seat) is IMyReplicable block
+            && client.IsReplicablePending(block)
+        )
+            TellSeated(client.State.EndpointId.Id.Value, seat, pilot);
         Count("pilotsSeated");
         return true;
     }
@@ -1458,6 +1464,39 @@ internal static partial class KeptView
                 view.Kept.Add(grid.EntityId);
         }
     }
+
+    /// <summary>SE-3497, game thread: the data of a ghost grid is being written for a client without the puppet in one of
+    /// its seats. True: the puppet goes to that client as a body of its own (<see cref="SeatInKeptGrid"/>). False while
+    /// views aren't kept: then it has to be in the data.</summary>
+    internal static bool PilotLeftOut(MyCubeGrid grid, MyCharacter puppet)
+    {
+        if (!Enabled)
+            return false;
+        ulong clientId = MyReplicationLayer.CurrentSerializationDestinationEndpoint.Id.Value;
+        View view = ViewOf(clientId);
+        view.Kept.Add(grid.EntityId);
+        // It stood at the seat while the grid was queued, so the client has it already and isn't given it again.
+        if (
+            TryClient(Server(), clientId, out MyClient client)
+            && MyExternalReplicable.FindByObject(puppet) is IMyReplicable body
+            && client.Replicables.ContainsKey(body)
+        )
+            view.Seating[body] = 0;
+        return true;
+    }
+
+    private static void TellSeated(ulong clientId, MyCockpit seat, MyCharacter pilot) =>
+        GridBlocks.Only(
+            clientId,
+            () =>
+                MyMultiplayer.RaiseEvent(
+                    seat,
+                    x => x.NotifyClientPilotChanged,
+                    pilot.EntityId,
+                    seat.m_pilotRelativeWorld,
+                    seat.m_sitAnimation
+                )
+        );
 
     private static bool m_standing;
 
@@ -1502,17 +1541,7 @@ internal static partial class KeptView
             view.Seating.Remove(pilot);
             // First, or the client would put the old one out of the seat, onto its feet.
             Succeed(body.GetPlayerIdentityId());
-            GridBlocks.Only(
-                clientId,
-                () =>
-                    MyMultiplayer.RaiseEvent(
-                        seat,
-                        x => x.NotifyClientPilotChanged,
-                        body.EntityId,
-                        seat.m_pilotRelativeWorld,
-                        seat.m_sitAnimation
-                    )
-            );
+            TellSeated(clientId, seat, body);
         }
         if (!view.ByKey.Values.Any(held => held.State.IsBody))
             return;
