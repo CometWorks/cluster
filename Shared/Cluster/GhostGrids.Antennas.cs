@@ -67,7 +67,10 @@ internal static partial class GhostGrids
                 LeaveAntennaSystem(laser, broadcaster);
             if (broadcaster.Receiver is not { } receiver)
                 continue;
-            receiver.Enabled = on == true && broadcaster is MyRadioBroadcaster;
+            receiver.Enabled =
+                broadcaster is MyRadioBroadcaster
+                    ? on == true
+                    : IsRegisteredLaser(block.EntityId, broadcaster);
             m_ghostReceivers.Add(receiver);
         }
         // After all of them are switched: each finds the others.
