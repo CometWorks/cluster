@@ -51,18 +51,23 @@ CONSTANTS
                     \* units as they are meanwhile. FALSE: it plans a new one from what it holds then.
     StopGuard,      \* TRUE: the owner looks for grids docked to the unit, but not in it, once more when it stops
                     \* the unit. FALSE: only when it announces the stop, so one that docks after that stays.
+    MaxUnloads,     \* units unloaded because nobody is near them, each loaded again later
+    ParkGuard,      \* TRUE: the owner parks a unit for an unload only while every grid docked to it is in it.
+                    \* FALSE: it parks the grids it counts, so one that docked since the last unit pass stays.
     ReconcileGuard  \* SE-2965: TRUE: the reconcile of a unit the node does not own closes the unit's root
                     \* grid only while the node counts that grid in the unit or in none. FALSE: whenever
                     \* the root grid is simulated here, also as a grid of the unit it was merged into.
 
 ASSUME /\ Grids \subseteq Nat /\ 0 \notin Grids
-       /\ {MaxOps, MaxCloses, MaxCrashes, MaxFlips, MaxDrops, MaxReconciles, MaxLostAnswers} \subseteq Nat
+       /\ {MaxOps, MaxCloses, MaxCrashes, MaxFlips, MaxDrops, MaxReconciles, MaxLostAnswers,
+           MaxUnloads} \subseteq Nat
        /\ AtomicRegroup \in BOOLEAN /\ HeldGuard \in BOOLEAN /\ HoldToEnd \in BOOLEAN
        /\ RestGroups \in BOOLEAN /\ Hysteresis \in BOOLEAN /\ EndGuard \in BOOLEAN
        /\ ReconcileGuard \in BOOLEAN /\ CloseWitness \in BOOLEAN /\ ResendRegroup \in BOOLEAN
-       /\ StopGuard \in BOOLEAN
+       /\ StopGuard \in BOOLEAN /\ ParkGuard \in BOOLEAN
 
 None == "none"
+Offline == "offline"   \* the owner of an unloaded unit: no node has it, its save waits for a load
 
 VARIABLES
     alive,      \* node -> process is up
@@ -86,10 +91,11 @@ VARIABLES
     queued,     \* SE-2965: node -> the units with a reconcile queued for the game thread
     recs,       \* reconciles queued so far (budget)
     out,        \* SE-3102: node -> the regroup the Registry took and the node still sends, or NoRegroup
-    losses      \* answers lost so far (budget)
+    losses,     \* answers lost so far (budget)
+    unloads     \* unloads so far (budget)
 
 vars == <<alive, world, rest, close, label, view, held, owner, ep, next, save, granted, built, dead, saved,
-          wrote, lost, ops, closes, crashes, flips, drops, queued, recs, out, losses>>
+          wrote, lost, ops, closes, crashes, flips, drops, queued, recs, out, losses, unloads>>
 
 NoWrite == <<None, 0>>
 
@@ -154,6 +160,7 @@ Init ==
     /\ recs = 0
     /\ out = [n \in Nodes |-> NoRegroup]
     /\ losses = 0
+    /\ unloads = 0
 
 -----------------------------------------------------------------------------
 (* What happens to the grids on a node (the game) *)
@@ -315,7 +322,7 @@ AnswerLost(n) ==
     /\ losses < MaxLostAnswers
     /\ Take(n, FALSE)
     /\ losses' = losses + 1
-    /\ UNCHANGED <<queued, recs>>
+    /\ UNCHANGED <<queued, recs, unloads>>
 
 \* The same request again finds its parts done, and the node follows the answer. Grids may have docked,
 \* come apart or closed since: the next pass sorts those out.
@@ -331,7 +338,7 @@ Answered(n) ==
     /\ lost' = [lost EXCEPT ![n] = @ \ o.ended]
     /\ out' = [out EXCEPT ![n] = NoRegroup]
     /\ UNCHANGED <<alive, world, rest, close, owner, ep, next, save, granted, built, dead, saved, wrote, ops,
-                   closes, crashes, flips, drops, queued, recs, losses>>
+                   closes, crashes, flips, drops, queued, recs, losses, unloads>>
 
 \* The heartbeat names the node the owner of a unit it has no answer for yet.
 HearOwner(n, u) ==
@@ -552,7 +559,46 @@ RunReconcile(n, u) ==
     /\ UNCHANGED <<alive, view, held, owner, ep, next, save, granted, built, dead, saved, wrote, ops,
                    closes, crashes, flips, drops, recs>>
 
-\* Everything but the reconciles.
+(* The unload of a unit nobody is near, and its load (GhostFlip.tla has the messages) *)
+
+\* The owner parks the unit: it saves the final state, closes the grids, and the Registry takes the unit
+\* offline at a new epoch. One step: a refused park changes nothing.
+Unload(n, u) ==
+    LET s == GridsOf(n, u) IN
+    /\ unloads < MaxUnloads
+    /\ alive[n]
+    /\ u \notin OutUnits(n)
+    /\ owner[u] = n /\ view[n][u] = ep[u] /\ granted[u] = None
+    /\ s # {} /\ (ParkGuard => \A g \in s : Comp(n, g) \subseteq s)
+    /\ world' = [world EXCEPT ![n] = {C \ s : C \in @} \ {{}}]
+    /\ rest' = [rest EXCEPT ![n] = {p \in @ : p \cap s = {}}]
+    /\ close' = [close EXCEPT ![n] = {p \in @ : p \cap s = {}}]
+    /\ label' = [label EXCEPT ![n] = [g \in Grids |-> IF g \in s THEN 0 ELSE @[g]]]
+    /\ view' = [view EXCEPT ![n][u] = 0]
+    /\ owner' = [owner EXCEPT ![u] = Offline]
+    /\ ep' = [ep EXCEPT ![u] = next[u]]
+    /\ next' = [next EXCEPT ![u] = @ + 1]
+    /\ save' = [save EXCEPT ![u] = s]
+    /\ saved' = saved \cup s
+    /\ wrote' = [wrote EXCEPT ![u] = <<n, ep[u]>>]
+    /\ lost' = [lost EXCEPT ![n] = @ \ {u}]
+    /\ unloads' = unloads + 1
+    /\ UNCHANGED <<alive, held, granted, built, dead, ops, closes, crashes, flips, drops, queued, recs, out,
+                   losses>>
+
+\* Somebody is near again: a live node gets the unit at a new epoch and resumes it from the save (Resume).
+Load(m, u) ==
+    /\ alive[m]
+    /\ owner[u] = Offline
+    /\ owner' = [owner EXCEPT ![u] = m]
+    /\ ep' = [ep EXCEPT ![u] = next[u]]
+    /\ next' = [next EXCEPT ![u] = @ + 1]
+    /\ view' = [view EXCEPT ![m][u] = next[u]]
+    /\ UNCHANGED <<alive, world, rest, close, label, held, save, granted, built, dead, saved, wrote, lost, ops,
+                   closes, crashes, flips, drops, queued, recs, out, losses, unloads>>
+
+-----------------------------------------------------------------------------
+\* Everything but the reconciles and the unloads.
 Step ==
     \/ \E n \in Nodes, g \in Grids : Build(n, g) \/ Close(n, g)
     \/ \E n \in Nodes : Link(n) \/ Unlink(n) \/ Land(n) \/ Lift(n) \/ Depart(n) \/ Regroup(n)
@@ -566,10 +612,11 @@ Next ==
     \/ /\ Step
        /\ queued' = [n \in Nodes |-> IF alive'[n] THEN queued[n] ELSE {}]
        /\ out' = [n \in Nodes |-> IF alive'[n] THEN out[n] ELSE NoRegroup]
-       /\ UNCHANGED <<recs, losses>>
+       /\ UNCHANGED <<recs, losses, unloads>>
     \/ /\ \E n \in Nodes, u \in Grids : QueueReconcile(n, u) \/ RunReconcile(n, u)
-       /\ UNCHANGED <<out, losses>>
+       /\ UNCHANGED <<out, losses, unloads>>
     \/ \E n \in Nodes : AnswerLost(n) \/ Answered(n)
+    \/ \E n \in Nodes, u \in Grids : Unload(n, u) \/ Load(n, u)
 
 Spec == Init /\ [][Next]_vars
 
@@ -581,7 +628,7 @@ NodeSymmetry == Permutations(Nodes)
 TypeOK ==
     /\ \A n \in Nodes : \A g \in Grids : label[n][g] \in Grids \cup {0}
     /\ \A n \in Nodes : rest[n] \subseteq close[n]
-    /\ \A u \in Grids : owner[u] \in Nodes \cup {None} /\ save[u] \subseteq Grids
+    /\ \A u \in Grids : owner[u] \in Nodes \cup {None, Offline} /\ save[u] \subseteq Grids
     /\ \A u \in Grids : granted[u] \in Nodes \cup {None}
     /\ \A u \in Grids : wrote[u][1] \in Nodes \cup {None}
     /\ \A n \in Nodes : queued[n] \subseteq Grids
@@ -622,6 +669,11 @@ LabelOwned ==
 WholeFlip ==
     [][\A u \in Grids : Flip(u) =>
          \A C \in world[owner[u]] : C \in world'[owner[u]] \/ C \in world'[granted[u]]]_vars
+
+\* U9: an unload takes every grid that is docked to the unit: none stays loaded while the rest of its component
+\* goes offline.
+WholeUnload ==
+    [][\A n \in Nodes, u \in Grids : Unload(n, u) => world'[n] \subseteq world[n]]_vars
 
 \* U6 (Viktor's rule): a unit pass puts grids that rest on each other into one unit, so they are
 \* saved, loaded and flipped together: the pad is there before the ship on it gets physics.

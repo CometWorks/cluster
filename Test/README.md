@@ -133,6 +133,8 @@ a ghost; it prints the stream's bytes per second and both sides' game-thread cos
 SE-2852) flips such a station from node-1 to node-2 once per GhostFlip scenario: lost announcement and ack, an ack after
 T, the link cut before T, after the stop and before "started", each node killed, and two flips with the Registry's
 answers delayed. `joined-late` builds a rotor on the station between the announcement and T: its head must go along.
+`unload-joined` does the same between an unload order and the park, `unload-lobby-dock` unloads the lobby unit with a ship
+just docked to it, and `unload-outside` a ship docked to a station outside the units.
 `next-grant` (SE-3444) flips the unit again after a takeover that failed once the owner had stopped.
 `shadow-leftover` (SE-3446) does so while the target still has an open question about the failed one.
 Its SE-2880 cases unload the station (offline, nobody simulates it, then loaded on node-2 with the

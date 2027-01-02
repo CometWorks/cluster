@@ -37,8 +37,8 @@ internal static partial class GhostGrids
     /// starts the profiling.</summary>
     internal static bool ReadyToPark(long unit, long unload)
     {
-        // SE-2939: a unit docked to another unit's grids, or with a regroup on its way, parks once the unit pass has
-        // merged them: a park closes only the grids the unit counts.
+        // SE-2939: a unit with a regroup on its way parks once that is done: a park closes only the grids the unit
+        // counts. ParkUnit looks for docked grids that are not in the unit yet.
         if (LifecycleOn && Regrouping.ContainsKey(unit))
             return false;
         if (!ClusterConfig.GetBool("offline.compensate"))
@@ -163,6 +163,23 @@ internal static partial class GhostGrids
                         + " has no grid to park for unload "
                         + number
                         + ": it stays loaded"
+                );
+                RequestUnitPass();
+            }
+            return;
+        }
+        // A grid that docked since the last unit pass (a new rotor head, a ship) would stay loaded without the unit.
+        // The unit simulates on until the unit pass, asked for now, has taken it in; the Registry repeats the unload.
+        if (NeedsRegroup(unit, takenIn: true))
+        {
+            if (UnitService.Unpark(unit, number, again: true))
+            {
+                Log(
+                    "unit "
+                        + unit
+                        + " has a docked grid that is not in it yet: unload "
+                        + number
+                        + " waits for the unit pass"
                 );
                 RequestUnitPass();
             }

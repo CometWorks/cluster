@@ -157,7 +157,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `offer` message | `UnitReport.Offer` (`UnitOffer`: the unload and the saved stamp), on every heartbeat while parked and saved |
 | `RegOnOffer` | `GatewayRegistry.OnOffer`, from `OnUnitReport` |
 | `OnUnload`, `OnRefuse`, `ParkSave` | `UnitNodeState.Park`, `OnRefuse`, `OnParkSaved`; `GhostGrids.ParkUnit`, `ThawUnit`, `SaveParked` (`Shared/Cluster/GhostGrids.Offline.cs`) |
-| `Unpark` | `UnitNodeState.Unpark`, from `GhostGrids.ParkUnit` when the unit has no live grid; `TickPreparing` holds the park back before that while it has none |
+| `Unpark` | `UnitNodeState.Unpark`, from `GhostGrids.ParkUnit` when the unit has no live grid; `TickPreparing` holds the park back before that while it has none. An owner with a docked grid outside the unit also unparks, with `again: true`: every variable is then as before `OnUnload`, so here it is an unload message that arrives later. `UnitLifecycle.tla` has that check as `ParkGuard` |
 | Plugin state at park and regroup | `ParkUnit` captures the same hints as a flip. `DropParked` confirms departure and `ThawUnit` cancels it. Regroup saves and periodic saves carry built-in timers without notifying external handlers. |
 | `MayDrop` while parked | `GhostGrids.ParkedSaved` |
 
@@ -438,6 +438,8 @@ merge), else to a new unit named after its lowest grid.
 | `queued`, `QueueReconcile` | `UnitService.Reconcile`, after every heartbeat answer: `UnitNodeState.ReconcileLater` posted to the game thread for each unit the node has a state of |
 | `RunReconcile` and the `ReconcileGuard` switch | `GhostGrids.ReconcileUnit` for a node that doesn't own the unit: `UnitService.StateOf` answers ghost for a unit the node forgot (`UnitService.Forget`, from `GhostGrids.ApplyRegroup`), and `UnitNodeState.ClosesGrids(role, unit, countedIn)` closes the live root grid only while `UnitService.UnitOf` counts it in that unit or in none |
 | `Flip`'s guard, the `StopGuard` switch | `GhostGrids.NeedsRegroup`, asked in `TickFlip` before the announcement and at T. It looks at docked grids (`MyCubeGridGroups.Static.Physical`) and at a regroup on its way. The model's guard also holds back a unit with an unlocked ship resting on it; in the code such a ship can stay behind as a unit of its own until a pass joins the two |
+| `Unload`, `Load` | The unload and the load of a unit, one step each, bounded by `MaxUnloads`; `GhostFlip.tla` has the messages |
+| `Unload`'s guard, the `ParkGuard` switch | `GhostGrids.NeedsRegroup` with `takenIn`, asked in `ParkUnit` right before it takes the final state: docked grids that the unit pass takes in. A ship that only rests on the unit is no reason to wait |
 | `Grant`, `Flip`, `GiveBack`, `Crash`, `Restart`, `RegReassign` | `GhostFlip.tla` has them in full |
 
 ### Properties
@@ -452,6 +454,7 @@ merge), else to a new unit named after its lowest grid.
 | U6 | `RestTogether` | A unit pass puts grids that rest on each other into one unit, lock or no lock |
 | U7 | `NoFlap` | A unit pass never splits grids of one unit that are still within the leave gap |
 | U8 | `WholeFlip` | A flip never separates docked grids: each component of the source stays whole there or arrives whole |
+| U9 | `WholeUnload` | An unload never separates docked grids: the whole component goes offline |
 
 ### Runs
 
@@ -467,6 +470,8 @@ load that follows it, is now taken. With `CloseWitness = FALSE` `UnitsReconcile`
 states it had before the change. The passing runs with counts and `UnitsLeftBehind` were run on 2027-01-02 (Linux, 16 cores, 6
 workers, 8 GB heap) with `StopGuard`, which is on unless named. `UnitsValidated` and `UnitsCloseEnds` have the same
 states without that switch in the module: the counts listed here before were out of date.
+The `UnitsUnload` runs are from the same day, with 8 workers. `MaxUnloads` is 0 and `ParkGuard` on unless named, so the
+other runs explore the states they did before.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
@@ -485,6 +490,9 @@ states without that switch in the module: the counts listed here before were out
 | `UnitsRestIgnored` | 2, 3, 2, 1, 1, 1, 0; `RestGroups = FALSE` | U6 violated | 280, 159 | 1 s |
 | `UnitsNoHysteresis` | same; `Hysteresis = FALSE` | U7 violated | 2,858, 1,296 | 1 s |
 | `UnitsLeftBehind` | same; `StopGuard = FALSE` | U8 violated | 4,546, 1,964 | 1 s |
+| `UnitsUnload` | 2, 3, 2, 1, 0, 1, 0; `MaxUnloads = 1` | U1 to U9 hold | 830,123, 233,576 | 11 s |
+| `UnitsUnloadCrash` | 2, 3, 2, 1, 1, 0, 0; `MaxUnloads = 1` | U1 to U9 hold | 1,488,347, 481,215 | 21 s |
+| `UnitsUnloadLeftBehind` | same; `ParkGuard = FALSE` | U9 violated | 1,679, 825 | 1 s |
 | `UnitsReconcileCrash` (manual) | 2, 3, 2, 1, 1, 1, 0; `MaxReconciles = 1` | U1 to U8 hold | 15,183,365, 3,567,757 | 211 s |
 | `UnitsAnswerLostCrash` (manual) | 2, 3, 2, 1, 1, 1, 0; `MaxLostAnswers = 1` | U1 to U8 hold | 10,476,287, 2,528,659 | 131 s |
 | `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2, 0 | U1 to U8 hold | not recorded | |
@@ -544,6 +552,10 @@ states without that switch in the module: the counts listed here before were out
    on the source as a unit of its own. Rule: the owner looks again at T and simulates on when it finds one
    (`StopGuard`); the unit pass takes the grid in and the next grant moves both. The case `joined-late` of
    `Test/flip_scenario.py` shows it.
+10. **The same for an unload (U9, `UnitsUnloadLeftBehind`).** The owner parked the grids it counted, and a grid docked
+    since the last unit pass stayed loaded. Rule: the owner looks for one right before it takes the final state and
+    simulates on when it finds one (`ParkGuard`); the unit pass takes the grid in, and the repeated unload parks both.
+    The case `unload-joined` of `Test/flip_scenario.py` shows it.
 
 ## FlipMail
 

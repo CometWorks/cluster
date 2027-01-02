@@ -1446,6 +1446,10 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
    charging the owner's block limit. The Registry ends an offline unit whose save holds no entity when it starts, after it has
    read the clean shutdown marker (the marker names every unit, and the warm-start check takes a named unit that
    ended since as matching).
+   A unit with a docked grid that it doesn't count yet (a rotor head just built, a ship that docked since the last unit
+   pass) is not parked either: the owner simulates on and asks for the unit pass, which takes the grid in, and the
+   repeated unload then parks both. A docked grid the unit pass never takes in, one that isn't saved, doesn't hold the
+   unload back. Rig: `Test/flip_scenario.py --cases unload-joined,unload-lobby-dock,unload-outside`.
 2. It writes that state as the unit's auto-save, with the profiles and the unit's bounding sphere, and then offers
    the unit in its heartbeat report: the unload's number and the saved stamp.
 3. The Registry takes the unit offline only from its owner at the row's epoch, with no grant pending and an auto-save

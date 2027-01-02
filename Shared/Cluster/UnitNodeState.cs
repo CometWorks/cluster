@@ -280,12 +280,15 @@ internal sealed class UnitNodeState
     /// game closed them after the park was let through, or the unit's resume has not built them yet). It simulates on
     /// with nothing saved and nothing offered. The unit pass ends a unit whose grids are gone; a unit that was still
     /// loading parks for the Registry's next unload, as after a refusal (this one is not acted on again). True when it
-    /// unparked.
+    /// unparked. With <paramref name="again"/> the unload counts as not heard yet, and the Registry's next repeat of it
+    /// parks the unit: a grid docked to the unit has to be taken in first.
     /// </summary>
-    public bool Unpark(long unload)
+    public bool Unpark(long unload, bool again = false)
     {
         if (Role != Parked || Unload != unload || OfferStamp != 0)
             return false;
+        if (again)
+            UnloadSeen = unload - 1;
         Role = Sim;
         Unload = 0;
         return true;

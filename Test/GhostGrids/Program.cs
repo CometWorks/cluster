@@ -438,6 +438,15 @@ foreach (
         unit.Park(1, 3) && unit.Role == UnitNodeState.Parked && unit.Unload == 3
     );
     Check(
+        "a unit that waits for the unit pass parks for the same unload later",
+        unit.Unpark(3, again: true)
+            && unit.Role == UnitNodeState.Sim
+            && unit.Report()?.Offer == null
+            && !unit.Park(1, 2)
+            && unit.Park(1, 3)
+            && unit.Unload == 3
+    );
+    Check(
         "a saved park is offered, never unparked",
         unit.OnParkSaved(3, 70) && !unit.Unpark(3) && unit.Report()?.Offer == (3, 70)
     );

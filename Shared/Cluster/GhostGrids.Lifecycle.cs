@@ -202,8 +202,9 @@ internal static partial class GhostGrids
 
     /// <summary>The unit is docked to grids it doesn't count (another unit's, a new grid, one in no unit), or its
     /// root grid is gone: the unit pass has to regroup it before it can flip. Asked before T is announced and again at
-    /// T.</summary>
-    private static bool NeedsRegroup(long unit)
+    /// T. With <paramref name="takenIn"/> only docked grids that the unit pass takes in count: a unit docked to a
+    /// grid outside the units (one that isn't saved) still unloads.</summary>
+    private static bool NeedsRegroup(long unit, bool takenIn = false)
     {
         if (!LifecycleOn)
             return false;
@@ -214,7 +215,11 @@ internal static partial class GhostGrids
             return true;
         foreach (MyCubeGrid grid in grids)
         foreach (MyCubeGrid linked in MyCubeGridGroups.Static.Physical.GetGroupNodes(grid))
-            if (!linked.MarkedForClose && UnitService.UnitOf(linked.EntityId) != unit)
+            if (
+                !linked.MarkedForClose
+                && UnitService.UnitOf(linked.EntityId) != unit
+                && (!takenIn || linked.Save && !IsGhost(linked))
+            )
                 return true;
         return false;
     }

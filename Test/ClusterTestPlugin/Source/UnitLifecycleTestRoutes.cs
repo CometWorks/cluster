@@ -111,10 +111,13 @@ internal static class UnitLifecycleTestRoutes
                 string name = TestRoutes.Query(context, "name", "se2939-station");
                 bool medbay = TestRoutes.Query(context, "medbay", "0") == "1";
                 bool seat = TestRoutes.Query(context, "seat", "false") == "true";
+                bool outside = TestRoutes.Query(context, "outside", "0") == "1";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Pair(at, lift, owner, name, medbay, seat))
+                    TestRoutes.OnGameThread(() =>
+                        Pair(at, lift, owner, name, medbay, seat, outside)
+                    )
                 );
             }
         );
@@ -444,14 +447,16 @@ internal static class UnitLifecycleTestRoutes
     /// faces 0.3 m apart (RichTestHarness' gap), not locked.</summary>
     /// <summary>A station and a ship whose connectors are 0.3 m apart, or <paramref name="lift"/> m further: a ship
     /// at rest that close is in the station's unit already (unit.restJoinMeters). With an <paramref name="owner"/> the
-    /// ship is that player's and has an antenna and a remote control, and both have a charged battery (SE-3026).</summary>
+    /// ship is that player's and has an antenna and a remote control, and both have a charged battery (SE-3026). <paramref name="outside"/>: the
+    /// station stays outside the units.</summary>
     private static object Pair(
         Vector3D at,
         double lift,
         long owner,
         string name,
         bool medbay,
-        bool seat
+        bool seat,
+        bool outside
     )
     {
         var station = new RichTestHarness.GridBuilder(name, at, owner) { IsStatic = true };
@@ -526,6 +531,12 @@ internal static class UnitLifecycleTestRoutes
             ).CurrentStoredPower = 3f;
         }
         var stationGrid = (MyCubeGrid)station.Build();
+        if (outside)
+        {
+            // Not saved: the unit pass never takes it in.
+            stationGrid.Save = false;
+            UnitService.ForgetNew(stationGrid.EntityId);
+        }
         var shipGrid = (MyCubeGrid)ship.Build();
         return new
         {

@@ -25,7 +25,12 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   late-ack-silent  every ack takes 2.5 s: the owner simulates on and gives the grant back after flip.readyWaitSeconds
   joined-late      a rotor is built on the station between the announcement and T, with no unit pass in between: the
                    owner does not stop the unit without the new head, the unit pass takes the head in, and the next
-                   grant takes both to node-2
+                   grant takes both to node-2, where a projector finds the head in place
+  unload-joined    a rotor is built on the station between the unload order and the park, with no unit pass in between:
+                   the unload waits until the unit pass took the head in, and both go offline and are loaded together
+  unload-lobby-dock a ship docks to the lobby station and the unit is unloaded before the next unit pass: both go
+                   offline and are loaded again together
+  unload-outside   a ship docked to a station that the unit pass never takes in (not saved) still unloads
   given-back       SE-3379: flip.auto on, every ack late: the owner gives the grant back while its shadow stream still
                    lives, and the tick of the ghost grids goes on without an exception
   tick-fault       SE-3379: flip.auto on, two stations granted to node-2. One fails in every tick of node-1: the other
@@ -180,6 +185,9 @@ CASES = [
     "late-ack-lead",
     "late-ack-silent",
     "joined-late",
+    "unload-joined",
+    "unload-lobby-dock",
+    "unload-outside",
     "given-back",
     "tick-fault",
     "save-fault",
@@ -1004,9 +1012,27 @@ def case_given_back(bench, case: Case) -> None:
         case.check(f"self-test stale-grant on {name}", result.get("ok") is True)
 
 
+def grid_state(bench, name: str, entity: int) -> dict:
+    return node(bench, name, f"/lifecycle-test-state?ids={entity}")["entities"][0]
+
+
+def projector_finds_head(bench, case: Case, name: str, head: int) -> None:
+    """A projector that welds a ship with subgrids builds the head of a rotor that has none, with this same call of the
+    game."""
+    node(bench, name, f"/rich-test-act?grid={case.grid}&action=top", "POST")
+    time.sleep(1)
+    other = N1 if name == N2 else N2
+    group = grid_state(bench, name, case.grid)["group"]
+    case.check(
+        f"a projector on {name} finds the head in place",
+        group == sorted([case.grid, head]),
+        json.dumps({"group": group, other: grid_state(bench, other, head)}),
+    )
+
+
 def case_joined_late(bench, case: Case) -> None:
     def grid(name: str, entity: int) -> dict:
-        return node(bench, name, f"/lifecycle-test-state?ids={entity}")["entities"][0]
+        return grid_state(bench, name, entity)
 
     # The unit pass that would see the new head before T stays away for the announcement.
     lead = 2.0
@@ -1066,7 +1092,203 @@ def case_joined_late(bench, case: Case) -> None:
         and here["unit"] in (0, case.grid),
         json.dumps(here),
     )
+    projector_finds_head(bench, case, N2, top)
     case.finish(N2, before, "the state before the announcement")
+
+
+def case_unload_joined(bench, case: Case) -> None:
+    before = last_runs(bench, N1, case.grid)
+    bench.cluster.handover_config({"unit.lifecycleMs": "20000"})
+    time.sleep(1.5)
+    try:
+        unload(bench, case)
+        time.sleep(1)
+        top = node(bench, N1, f"/lifecycle-test-weld?grid={case.grid}", "POST")["top"]
+        head, role = grid_state(bench, N1, top), units(bench, N1, case.grid)["role"]
+        case.check(
+            "before the park the rotor's head is attached and in no unit yet",
+            role == "sim"
+            and head["unit"] == 0
+            and head["group"] == sorted([case.grid, top]),
+            f"{role}, {json.dumps(head)}",
+        )
+        wait_until(
+            lambda: row(bench, case.grid)["Offline"],
+            90,
+            "unload-joined: the Registry takes the unit offline",
+        )
+        here = grid_state(bench, N1, top)
+        case.check("the head is unloaded too", not here["exists"], json.dumps(here))
+    finally:
+        bench.cluster.handover_config({"unit.lifecycleMs": None})
+    bench.cluster.post(f"/registry/units/load?unit={case.grid}&node={N2}")
+    case.owner_is(N2)
+    there = grid_state(bench, N2, top)
+    case.check(
+        "station and head are one unit on node-2",
+        there["unit"] == case.grid and there["group"] == sorted([case.grid, top]),
+        json.dumps(there),
+    )
+    projector_finds_head(bench, case, N2, top)
+    case.finish(N2, before, "the state before the unload")
+
+
+def docking_pair(bench, case: Case, lift: float, outside: bool = False) -> dict:
+    """A station with a medical room and a ship ``lift`` m above its connector, each saved one a unit of node-1."""
+    pair = node(
+        bench,
+        N1,
+        f"/lifecycle-test-pair?x={case.x}&y=3000&z=0&medbay=1&lift={lift}&outside={int(outside)}",
+        "POST",
+    )
+    wait_until(
+        lambda: all(
+            units(bench, N1, pair[key])["role"] == "sim"
+            for key in (("ship",) if outside else ("station", "ship"))
+        ),
+        30,
+        f"{case.name}: the pair's units",
+    )
+    return pair
+
+
+def dock_pair(bench, case: Case, pair: dict) -> None:
+    # The connectors see each other a moment after the move.
+    docked = wait_until(
+        lambda: (
+            d := node(
+                bench,
+                N1,
+                f"/lifecycle-test-connect?connector={pair['shipConnector']}",
+                "POST",
+            )
+        )["connected"]
+        and d,
+        15,
+        f"{case.name}: the connectors lock",
+        interval=0.2,
+    )
+    state = grid_state(bench, N1, pair["ship"])
+    case.check(
+        "the ship is docked to the station, each still in its own unit or in none",
+        state["group"] == sorted([pair["station"], pair["ship"]])
+        and state["unit"] == pair["ship"],
+        json.dumps({"docked": docked, "ship": state}),
+    )
+
+
+def case_unload_lobby_dock(bench, case: Case) -> None:
+    bench.cluster.handover_config(LOBBY_CONFIG)
+    try:
+        lift = 20.0
+        pair = docking_pair(bench, case, lift)
+        station_id, ship = pair["station"], pair["ship"]
+        wait_until(
+            lambda: admin(bench, "/lobby/site").get("position"),
+            60,
+            "unload-lobby-dock: GET /lobby/site previews a site",
+        )
+        was = grid_state(bench, N1, station_id)["position"]
+        revision = admin(bench, "/lobby")["revision"]
+        started = admin(
+            bench,
+            "/lobby",
+            "PUT",
+            {"expectedRevision": revision, "gridId": station_id},
+        )
+        operation = wait_until(
+            lambda: (o := admin(bench, "/operations/" + started["operationId"]))[
+                "state"
+            ]
+            != "Running"
+            and o,
+            180,
+            "unload-lobby-dock: the lobby-set operation ends",
+        )
+        case.check(
+            "the station is the lobby",
+            operation["state"] == "Succeeded",
+            json.dumps(operation),
+        )
+        now = grid_state(bench, N1, station_id)["position"]
+        by = [b - a for a, b in zip(was, now)]
+        bench.cluster.handover_config({"unit.lifecycleMs": "20000"})
+        time.sleep(1.5)
+        node(
+            bench,
+            N1,
+            f"/lifecycle-test-move?grid={ship}&dx={by[0]}&dy={by[1] - lift}&dz={by[2]}",
+            "POST",
+        )
+        dock_pair(bench, case, pair)
+        # The unit pass keeps the unit with the lower id.
+        unit = min(station_id, ship)
+        epoch = row(bench, unit)["Epoch"]
+        before = offline(bench, N1, unit)["parks"]
+        bench.cluster.post(f"/registry/units/unload?unit={unit}")
+        seen = wait_until(
+            lambda: (r := row(bench, unit))["Epoch"] > epoch
+            and not r["Offline"]
+            and units(bench, r["Owner"]["Node"], unit)["role"] == "sim"
+            and grid_state(bench, r["Owner"]["Node"], station_id)["exists"]
+            and r,
+            120,
+            "unload-lobby-dock: the lobby unit was offline and is loaded again",
+            0.25,
+        )
+        owner = seen["Owner"]["Node"]
+        states = {
+            name: [grid_state(bench, name, each) for each in (station_id, ship)]
+            for name in (N1, N2)
+        }
+        case.check(
+            "station and ship are loaded again as one unit, still docked",
+            all(
+                state["exists"]
+                and state["unit"] == unit
+                and state["group"] == sorted([station_id, ship])
+                for state in states[owner]
+            ),
+            json.dumps({"owner": owner, **states}),
+        )
+        parks = offline(bench, N1, unit)
+        case.check("node-1 parked it", parks["parks"] > before, json.dumps(parks))
+    finally:
+        bench.cluster.handover_config(
+            {
+                **{key: CONFIG.get(key) for key in LOBBY_CONFIG},
+                "unit.lifecycleMs": None,
+            }
+        )
+
+
+def case_unload_outside(bench, case: Case) -> None:
+    pair = docking_pair(bench, case, 1.5, outside=True)
+    node(
+        bench, N1, f"/lifecycle-test-move?grid={pair['ship']}&dx=0&dy=-1.5&dz=0", "POST"
+    )
+    dock_pair(bench, case, pair)
+    # Two unit passes: none takes the station in.
+    time.sleep(3)
+    outside = grid_state(bench, N1, pair["station"])
+    case.check("the station is in no unit", outside["unit"] == 0, json.dumps(outside))
+    bench.cluster.post(f"/registry/units/unload?unit={pair['ship']}")
+    wait_until(
+        lambda: row(bench, pair["ship"])["Offline"],
+        90,
+        "unload-outside: the Registry takes the ship offline",
+    )
+    left = [grid_state(bench, N1, pair[key])["exists"] for key in ("station", "ship")]
+    case.check(
+        "the ship is unloaded, the station stays", left == [True, False], str(left)
+    )
+    bench.cluster.post(f"/registry/units/load?unit={pair['ship']}&node={N1}")
+    wait_until(
+        lambda: grid_state(bench, N1, pair["ship"])["exists"],
+        60,
+        "unload-outside: the ship is loaded again",
+    )
+    case.check("the ship is loaded again", True)
 
 
 def case_tick_fault(bench, case: Case) -> None:
@@ -1390,6 +1612,7 @@ def offline(bench, name: str, grid: int) -> dict:
 
 def case_offline(bench, case: Case) -> None:
     before = last_runs(bench, N1, case.grid)
+    credited = offline(bench, N2, case.grid)["credits"]
     node(bench, N1, "/test-game-thread-waits", "POST")
     number = unload(bench, case)
     wait_until(
@@ -1430,7 +1653,7 @@ def case_offline(bench, case: Case) -> None:
         loaded.get("groupGrids") == 2,
         json.dumps(loaded),
     )
-    credits = offline(bench, N2, case.grid)["credits"]
+    credits = offline(bench, N2, case.grid)["credits"] - credited
     case.check(
         "node-2 resumes from the parked save's offline profiles and credits the interval once",
         credits == 1,
