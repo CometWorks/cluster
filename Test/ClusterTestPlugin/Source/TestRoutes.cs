@@ -141,6 +141,7 @@ internal static class TestRoutes
         RemoteWorkloadRoutes.Register(); // SE-2193 a remote node's WA and Registry calls under load
         StoreBulkBuyRoutes.Register(); // SE-1892 a bulk store purchase's item adds, per unit or batched
         ReputationBurstRoutes.Register(); // SE-1280 a MES-style burst of reputation writes in one frame
+        FactionDiscoveryRoutes.Register(); // DIS-255 which factions a player has discovered
         EntitlementRoutes.Register(); // SE-1158 DLC and skin ownership as the game checks it
         SleepStatsRoutes.Register(); // SE-3029 what KeepAsleep costs the game thread
         AsleepTestRoutes.Register(); // SE-1272 Havok sleep state of grids across a handover

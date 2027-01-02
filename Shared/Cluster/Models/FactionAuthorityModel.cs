@@ -56,6 +56,7 @@ public static class FactionAuthorityCodec
         "DamageReputation",
         "SetFactionReputation",
         "SetPlayerReputation",
+        "Discover",
         "CreateSuccess",
         "EditSuccess",
         "AcceptHumans",
@@ -63,6 +64,7 @@ public static class FactionAuthorityCodec
         "AcceptHumansSuccess",
         "StateChangeSuccess",
         "ReputationSuccess",
+        "DiscoverSuccess",
         "Snapshot",
     };
 

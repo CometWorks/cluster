@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -92,6 +93,7 @@ public static class MyFactionCollectionPatch
         MyFactionCollectionSeams.ClusterFactionBoolPrefix = SeamBoolPrefix;
         MyFactionCollectionSeams.ClusterFactionVoidPrefix = SeamVoidPrefix;
         MyFactionCollectionSeams.ClusterFactionAcceptedPostfix = AcceptedPostfix;
+        MyFactionCollectionSeams.ClusterFactionDiscovered = Discovered;
         MyFactionSeams.ClusterAcceptHumansPrefix = AcceptHumansPrefix;
         MyFactionCollectionSeams.ClusterDefaultFactionsPrefix = DefaultFactionsPrefix;
         MyFactionCollectionSeams.ClusterDefaultFactionsPostfix = DefaultFactionsPostfix;
@@ -118,6 +120,7 @@ public static class MyFactionCollectionPatch
                 m_snapshotReady = false;
                 m_snapshotGeneration = 0;
             }
+            PendingDiscoveries.Clear();
             m_readySession = session;
         }
         FlushDamageReputation();
@@ -721,6 +724,93 @@ public static class MyFactionCollectionPatch
             );
     }
 
+    /// <summary>
+    /// DIS-255: discoveries made on this node (identity, faction) that the WA has not confirmed yet. Game thread only,
+    /// except that a refusal removes its entry on the outbox worker.
+    /// </summary>
+    private static readonly ConcurrentDictionary<
+        (long Identity, long Faction),
+        byte
+    > PendingDiscoveries = new();
+
+    /// <summary>
+    /// DIS-255: a player met a faction. Vanilla keeps that only in this process, so the other nodes and the save never
+    /// knew, and the next faction snapshot took it from this node too: the player discovered the same faction again and
+    /// again. The node now reports it in the background and the WA stores it and tells every node.
+    /// </summary>
+    private static void Discovered(MyPlayer.PlayerId player, long factionId)
+    {
+        MyFactionCollection factions = MySession.Static?.Factions;
+        if (factions?.TryGetFactionById(factionId) is not MyFaction faction)
+            return;
+        // Every process knows these by itself; vanilla adds them for each player that spawns
+        if (factions.IsDiscoveredByDefault(faction.Tag))
+            return;
+        long identity = MySession.Static.Players.TryGetIdentityId(player.SteamId, player.SerialId);
+        if (identity == 0)
+            return;
+        if (ClusterRuntime.IsWorldAuthority)
+        {
+            PublishSuccess("DiscoverSuccess", new object[] { identity, factionId });
+            return;
+        }
+        if (RunOriginal() || !PendingDiscoveries.TryAdd((identity, factionId), 0))
+            return;
+        if (!WaOutbox.Enabled)
+        {
+            ForwardRequest("Discover", new object[] { identity, factionId });
+            return;
+        }
+        WaOutbox.Command(
+            Subsystem,
+            FactionAuthorityCodec.Write(Request("Discover", new object[] { identity, factionId })),
+            refused: exception =>
+            {
+                PendingDiscoveries.TryRemove((identity, factionId), out _);
+                CommandFailed("Discover", exception);
+            }
+        );
+    }
+
+    /// <summary>
+    /// DIS-255: a snapshot that the WA took before it got this node's discoveries must not take them away here.
+    /// </summary>
+    private static void ReapplyDiscoveries()
+    {
+        MyFactionCollection factions = MySession.Static.Factions;
+        foreach (var (identity, factionId) in PendingDiscoveries.Keys)
+        {
+            if (!MySession.Static.Players.TryGetPlayerId(identity, out MyPlayer.PlayerId player))
+                continue;
+            if (Knows(factions, player, factionId))
+                PendingDiscoveries.TryRemove((identity, factionId), out _);
+            else
+                factions.AddDiscoveredFaction_Internal(player, factionId, triggerEvent: false);
+        }
+    }
+
+    /// <summary>A discovery the WA confirmed. The clients that have it already stay quiet.</summary>
+    private static void ApplyDiscovery(long identity, long factionId)
+    {
+        PendingDiscoveries.TryRemove((identity, factionId), out _);
+        MyFactionCollection factions = MySession.Static?.Factions;
+        if (
+            factions != null
+            && MySession.Static.Players.TryGetPlayerId(identity, out MyPlayer.PlayerId player)
+            && !Knows(factions, player, factionId)
+        )
+            factions.AddDiscoveredFaction(player, factionId, triggerEvent: false);
+    }
+
+    /// <summary>Vanilla IsFactionDiscovered without its creative tools exception.</summary>
+    private static bool Knows(
+        MyFactionCollection factions,
+        MyPlayer.PlayerId player,
+        long factionId
+    ) =>
+        factions.m_playerToFactionsVis.TryGetValue(player, out List<long> known)
+        && known.Contains(factionId);
+
     public static void AcceptedPostfix(string operation, object[] arguments)
     {
         switch (operation)
@@ -1085,6 +1175,17 @@ public static class MyFactionCollectionPatch
                         }
                     );
                     return true;
+                case "Discover":
+                    if (
+                        !MySession.Static.Players.TryGetPlayerId(
+                            message.First,
+                            out MyPlayer.PlayerId player
+                        )
+                        || MySession.Static.Factions.TryGetFactionById(message.Second) == null
+                    )
+                        return false;
+                    MySession.Static.Factions.AddDiscoveredFaction(player, message.Second);
+                    return true;
                 case "AddReputation":
                     return MySession.Static.Factions.AddFactionPlayerReputation(
                         message.First,
@@ -1132,6 +1233,7 @@ public static class MyFactionCollectionPatch
         {
             ApplySnapshot(message.Snapshot);
             ReapplyQueuedSets();
+            ReapplyDiscoveries();
             AnswerAdmins(player: null);
             return;
         }
@@ -1140,10 +1242,13 @@ public static class MyFactionCollectionPatch
         m_applying = true;
         try
         {
-            MyFactionCollectionSeams.ClusterApplyFactionSuccess(
-                message.Operation,
-                SuccessArguments(message)
-            );
+            if (message.Operation == "DiscoverSuccess")
+                ApplyDiscovery(message.First, message.Second);
+            else
+                MyFactionCollectionSeams.ClusterApplyFactionSuccess(
+                    message.Operation,
+                    SuccessArguments(message)
+                );
         }
         finally
         {
@@ -1569,6 +1674,12 @@ public static class MyFactionCollectionPatch
                 Propagate = (bool)arguments[4],
                 AdminChange = (bool)arguments[5],
             },
+            "Discover" => new FactionAuthorityMessage
+            {
+                Operation = operation,
+                First = (long)arguments[0],
+                Second = (long)arguments[1],
+            },
             "DamageReputation" => new FactionAuthorityMessage
             {
                 Operation = operation,
@@ -1640,6 +1751,12 @@ public static class MyFactionCollectionPatch
                     (List<MyFactionCollection.MyReputationChangeWrapper>)arguments[1]
                 ).ToArray(),
                 Reason = (ReputationChangeReason)arguments[2],
+            },
+            "DiscoverSuccess" => new FactionAuthorityMessage
+            {
+                Operation = operation,
+                First = (long)arguments[0],
+                Second = (long)arguments[1],
             },
             _ => throw new ArgumentOutOfRangeException(nameof(operation)),
         };

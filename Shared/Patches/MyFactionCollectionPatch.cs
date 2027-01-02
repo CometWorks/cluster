@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using ClusterPlugin;
 using HarmonyLib;
 using Sandbox.Game.Multiplayer;
+using Sandbox.Game.World;
 using VRage.Game.ModAPI;
 using VRage.ObjectBuilders;
 using VRageMath;
@@ -210,6 +211,13 @@ public static class MyFactionCollectionPatch
         List<MyFactionCollection.MyReputationChangeWrapper> changes,
         ReputationChangeReason reason
     ) => Accepted("ReputationSuccess", playerId, changes, reason);
+
+    // ClusterPlugin patch point: MyFactionCollectionPatch.DiscoveredPostfix (DIS-255). Vanilla runs on the
+    // player's node and tells its clients; the seam makes the discovery known to the rest of the cluster.
+    [HarmonyPostfix]
+    [HarmonyPatch(nameof(MyFactionCollection.AddDiscoveredFaction))]
+    private static void DiscoveredPostfix(MyPlayer.PlayerId playerId, long factionId) =>
+        MyFactionCollectionSeams.ClusterFactionDiscovered?.Invoke(playerId, factionId);
 
     // ClusterPlugin patch point: MyFactionCollectionPatch.DamageReputationPrefix
     [HarmonyPrefix]

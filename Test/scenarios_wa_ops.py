@@ -22,6 +22,8 @@ node-1 (``_join``):
   at the cap; replaced when one despawns; the knob live; an offline drop counted until its vanilla deadline; 0 = no cap;
 * ``P2-WA-06c`` - the WA is SIGKILLed holding a cross-node respawn arbitration: the respawn fails
   cleanly into a pending retry and summons the medbay once a replacement WA is designated;
+* ``P2-WA-DISCOVERY`` - a faction discovered on one node is known on every node, through snapshots and a WA restart
+  (DIS-255);
 * ``P2-REC-01`` - the WA is SIGKILLed inside a held banking and faction mutation under continuous
   traffic: conservation, exactly-once retries by operation id, exactly-once encounter dispatch
   across the replacement, and a node-to-WA network partition (P2-WA-02 is asserted here too).
@@ -43,7 +45,7 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from scenarios_wa import _medbays
+from scenarios_wa import _medbays, _newest_global
 from bench import survival_template
 from cluster import ClusterError, wait_until
 from scenarios_core import (
@@ -237,6 +239,7 @@ def _wa_failover(bench, generation: int, *, killed: str = "wa-1", replacement: s
         shutil.rmtree(data)
     if not fresh:
         data.symlink_to(config.node_data(_nodes(bench)[killed]), target_is_directory=True)
+    bench.cluster.seed_sources(spec)  # It can't fetch the plugin list on a host without internet access.
     bench.cluster.start_node(replacement)
     bench.cluster.wait_node_log(replacement, "Game ready", timeout=SERVER_TIMEOUT)
     designated = _authority(bench)
@@ -2405,6 +2408,63 @@ def p2_wa_rep_burst(bench) -> None:
     bench.exercised(identity=identity)
 
 
+# -- P2-WA-DISCOVERY a discovered faction is known on every node (DIS-255) ------------------------
+
+
+def p2_wa_discovery(bench) -> None:
+    """DIS-255: a faction a player discovers on one node is known on every node and stays known. The discovery stayed in
+    the node's own memory, so the player discovered the faction again on the next node, and the World Authority's next
+    faction snapshot took it from the first node too. Here the player meets one faction on node-1 and another on node-2,
+    the second with an older snapshot arriving in the same frame. The WA then publishes its factions in full. Last the
+    player leaves and a replacement WA starts on the global save: everybody must still know both factions."""
+    _join(bench)
+    identity = _client_identity(bench)
+
+    def known(node_id: str) -> dict:
+        return _try(bench.cluster.node, node_id, f"/faction-test-discovered?identityId={identity}") or {}
+
+    def everywhere(names, tags):
+        rows = {name: known(name) for name in names}
+        everywhere.seen = rows
+        return all(rows[name].get(tag) for name in names for tag in tags) or None
+
+    hidden = [tag for tag, seen in known("node-1").items() if not seen]
+    _require(bench, "the world has four NPC factions the player has yet to discover", len(hidden) >= 4, json.dumps(known("node-1")))
+    tags, names = hidden[:2], ["wa-1", "node-1", "node-2"]
+    # The first discovery in a process also compiles the code, which takes up to 30 ms, so it isn't timed.
+    for node_id, tag in zip(("node-1", "node-2"), hidden[2:]):
+        bench.cluster.node(node_id, f"/faction-test-discover?identityId={identity}&tag={tag}&stale=0", "POST")
+    for index, (node_id, tag) in enumerate(zip(("node-1", "node-2"), tags)):
+        met = bench.cluster.node(node_id, f"/faction-test-discover?identityId={identity}&tag={tag}&stale={index}", "POST")
+        bench.record(f"discover-{node_id}", met)
+        bench.check(f"{node_id}: the discovery never waited on the WA (under 20 ms)", met["elapsedMs"] < 20, json.dumps(met))
+        bench.check(f"{node_id}: the player knows the faction at once", met["known"].get(tag), json.dumps(met))
+        shared = _poll(lambda: everywhere(names, [tag]), 15)
+        bench.check(f"the WA and both nodes know the faction discovered on {node_id}", bool(shared), json.dumps(everywhere.seen))
+
+    # A changed reputation makes the WA's factions differ from its last snapshot, so it publishes the whole.
+    faction = bench.cluster.node("wa-1", f"/faction-test-status?tag={tags[0]}")["factionId"]
+    bench.cluster.node("node-2", f"/faction-test-reputation?identityId={identity}&factionId={faction}&reputation=77", "POST")
+    snapshot = _poll(lambda: (lambda row: row if row.get("published") else None)(
+        bench.cluster.node("wa-1", "/faction-test-snapshot", "POST")), 15)
+    time.sleep(3)
+    bench.record("snapshot", {"published": snapshot, "reputation": {
+        name: bench.cluster.node(name, f"/faction-test-status?tag={tags[0]}&identityId={identity}").get("reputation") for name in names}})
+    bench.check("a full faction snapshot keeps both discoveries on every node", bool(everywhere(names, tags)), json.dumps(everywhere.seen))
+
+    bench.kill_client(CLIENT_ID)
+    before = ((_newest_global(bench) or {}).get("SaveId") or {}).get("Sequence", 0)
+    bench.cluster.node("wa-1", "/global-save-capture", "POST")
+    saved = _poll(lambda: (lambda s: s if (s.get("SaveId") or {}).get("Sequence", 0) > before and any(
+        holder != "wa-1" for holder in (s.get("LocationHolders") or {}).values()) else None)(_newest_global(bench) or {}), 60)
+    _require(bench, "a global save with the discoveries reached a second holder", bool(saved), json.dumps(_newest_global(bench)))
+    _wa_failover(bench, _authority(bench)["Generation"])
+    names[0] = "wa-2"
+    restored = _poll(lambda: everywhere(names, tags), 30)
+    bench.check("a WA that starts on the save knows both discoveries, and so do the nodes", bool(restored), json.dumps(everywhere.seen))
+    bench.exercised(identity=identity, factions=tags, seen=everywhere.seen)
+
+
 # -- P2-STORE-BURST a store payment's game-thread cost, quiet and with the disk busy (SE-1883, SE-1525) --------------
 
 
@@ -2563,6 +2623,7 @@ SCENARIOS_WA_OPS = {
     "P2-DROP-CAP": (p2_drop_cap, "#1443: at most drops.maxActive container drops active cluster-wide, offline ones included", "3"),
     "P2-WA-NODE-WAIT": (p2_wa_node_wait, "SE-1228: the WA's game thread never waits on a node whose game thread waits on the WA", "3"),
     "P2-WA-REP-BURST": (p2_wa_rep_burst, "SE-1280: 1,000 reputation writes in one node frame never wait on the WA", "3"),
+    "P2-WA-DISCOVERY": (p2_wa_discovery, "DIS-255: a faction discovered on one node is known on every node and after a restart", "3"),
     "P2-STORE-BURST": (p2_store_burst, "SE-1883/SE-1525: a store payment's game-thread cost, quiet and with the disk busy", "3"),
     "P2-STORE-SETTLE-RESTART": (p2_store_settle_restart, "SE-1525: a node killed mid-settlement settles each trade once after its restart", "3"),
     # P2-WA-02 (concurrent cross-node mutations never overdraw; balances converge) is asserted here.
