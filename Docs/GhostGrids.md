@@ -843,7 +843,10 @@ source's number, `listBytes`, `known=False` when the list isn't the one the sour
 no longer had.
 
 The client doesn't say that it failed to load something. Once it has confirmed nothing for 10 s, not counting the time in
-which it sends nothing at all, the target gives up (`kept_view_not_confirmed`, `neverLoaded` in the counters). It then has
+which it sends nothing at all, the target gives up (`kept_view_not_confirmed`, `neverLoaded` in the counters). On a slow
+line what the source sent can take longer than that to arrive. All of it is ahead of what the target sends, so the 10 s
+start when the client confirms something the target sent it (`kept_view_reached`, with the objects still `open` and the
+`ms` since the client came, SE-3496). If the client confirms nothing of that kind, the limit is 60 s. The target then has
 the client destroy the grid and sends it again, one grid at a time, the nearest first: the next one goes when the data of
 the last is out, or after 10 s. The same happens when gateway-rs didn't run (`--relay internal`) and a message was lost in
 the change.
