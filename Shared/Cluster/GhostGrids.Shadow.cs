@@ -1884,6 +1884,7 @@ internal static partial class GhostGrids
                 Watched[grid] = source;
                 continue;
             }
+            var fed = SettingsBack(grid);
             bool partly = false;
             string cause =
                 old == null
@@ -1906,6 +1907,7 @@ internal static partial class GhostGrids
             // SE-3168: the ghost keeps what it shows. The end marker builds the grid from the unit's state, once.
             if (cause != null && BuildsOverFrames && Outdated(grid, message.Unit, cause))
             {
+                SettingsForth(grid, fed);
                 Ghosts[grid].State = partly ? null : old;
                 Watched[grid] = source;
                 CountRebuild(cause);
@@ -1916,6 +1918,7 @@ internal static partial class GhostGrids
                 patched++;
                 Ghosts[grid].Stale = null;
                 Ghosts[grid].State = null;
+                Ghosts[grid].Settings.Clear();
                 if (fromGhost)
                 {
                     Watched[grid] = source;
@@ -2321,6 +2324,8 @@ internal static partial class GhostGrids
         if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Unit != unit)
             return null;
         ghost.Unit = 0;
+        // SE-3228: nor did it take settings: the source sends those of the last minute again.
+        BuiltAnew[grid] = 0;
         // SE-3185: a shadow took no new blocks from the feed.
         if (ghost.Lacking)
             Lacks(ghost);

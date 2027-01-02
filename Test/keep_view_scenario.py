@@ -33,7 +33,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              back (ask for it)
   split_behind  a big station falls apart just after A has left its node: A shows all parts (SE-3117, ask for it)
   shrunk     a station loses one block while node-1 is building its ghost. Nobody changes the node, and the players there
-             see the station all the time (SE-3201)
+             see the station all the time (SE-3201), each time the same block goes (SE-3203)
   loading    a station of node-2 falls apart while node-1 still sends A its old copy: A shows all parts, and the station too.
              And one that keeps falling apart: A doesn't start over without end (ask for it)
   leftovers  after `loading`: what A's client still has although its node hasn't given it, then after each of two changes of
@@ -56,6 +56,12 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              Then the same while A watches the station's copy, and with B's edit within a second of A's change (SE-3107)
   own_edit   A stands on the station and edits its texts while the station changes its node: how many edits are lost, and
              what A sees then (ask for it; it only counts)
+  settings   blocks of node-1's station are switched and set: B, on node-2 all the time, sees it soon after, and nothing
+             jumps back when A changes its node. Then 200 lights blink: what that costs (SE-3228, ask for it)
+  usable     the station and the ship change their nodes: both players have every block's owner and the spots to use it at
+             (DIS-202, ask for it)
+  behind     node-1 builds its ghost of a station again, which got 400 and then 1,200 blocks meanwhile that nobody told
+             node-1 of. The players there see them, and the station stays on the screen (SE-3202, ask for it)
   many_texts  700 blocks get 2,048 new characters each while A is away: the station stays on the screen (ask for it)
   outdated   A sits in a ship of CLUSTER_TEST_KEEP_SHIP_EXTRA blocks, there and back with nothing changed, with a value
              that a plugin stored on the grid and with other fuel in its hydrogen engine (CLUSTER_TEST_KEEP_OUTDATED:
@@ -197,6 +203,9 @@ ON_REQUEST = (
     "frames",
     "frames_crew",
     "own_edit",
+    "settings",
+    "usable",
+    "behind",
     "many_texts",
     "streamed",
     "outdated",
@@ -458,6 +467,18 @@ def pause(
         "step": max(stills, default=(0, 0))[1],
         "updates": len(at),
     }
+
+
+# SE-3248, SE-3255: what the leg settings changes besides the blocks' own settings.
+CONTENTS = (
+    "items0@",
+    "lcd@",
+    "screen0@",
+    "m_isRecharging@",
+    "m_isPowerSwitchOn@grid",
+    "m_dampenersEnabled@grid",
+    "m_handBrakeSync@grid",
+)
 
 
 class Rig:
@@ -1261,16 +1282,18 @@ class Rig:
             json.dumps({at: [ours.get(at), theirs.get(at)] for at in hurt + gone}),
         )
 
-    def shown(self, client: int, tag: str = "", grid: int = 0) -> dict:
+    def shown(
+        self, client: int, tag: str = "", grid: int = 0, what: str = "texts"
+    ) -> dict:
         """The station's texts as the client has them; with a tag it then adds that to each, as its player would."""
         probe, asked = self.probes[client], time.time() * 1000 - 5
-        ask = Path(f"{probe.path}.texts")
+        ask = Path(f"{probe.path}.{what}")
         draft = Path(f"{ask}.new")
         draft.write_text(f"{grid or self.station['grid']} {tag}".strip())
         draft.rename(ask)
 
         def answer() -> dict | None:
-            rows = [r for r in probe.events() if r["e"] == "texts" and r["t"] >= asked]
+            rows = [r for r in probe.events() if r["e"] == what and r["t"] >= asked]
             return rows[-1]["texts"] if rows else None
 
         return wait_until(answer, 15, f"{client} lists the texts") or answer()
@@ -1670,7 +1693,7 @@ class Rig:
 
     def unlike(self, grid: int, client: int, seconds: float) -> dict:
         """The blocks the client shows otherwise than the grid's node, and those whose owner its own node has otherwise.
-        Without the switches, inventories and texts: a copy gets those only when it is built again (SE-3185).
+        Without the switches, inventories and texts, which the leg settings compares.
         """
         off: dict = {}
 
@@ -3205,6 +3228,289 @@ class Rig:
                 json.dumps(again),
             )
 
+    def settings(self) -> None:
+        """SE-3228: settings of the station's blocks change on node-1. B, on node-2 all the time, sees them soon after on
+        its ghost, and A sees nothing jump back when it changes to node-2. A second station is 4.5 km away, past what the
+        players see: node-2 has only its hull, and that takes the settings too. The server itself sets them, as a script
+        would. At the end the station goes to node-2 itself: it has them there. Then 200 lights of it are switched each
+        second for 30 s: what the feed costs, and how long the last switch takes.
+        """
+        grid, ship = self.station["grid"], self.ship["grid"]
+        route = f"/keep-view-settings?grid={grid}"
+        self.sit()
+        for each in (ship, grid):
+            if self.owner(each) != N1:
+                self.pin(each, N1)
+        self.follow(A, N1)
+        self.node(N1, f"{route}&what=build", "POST")
+        for where in (A, B):
+            wait_until(
+                lambda: any(
+                    key.startswith("m_open@")
+                    for key in self.shown(where, grid=grid, what="settings")
+                ),
+                60,
+                f"{where % 10} sees the new blocks",
+            )
+        x, y, z = self.ship["at"]
+        self.bench.cluster.handover_config({"unit.wakeMeters": "6000"})
+        far = self.spawn("far", (x, y + 4500, z), static=True)["grid"]
+        far_route = f"/keep-view-settings?grid={far}"
+        self.node(N1, f"{far_route}&what=build", "POST")
+
+        def far_ghost() -> dict:
+            rows = self.node(N2, "/ghosts")["ghosts"]
+            return next((row for row in rows if row["grid"] == far), {})
+
+        wait_until(
+            lambda: far_ghost()
+            and any(key.startswith("m_open@") for key in self.node(N2, far_route)),
+            60,
+            "node-2 has the far station's new blocks",
+        )
+
+        def far_wrong(want: dict, seconds: float) -> dict:
+            off: dict = {}
+
+            def right() -> bool:
+                has = self.node(N2, far_route)
+                off.clear()
+                off.update(
+                    {k: [v, has.get(k)] for k, v in want.items() if has.get(k) != v}
+                )
+                return not off
+
+            _poll(right, seconds, interval=0.5)
+            return off
+
+        def wrong(want: dict, seconds: float) -> dict:
+            """What the ghost and the players have otherwise, after so long at most."""
+            off: dict = {}
+
+            def right() -> bool:
+                has = {
+                    "node-2": self.node(N2, route),
+                    "A": self.shown(A, grid=grid, what="settings"),
+                    "B": self.shown(B, grid=grid, what="settings"),
+                }
+                off.clear()
+                for name, all_of in has.items():
+                    for key, value in want.items():
+                        if all_of.get(key) != value:
+                            off.setdefault(name, {})[key] = [value, all_of.get(key)]
+                return not off
+
+            _poll(right, seconds, interval=0.5)
+            return dict(off)
+
+        rows = []
+        for step in range(1, 5):
+            want = self.node(N1, f"{route}&what={step}", "POST")
+            start = time.time()
+            off = wrong(want, 15)
+            row = {"step": step, "seconds": round(time.time() - start, 1), "off": off}
+            row["changed"] = len(want)
+            row["data"] = any(key.startswith("data@") for key in want)
+            far_want = self.node(N1, f"{far_route}&what={step}", "POST")
+            row["far data"] = any(key.startswith("data@") for key in far_want)
+            row["contents"] = sorted(
+                kind
+                for kind in CONTENTS
+                if any(key.startswith(kind) for key in want)
+                and any(key.startswith(kind) for key in far_want)
+            )
+            row["far"] = far_wrong(far_want, 15)
+            row["far detail"] = far_ghost().get("detail")
+            self.pin(ship, N2)
+            self.follow(A, N2)
+            time.sleep(5)
+            row["there"] = wrong(want, 1)
+            if step == 4:
+                self.pin(grid, N2)
+                row["station moved"] = wrong(want, 15)
+                self.pin(grid, N1)
+            self.pin(ship, N1)
+            self.follow(A, N1)
+            time.sleep(3)
+            row["back"] = wrong(want, 1)
+            print("SETTINGS " + json.dumps(row), flush=True)
+            rows.append(row)
+        self.bench.record("settings", rows)
+        self.node(N1, f"/test-close-entity?entity={far}", "POST")
+        self.bench.cluster.handover_config({"unit.wakeMeters": None})
+        for row in rows:
+            step = f"settings {row['step']}"
+            self.bench.check(
+                f"{step}: name, data, light, door and battery are among what changed",
+                row["changed"] >= 8 and row["data"] and row["far data"],
+                json.dumps(row),
+            )
+            self.bench.check(
+                f"{step}: items, screens and the grid's switches are among them",
+                row["contents"] == sorted(CONTENTS),
+                str(row["contents"]),
+            )
+            self.bench.check(
+                f"{step}: node-2 and both players have them", not row["off"], str(row)
+            )
+            self.bench.check(
+                f"{step}: node-2 has them on the far station's hull",
+                not row["far"] and row["far detail"] == "shell",
+                str(row),
+            )
+            for when in ("there", "station moved", "back"):
+                if when in row:
+                    self.bench.check(
+                        f"{step}, {when}: they stay as they are",
+                        not row[when],
+                        str(row),
+                    )
+
+        self.node(N1, f"{route}&what=lights", "POST")
+        time.sleep(20)
+        # The counters are of both nodes: the owner sends, the ghost's node shows.
+        for node in (N1, N2):
+            self.node(node, "/ghost-missiles?reset=true")
+        self.node(N1, f"{route}&what=blink&ms=30000", "POST")
+        time.sleep(33)
+        lights = {
+            key: value
+            for key, value in self.node(N1, route).items()
+            if key.startswith("m_enabled@")
+        }
+        start = time.time()
+        off = wrong(lights, 15)
+        cost = {
+            node: {
+                key: value
+                for key, value in self.node(node, "/ghost-missiles")["counters"].items()
+                if key.startswith(("settings", "feed"))
+            }
+            for node in (N1, N2)
+        }
+        cost |= {"lights": len(lights), "seconds": round(time.time() - start, 1)}
+        print("SETTINGS-COST " + json.dumps(cost), flush=True)
+        self.bench.record("settings-cost", cost)
+        self.bench.check(
+            "settings: all lights are right after the blinking",
+            not off and len(lights) >= 200,
+            f"{cost} {str(off)[:400]}",
+        )
+        self.bench.check(
+            "settings: 200 blinking lights send less than 5 kB a second",
+            0 < cost[N1].get("settingsBytes", 0) < 30 * 5000,
+            str(cost),
+        )
+
+    def usable(self) -> None:
+        """DIS-202: doors, containers and panels that can't be opened until they are ground down and welded again. The
+        station and the ship change their nodes, together and alone: each time both players have every block's owner and
+        the spots to use it at, as the grid's node has them."""
+        grid, ship = self.station["grid"], self.ship["grid"]
+        self.sit()
+        self.node(
+            self.owner(grid), f"/keep-view-settings?grid={grid}&what=build", "POST"
+        )
+        time.sleep(5)
+        rows = []
+
+        def compare(how: str) -> None:
+            off: dict = {}
+            count = 0
+
+            def right() -> bool:
+                nonlocal count
+                off.clear()
+                for each in (grid, ship):
+                    path = f"/keep-view-settings?grid={each}"
+                    want = {
+                        k: v
+                        for k, v in self.node(self.owner(each), path).items()
+                        if k.startswith(("owner@", "spots@"))
+                    }
+                    count = max(count, sum(k.startswith("spots@") for k in want))
+                    for name, client in (("A", A), ("B", B)):
+                        has = self.shown(client, grid=each, what="settings")
+                        for k, v in want.items():
+                            if has.get(k) != v:
+                                off[f"{name} {each} {k}"] = [v, has.get(k)]
+                return not off
+
+            _poll(right, 15, interval=1)
+            rows.append({"how": how, "blocks": count, "off": dict(off)})
+            print("USABLE " + json.dumps(rows[-1]), flush=True)
+
+        compare("at first")
+        for number in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS", 3))):
+            for how, moves in (
+                ("station", (grid,)),
+                ("ship", (ship,)),
+                ("both", (grid, ship)),
+            ):
+                for each in moves:
+                    self.pin(each, N1 if self.owner(each) == N2 else N2)
+                self.follow(A, self.owner(ship))
+                time.sleep(3)
+                compare(f"{how} {number + 1}")
+        self.bench.check(
+            "usable: both players have the owner and the use spots of every block",
+            not any(row["off"] for row in rows) and rows[0]["blocks"] >= 4,
+            json.dumps([row for row in rows if row["off"]] or rows[0])[:900],
+        )
+
+    def behind(self) -> None:
+        """SE-3202: ghost.damageFeed is off while the blocks are built, so only the next build of the ghost has them."""
+        self.sit()
+        self.pin(self.ship["grid"], N1)
+        self.follow(A, N1)
+        x, y, z = self.ship["at"]
+        feed = self.bench.cluster.handover_config
+        for blocks in (400, 1200):
+            grid = self.node(
+                N2,
+                f"/keep-view-spawn?x={x}&y={y + 90 + blocks / 10}&z={z}&name=behind&static=true",
+                "POST",
+            )["grid"]
+            self.pin(grid, N2)
+            for client in (A, B):
+                wait_until(
+                    lambda: grid in self.probes[client].grids(), 60, "it is shown"
+                )
+            before = self.alike(grid)
+            feed({"ghost.damageFeed": "false"})
+            time.sleep(1)
+            has = self.node(N2, f"/keep-view-slab?grid={grid}&blocks={blocks}", "POST")[
+                "blocks"
+            ]
+            # What was noted for the ghosts in the last 60 s would come with the feed.
+            time.sleep(65)
+            self.node(N1, f"/keep-view-refresh?grid={grid}", "POST")
+            time.sleep(8)
+            feed({"ghost.damageFeed": "true"})
+            off = self.alike(grid)
+            gone = {
+                "AB"[client == B]: self.probes[client].unseen(grid, set())[grid]
+                for client in (A, B)
+            }
+            row = {
+                "blocks": has,
+                "before": len(before),
+                "off": {name: len(cells) for name, cells in off.items()},
+                "unseen": gone,
+            }
+            print("BEHIND " + json.dumps(row), flush=True)
+            self.bench.record(f"behind-{blocks}", row)
+            self.bench.check(
+                f"behind {blocks}: node-1 and its players have all blocks",
+                not before and has >= blocks and not off,
+                json.dumps(row),
+            )
+            self.bench.check(
+                f"behind {blocks}: it stays on the screen",
+                not any(gone.values()),
+                json.dumps(row),
+            )
+
     def shrunk(self) -> None:
         """SE-3201: both players are on node-1 and see a station of node-2. node-1 fetches its ghost anew, and the station
         loses an armor block after node-2 has sent its snapshot, so the new ghost has one too many and is built once more.
@@ -3219,22 +3525,22 @@ class Rig:
         self.pin(self.ship["grid"], N1)
         self.follow(A, N1)
         x, y, z = self.ship["at"]
+        # The same station and the same loss in every round (SE-3203).
+        whole = self.node(
+            N2,
+            f"/keep-view-spawn?x={x}&y={y + 90}&z={z}&name=shrunk&static=true",
+            "POST",
+        )["grid"]
+        self.pin(whole, N2)
+        for client in (A, B):
+            wait_until(
+                lambda: whole in self.probes[client].grids(),
+                60,
+                f"{client % 10} shows the station",
+            )
+        armor = f"/keep-view-armor?grid={whole}&on="
+        feed = self.bench.cluster.handover_config
         for number in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS") or 4)):
-            # One of its own per round: a ghost isn't built again twice for the same difference.
-            whole = self.node(
-                N2,
-                f"/keep-view-spawn?x={x}&y={y + 90 + 20 * number}&z={z}&name=shrunk&static=true",
-                "POST",
-            )["grid"]
-            self.pin(whole, N2)
-            for client in (A, B):
-                wait_until(
-                    lambda: whole in self.probes[client].grids(),
-                    60,
-                    f"{client % 10} shows the station",
-                )
-            armor = f"/keep-view-armor?grid={whole}&on="
-            feed = self.bench.cluster.handover_config
             self.node(N2, armor + "false", "POST")
             self.node(N2, armor + "true", "POST")
             time.sleep(2)

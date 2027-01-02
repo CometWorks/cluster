@@ -24,7 +24,9 @@ namespace ClusterPlugin;
 ///
 /// SE-3185: the same goes for blocks that are added, welded, painted or change their owner (GhostGrids.NewBlocks.cs).
 ///
-/// Not carried: the bending of the armor (bones), and what a block does (switches, doors, texts). A ghost gets those when
+/// SE-3228: and for the settings of blocks (GhostGrids.Settings.cs), with their items and screens.
+///
+/// Not carried: the bending of the armor (bones) and the sprites a script draws on a screen. A ghost gets the bending when
 /// it is built again.
 /// </summary>
 internal static partial class GhostGrids
@@ -94,6 +96,8 @@ internal static partial class GhostGrids
             Touched.Clear();
             Awaited.Clear();
             Recent.Clear();
+            Settings.Clear();
+            Contents.Clear();
             return;
         }
         // The damage system belongs to the session: hooked again after a reload.
@@ -144,6 +148,7 @@ internal static partial class GhostGrids
                 Failed("damage of grid", id, exception);
             }
         }
+        SendSettings();
     }
 
     /// <summary>Game thread: a grid's removed blocks are noted from now on: destroyed, razed and moved by a split
@@ -179,10 +184,18 @@ internal static partial class GhostGrids
         grid.OnBlockAdded += block =>
         {
             Note(id, block.Position, Touch.Added | Touch.Look);
-            WatchOwner(block.FatBlock);
+            if (block.FatBlock is { } fat)
+            {
+                WatchOwner(fat);
+                WatchSettings(fat);
+            }
         };
+        WatchGridSettings(grid);
         foreach (MyCubeBlock block in grid.GetFatBlocks())
+        {
             WatchOwner(block);
+            WatchSettings(block);
+        }
         grid.OnBlockIntegrityChanged += block => Note(id, block.Position, Touch.Look);
     }
 
@@ -280,6 +293,7 @@ internal static partial class GhostGrids
     {
         foreach (DamageMessage message in messages)
         {
+            SettingsUndelivered(message);
             foreach (Vector3I cell in Cells(message.Destroyed))
                 Note(message.Grid, cell, Touch.Destroyed);
             foreach (Vector3I cell in Cells(message.Removed))
@@ -402,6 +416,7 @@ internal static partial class GhostGrids
         KeptView.Shown(grid, shown);
         List<Vector3I> looks = ShowLooks(grid, message.Looks);
         KeptView.Shown(grid, looks);
+        ShowSettings(ghost, grid, message);
         // SE-2916: the ghost no longer shows the builder it remembers. A repeated message changes nothing.
         if (built || shown.Count + looks.Count > 0)
         {
@@ -478,5 +493,12 @@ internal static partial class GhostGrids
 
         /// <summary>Some of the blocks are in another grid now, with their entity ids.</summary>
         public bool Moved { get; set; }
+
+        /// <summary>SE-3228: cell, number and value of each changed setting (<see cref="WriteSetting"/>). Null from a
+        /// node without them.</summary>
+        public byte[] Settings { get; set; }
+
+        /// <summary>Higher in each later message of this node.</summary>
+        public long SettingsStamp { get; set; }
     }
 }

@@ -935,8 +935,12 @@ seat any more. It would take control of the empty seat as soon as it gets the pi
 node repeats that message for the empty seats of every grid it sends a client that came from another node
 (`releasedSeats` in `GET /cluster/keep-view`), also after the next change: a node can still have a ghost of the piece.
 
-**Fallbacks** are for one grid each: more than 500 new or changed blocks, another number of state groups, a taken id, a copy
-the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
+A ghost that this node builds again while its clients stay can have more than 500 new blocks as well. They get those in
+parts of 500, two a second, and keep the grid on the screen (SE-3202, `claimedInParts`). Before, they kept the old
+picture for as long as the grid stayed a ghost here.
+
+**Fallbacks** are for one grid each: more than 500 new or changed blocks after a change of node, another number of state
+groups, a taken id, a copy the client had only in part, nothing on the target in time. They stream the grid again as before. `GET
 /cluster/keep-view` counts them, and the node logs `kept_view_drop ... reason=`. Not covered: the deformation of blocks.
 
 A unit can move on while a client aboard is still switching. The Gateway remembers the follow its source then asks for
@@ -1302,8 +1306,38 @@ which could be hours.
 out. `feedMs` and `feedMaxMs` are the game thread time of the owner's side, in all and in the longest frame,
 `feedShowMs` and `feedShowMaxMs` that of the receiver's, the latter per message.
 
-Not carried: the bending of armor, switches (lights, doors), inventories and texts. A ghost gets those when it is built
-again.
+**Settings** (`Shared/Cluster/GhostGrids.Settings.cs`, SE-3228): what a player or a script sets on a block goes to the
+ghosts too. That is every synced value of the terminal (on/off, a light's color, a door), the name and the custom data.
+The owner notes which values changed and sends them in the feed's messages, each as the bytes the game's own sync uses.
+The receiver sets them on its ghost, and the game sends them to its clients. Before, a ghost had the settings of its
+snapshot until it was built again, also for a player who was on its node all the time.
+
+- `SettingsQueue` bounds the cost. A value goes once a second at most, as it is then, and each flush has room for 2,000
+  bytes for all grids together, 20 kB a second. The value that has waited longest goes first, so with more changes than
+  that all get their turn, only later. A text larger than the room goes whole, and the next values wait until it is
+  paid off. A light that blinks faster than once a second is shown as it is at the moment of sending.
+- As with new blocks, a node that built a ghost gets the changes of the last 60 s again, and what could not be
+  delivered is sent again as it is then. A message that arrives after a newer one changes nothing.
+- The game tells of new custom data only when a client wrote it. `CustomDataSetPatch` tells of what the server itself
+  sets (a script, a mod, a plugin). It also marks the unit as changed, so the next periodic save isn't skipped.
+- A shadow gets the settings from its unit's state, unless it can't follow that. From then on it takes the fed ones, and
+  asks for those of the last 60 s. The first state is applied as the difference to the snapshot, so the fed values are put back before it. Otherwise a light that was switched off and on
+  would stay off, also once its grid starts on this node.
+- An old node ignores the settings in a message and sends none.
+
+`settingsSent` and `settingsBytes` count the values and bytes on the owner's node, before they are sent to each node that
+shows the grid. `settingsShown` counts those that changed a ghost here.
+
+The switches of the whole grid (power, dampeners, handbrake) and the recharge mode of a jump drive go the same way
+(SE-3255). The dampeners are set on the thrusters first, or the game would wake the ghost's body.
+
+**Items and screens** (`GhostGrids.Contents.cs`, SE-3248, SE-3255) use the same messages and the same rules, with a
+queue and 20 kB a second of their own, so that a busy refinery doesn't delay a light. A block's inventories go whole, and
+so do the texts and pictures of its screens, every 2 s at most. The receiver sets the items on its ghost, and the game
+sends its clients the difference.
+
+Not carried: the bending of armor, the title of an LCD and what a script draws on a screen as sprites. A ghost gets those
+when it is built again.
 
 **What a hit looks like on the shooter's side.** On one node a client draws three things: its own copy of the missile
 with its trail, until the server tells it the missile ended; the hit effect and sound, which are the explosion the
@@ -3270,7 +3304,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `explosion.relayMeters` | 3000 | a node gets the copy when one of its grids, shown here as a ghost, is within this distance of the explosion |
 | `explosion.ghostShield` | true | a ghost's blocks shield what is behind them from a blast (see "Explosions"); `false`: a blast passes through ghosts |
 | `explosion.nearestGridFirst` | false | `true`: an explosion takes the grids in its sphere nearest first, on every node alike, which changes the stock game's results for a blast at more than one grid (see "Explosions", the order of the grids); `false`: the order of the node's pruning tree, as in the stock game, with which a grid taken before the one in front of it lowers that one's damage |
-| `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage, are gone, new, welded, painted or have another owner (see "Damage on a ghost"); `false`: a ghost stays as it was built |
+| `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage, are gone, new, welded, painted or have another owner, and which settings, items and screens changed (see "Damage on a ghost"); `false`: a ghost stays as it was built |
 | `ghost.inertBlocks` | true | a ghost's blocks never explode, take no damage as entities and are not removed as destroyed on the node that only shows them (see "Explosions"); `false`: an armed ghost warhead inside any blast on that node explodes there as well |
 
 ## Routes
@@ -3386,9 +3420,9 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to
   its node, and a blast next to it damages the real grid there (see "Hits on ghosts"). Placement puts two units on a
   contact course on one node first (see "Placement"), a pair of two regions included.
-- Damage, new owners and removed, new, welded and painted blocks on the source reach a ghost within a few frames (see
-  "Damage on a ghost"). Other block changes after the snapshot (bent armor, switches, doors, inventories, texts) don't
-  reach a plain ghost until a detail switch rebuilds it; only a shadow follows them.
+- Damage, new owners and removed, new, welded and painted blocks on the source reach a ghost within a few frames, and
+  settings, items and screens within seconds (see "Damage on a ghost"). Bent armor doesn't reach a plain ghost until a
+  detail switch rebuilds it; only a shadow follows it.
 - A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).
   Large units will need the apply spread over frames.
 - A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player

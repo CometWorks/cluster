@@ -84,12 +84,18 @@ internal static partial class GhostGrids
     private static void SendRecentAgain()
     {
         while (NewGhosts.TryDequeue(out long id))
+        {
+            Settings.Again(id, Environment.TickCount64 - RecentMs);
+            Contents.Again(id, Environment.TickCount64 - RecentMs);
             if (Recent.TryGetValue(id, out var cells))
                 foreach ((Vector3I cell, (long ms, Touch what)) in cells)
                     if (Environment.TickCount64 - ms < RecentMs)
                         Note(id, cell, what);
+        }
         if (m_frame % 600 != 0)
             return;
+        Settings.Forget(Environment.TickCount64 - RecentMs);
+        Contents.Forget(Environment.TickCount64 - RecentMs);
         foreach (long id in Awaited.Keys)
             if (!IsAwaited(id))
                 Awaited.TryRemove(id, out _);
@@ -149,7 +155,7 @@ internal static partial class GhostGrids
 
     /// <summary>The grids whose ghost was built since the last subscription: their owner sends again what changed
     /// lately. The snapshot may be older than the first messages, which had no ghost to go to.</summary>
-    private static readonly ConcurrentDictionary<long, byte> BuiltAnew = new();
+    internal static readonly ConcurrentDictionary<long, byte> BuiltAnew = new();
 
     /// <summary>Game thread: the new blocks go into the ghost and to the clients that have it. A shadow gets its blocks
     /// from its unit's state. True when the ghost isn't what it was, or not what it should be.</summary>

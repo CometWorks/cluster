@@ -429,7 +429,11 @@ internal static partial class GhostGrids
         )
             return false;
         if (ghost.Stale == null)
+        {
             Log("shadow of grid " + grid + " waits for the end marker: " + cause);
+            // SE-3228: from now on it takes settings again. The source sends those of the last minute once more.
+            BuiltAnew[grid] = 0;
+        }
         ghost.Stale = cause;
         ghost.Revision++;
         return true;

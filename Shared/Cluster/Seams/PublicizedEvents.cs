@@ -9,7 +9,7 @@ namespace ClusterPlugin;
 /// The msbuild publicizer exposes each event's compiler-generated backing field under the event's own name,
 /// which makes <c>entity.OnClosing += handler</c> ambiguous (CS0229) between the event and the field. The
 /// project files resolve that for other events with <c>DoNotPublicize</c> items; the A-players batch may not
-/// edit project files, so the three events it needs are bound once to their real public add/remove accessors
+/// edit project files, so the events it needs are bound once to their real public add/remove accessors
 /// (open-instance delegates, no per-call reflection). They operate on the same multicast list as the C#
 /// operators, so vanilla's own <c>-=</c> (e.g. MyPlayerCollection.EntityClosing) still removes what we add.
 /// Adding <c>VRage.Game:VRage.Game.Entity.MyEntity.OnClosing</c>,
@@ -38,6 +38,9 @@ internal static class PublicizedEvents
     > AddOnBroadcasterLost = Accessor<MyDataReceiver, MyDataReceiver.BroadcasterChangeInfo>(
         "add_OnBroadcasterLost"
     );
+
+    public static readonly Action<MyInventoryBase, Action<MyInventoryBase>> AddOnContentsChanged =
+        Accessor<MyInventoryBase, Action<MyInventoryBase>>("add_ContentsChanged");
 
     private static Action<T, THandler> Accessor<T, THandler>(string name)
     {

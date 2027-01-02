@@ -132,6 +132,11 @@ internal static partial class GhostGrids
         /// null when unknown. The first state of a shadow is applied to the ghost as a delta on it.</summary>
         public GridState State;
 
+        /// <summary>SE-3228: the settings that the feed changed since <see cref="State"/>, by cell and number, and the node
+        /// that sent them.</summary>
+        public readonly Dictionary<(Vector3I Cell, byte Id), FedSetting> Settings = new();
+        public string SettingsFrom;
+
         /// <summary>SE-3168: why this shadow shows less than the unit's state, null when it shows all of it. It shows
         /// <see cref="State"/> then, or something nobody knows.</summary>
         public string Stale;
@@ -951,6 +956,7 @@ internal static partial class GhostGrids
             : keep && unit == 0 && detail == Detail.Full && KeepEntity ? Encode(builder)
             : null;
         ghost.Stale = null;
+        ghost.Settings.Clear();
         ghost.Revision++;
         if (sliced == null)
             Prepare(builder, keepIds: keep);
@@ -1161,27 +1167,8 @@ internal static partial class GhostGrids
                         bySource[source] = Array.Empty<long>();
                 foreach (KeyValuePair<string, long[]> pair in bySource)
                 {
-                    string control = SpawnDirectorService.ResolveNodeControl(pair.Key).Control;
-                    long[] anew = pair.Value.Where(BuiltAnew.ContainsKey).ToArray();
-                    using HttpResponseMessage response = Http.PostAsync(
-                            control.TrimEnd('/')
-                                + "/cluster/ghost-subscribe?node="
-                                + Uri.EscapeDataString(NodeId)
-                                + (anew.Length == 0 ? "" : "&anew=" + string.Join(",", anew)),
-                            new StringContent(string.Join(",", pair.Value))
-                        )
-                        .GetAwaiter()
-                        .GetResult();
-                    if (!response.IsSuccessStatusCode)
-                        Log("subscribe to " + pair.Key + " answered " + (int)response.StatusCode);
-                    else
-                    {
-                        foreach (long grid in anew)
-                            BuiltAnew.TryRemove(grid, out _);
-                        if (ReadCounts(response) is { } counts)
-                            // What a new ghost missed is on its way: asked again before it is compared.
-                            Post(() => CompareCounts(pair.Key, anew.Length > 0 ? new() : counts));
-                    }
+                    // One that doesn't answer takes nothing from the others.
+                    AskAnew(pair.Value, anew => Ask(pair.Key, pair.Value, anew));
                 }
                 m_lastSources = bySource
                     .Where(pair => pair.Value.Length > 0)
@@ -1200,6 +1187,47 @@ internal static partial class GhostGrids
     }
 
     private static string[] m_lastSources = Array.Empty<string>();
+
+    /// <summary>Those of the grids whose ghosts missed something (SE-3228). They are taken off before the source is asked:
+    /// a ghost that misses something before the answer is asked for again. Without an answer they are put back.</summary>
+    internal static void AskAnew(long[] grids, Func<long[], bool> ask)
+    {
+        long[] anew = grids.Where(grid => BuiltAnew.TryRemove(grid, out _)).ToArray();
+        if (!ask(anew))
+            foreach (long grid in anew)
+                BuiltAnew[grid] = 0;
+    }
+
+    private static bool Ask(string source, long[] grids, long[] anew)
+    {
+        try
+        {
+            string control = SpawnDirectorService.ResolveNodeControl(source).Control;
+            using HttpResponseMessage response = Http.PostAsync(
+                    control.TrimEnd('/')
+                        + "/cluster/ghost-subscribe?node="
+                        + Uri.EscapeDataString(NodeId)
+                        + (anew.Length == 0 ? "" : "&anew=" + string.Join(",", anew)),
+                    new StringContent(string.Join(",", grids))
+                )
+                .GetAwaiter()
+                .GetResult();
+            if (!response.IsSuccessStatusCode)
+            {
+                Log("subscribe to " + source + " answered " + (int)response.StatusCode);
+                return false;
+            }
+            if (ReadCounts(response) is { } counts)
+                // What a new ghost missed is on its way: asked again before it is compared.
+                Post(() => CompareCounts(source, anew.Length > 0 ? new() : counts));
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Log("subscribe to " + source + " failed: " + exception.Message);
+            return false;
+        }
+    }
 
     // ================================================================== source: snapshot, subscribe, feed
 

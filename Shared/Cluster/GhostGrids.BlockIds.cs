@@ -328,8 +328,8 @@ internal static partial class GhostGrids
     /// the ghost, although the owner sends these changes again (<see cref="SendRecentAgain"/>). A full ghost with more
     /// blocks than the owner's grid once it is fed is built again. What the grid loses while that is fetched is missing
     /// once more, so the counts are compared until the ghost has no more than the grid, after 1 s, 2 s, 4 s and up to a
-    /// minute: a grid under fire isn't built again without end. The same difference twice ends it as well. A ghost with
-    /// fewer blocks gets the new ones with the feed, and it holds no ids that another grid needs. Only one that couldn't
+    /// minute: a grid under fire isn't built again without end. The same difference twice, without a match in between,
+    /// ends it as well. A ghost with fewer blocks gets the new ones with the feed, and it holds no ids that another grid needs. Only one that couldn't
     /// be built whole is fetched again then. A shell has fewer blocks than its grid anyway.</summary>
     private static void CompareCounts(string source, Dictionary<long, int> counts)
     {
@@ -356,6 +356,8 @@ internal static partial class GhostGrids
             {
                 ghost.CompareMs = 0;
                 ghost.Refreshes = 0;
+                // SE-3203: building it again helped, so the same difference is a new one next time.
+                ghost.Differed = default;
                 continue;
             }
             var differs = (Here: grid.BlocksCount, There: blocks, ghost.Revision);

@@ -779,6 +779,9 @@ internal static partial class GhostGrids
             blocksSent = Interlocked.Read(ref m_blocksSent),
             blocksBuilt = Interlocked.Read(ref m_blocksBuilt),
             blocksRefused = Interlocked.Read(ref m_blocksRefused),
+            settingsSent = Interlocked.Read(ref m_settingsSent),
+            settingsBytes = Interlocked.Read(ref m_settingsBytes),
+            settingsShown = Interlocked.Read(ref m_settingsShown),
         };
 
     /// <summary>GET /cluster/ghost-missiles: the counters of both sides, the missiles in the scene here and the last 50
@@ -828,6 +831,9 @@ internal static partial class GhostGrids
         Interlocked.Exchange(ref m_blocksSent, 0);
         Interlocked.Exchange(ref m_blocksBuilt, 0);
         Interlocked.Exchange(ref m_blocksRefused, 0);
+        Interlocked.Exchange(ref m_settingsSent, 0);
+        Interlocked.Exchange(ref m_settingsBytes, 0);
+        Interlocked.Exchange(ref m_settingsShown, 0);
         lock (RecentMissiles)
             RecentMissiles.Clear();
         return status;

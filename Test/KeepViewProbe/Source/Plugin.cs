@@ -373,26 +373,38 @@ public class Plugin : IPlugin
     private static void Near(string kind, MyCharacter self, Vector3D to) =>
         Write(kind, $",\"rows\":{NearBodies.List(self.PositionComp.GetPosition(), 15, to)}");
 
-    /// <summary>PATH.texts, "GRID[ TAG]": writes the grid's texts as the client has them, then adds the tag to each.</summary>
+    /// <summary>PATH.texts, "GRID[ TAG]": writes the grid's texts as the client has them, then adds the tag to each.
+    /// PATH.settings, "GRID": writes the settings of its blocks.</summary>
     private void EditTexts()
     {
-        if (!File.Exists(path + ".texts"))
+        if (Asked("settings") is { } asked && grids.TryGetValue(asked.Grid, out MyCubeGrid shown))
+            Tell("settings", shown, Settings.Read(shown));
+        if (Asked("texts") is not { } edit || !grids.TryGetValue(edit.Grid, out MyCubeGrid grid))
             return;
-        string[] words = File.ReadAllText(path + ".texts").Split(' ');
-        File.Delete(path + ".texts");
-        if (!grids.TryGetValue(long.Parse(words[0]), out MyCubeGrid grid))
-            return;
+        Tell("texts", grid, Texts.Read(grid));
+        if (edit.Tag != null)
+            Texts.Append(grid, edit.Tag);
+    }
+
+    private (long Grid, string Tag)? Asked(string what)
+    {
+        string file = path + "." + what;
+        if (!File.Exists(file))
+            return null;
+        string[] words = File.ReadAllText(file).Split(' ');
+        File.Delete(file);
+        return (long.Parse(words[0]), words.Length > 1 ? words[1] : null);
+    }
+
+    private static void Tell(string what, MyCubeGrid grid, Dictionary<string, string> values)
+    {
         string texts = string.Join(
             ',',
-            Texts
-                .Read(grid)
-                .Select(one =>
-                    $"\"{one.Key}\":\"{one.Value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n")}\""
-                )
+            values.Select(one =>
+                $"\"{one.Key}\":\"{one.Value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n")}\""
+            )
         );
-        Write("texts", $",\"id\":{grid.EntityId},\"texts\":{{{texts}}}");
-        if (words.Length > 1)
-            Texts.Append(grid, words[1]);
+        Write(what, $",\"id\":{grid.EntityId},\"texts\":{{{texts}}}");
     }
 
     internal static volatile bool Muted;

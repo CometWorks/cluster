@@ -99,6 +99,7 @@ internal static partial class ClusterSelfTest
         ("leftover-components", LeftoverComponents), // SE-3137
         ("sliced-build", SlicedBuildRules), // SE-3161
         ("event-controllers", EventControllerRules), // SE-3256
+        ("ghost-settings", () => OnGameThread(GhostSettingsRules)), // SE-3228
         ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("state-packet-size", StatePacketSize), // SE-3226
@@ -1354,6 +1355,54 @@ internal static partial class ClusterSelfTest
             ),
             "too many blocks to build"
         );
+        // SE-3202: then they come in parts, until the client has them all.
+        GridBlocks behind = Blocks((new Vector3I(0, 0, 0), 0x20001), (new Vector3I(-1, 0, 0), 0x1));
+        int parts = 0,
+            largest = 0;
+        for (bool more = true; more && parts < 100; parts++)
+        {
+            GridBlocks.Changes part = new();
+            GridBlocks.Compare(behind.Current(), whole, part.Remove, part.Build, part.Change);
+            part.Limit(GridBlocks.MaxPatches);
+            more = part.More;
+            largest = Math.Max(largest, part.Build.Count + part.Change.Count);
+            Assert(
+                part.Remove.Count == (parts == 0 ? 2 : 0),
+                "a replaced block and one that is gone go once, and with the first part"
+            );
+            foreach (Vector3I cell in part.Remove)
+                behind.Show(cell, null);
+            foreach (Vector3I cell in part.Build)
+                behind.Show(cell, 0x10001);
+        }
+        Assert(
+            parts == 40 && largest == 500 && behind.Current().Sum == whole.Sum,
+            $"20,000 blocks come in {parts} parts of up to {largest}"
+        );
+        // The same while pieces of it still come: the client may refuse what it gets.
+        behind = Blocks((new Vector3I(0, 0, 0), 0x20001));
+        behind.SplitMs = 1;
+        HashSet<Vector3I> offered = new();
+        parts = 0;
+        for (bool more = true; more && parts < 100; parts++)
+        {
+            GridBlocks.Changes part = new();
+            GridBlocks.Compare(behind.Current(), whole, part.Remove, part.Build, part.Change);
+            part.LeaveOffered(behind, _ => 0x10001);
+            part.Limit(GridBlocks.MaxPatches);
+            more = part.More;
+            foreach (Vector3I cell in part.Remove)
+                behind.Sent(cell, null);
+            foreach (Vector3I cell in part.Build)
+            {
+                Assert(offered.Add(cell), "each block is offered once");
+                behind.Sent(cell, 0x10001, built: true);
+            }
+        }
+        Assert(
+            parts == 40 && offered.Count == 20_000 && behind.NewSince(whole).Count == 20_000,
+            $"{offered.Count} blocks were offered in {parts} parts, and none counts as taken"
+        );
         // What is gone stays on the client until the pieces took theirs, what was replaced goes at once.
         GridBlocks split = had.Own();
         GridBlocks.Changes changes = new GridBlocks.Changes();
@@ -1382,6 +1431,17 @@ internal static partial class ClusterSelfTest
                 && split.Current().Blocks.Contains((new Vector3I(-3, 0, 0), 0x20003)),
             "a block that was built before the rest went is sent again"
         );
+        GridBlocks newer = Blocks((new Vector3I(0, 1, 0), 0x60002));
+        Assert(split.RestLeft().Count == 1 && split.Refused(newer).Count == 1, "with some left");
+        split.Show(new Vector3I(0, 0, 0), null);
+        Assert(
+            split.RestLeft().Count == 0
+                && split.Refused(newer).SequenceEqual([new Vector3I(0, 1, 0)]),
+            "a block that had an old one in its way goes again, though a piece took the last old one"
+        );
+        split.Show(new Vector3I(0, 1, 0), 0x60002);
+        Assert(split.Refused(newer).Count == 0, "nothing goes again when nothing was refused");
+        split.Show(new Vector3I(0, 1, 0), null);
         split.SplitMs = 0;
         split.Sent(new Vector3I(0, 1, 0), 0x60002);
         Assert(!split.Has(new Vector3I(0, 1, 0), 0x60002), "a change of a block it doesn't have");
@@ -3954,6 +4014,14 @@ internal static partial class ClusterSelfTest
             "full message accepted as a delta"
         );
     }
+
+    /// <summary>For a section that builds or closes grids: the sections run on the thread of the request.</summary>
+    private static void OnGameThread(Action section) =>
+        ClusterControlServer.Invoke(() =>
+        {
+            section();
+            return true;
+        });
 
     private static void Assert(bool condition, string message)
     {

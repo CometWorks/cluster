@@ -329,10 +329,7 @@ internal static class DeltaAppliers
                     throw new InvalidOperationException(
                         what + ": inventory builder is " + builder.GetType().Name
                     );
-                inventory.Init(inventoryBuilder);
-                // The game tells the block of every item, and so of none: a gas generator would go on with the ice it had.
-                if (inventory.ItemCount == 0 && !inventory.RemoveEntityOnEmpty)
-                    inventory.OnContentsChanged();
+                SetInventory(inventory, inventoryBuilder);
                 return;
             case Sandbox.Game.Components.MyUseObjectsComponent useObjects:
                 // Deserialize only stores the builder; the detectors are built in OnAddedToScene,
@@ -420,6 +417,17 @@ internal static class DeltaAppliers
                     what + ": no in-place applier for " + component.GetType().Name
                 );
         }
+    }
+
+    internal static void SetInventory(
+        Sandbox.Game.MyInventory inventory,
+        MyObjectBuilder_Inventory saved
+    )
+    {
+        inventory.Init(saved);
+        // The game tells the block of every item, and so of none: a gas generator would go on with the ice it had.
+        if (inventory.ItemCount == 0 && !inventory.RemoveEntityOnEmpty)
+            inventory.OnContentsChanged();
     }
 
     private static readonly System.Text.RegularExpressions.Regex EntityIdRef =
@@ -650,7 +658,7 @@ internal static class DeltaAppliers
     }
 
     // A screen's text and images reach the clients that have the block by the game's own events only.
-    private static void TellScreen(
+    internal static void TellScreen(
         MyTextPanelComponent screen,
         VRage.Game.ObjectBuilders.MySerializedTextPanelData saved
     )

@@ -50,6 +50,9 @@ internal sealed class GridBlocks
     /// <summary>The client's copy is a ghost this node showed it: a later ghost knows nothing older than that.</summary>
     internal bool OfGhost;
 
+    /// <summary>SE-3202: when the client last got a part of what it lacks and more is to come (ms), 0: nothing is.</summary>
+    internal long PartMs;
+
     /// <summary>What the client was shown in the meantime, over <see cref="Blocks"/>: the block's new hash, null for one
     /// that is gone. Without this a block that was taken off and built again would count as one the client has.</summary>
     private readonly Dictionary<Vector3I, uint?> m_shown = new();
@@ -163,6 +166,11 @@ internal sealed class GridBlocks
         Compare(Current(), now, new(), build, new());
         return build;
     }
+
+    /// <summary>After the last piece: the blocks that go once more. The client may have refused one while an old block was
+    /// in its way, also when the pieces have taken all of those since.</summary>
+    internal List<Vector3I> Refused(GridBlocks now) =>
+        m_offered.Count == 0 && (Rest == null || RestLeft().Count == 0) ? new() : NewSince(now);
 
     internal void Show(Vector3I cell, uint? hash, uint? name = null)
     {
@@ -355,6 +363,34 @@ internal sealed class GridBlocks
 
         /// <summary>The client's copy is as the grid here.</summary>
         internal bool Same;
+
+        /// <summary>SE-3202: there are more, these are the first <see cref="MaxPatches"/> of them.</summary>
+        internal bool More;
+
+        /// <summary>Leaves the first <paramref name="max"/> new and changed blocks, and all that are only gone. A block in
+        /// the place of another one takes its removal along.</summary>
+        internal void Limit(int max)
+        {
+            More = Build.Count + Change.Count > max;
+            if (!More)
+                return;
+            int built = Math.Min(Build.Count, max);
+            HashSet<Vector3I> later = Build.Skip(built).ToHashSet();
+            Remove.RemoveAll(later.Contains);
+            Build.RemoveRange(built, Build.Count - built);
+            int changed = Math.Min(Change.Count, max - built);
+            Change.RemoveRange(changed, Change.Count - changed);
+        }
+
+        /// <summary>While pieces still come, the blocks <paramref name="client"/> was offered wait until the last one: only
+        /// then the client surely takes them (<see cref="Sent"/>). Without this each part is the first one again.</summary>
+        /// <param name="hash"><see cref="HashOf"/> of the block in a cell now.</param>
+        internal void LeaveOffered(GridBlocks client, Func<Vector3I, uint?> hash)
+        {
+            if (client.SplitMs != 0)
+                Build.RemoveAll(at => hash(at) is { } now && client.MayHave(at, now));
+        }
+
         internal readonly List<Vector3I> Remove = new(),
             Build = new(),
             Change = new();
@@ -372,13 +408,29 @@ internal sealed class GridBlocks
     }
 
     /// <summary>Null when the grid has to be streamed again.</summary>
-    internal static Changes Differences(GridBlocks had, MyCubeGrid grid, bool names = true)
+    /// <param name="parts">Too many come in parts.</param>
+    internal static Changes Differences(
+        GridBlocks had,
+        MyCubeGrid grid,
+        bool names = true,
+        bool parts = false
+    )
     {
-        GridBlocks now = Of(grid);
+        GridBlocks now = Of(grid),
+            client = had;
         had = had.Current();
         Changes changes = new Changes { Grid = grid };
-        if (!Compare(had, now, changes.Remove, changes.Build, changes.Change))
+        bool few = Compare(had, now, changes.Remove, changes.Build, changes.Change);
+        if (!few && (!parts || had.Blocks == null))
             return null;
+        if (parts)
+        {
+            changes.LeaveOffered(
+                client,
+                at => grid.GetCubeBlock(at) is { } block ? HashOf(block) : null
+            );
+            changes.Limit(MaxPatches);
+        }
         if (names && had.NamesLeftOut && Of(grid, true).Texts != had.Texts)
             return null;
         if (names && had.Names != null)

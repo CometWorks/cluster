@@ -5,6 +5,7 @@ using ClusterPlugin;
 using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Definitions;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
@@ -1083,6 +1084,60 @@ internal static class KeepViewRoutes
                 );
             }
         );
+        // GET /keep-view-settings?grid= -> {FIELD@CELL: VALUE}, as the client's probe lists them. POST with &what=build adds a
+        // light, a door, a container, a jump drive, a screen and a programmable block, lights adds 200 lights. A number
+        // changes them, a battery and the grid, and gives {FIELD@CELL: VALUE} of what differs then. blink&ms= switches all
+        // lights each second for so long.
+        foreach (string verb in new[] { "GET", "POST" })
+            TestRoutes.Add(
+                verb,
+                "/keep-view-settings",
+                context =>
+                {
+                    long grid = TestRoutes.Long(context, "grid");
+                    string what = TestRoutes.Query(context, "what", "");
+                    if (what == "blink")
+                    {
+                        long until = Environment.TickCount64 + TestRoutes.Long(context, "ms");
+                        System.Threading.Tasks.Task.Run(() =>
+                        {
+                            for (bool on = false; Environment.TickCount64 < until; on = !on)
+                            {
+                                TestRoutes.OnGameThread(() => Blink(grid, on));
+                                System.Threading.Thread.Sleep(1000);
+                            }
+                        });
+                        TestRoutes.Json(context, 200, new { blinks = true });
+                        return;
+                    }
+                    TestRoutes.Json(
+                        context,
+                        200,
+                        TestRoutes.OnGameThread(() => ChangeSettings(grid, what))
+                    );
+                }
+            );
+        // POST /keep-view-slab?grid=&blocks=N: armor blocks beside the floor, 7 in a row, N in all.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-slab",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                int count = (int)TestRoutes.Long(context, "blocks");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        for (int i = 0; i < count; i++)
+                            Build(grid, new Vector3I(4 + i / 7, 0, i % 7 - 3));
+                        return new { blocks = grid.BlocksCount };
+                    })
+                );
+            }
+        );
         // GET /keep-view-texts?grid= -> {KEY: TEXT}, as the client's probe lists them.
         TestRoutes.Add(
             "GET",
@@ -1904,6 +1959,107 @@ internal static class KeepViewRoutes
         return new { on };
     }
 
+    /// <summary>Beside the row that <see cref="Change"/> works on and the wing of <see cref="AddTexts"/>.</summary>
+    private static readonly Vector3I SettingsLight = new(-3, -1, 0),
+        SettingsDoor = new(1, 1, 3),
+        SettingsBox = new(3, -1, 0),
+        SettingsLcd = new(3, -1, 2),
+        SettingsScreens = new(-3, -1, 2),
+        SettingsJump = new(-5, 0, 0);
+
+    private static object Blink(long id, bool on)
+    {
+        foreach (
+            MyInteriorLight light in (
+                (MyCubeGrid)MyEntities.GetEntityById(id)
+            ).GetFatBlocks<MyInteriorLight>()
+        )
+            light.Enabled = on;
+        return null;
+    }
+
+    private static Dictionary<string, string> ChangeSettings(long id, string what)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        if (what == "build")
+        {
+            Light(grid, SettingsLight);
+            Build(grid, SettingsDoor, new(typeof(MyObjectBuilder_Door), ""), Vector3.Up);
+            Build(
+                grid,
+                SettingsBox,
+                new(typeof(MyObjectBuilder_CargoContainer), "LargeBlockSmallContainer")
+            );
+            // Beside the floor, 3x3x2.
+            Build(
+                grid,
+                SettingsJump,
+                new(typeof(MyObjectBuilder_JumpDrive), "LargeJumpDrive"),
+                to: SettingsJump + Vector3I.One,
+                from: SettingsJump - new Vector3I(1, 1, 0)
+            );
+            // It hangs on the block behind it.
+            Build(grid, SettingsLcd + Vector3I.Backward);
+            Build(grid, SettingsLcd, new(typeof(MyObjectBuilder_TextPanel), "LargeLCDPanel"));
+            Build(
+                grid,
+                SettingsScreens,
+                new(typeof(MyObjectBuilder_MyProgrammableBlock), "LargeProgrammableBlock")
+            );
+        }
+        else if (what == "lights")
+            // Each hangs under its block.
+            foreach (
+                Vector3I at in from x in Enumerable.Range(4, 29)
+                from z in Enumerable.Range(-3, 7)
+                select new Vector3I(x, 0, z)
+            )
+            {
+                Build(grid, at);
+                Light(grid, at + Vector3I.Down);
+            }
+        Dictionary<string, string> was = KeepViewProbe.Settings.Read(grid);
+        if (!int.TryParse(what, out int step))
+            return was;
+        var light = (MyInteriorLight)grid.GetCubeBlock(SettingsLight).FatBlock;
+        var door = (MyDoorBase)grid.GetCubeBlock(SettingsDoor).FatBlock;
+        MyBatteryBlock battery = grid.GetFatBlocks<MyBatteryBlock>().First();
+        light.Enabled = step % 2 == 0;
+        light.Color = new Color(20 * step % 256, 200, 30);
+        light.Radius = 3 + step % 5;
+        light.SetCustomName("light " + step);
+        light.CustomData = "data " + step;
+        light.ShowOnHUD = step % 2 == 1;
+        door.Open = step % 2 == 1;
+        MyInventory box = grid.GetCubeBlock(SettingsBox).FatBlock.GetInventory(0);
+        if (step % 2 == 1)
+            box.AddItems(100 * step, new MyObjectBuilder_Ore { SubtypeName = "Iron" });
+        else
+            box.RemoveItemsAt(0, 10 * step);
+        // As a script's WriteText does in its next update.
+        MyTextPanelComponent lcd = (
+            (MyTextPanel)grid.GetCubeBlock(SettingsLcd).FatBlock
+        ).PanelComponent;
+        lcd.m_changeTextRequest(lcd, "lcd " + step);
+        lcd.AddImagesToSelectionRequest(lcd, [step]);
+        (
+            (MyProgrammableBlock)grid.GetCubeBlock(SettingsScreens).FatBlock
+        ).MultiTextPanel.SendChangeTextRequest(0, "screen " + step);
+        ((MyJumpDrive)grid.GetCubeBlock(SettingsJump).FatBlock).m_isRecharging.Value =
+            step % 2 == 0;
+        grid.m_isPowerSwitchOn.Value = step % 2 == 0;
+        grid.m_dampenersEnabled.Value = step % 2 == 0;
+        grid.m_handBrakeSync.Value = step % 2 == 1;
+        battery.ChargeMode =
+            step % 2 == 1
+                ? Sandbox.ModAPI.Ingame.ChargeMode.Discharge
+                : Sandbox.ModAPI.Ingame.ChargeMode.Auto;
+        return KeepViewProbe
+            .Settings.Read(grid)
+            .Where(one => was[one.Key] != one.Value)
+            .ToDictionary(one => one.Key, one => one.Value);
+    }
+
     private static object AddTexts(long id, string what)
     {
         var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
@@ -2241,12 +2397,24 @@ internal static class KeepViewRoutes
     /// <param name="up">Upside down by default, its foot at the block above: a programmable block holds on by its foot
     /// only.</param>
     /// <param name="to">Its last cell, for one that is bigger than <paramref name="at"/>.</param>
+    /// <summary>It hangs on the block above.</summary>
+    private static void Light(MyCubeGrid grid, Vector3I at) =>
+        Build(
+            grid,
+            at,
+            new(typeof(MyObjectBuilder_InteriorLight), "SmallLight"),
+            up: Vector3.Forward,
+            forward: Vector3.Down
+        );
+
     internal static void Build(
         MyCubeGrid grid,
         Vector3I at,
         MyDefinitionId? type = null,
         Vector3? up = null,
-        Vector3I? to = null
+        Vector3I? to = null,
+        Vector3? forward = null,
+        Vector3I? from = null
     )
     {
         if (grid.GetCubeBlock(at) != null)
@@ -2261,10 +2429,10 @@ internal static class KeepViewRoutes
             {
                 new(
                     definition.Id,
-                    at,
+                    from ?? at,
                     to ?? at,
                     at,
-                    Quaternion.CreateFromForwardUp(Vector3.Forward, up ?? Vector3.Down),
+                    Quaternion.CreateFromForwardUp(forward ?? Vector3.Forward, up ?? Vector3.Down),
                     MyEntityIdentifier.AllocateId(),
                     0
                 ),
