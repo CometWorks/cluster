@@ -81,8 +81,9 @@ internal static partial class GhostGrids
             {
                 // Nobody may be near it here, and the others take their time.
                 Ghosts[grid].LastNear = now;
-                // It kept changing during its second build, which has no use any more.
-                if (ShadowBuilds.ContainsKey(grid))
+                // It kept changing during its second build, which has no use any more. The first one goes on: its cause may
+                // be missing here, as a state isn't compared while another grid of the unit is built.
+                if (Ghosts[grid].BuiltFor == message.Grant && ShadowBuilds.ContainsKey(grid))
                     AbandonGhost(grid);
                 // It was built while the handler thread compared the state with what stood here before. The owner sends
                 // the state again, else the comparison would take a long frame. SE-3414: nothing is compared with a ghost
