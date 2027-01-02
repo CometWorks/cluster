@@ -388,10 +388,10 @@ RegOnStarted(m) ==
 (* A frozen group: the nodes ask the Registry *)
 
 \* A source past T without the target's start, or a shadow without an end marker, holds the group
-\* fenced and asks the Registry who owns it.
+\* fenced and asks the Registry who owns it. ok: a shadow asks, about the grant g.
 Query(n) ==
     LET g == IF role[n] = "stopped" THEN flip[n].g ELSE uep[n]
-        q == Msg("query", n, Reg, g, 0, 0, NoNode, FALSE)
+        q == Msg("query", n, Reg, g, 0, 0, NoNode, role[n] = "shadow")
     IN  /\ alive[n] /\ role[n] \in {"stopped", "shadow"}
         /\ q \notin msgs
         /\ Send(q)
@@ -400,8 +400,11 @@ Query(n) ==
 
 Probe == Msg("probe", Reg, reg.grant.to, reg.grant.ep, 0, 0, NoNode, FALSE)
 
+\* SE-3446: the question of a shadow whose grant is older than the pending one doesn't count. It would
+\* end the new grant. That shadow's end is RegGrantOver's.
 RegOnQuery(m) ==
     /\ m.type = "query"
+    /\ ~(m.ok /\ reg.grant # NoGrant /\ m.g < reg.grant.ep)
     /\ IF reg.grant # NoGrant
           THEN CASE Arbiter = "grantee" -> Commit({reg.owner, m.from})
                  [] Arbiter = "row"     -> Revert({m.from})

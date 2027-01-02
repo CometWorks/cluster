@@ -272,6 +272,7 @@ internal static partial class GhostGrids
                 UnitService.ForgetNew(id);
         if (seeds.Count == 0 && holding.Count == 0)
             return;
+        CheckLocks(seeds);
         HashSet<long> seen = new HashSet<long>();
         List<IReadOnlyCollection<long>> components = new List<IReadOnlyCollection<long>>();
         Dictionary<long, long> label = new Dictionary<long, long>();

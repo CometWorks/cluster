@@ -8,6 +8,8 @@ ValidatedLarge.cfg   UnitSaves.tla pass                              manual
 GrantLost.cfg        UnitSaves.tla pass                              ci
 GrantLostStuck.cfg   UnitSaves.tla violates:StopCompletes            ci
 LatePark.cfg         UnitSaves.tla violates:NoAckedLoss              ci
+EmptyAnswer.cfg      UnitSaves.tla violates:NoAckedLoss              ci
+EmptyAnswerStop.cfg  UnitSaves.tla violates:StopCompletes            ci
 FinalEndTRUE.cfg FinalEnd.tla pass ci
 FinalEndFALSE.cfg FinalEnd.tla violates:StopCompletes ci
 FinalEndRootGone.cfg FinalEnd.tla violates:StopCompletes ci

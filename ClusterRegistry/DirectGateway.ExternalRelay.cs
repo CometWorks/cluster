@@ -993,6 +993,8 @@ internal sealed partial class DirectGateway
     /// reopened the P2P session and can never be admitted (no ticket), and until T-0244 it was held
     /// until the 10 s backlog age force-reconnected it, forever. Shorter than that age and than the
     /// vanilla reconnector's 10 s countdown, so a stray session is gone before a real rejoin arrives.
+    /// SE-1993: gateway-rs opens the session with the client's first packet, so the time Steam takes to
+    /// set up the connection doesn't count.
     /// </summary>
     internal static TimeSpan SteamLoginGrace = TimeSpan.FromSeconds(5);
 

@@ -24,6 +24,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | [CharacterUnits](CharacterUnits/README.md) | SE-2940 (`ClusterRegistry/CharacterUnits.cs`, `DirectGateway.CharacterUnits.cs`, `Shared/Cluster/CharacterUnits.cs`): a player's character as a unit of its own, the Registry's row by the nodes' body reports, the join's route, the client following its body through a carrier's flip, log-off, death and respawn, and a dead player's rejoin once a rotation made its node the hot spare |
 | [KeepRunning](KeepRunning/README.md) | SE-3262 (`UnitKeeper.cs`): which units stay loaded for their online owner with nobody near, when a node moves or pauses one, and when it starts again. SE-3364 (`UnitGroupMoves.cs`): when a unit moved for load comes back to a nearer player |
 | [KeepLoaded](KeepLoaded/README.md) | SE-3366 (`UnitHold.cs`, `Shared/Cluster/KeepLoaded.cs`): a shipyard in use and its station stay loaded with nobody on the server, until the queue has ended |
+| [ContactSwarm](ContactSwarm/README.md) | SE-3476 (`UnitSwarms.cs`, `ContactPairs` in `UnitPlacement.cs`): units linked by contact courses come onto one node, and the contact rule moves each of them once at most while the swarm stays the same |
 | [BodylessDrain](BodylessDrain/README.md) | Adoption of a dead player during node retirement (`SwitchClientsOff`, `SwitchBodyless`, `ScaleInPass`) |
 
 SE-2946 deleted the partition code and retired the models that covered only partitions: Handover,
@@ -59,7 +60,8 @@ standard modules there, and runs that share one can fail to parse.
 `get-tlc.sh` downloads `tla2tools.jar` into `Models/.tools/` (ignored by git) and checks its SHA-256.
 The version and the hash are pinned at the top of that script; change both to upgrade.
 
-CI runs `Models/check.sh <Model>`, one job per model folder, on every pull request that touches `Models/` (`.github/workflows/models.yml`).
+CI runs `Models/check.sh <Model>`, one job per model folder (GhostFlip and WaLedger are split into several with
+`--part K/N`), on every pull request that touches `Models/` (`.github/workflows/models.yml`).
 
 ## Keeping the models current
 

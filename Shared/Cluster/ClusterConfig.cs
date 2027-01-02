@@ -236,6 +236,9 @@ public static class ClusterConfig
         // when placement doesn't bring the unit to it within character.hopSeconds.
         ["character.hopMeters"] = "50",
         ["character.hopSeconds"] = "3",
+        // SE-3189: a body that falls onto the floor of another node's ship is held there this long at most, until it is on
+        // that node. 0: it falls through.
+        ["character.ghostFloorSeconds"] = "10",
         // SE-3007: a client keeps its grids, and its own body, when it changes nodes or a node replaces a grid's entity;
         // changed blocks are sent as events (KeptView.cs). What the new node doesn't have after keepViewSeconds goes from
         // the client. The Gateway uses it only for a target that has the key on. false: all of it is destroyed and
@@ -276,6 +279,9 @@ public static class ClusterConfig
         ["unit.spreadSeconds"] = "60",
         // SE-2913: a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit (SE-2899).
         ["unit.fastMps"] = "500",
+        // SE-3055: a player at this speed or more only passes: it takes no unit that is slower than this away from its
+        // node, and its ship goes to the node of one it flies close to. 0: every player takes units.
+        ["unit.passMps"] = "30",
         // SE-2917: a player's node sends units away only while its measured sim load is over unit.nodeLoadUs, to a
         // node that stays at 85% of it, and only when a unit's load over unit.moveHorizonSeconds pays for the move's
         // cost on the receiving node (unit.moveCostUs, times unit.moveCostOtherHost to another host; never to another

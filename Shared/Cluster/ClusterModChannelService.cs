@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
-using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -677,10 +676,10 @@ public static class ClusterModChannelService
     }
 
     /// <summary>A timeout or a broken response: the request may have been delivered. A refused connection, an HTTP
-    /// error status or an unresolved endpoint was not.</summary>
-    private static bool OutcomeUnknown(Exception exception) =>
+    /// error status, an unresolved endpoint or a listener that is closing (SE-3452) did not take it.</summary>
+    internal static bool OutcomeUnknown(Exception exception) =>
         exception is TaskCanceledException
-        || exception is HttpRequestException { InnerException: not SocketException };
+        || exception is HttpRequestException && !WeaponRelay.NotTaken(exception);
 
     /// <summary>The active regular nodes, this one included, the entity's last owner first. The WA owns no unit.</summary>
     private static IEnumerable<string> Candidates(long entity)

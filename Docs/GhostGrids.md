@@ -68,7 +68,8 @@ heartbeat loses nothing.
 - A grant is a permission for one handover. The owner takes it once and gives it back after its announcements went
   unanswered; the target's report of simulating at the grant's epoch commits it.
 - While a grant is pending and a node asks who owns the unit, the Registry probes the target, and its answer binds it:
-  started commits the grant, not started is a promise never to start at it and the owner resumes at a new epoch.
+  started commits the grant, not started is a promise never to start at it and the owner resumes at a new epoch. The
+  question of a shadow whose grant is older than the pending one doesn't count (SE-3446).
 - A lost owner's unit goes to the owner before the last flip, which still holds or has saved the final state, else to
   the live node with the fewest units. A grant target takes a lost owner's unit only if it holds a shadow.
 - `Shared/Cluster/UnitNodeState.cs` is the node's side: it ignores a decision that is not newer than one it acted on,
@@ -261,7 +262,8 @@ marker for that long (after an acked T, or since the last state that came for it
 unit. A state answered with "building" counts too (SE-3407): the owner is still there, however long the target needs to
 build a grid again. While the grant is pending the Registry probes the target, and the answer binds it. "Started"
 commits the grant. "Not started" is a promise never to start at that grant, after which the owner resumes at a new epoch
-and a late end marker is dropped. A node that can't reach the Registry keeps the unit frozen.
+and a late end marker is dropped. A question counts only for the grant it is about: a shadow that asked about an older
+grant doesn't end the pending one (SE-3446). A node that can't reach the Registry keeps the unit frozen.
 
 **A failure in the tick.** Each unit's flip, stop, resume, shadow stream and save, and each step of the ghost
 grid tick, catches its own exceptions (SE-3379, `GhostGrids.Guard.cs`), so one unit that fails can't hold up the
@@ -629,6 +631,21 @@ target decides for each grid, and one that can't be kept is built again alone:
   goes on. The game doesn't clear the links of `MyFixedGrids` when a grid closes, so `GroupLinks` does it when the grid
   leaves the scene, where the game empties the other groups. Left there, the closed grid's link shares its id with the new grid's, and the sweep of closed grids
   (`GroupPoolScrubber`) broke half of the new one: a NullReferenceException at a later start (SE-3407).
+- **Docked grids that are both kept.** The link between two docked connectors is a Havok constraint that only the grid
+  of the connector that made it knows. The bodies come back one grid at a time, and a constraint can't go in before both
+  of its grids are there. When the grid that knows the link came first, nobody added it later: the two stayed docked by
+  their state, one unit with nothing that held it together (SE-3458). Once all bodies are back, `HoldKept` makes each
+  link anew for the place the grids have then. Saves made before this fix can have docked grids far apart, and the game
+  docks such a pair again at the distance it finds. `FarDocks` undocks connectors that are more than 50 m apart whenever
+  the game is about to connect a loaded pair, so that they become two units. The 50 m are for grids that come into the
+  world some frames apart while they fly. The unit pass checks all locks too (`CheckLocks`): connectors and gears that
+  lost their link get it again, connectors only within 5 m, since a new link holds the two at the distance they have.
+  Otherwise they let go, and so does a lock whose other grid is over 50 m away. Only grids that are simulated on the
+  node are looked at: no ghost, and no unit that is stopped, parked or starting. A pass over 1,200 grids with 450 locks
+  took about 0.5 ms, once a second. Until then no new link is made for such a pair (`MyShipConnectorPatch`): a grid that
+  is converted to a station or otherwise gets a new body would weld the two at their distance. A lost link also stays on
+  the list of its grid and came back when that grid's body entered a physics world again, as in a jump. It was made for
+  two grids that touch, so it threw them at over 1,000 m/s in a test at 300 m.
 - **Pilots.** The bodies come from the unit's state and sit down in the seats that are there.
 - **Mods' logic.** The logic of a block or grid ends and starts anew from the unit's state, as a build does it, since its
   memory is that of a copy that did nothing. All of the unit's logic ends before any starts: a mod can keep a table of
@@ -1449,7 +1466,10 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
 4. The parked owner drops its copy once it hears that no node owns the unit. A lost parked owner's unit is reassigned
    like any other (it never went offline), and resumes from the parked save.
 5. A load names a node at a new epoch. The node resumes the unit from the auto-save and credits the offline interval
-   with the saved profiles (the offline compensation model, `Shared/Cluster/Offline`).
+   with the saved profiles (the offline compensation model, `Shared/Cluster/Offline`). The credit compares a hash of
+   the mod files, which a node starts to calculate once it serves. A unit that loads before the hash is ready waits for it,
+   60 s at most (SE-3156). The node's log says how many of the unit's groups were credited, and names each skipped one
+   with the reason.
 
 A later save of the unit carries no profiles, so the credit applies only to the interval since the park.
 
@@ -1780,6 +1800,9 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   `flip.readyWaitSeconds`. A hot spare has none, and the grids the client kept stood still for 25 s until it had built
   them. The Registry lists them for the receiver as if the body were there already, and each heartbeat of a node says
   which grids of its last list it lacks (`Lacked`). A node of an older build doesn't say, so nothing waits for it.
+  The body keeps its receiver while that node serves and stays, also when another one comes to have fewer units
+  (SE-3445). The hot spare that a rotation put in the node's place goes first whenever it serves, since the units go
+  there.
 - A clean stop closes the nodes as soon as the last player left, before that player's logoff save is sent. The
   Registry takes the reports of a Closed node's living bodies while their rows name the node, and the node goes Empty
   only after the Registry answered a report sampled after the final unit saves, with a new save of every body alone
@@ -1827,12 +1850,18 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   forth. When both are within reach and neither is 1 m nearer (overlapping boxes, say), the body belongs to the node
   of the keeper of the two, by the resting pairs' order: the static one, else the bigger one, else the lower id. That
   holds from either node, so the body stays after the hop. A body within 3 m of a grid box of its own node is aboard
-  that unit and this rule does not see it: a pilot standing beside a ship parked inside another node's station stays
-  on the ship's node, without a floor, until placement brings the two units together; within 3 m of a grid of its node it is aboard that unit and doesn't hop at all. The hop takes the time of
-  a session switch, so a player who steps from one structure straight onto the other in gravity may still drop
-  before the body arrives, at the place and with the velocity it then has. Once aboard, the body rides the unit's flips. A hop gives
-  way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body. The next
-  hop waits for the target's first report of the body, and a hop the source refuses leaves the session alone
+  that unit and this rule does not see it. A player who steps straight onto a ghost's floor in gravity is caught there
+  ([SE-3189](https://tasks.cometworks.se/tasks/SE-3189), `Shared/Cluster/GhostFloors.cs`). Every frame the node looks
+  for a ghost's block under the feet of each online player who is falling: on foot, jetpack off, nothing solid below.
+  It holds the body on that block, in the ship's axes, so the body rides along when the ship moves. It reports the
+  body at once as alone and on the floor of that node (`FloorNode`), also within 3 m of a grid of its own node, and
+  the Registry has it hop without waiting for the next pass and whichever unit is nearer. The place on the ship goes
+  along (`GridPlace`), as at a flip, and the body arrives at rest on the ship, however fast the ship passed. The
+  player can't walk until the hop is done, about the time of a session switch.
+  The hold ends when the jetpack goes on, and after `character.ghostFloorSeconds` (10) when no hop came: then the body
+  falls. Walls of a ghost stop nobody. Once aboard, the body rides the unit's flips. A hop gives way when its body
+  sits down (the flip takes it), dies, or the target is lost: the source keeps the body. The next hop waits for the
+  target's first report of the body, and a hop the source refuses leaves the session alone
   ([SE-2974](https://tasks.cometworks.se/tasks/SE-2974)).
 - A connected session that stays on another node than its body for `SessionAwayGrace` is reconnected, which routes
   it to the body. A client without a row goes to the default backend.
@@ -2108,6 +2137,17 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
 - A fast player counts for none of these until it slows down (SE-2899): one moving at `unit.fastMps` (500 m/s) or
   more, on foot or riding (a seated or standing player moves with its ship). A ship in a trade lane so wakes no unit
   along its way and pulls none to its node.
+- A player who only passes takes no base along (SE-3055): one moving at `unit.passMps` (30 m/s) or more gets no unit
+  that is slower than that from another node, whether anyone else is near the unit or not. The player sees and can hit
+  its ghosts meanwhile. This covers stations, parked ships and ships at work near a base, whoever owns them. The player
+  still loads offline units and keeps loaded ones from unloading, and gets the unit once it slows down near it. A unit
+  that is as fast, like a drone beside the player's ship, goes with the player as before. A ship about to dock or hit
+  something comes to that unit's node by the contact course, and so does one that flies close to it, whatever its
+  heading and however small that unit is. Nothing brings a player on foot or a ship held by a pin or a summons there, so a unit still comes to those
+  from as far as they fly in `unit.contactSeconds`. A retiring node's units leave it whoever is near. Without the
+  contact course (`unit.contactSeconds` 0) this rule is off. On
+  a live cluster, placement moved static bases 2,525 times in 7 hours, and 543 of these moves took a base back to a
+  node it had left less than a minute before. Self-test `unit-placement`, rig `Test/flyover_scenario.py`.
 
 Placement sends units away from an overloaded player's node (SE-2913, SE-2917, `unit.spread`). Only a unit the
 player may reach soon has to be on the player's node: one within the player's near range, `unit.nearMeters` or the
@@ -2251,7 +2291,10 @@ fast, are a pair when at least one of them moves (its owner reports `unit.restSp
 - the gap between their spheres is at most `unit.contactMeters` (50 m), whatever their headings, or
 - they close in, the gap is at most their closing speed times `unit.contactSeconds` (7 s, 0 turns the rule off), and
   on straight courses their spheres come within `unit.contactMeters` plus the steering margin at the closest point
-  of approach.
+  of approach, or
+- one is a ship with a player aboard at `unit.passMps` (30 m/s) or more, the other is slower than that, and the gap is
+  at most 295 m (`unit.contactMeters` plus the steering margin at 7 s) and no more than the ship flies in 7 s, whatever
+  its heading (SE-3055): such a ship takes no base to its node, so it goes to the base's.
 
 The closing speed is the pair's own: the relative velocity along the line between the two centers, with no speed
 assumed for the world. The owners report a speed and no heading, so placement takes a unit's heading from its last
@@ -2287,6 +2330,9 @@ without players aboard: the rest rule, the players' meeting and the nearest-play
 
 The mover is granted to the keeper's node and the units are not merged. The keeper is chosen as for a resting pair.
 A moving unit reports no grid boxes, so its union box counts as its volume.
+A player's ship at `unit.passMps` or more is the mover when the other unit is slower, whatever their sizes (SE-3055), or
+a big ship that flies by would take the small ships parked at a base along. This doesn't count for a ship that a pin or a
+summons holds on its node.
 
 The horizon covers the time from the units crossing that gap to the mover running on the keeper's node. The owner
 measures the place of every unit it simulates once a second, its heartbeat carries the places once a second and
@@ -2371,6 +2417,33 @@ How it orders with the other rules:
   soon. A manned ship stays on the node it came to: its pilot is simulated with it and is its nearest player. A
   node that a fleet flew to therefore keeps the fleet's manned ships after they leave, over its load budget too,
   until a drain, a rotation or the region tier moves them.
+
+**Swarms.** Three or more units that fly and that contact courses link are a swarm, and it comes onto one node (SE-3476,
+`ClusterRegistry/UnitSwarms.cs`). In a swarm of equal drones a unit has another partner every few seconds. When each pair
+picked its keeper by itself, the drones kept changing nodes: on a live cluster one moved 14 times in 24 minutes, mostly
+between two regions.
+
+- A link lasts for `unit.contactQuietSeconds` after the course ended. A unit that stops for less than that stays in its
+  swarm.
+- Only a unit on a contact course with another of its swarm moves, and the move goes to the swarm's node.
+- The swarm goes to the region where most players of it are, then to a node that stays in its load budget with the whole
+  swarm (a node that would have to take units in only counts up to 85 % of the budget), then to the node that has most
+  of it. When no node has room, the last rule decides.
+- A swarm that flies at a station or at another unit that can't move comes to that one's node. It also comes to
+  a parked ship that would be the keeper, unless the swarm has more players aboard. Of several parked ships on different
+  nodes, the one with most players aboard decides, then the biggest, and the others come to the swarm.
+- A player's ship at `unit.passMps` or more that flies past slower units takes none of them along (SE-3055). While it is
+  in their swarm, only the slower units decide on the node, without its players and escorts, and a parked ship keeps its
+  node. A ship that is held on its node (a pin, a summons) is no such ship.
+- The other rules leave a swarm alone that this rule moved. When its node is over the load budget and another node of the
+  region has room for all of it, spread may move a unit, and the rest follows.
+- Two units alone go by the rule above, and so does a unit of a swarm on a course with one that keeps its node. A swarm
+  between two stations of two nodes therefore still changes nodes.
+- `unit.contactSwarm` = false turns this off. The grant's log line ends with `a swarm of 24 units comes together on
+  node-2`.
+
+Self-tests `contact-swarm` and `contact-swarm-passing`, model [ContactSwarm](../Models/ContactSwarm/README.md), rig
+`Test/unit_contact_scenario.py --cases swarm`.
 
 **Units at rest.** A ship that is parked next to a unit of another node needs no contact course to get into it.
 From 12 m away a small ship is at a connector 2 to 4 s after its pilot touches the controls, and the order needs the
@@ -2474,8 +2547,9 @@ node whatever their players' regions). Three things differ:
 - The mover's players play across the region link from then on, like every player whose body is in another region:
   one more round trip of the link on everything they do, and the cross-region notice in chat. So the players choose
   the keeper. A station stays. Else the unit with more connected players aboard keeps (bots count for nothing),
-  else the keeper of a resting pair. Like the rest rule this ranks units one by one, so three units near each other
-  end on the node of the same one. The grant's log line ends with `a region move, home<-eu`.
+  else the keeper of a resting pair. Like the rest rule this ranks units one by one, so three resting units near each
+  other end on the node of the same one. Three that fly are a swarm (see above). The grant's log line
+  ends with `a region move, home<-eu`.
 - The region tier takes the mover home (see "Region tier"). The contact move counts as a region move there, so the
   mover stays for the tier's 600 s at least, and for as long as it is within `unit.contactMeters` of a unit that a
   player of the other region is at. A unit without a player aboard has no home: it follows its nearest player, as
@@ -3116,7 +3190,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
 | `flip.overlapShapes` | true | a pair at rest is decided by the shapes of the blocks that share cells, in the game's placement query (SE-3029); `false` = at rest only a full armor cube inside a full armor cube counts |
 | `flip.overlapWaitSeconds` | 30 | for this long after the target's first `overlap` answer such answers are not counted among `flip.attempts`, and the owner announces again at once; `0` = each one counts |
-| `flip.readyWaitSeconds` | 30 | how long a flip waits for a target that is not ready, while the owner simulates on: for the missing grids of its shadow, built over several frames, and for answers to its announcements, which don't count among `flip.attempts` that long; a shadow that is still being built then gets up to that long again, with more of each frame (SE-3398); also how long an online player's body alone waits on a retiring node for the grids around it; 0 or `flip.keepView` off = no wait |
+| `flip.readyWaitSeconds` | 30 | how long a flip waits for a target that is not ready, while the owner simulates on: for the missing grids of its shadow, built over several frames, and for answers to its announcements, which don't count among `flip.attempts` that long; a shadow that is still being built then gets up to that long again, with more of each frame (SE-3398); also how long an online player's body alone waits on a retiring node for the grids around it; 0 = no wait, and with `flip.keepView` off only that body waits |
 | `flip.keepView` | true | a client keeps its grids when its node changes (see "Keeping the client's view"); false: the target streams them again. Works at once, without a restart; switched on again, a node still streams what it registered while the key was off |
 | `flip.keepViewSeconds` | 10 | what the target doesn't have after this long is removed from the client, unless the Registry still lists it nearby (SE-3141) |
 | `flip.directView` | true | between two nodes of a region other than the Gateway's, the source sends the state of a player's view straight to the target (SE-3074); false: it goes through the Gateway. Works live, read by the source at each change |
@@ -3145,6 +3219,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away; how long a node is over `unit.nodeLoadUs` before a group or a unit kept loaded with nobody near moves; how long such a unit is on a slow node before it is paused |
 | `unit.loadMoveQuietSeconds` | 300 | a unit that was loaded on a node or moved there isn't moved for load again for this long (SE-3358; Registry). One moved for load doesn't go back in that time for a player who is only nearer (SE-3364) |
 | `unit.fastMps` | 500 | a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit |
+| `unit.passMps` | 30 | a player at this speed (m/s) or more takes no slower unit away from its node, except on foot or in a held ship within `unit.contactSeconds`; its ship goes to the node of a unit it flies close to. 0: every player takes units (Registry) |
 | `unit.nodeLoadUs` | 600000 | a player's node sends units away only while its measured sim load is over this, us/s |
 | `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |
 | `unit.moveHorizonSeconds` | 120 | a unit moves only when its load over this many seconds pays for the move |
@@ -3152,6 +3227,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.groupMoves` | true | hand a whole group of players, far from all others, with the units around it from an overloaded node to one with room (SE-3293); off as well with `unit.spread` false |
 | `unit.groupMoveQuietSeconds` | 180 | a node that gave or took a group waits this long before the next group move |
 | `character.hopAtMeters` | 10 | a body alone this near a grid box of another node's unit, and 1 m nearer to it than to every unit of its own node, hops there whatever else is near; 0: off (Registry) |
+| `character.ghostFloorSeconds` | 10 | a player who falls onto the floor of another node's ship is held there at most this long until the body is on that node (SE-3189); 0: falls through. Works without a restart |
 | `character.hopAtSeconds` | 0 | that hop's wait; 0: at the body's next report (Registry) |
 | `unit.summonSeconds` | 90 | a unit summoned for a respawn stays on the player's node this long, like a pin (Registry) |
 | `unit.respawnNeighborMeters` | 50 | a respawn's summons takes the loaded units this near the summoned unit along, at most 16; 0: none (Registry) |
@@ -3179,7 +3255,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `lookahead.maxSpeed` | unset | the world's top speed in m/s (360 with Relative Top Speed at 360 m/s): the closing speed of a contact course counts up to twice this; unset: no bound but the nodes' fast limit (Registry; the nodes skip the key) |
 | `unit.contactHeld` | true | a unit comes to a ship that a summons holds on its node (remote control, a terminal or camera used from afar, a respawn) when that ship approaches it to dock; false: such a ship passes through a unit of another node until the hold ends (Registry, SE-3026) |
 | `unit.contactHeldSeconds` | 120 | a unit comes to a held ship at most once in this time (Registry, SE-3026) |
-| `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
+| `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended, and the two stay linked in a swarm for as long (Registry) |
+| `unit.contactSwarm` | true | three or more flying units linked by contact courses come onto one node; false: each pair picks its keeper by itself (Registry, SE-3476) |
 | `unit.refusedSeconds` | 300 | the longest wait after a move that failed with the unit standing still (SE-3377, see "Large units over a slow link"), and a takeover its target refused for 20 s or longer, for a grid in the way as a rule, is not ordered again for this long unless the unit moves; 0: at once (Registry, SE-3230) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |

@@ -612,8 +612,6 @@ struct Pending {
     first_asked: Instant,
     last_asked: Instant,
     held: bool,
-    /// T-0365: the P2P session is accepted (at the first hold, or it never closed: a rejoin).
-    p2p_accepted: bool,
     /// The P2P session failed while C# was deciding: an accept is answered with `disconnected`.
     gone: bool,
     packets: Vec<(Instant, Packet)>,
@@ -773,6 +771,8 @@ pub struct SteamWorker<A: SteamApi> {
     clients: HashMap<u64, Client>,
     /// Open P2P sessions and when each was detached (None while a client uses it).
     p2p: HashMap<u64, Option<Instant>>,
+    /// SE-1993: session requests whose client has not sent anything yet, for the log.
+    requested: HashMap<u64, Instant>,
     /// SE-1824: booted users and until when their session requests and packets are refused.
     booted: HashMap<u64, Instant>,
     pending: HashMap<u32, Pending>,
@@ -813,6 +813,7 @@ impl<A: SteamApi> SteamWorker<A> {
                 endpoint,
                 clients: HashMap::new(),
                 p2p: HashMap::new(),
+                requested: HashMap::new(),
                 booted: HashMap::new(),
                 pending: HashMap::new(),
                 pending_by_user: HashMap::new(),
@@ -947,7 +948,13 @@ impl<A: SteamApi> SteamWorker<A> {
                     eprintln!("Refused Steam session with {user}: a session is already open");
                     self.api.close(user);
                 } else if !self.pending_by_user.contains_key(&user) {
-                    self.open(user, None, now);
+                    // SE-1993: the session opens with the client's first packet. Steam can take 5 s or more to set up
+                    // the connection, and C# gives a session only 5 s to log in. A connection that never sends is
+                    // closed after the rejoin grace.
+                    self.api.accept(user);
+                    self.p2p.insert(user, Some(now));
+                    self.requested.insert(user, now);
+                    self.publish_dirty = true;
                 }
             }
             SteamCallback::ConnectFail { user, error } => {
@@ -996,11 +1003,15 @@ impl<A: SteamApi> SteamWorker<A> {
 
     // ---------------------------------------------------------------- joins
 
-    /// A session request, or traffic from a user with no client (a rejoin inside the grace):
-    /// ask C#, keeping what arrives meanwhile.
-    fn open(&mut self, user: u64, first: Option<Packet>, now: Instant) {
+    /// Traffic from a user with no client: the first packet after a session request, or a rejoin inside the grace.
+    /// Asks C#, keeping what arrives meanwhile.
+    fn open(&mut self, user: u64, first: Packet, now: Instant) {
         if self.is_booted(user, now) {
             return;
+        }
+        self.p2p.insert(user, None);
+        if let Some(requested) = self.requested.remove(&user) {
+            eprintln!("First packet of Steam client {user} {} ms after its session request", now.duration_since(requested).as_millis());
         }
         if !self.shared.ipc.connected() {
             eprintln!("Refused Steam session with {user}: ClusterGateway is not connected");
@@ -1013,15 +1024,11 @@ impl<A: SteamApi> SteamWorker<A> {
             first_asked: now,
             last_asked: now,
             held: false,
-            // Traffic without a session request came through a P2P session that is still open.
-            p2p_accepted: first.is_some(),
             gone: false,
             packets: Vec::new(),
             bytes: 0,
         };
-        if let Some(packet) = first {
-            pending.buffer(packet, now);
-        }
+        pending.buffer(first, now);
         self.ask(pending);
     }
 
@@ -1079,9 +1086,6 @@ impl<A: SteamApi> SteamWorker<A> {
                 self.client_event(user, pending.session, "disconnected", Some("steam session gone".into()));
             }
             "accept" => {
-                if !pending.p2p_accepted {
-                    self.api.accept(user);
-                }
                 self.p2p.insert(user, None);
                 self.shared.owners.write().unwrap().insert(user, Owner { worker: self.index, session: pending.session });
                 let session = Session::new(user, pending.session, self.limits, now);
@@ -1097,20 +1101,8 @@ impl<A: SteamApi> SteamWorker<A> {
                 }
             }
             "hold" if !pending.gone => {
-                // T-0365: a hold is "not yet", not a refusal, so the P2P session is accepted now. Steam
-                // hands over nothing a client sent before the accept, and the client's P2P attempt
-                // fails by itself after about 20 s without one; vanilla sends CLIENT_CONNECTED exactly
-                // once per attempt. Left unaccepted, a join held longer than that was admitted to a
-                // session whose login was already lost, and C# ended it as a session without a login
-                // (2026-10-01 22:18:47 held 41 s, then 77 forced ends in 32 minutes). Accepted, the
-                // login is read into `packets` and reaches C# with the accept; a hold that runs out
-                // still closes the session (maintain_joins).
-                if !pending.p2p_accepted {
-                    pending.p2p_accepted = true;
-                    self.api.accept(user);
-                    self.p2p.insert(user, None);
-                    self.publish_dirty = true;
-                }
+                // T-0365: a hold is "not yet", not a refusal: the login waits in `packets` and reaches C# with the
+                // accept. A hold that runs out closes the session (maintain_joins).
                 pending.held = true;
                 pending.last_asked = now;
                 self.pending_by_user.insert(user, correlation);
@@ -1171,9 +1163,10 @@ impl<A: SteamApi> SteamWorker<A> {
         if self.is_booted(user, now) {
             return;
         }
-        // Traffic means the peer is there: adopt the session whether it was detached or never
-        // announced by a request (SteamFrontend.PumpLoop).
-        self.p2p.insert(user, None);
+        // Traffic means the peer is there, whether its session was detached or never announced by a request
+        // (SteamFrontend.PumpLoop). Without a session it still has to open one within the rejoin grace.
+        let open = self.clients.contains_key(&user) || self.pending_by_user.contains_key(&user);
+        self.p2p.insert(user, (!open).then_some(now));
         let ms = self.stabilizer.ms(now);
         if self.stabilizer.claims(user, &payload) {
             let Stabilizer { engine, delivered, .. } = &mut self.stabilizer;
@@ -1227,7 +1220,7 @@ impl<A: SteamApi> SteamWorker<A> {
         } else if let Some(pending) = self.pending_by_user.get(&user).and_then(|c| self.pending.get_mut(c)) {
             pending.buffer(packet, now);
         } else {
-            self.open(user, Some(packet), now);
+            self.open(user, packet, now);
         }
     }
 
@@ -1245,7 +1238,7 @@ impl<A: SteamApi> SteamWorker<A> {
         if let Some(link) = link {
             self.stabilizer.engine.put_back(link);
         }
-        self.open(user, Some(login), now);
+        self.open(user, login, now);
     }
 
     fn relay_client_packet(&mut self, user: u64, packet: Packet, now: Instant) {
@@ -1316,6 +1309,7 @@ impl<A: SteamApi> SteamWorker<A> {
         self.stabilizer.log_events();
         self.api.end_auth(user);
         self.api.close(user);
+        self.requested.remove(&user);
         if self.p2p.remove(&user).is_some() {
             self.publish_dirty = true;
             eprintln!("Closed the Steam session with {user}: {reason}");

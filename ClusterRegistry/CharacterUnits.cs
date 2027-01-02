@@ -180,16 +180,22 @@ internal sealed partial class GatewayRegistry
                     && !report.Dead
                     && !report.Transit
                     && report.Carrier == 0
-                        ? NearUnit(node, report.X, report.Y, report.Z)
+                        ? report.FloorNode != null
+                            ? NearestUnitOf(report.FloorNode, report.X, report.Y, report.Z)
+                            : NearUnit(node, report.X, report.Y, report.Z)
                         : 0;
                 if (near == 0)
                     _characterNear.TryRemove(report.Client, out _);
-                else if (_characterNear.GetValueOrDefault(report.Client).Unit != near)
+                else if (
+                    _characterNear.GetValueOrDefault(report.Client) is var known
+                    && (known.Unit != near || report.FloorNode != null && !known.At)
+                )
                     _characterNear[report.Client] = (
                         near,
                         node,
                         report.At,
-                        AtUnit(node, report.X, report.Y, report.Z) == near
+                        report.FloorNode != null
+                            || AtUnit(node, report.X, report.Y, report.Z) == near
                     );
                 bool durable = row == null || !row.SameBody(updated);
                 _state.CharacterUnits[report.Client] = updated;
@@ -1104,7 +1110,7 @@ internal sealed partial class GatewayRegistry
     /// simulates within <c>character.hopMeters</c>, and after <c>character.hopAtSeconds</c> (0) instead of
     /// <c>character.hopSeconds</c>. When both are within reach and neither is 1 m nearer, the body hops only if the
     /// other node's unit is the keeper of the two (<see cref="UnitRestPlacement.Keeps"/>). Nothing stands on a ghost's floor, so a player who walks from a structure of its
-    /// node onto one of another node falls through it. A unit without grid boxes counts by its sphere.
+    /// node onto one of another node has no floor there of its own (see GhostFloors on the node). A unit without grid boxes counts by its sphere.
     /// </summary>
     private long AtUnit(string node, double x, double y, double z)
     {
@@ -1154,6 +1160,26 @@ internal sealed partial class GatewayRegistry
             new(x.Unit, "", [], x.Place!.GridBoxes ?? [], x.Place.AtRest, x.Place.Static);
         return own <= reach && UnitRestPlacement.Keeps(Of(nearest), Of(mine)) ? nearest.Unit : 0;
     }
+
+    /// <summary>SE-3189: the unit of <paramref name="node"/> nearest to the point, or 0. The body there stands on one of
+    /// that node's ships. Which one doesn't matter for the hop, and a fast ship may be far from its last reported place.</summary>
+    private long NearestUnitOf(string node, double x, double y, double z) =>
+        _unitPlaces
+            .Where(entry =>
+                DateTime.UtcNow - entry.Value.At <= TimeSpan.FromSeconds(10)
+                && _state.Units.TryGetValue(entry.Key, out UnitRow? row)
+                && !row.Offline
+                && row.Owner.Node == node
+            )
+            .OrderBy(entry =>
+                Math.Sqrt(
+                    (entry.Value.Place.X - x) * (entry.Value.Place.X - x)
+                        + (entry.Value.Place.Y - y) * (entry.Value.Place.Y - y)
+                        + (entry.Value.Place.Z - z) * (entry.Value.Place.Z - z)
+                ) - entry.Value.Place.Radius
+            )
+            .Select(entry => entry.Key)
+            .FirstOrDefault();
 
     private double HandoverNumber(string key, double fallback) =>
         HandoverConfig().Values.TryGetValue(key, out string? text)
@@ -1509,7 +1535,9 @@ internal sealed record CharacterUnitReport(
     // A body alone: base64 of its MyObjectBuilder_Character XML, now and then (CharacterSave); else null.
     string? Body = null,
     // Transit: when the body was sent, by the node's wall time, ms.
-    long SentAt = 0
+    long SentAt = 0,
+    // SE-3189: the body is held on the floor of a ship that this node simulates, a ghost where the body is.
+    string? FloorNode = null
 );
 
 /// <summary>Where a body marked as sent belongs (<see cref="GatewayRegistry.PlaceOfSent"/>).</summary>

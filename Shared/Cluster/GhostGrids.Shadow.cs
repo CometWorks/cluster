@@ -1421,6 +1421,7 @@ internal static partial class GhostGrids
                 }
                 if (!response.IsSuccessStatusCode)
                     throw new InvalidOperationException((int)response.StatusCode + " " + answer);
+                RequireStored(answer);
                 kept = true;
                 LostUnseen.TryRemove(unit, out _);
                 SavedAt(unit, capturedMs);
@@ -1446,6 +1447,14 @@ internal static partial class GhostGrids
                 done?.Invoke(kept);
             }
         });
+    }
+
+    /// <summary>SE-3453: a save counts as stored only when the Registry says so: {"kept":true}, or false when it holds this
+    /// stamp or a newer one. Any other answer throws, and the save is sent again.</summary>
+    internal static void RequireStored(string answer)
+    {
+        using var json = System.Text.Json.JsonDocument.Parse(answer);
+        json.RootElement.GetProperty("kept").GetBoolean();
     }
 
     // The limit of an upload is UnitSaveLimit's; the client's own only backs it up.

@@ -39,6 +39,8 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   next-grant       SE-3444: the same, and node-1's game thread drops the stopped copy 2 s after the heartbeat thread has
                    made node-1 the owner again. It asks the Registry nothing in between, and the next grant flips the
                    unit at the first try
+  shadow-leftover  SE-3446: node-2 asks about a grant that got no state for a while, and hears late that it is over. The
+                   next grant, which node-2 shadows by then, goes on and flips the unit at the first try
   cut-before-started  the target started but its answer is lost: the owner learns it from the Registry
   kill-presync     the owner is killed while its shadow is current: the unit resumes on whichever node the Registry
                    names (the shadow's query can beat the lease), from a state no older than before the kill
@@ -184,6 +186,7 @@ CASES = [
     "plugin-save",
     "cut-after-stop",
     "next-grant",
+    "shadow-leftover",
     "cut-before-started",
     "two-flips",
     "kill-presync",
@@ -1136,6 +1139,51 @@ def case_next_grant(bench, case: Case) -> None:
     case.check(
         "at the first try",
         second is not None and r["Owner"]["Node"] == N2 and r["Epoch"] == second,
+        json.dumps(r),
+    )
+    case.finish(r["Owner"]["Node"], before, "the state before the announcement")
+
+
+def case_shadow_leftover(bench, case: Case) -> None:
+    case.grant()
+    before = last_runs(bench, N1, case.grid)
+    for name in (N1, N2):
+        fault(bench, name, cut=1)
+    wait_until(
+        lambda: units(bench, N2, case.grid)["query"],
+        30,
+        "shadow-leftover: node-2 asks about the first grant",
+        interval=0.05,
+    )
+    fault(bench, N2, messageDelayMs=3000)
+    wait_until(
+        lambda: row(bench, case.grid)["Grant"] is None,
+        60,
+        "shadow-leftover: the first grant ends",
+        interval=0.05,
+    )
+    second = bench.cluster.post(f"/registry/units/grant?unit={case.grid}&target={N2}")[
+        "grant"
+    ]
+    clear_faults(bench)
+    fault(bench, N2, messageDelayMs=3000)
+    time.sleep(8)
+    r = row(bench, case.grid)
+    case.check(
+        "the second grant goes on",
+        (r["Grant"] or {}).get("Epoch") == second and not r["Probing"],
+        json.dumps(r),
+    )
+    clear_faults(bench)
+    try:
+        case.flip()
+        case.owner_is(N2, timeout=30, epoch_above=second - 1)
+    except ClusterError as error:
+        case.check("the second grant flips the unit", False, str(error))
+    r = row(bench, case.grid)
+    case.check(
+        "at the first try",
+        r["Owner"]["Node"] == N2 and r["Epoch"] == second,
         json.dumps(r),
     )
     case.finish(r["Owner"]["Node"], before, "the state before the announcement")

@@ -28,12 +28,15 @@ internal static class UnitRestPlacement
     /// <see cref="Keeper"/>'s node.</summary>
     /// <see cref="Meet"/>: a pair of <see cref="MeetPairs"/>, which rests on nothing.
     /// <see cref="Course"/>: a pair of <see cref="UnitContactCourse.Pairs"/> (SE-3026).
+    /// <see cref="Swarm"/>: the mover goes to the node of its swarm of so many units (SE-3476,
+    /// <see cref="UnitSwarms"/>); the course is the one with <c>Partner</c>, which may be on a third node.
     internal readonly record struct Pair(
         Body Mover,
         Body Keeper,
         double Gap,
         bool Meet = false,
-        Approach? Course = null
+        Approach? Course = null,
+        (int Units, Body Partner)? Swarm = null
     )
     {
         internal bool Split => Mover.Node != Keeper.Node;
@@ -220,12 +223,13 @@ internal static class UnitRestPlacement
         IReadOnlySet<string> held
     )
     {
+        Body partner = pair.Swarm?.Partner ?? pair.Keeper;
         string why =
             pair.Course is { AtRest: true }
                 ? $"parked {pair.Gap:F0} m from unit {pair.Keeper.Unit} on {pair.Keeper.Node}: a ship in their contact "
                     + "range has a player aboard or beside it"
             : pair.Course is var (closing, seconds, contact, takeover, _, _)
-                ? $"on a contact course with unit {pair.Keeper.Unit} on {pair.Keeper.Node} (gap {pair.Gap:F0} m, "
+                ? $"on a contact course with unit {partner.Unit} on {partner.Node} (gap {pair.Gap:F0} m, "
                     + $"closing {closing:F0} m/s, horizon {seconds:0.#} s"
                     + (
                         !double.IsFinite(contact) ? ")"
@@ -233,6 +237,11 @@ internal static class UnitRestPlacement
                             ? ", may touch already: the node holds the takeover while blocks touch)"
                         : $", contact in {contact:F1} s, takeover within {takeover:F1} s"
                             + (contact < takeover ? ", slow enough to bump)" : ")")
+                    )
+                    + (
+                        pair.Swarm is var (units, _)
+                            ? $"; a swarm of {units} units comes together on {pair.Keeper.Node}"
+                            : ""
                     )
             : pair.Meet
                 ? $"its player meets the player aboard unit {pair.Keeper.Unit} on {pair.Keeper.Node} ({pair.Gap:F0} m)"

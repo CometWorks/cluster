@@ -16,6 +16,7 @@ using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
 using SpaceEngineers.Game.Entities.Blocks;
 using SpaceEngineers.Game.Entities.Blocks.SafeZone;
+using SpaceEngineers.Game.ModAPI.Ingame;
 using VRage;
 using VRage.Game;
 using VRage.Game.Components;
@@ -408,6 +409,7 @@ internal static partial class GhostGrids
             if (ghosts[i].BuiltFor != 0)
                 KeptView.TellUnsynced(grid);
         }
+        HoldKept(ghosts.Select(ghost => ghost.Entity).ToList());
         if (parts is { } mixed)
         {
             AddBuilt(mixed.Created);
@@ -426,6 +428,113 @@ internal static partial class GhostGrids
         ForgetCloses(unit, whole.Select(builder => builder.EntityId), whole.Length);
         SeenStamp(stamp);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+    }
+
+    /// <summary>SE-3458, game thread, all kept grids of the unit have their bodies back: docked connectors hold their grids
+    /// together again. <see cref="EnableBodies"/> can't add a link whose other grid is still out of the world, and only the
+    /// grid of the connector that made the link knows it, so nobody added it later: the two stayed docked by their state and
+    /// drifted apart. The link is made anew for the place the grids have now: they may have docked differently on the other
+    /// node. Gears lock again after this (<see cref="LandingGearRelock"/>).</summary>
+    private static void HoldKept(List<MyCubeGrid> kept)
+    {
+        if (kept.Count < 2)
+            return;
+        foreach (MyCubeGrid grid in kept)
+        foreach (MyShipConnector block in grid.GetFatBlocks<MyShipConnector>())
+            if (
+                block is { IsMaster: true, Connected: true, m_other: { } other }
+                && other.CubeGrid != grid
+                && kept.Contains(other.CubeGrid)
+            )
+                if (FarDocks.Apart(block, other, FarDocks.RelinkMeters))
+                    LetGoFar(block, other);
+                else
+                    Try(block, block.RecreateConstraintInternal);
+    }
+
+    /// <summary>SE-3458, game thread, every unit pass: what is locked is held, whatever broke it. Connectors and gears that
+    /// lost their link are linked again where they still touch. Otherwise they let go, so that the pass makes two units of
+    /// them. Only grids that are simulated here are looked at, never a ghost or a unit on its way.</summary>
+    private static void CheckLocks(List<MyCubeGrid> grids)
+    {
+        var links = new List<(long Block, MyCubeGrid Other)>();
+        foreach (MyCubeGrid grid in grids)
+            if (MyCubeGridGroups.Static.Physical.GetNode(grid) is { } node)
+                foreach (var link in node.ChildLinks)
+                    if (link.Value.NodeData is { MarkedForClose: false } other && !IsGhost(other))
+                        links.Add((link.Key, other));
+        foreach ((long id, MyCubeGrid linked) in links)
+            switch (MyEntities.GetEntityById(id))
+            {
+                case MyShipConnector { Connected: true, m_other: { } other } half:
+                    (MyShipConnector block, other) = half.IsMaster ? (half, other) : (other, half);
+                    bool lost = LostLink(block.m_constraint, block.CubeGrid, other.CubeGrid);
+                    if (
+                        FarDocks.Apart(block, other)
+                        || lost && FarDocks.Apart(block, other, FarDocks.RelinkMeters)
+                    )
+                        LetGoFar(block, other);
+                    else if (lost)
+                    {
+                        Try(block, block.RecreateConstraintInternal);
+                        if (block.m_constraint is { InWorld: true })
+                            Log(
+                                "connector "
+                                    + block.EntityId
+                                    + " of grid "
+                                    + block.CubeGrid.EntityId
+                                    + " had lost its link to grid "
+                                    + other.CubeGrid.EntityId
+                                    + ": linked again"
+                            );
+                    }
+                    break;
+                case MyLandingGear { LockMode: LandingGearMode.Locked } gear
+                    when FarDocks.Apart(gear, linked):
+                    gear.ResetLockConstraint(false);
+                    Log(
+                        "gear "
+                            + id
+                            + " of grid "
+                            + gear.CubeGrid.EntityId
+                            + " was locked to grid "
+                            + linked.EntityId
+                            + " out of its reach: unlocked"
+                    );
+                    break;
+                case MyLandingGear { LockMode: LandingGearMode.Locked } gear
+                    when LostLink(gear.m_constraint, gear.CubeGrid, linked):
+                    // Locks to what it touches, if anything.
+                    gear.ResetLockConstraint(true);
+                    bool held = gear.m_constraint is { InWorld: true };
+                    if (!held)
+                        gear.ResetLockConstraint(false);
+                    Log(
+                        "gear "
+                            + id
+                            + " of grid "
+                            + gear.CubeGrid.EntityId
+                            + " had lost its link to grid "
+                            + linked.EntityId
+                            + (held ? ": locked again" : ": unlocked")
+                    );
+                    break;
+            }
+    }
+
+    private static bool LostLink(HkConstraint link, MyCubeGrid grid, MyCubeGrid other) =>
+        link is not { InWorld: true }
+        && !(grid.IsStatic && other.IsStatic)
+        && grid.Physics is { Enabled: true, IsInWorld: true } body
+        && other.Physics is { Enabled: true, IsInWorld: true } others
+        && body.HavokWorld == others.HavokWorld;
+
+    private static void LetGoFar(MyShipConnector block, MyShipConnector other)
+    {
+        LetGo(block, other);
+        DropLinks(block, other);
+        DropLinks(other, block);
+        FarDocks.Undock(block, other);
     }
 
     private static void MoveTo(MyCubeGrid grid, MyObjectBuilder_CubeGrid builder)

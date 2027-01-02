@@ -40,6 +40,8 @@ as well: `unit-index-rebuild` and the rig `Test/unit_rebuild_scenario.py` (P2-UN
 | `Unfenced.cfg` | violates `FencedWrites` | A Registry that keeps any newer stamp: the lost owner's late save replaces the save the new owner resumed from |
 | `GrantLost.cfg` | pass | The code (SE-2943): two grants out of the stopping owner lose their target; the owner sends its final state again at each new epoch |
 | `GrantLostStuck.cfg` | violates `StopCompletes` | The code before SE-2943: a final save once answered is not sent again, and the stop waits for a save at the new epoch forever |
+| `EmptyAnswer.cfg` | violates `NoAckedLoss` | The code before SE-3453: the empty 200 of a Gateway that closes its listener counted as a stored save |
+| `EmptyAnswerStop.cfg` | violates `StopCompletes` | The same for a final save: the owner never sends it again, and the stop waits for it |
 
 ## Carrier saves
 
@@ -92,6 +94,7 @@ character row names, and as it was at the stop.
 | `waiting`, `Flush` with `Answer` | `CommitUnitSave` in `ClusterRegistry/UnitSaveDurability.cs`: the group commit, once per `CLUSTER_UNIT_SAVE_COMMIT_MS` |
 | the save in memory after `Flush` | The row's stamp, epoch and other facts; the body of an offline unit's save is read from its committed row (`ClusterRegistry/UnitSaveTexts.cs`, SE-3427), so memory never names a body the disk doesn't hold |
 | `RegistryCrash` | A Gateway restart on `registry.db` |
+| `ClosingAnswer` with `EmptyAnswerCounts` | `DirectGateway.Stop` closes the listener (a swap, "Cluster Gateway restart"). Since SE-3453 `ClusterHttp` turns its empty 200 into a lost connection, and `GhostGrids.RequireStored` wants the Registry's `kept` in the answer; self-test `closing-listener` |
 | `TakeOver` (`NodeLoss`, `Expire`) | `ReconcileUnits` and `ReassignTarget`; the new owner's `Saved` is null at its epoch (`believed = 0`) |
 | `epoch`, `StaleReceive` with `Fenced` | `SaveUnit` refuses a node with `UnitNodeLost` (unregistered, another process epoch, Dead or Empty) and any node that is neither the row's `Owner` nor its `Previous`; self-test `unit-save-fenced` |
 | `memFinal` | `UnitSave.Received` later than `ShutdownStarted`, at the row's epoch (`UnitStopsClean`) |
@@ -119,6 +122,8 @@ character row names, and as it was at the stop.
    out while a save the Registry holds for the group commit waits, or the answer to that older save
    ends the resend, and the code sends one save per unit at a time anyway. Self-test section
    `unit-grant-lost-closed`.
+6. **An empty 200 passed for a stored save** (`EmptyAnswer.cfg`, `EmptyAnswerStop.cfg`, SE-3453). .NET's
+   `HttpListener` ends the open requests with it when it closes. The owner now sends the save again.
 
 ## Running
 

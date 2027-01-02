@@ -97,13 +97,7 @@ impl Channel {
         let oldest = match self {
             Channel::Reliable(c) => {
                 let first = &c.pending[(c.local_window_start % WINDOW) as usize];
-                if limits.reliable_age_from_transmit {
-                    first.packet.as_ref().and(first.first_sent)
-                } else if first.packet.is_some() {
-                    first.enqueued
-                } else {
-                    c.outgoing.front().map(|p| p.0)
-                }
+                first.packet.as_ref().and(first.first_sent)
             }
             Channel::Sequenced(c) if c.reliable => c.outgoing.front().map(|p| p.0)
                 .or_else(|| c.last_packet.as_ref().and(c.last_enqueued)),
@@ -156,15 +150,13 @@ impl Channel {
 #[derive(Default)]
 struct PendingPacket {
     packet: Option<Vec<u8>>,
-    enqueued: Option<Instant>,
     first_sent: Option<Instant>,
     time_stamp: Option<Instant>,
     is_sent: bool,
 }
 
 impl PendingPacket {
-    fn init(&mut self, packet: Vec<u8>, at: Instant, now: Instant) {
-        self.enqueued = Some(at);
+    fn init(&mut self, packet: Vec<u8>, now: Instant) {
         self.first_sent = Some(now);
         self.packet = Some(packet);
         self.is_sent = false;
@@ -319,13 +311,13 @@ impl ReliableChannel {
         while !self.outgoing.is_empty()
             && relative_sequence_number(self.local_seq, self.local_window_start) < WINDOW
         {
-            let (at, mut p) = self.outgoing.pop_front().unwrap();
+            let (_, mut p) = self.outgoing.pop_front().unwrap();
             if self.ordered && let Some(marker) = ctx.pack_waiting {
                 p = self.pack(p, marker, ctx.link.mtu, ctx.pool);
             }
             set_sequence(&mut p, self.local_seq as u16);
             p[3] = self.id;
-            self.pending[(self.local_seq % WINDOW) as usize].init(p, at, ctx.now);
+            self.pending[(self.local_seq % WINDOW) as usize].init(p, ctx.now);
             self.local_seq = (self.local_seq + 1) % MAX_SEQUENCE;
         }
         let mut flag = false;

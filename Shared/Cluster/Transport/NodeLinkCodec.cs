@@ -371,6 +371,38 @@ internal sealed class NodeLinkState<TPeer>
     /// <summary>SE-2197: clients of a lost link held for the link-loss window; true once their queue overflowed.</summary>
     private readonly Dictionary<ulong, bool> m_held = new Dictionary<ulong, bool>();
 
+    /// <summary>Clients that aren't attached but still get packets relayed: since when, the last packet, and the last
+    /// report.</summary>
+    private readonly Dictionary<ulong, (long Since, long Last, long? Reported)> m_strays =
+        new Dictionary<ulong, (long Since, long Last, long? Reported)>();
+
+    /// <summary>How long packets for a client that isn't attached are only dropped. Unreliable ones may arrive after its
+    /// Detach, and others were under way when this node let it go. The Gateway ends the session on a report, so a normal
+    /// node change must not cause one (SE-3145).</summary>
+    public const int StrayMilliseconds = 5000;
+
+    /// <summary>A packet arrived for a client that isn't attached through the link it came by. True when the Gateway has
+    /// to hear of it: packets keep coming for <see cref="StrayMilliseconds"/>, and then at most once a second. Never for a
+    /// client that is attached through another link.</summary>
+    public bool ReportStray(ulong clientId, long now)
+    {
+        lock (m_sync)
+        {
+            if (m_clients.ContainsKey(clientId))
+                return false;
+            if (
+                !m_strays.TryGetValue(clientId, out (long Since, long Last, long? Reported) stray)
+                || now - stray.Last >= StrayMilliseconds
+            )
+                stray = (now, now, null);
+            bool report =
+                now - stray.Since >= StrayMilliseconds
+                && (stray.Reported == null || now - stray.Reported >= 1000);
+            m_strays[clientId] = (stray.Since, now, report ? now : stray.Reported);
+            return report;
+        }
+    }
+
     /// <summary>Connects a relay link. <paramref name="relayId"/> is empty for the main relay; a second
     /// link of the same relay id replaces nothing and is refused, as the single link was.</summary>
     public bool TryConnect(TPeer peer, string relayId = "")
@@ -427,6 +459,7 @@ internal sealed class NodeLinkState<TPeer>
                 m_pendingBytes.Remove(clientId);
             }
             m_use.Remove(clientId);
+            m_strays.Remove(clientId);
             m_clients[clientId] = peer ?? SinglePeer();
             return true;
         }
