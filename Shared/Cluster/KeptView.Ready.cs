@@ -22,11 +22,15 @@ namespace ClusterPlugin;
 /// is not among them, unless the node took the object away before the message came: that is <see cref="Doubtful"/>.
 /// </para>
 /// A client doesn't say that it failed to load something. An object without a message goes and is sent again once the client
-/// has confirmed nothing for <see cref="QuietMs"/>, not counting the time in which it is silent altogether.
+/// has confirmed nothing for <see cref="QuietMs"/>, not counting the time in which it is silent altogether. On a slow line
+/// what it was sent before takes longer than that to arrive (SE-3496). It is all ahead of what this node sends, in one
+/// order, so the time starts when the client confirms something that this node sent it. Without that it is
+/// <see cref="UnknownMs"/>.
 /// </summary>
 internal static partial class KeptView
 {
-    private const long QuietMs = 10_000;
+    private const long QuietMs = 10_000,
+        UnknownMs = 60_000;
 
     /// <summary>On this channel the relay sends the messages from before an attach.</summary>
     internal const byte ReadyLogChannel = 255;
@@ -106,7 +110,13 @@ internal static partial class KeptView
     }
 
     /// <summary>The client is told of a new object.</summary>
-    internal static void Sent(ulong client, uint id) => Doubtful.Sent(client, id);
+    internal static void Sent(ulong client, uint id)
+    {
+        // A message about one in doubt may be about the copy from before.
+        if (Views.TryGetValue(client, out View view) && !Doubtful.Has(client, id))
+            view.Sent(id);
+        Doubtful.Sent(client, id);
+    }
 
     /// <summary>With the view of a client that leaves.</summary>
     internal static void WriteReady(ulong client, ClientHandoverState state)
@@ -162,7 +172,16 @@ internal static partial class KeptView
         if (ReadyLogs.TryGetValue(client, out ReadyLog log))
             log.At++;
         Doubtful.Ready(client, id);
-        return loaded && Views.TryGetValue(client, out View view) && view.Confirm(id);
+        if (!Views.TryGetValue(client, out View view))
+            return false;
+        if (
+            view.Reaches(id)
+            && view.ByKey.Values.Count(held => held.State.IsOpen) is > 0 and var open
+        )
+            Log(
+                $"kept_view_reached client={client} open={open} ms={Environment.TickCount64 - view.CameMs}"
+            );
+        return loaded && view.Confirm(id);
     }
 
     private static void TickDoubtful()
@@ -180,6 +199,23 @@ internal static partial class KeptView
             m_packetMs,
             m_checkedMs;
         private byte m_packet;
+
+        /// <summary>What this node has sent the client, until the client confirms one of them. Null after that: everything
+        /// it was sent before it came here has arrived.</summary>
+        private HashSet<uint> m_sent = new();
+        public readonly long CameMs = Environment.TickCount64;
+
+        public void Sent(uint id) => m_sent?.Add(id);
+
+        /// <summary>The client has loaded <paramref name="id"/>. True the first time that it is one from this node.</summary>
+        public bool Reaches(uint id)
+        {
+            if (m_sent?.Contains(id) != true)
+                return false;
+            m_sent = null;
+            m_quietMs = 0;
+            return true;
+        }
 
         public bool Confirm(uint id)
         {
@@ -213,9 +249,10 @@ internal static partial class KeptView
             if (now - m_packetMs < 1000)
                 m_quietMs += Math.Min(now - m_checkedMs, 1000);
             m_checkedMs = now;
+            long most = m_sent == null ? QuietMs : UnknownMs;
             foreach (Held held in ByKey.Values)
             {
-                if (held.State.IsOpen && m_quietMs > QuietMs)
+                if (held.State.IsOpen && m_quietMs > most)
                     never.Add(held);
                 // What waits for the client doesn't run out, nor what hangs under it.
                 if (
@@ -281,7 +318,7 @@ internal static partial class KeptView
             && !view.Confirm(99)
             // A state group's id is not the object's.
             && !view.Confirm(StableNetworkIds.IdOf(StableNetworkIds.GroupKey(other, 0)));
-        // The other part and the other grid: nothing for 10 s, while the client is there.
+        // The other part and the other grid: nothing for 10 s, while the client is there and has all from before.
         int Never(long from, long to, bool sends)
         {
             int never = 0;
@@ -289,10 +326,19 @@ internal static partial class KeptView
                 never = view.NeverLoaded((byte)(sends ? now / 500 : 1), now).Count;
             return never;
         }
+        view.Sent(50);
+        bool slow = Never(900_000, 950_000, true) == 0;
+        bool reached = !view.Reaches(3) && view.Reaches(50) && !view.Reaches(50);
         bool silent = Never(1_000_000, 1_060_000, false) == 0;
         bool waits = Never(1_060_500, 1_068_000, true) == 0;
         bool ends = Never(1_068_500, 1_075_000, true) == 2;
-        return part && silent && waits && ends;
+        // A node that sends nothing of its own gives up as well.
+        View alone = new();
+        alone.Add(view.ByKey[other].State, 0);
+        view = alone;
+        bool longer =
+            Never(2_000_000, 2_055_000, true) == 0 && Never(2_055_500, 2_065_000, true) == 1;
+        return part && slow && reached && silent && waits && ends && longer;
     }
 
     private static void TickLoaded(
