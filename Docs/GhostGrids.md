@@ -2232,8 +2232,8 @@ whose bodies live (`RetiringNodeHolds`, self-test `retiring-session-holds`).
 Units that rest on each other end up on one node (SE-2943, `ClusterRegistry/UnitRestPlacement.cs`). A node joins
 grids at rest within `unit.restJoinMeters` into one unit (see "Every grid a unit"), but only grids it simulates, so a
 ship landed on a pad that another node simulates stays a unit of its own. Each owner reports its unit's world box and
-each grid's box, whether every grid is at rest (`unit.restSpeedCms`, nearly no spin) and whether it holds a static
-grid. Two units on different nodes, both at rest, are a pair when a grid box of one is within `unit.restJoinMeters` of
+each grid's box, whether every grid is at rest (`unit.restSpeedCms`, nearly no spin) or loose (`unit.looseMps`, which
+counts as at rest here too), and whether it holds a static grid. Two units on different nodes, both at rest, are a pair when a grid box of one is within `unit.restJoinMeters` of
 a grid box of the other, the node's own test. The unit's box, the union, only filters first: on a converted copy of
 the live world, union boxes pulled up to 49 units into one load, ships parked inside a big base's box but nowhere near
 its grids. A unit reported without grid boxes pairs with none. Placement grants one unit of a pair to the other's node
@@ -2724,7 +2724,14 @@ checks the rules below (README, "UnitLifecycle").
    both are at rest (under `unit.restSpeedCms`) and their boxes are within `unit.restJoinMeters`. Grids already in
    one unit stay linked within `unit.restLeaveMeters`, so a ship lifting off or a rover rolling across the pad
    doesn't flap, and a unit loaded from its save stays whole. A grid passing by without stopping never joins. A
-   grid kept outside the units nearby (the lobby station) is left out.
+   loose grid counts as at rest: one in natural gravity, slower than `unit.looseMps`, with no working thruster or
+   wheel suspension and nobody steering it, like a piece tumbling in a grinder pit. Without that it was a unit of its
+   own, changed nodes or loaded apart from the base and fell through it, since a base of another node has no physics
+   here. Two things make a loose grid wait before it joins: a grant pending on the unit, which the join would give
+   back, so a pit that keeps grinding would hold its base on the node, and a pause of 50 times what the last regroup
+   took of the game thread, at most 10 s, since each join saves the unit. A new grid that waits is in no unit until
+   then, and if the base changes its node meanwhile, it stays behind and can fall. A grid kept outside the units
+   nearby (the lobby station) is left out.
 3. The pass sends all of it to the Registry as one request (`POST /registry/units/regroup`), with the auto-save of
    every unit it creates or changes, taken on the game thread. The Registry applies the whole request or none of it.
    It refuses a part whose row is not the node's at that epoch, is offline, or has a grant or probe pending. A
@@ -3227,6 +3234,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.restJoinMeters` | 1 | grids at rest whose boxes are this close are one unit, lock or no lock |
 | `unit.restLeaveMeters` | 5 | grids of one unit stay one unit until their boxes are this far apart |
 | `unit.restSpeedCms` | 50 | a grid moving slower than this (cm/s, and nearly no spin) counts as at rest |
+| `unit.looseMps` | 15 | a grid in natural gravity slower than this, with no working thruster or wheel suspension and nobody steering it, counts as at rest too; 0: off |
 | `unit.playersMeetMeters` | 50 | two units of different nodes of one region, each with a living player aboard and neither fast, come onto one node when their spheres are this near; 0: off (see "Placement") |
 | `unit.contactSeconds` | 7 | the contact course's horizon: two units of different nodes of one region come onto one node when they close in and the gap between their spheres is at most their closing speed times this; 0: the rule is off (Registry, see "Placement") |
 | `unit.contactRegionSeconds` | 10 | the contact course's horizon for two units on nodes of two regions, in place of `unit.contactSeconds`: longer, since the takeover crosses the region link; 0: such pairs are left alone and the region tier waits for no unit beside a carrier, while pairs of one region go on (Registry, see "Placement") |

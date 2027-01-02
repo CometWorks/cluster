@@ -244,6 +244,12 @@ node at 80 m/s: no station, parked ship or working ship of the base may change i
 `python Test/near_pass_scenario.py` (P2-NEAR-PASS, SE-3055), one client: the same with a big ship, whose path comes within
 150 m of a small parked ship and 260 m of a station. The ship goes to their node and they stay. About five minutes.
 
+`python Test/grid_floor_scenario.py [--cases NAME,...] [--rounds 3]` (P2-GRID-FLOOR, DIS-296) needs no client. On the Earth
+planet world a ship lies on a big base and loose pieces lie or tumble in its pit, while the base changes its node or
+unloads and loads again. A round fails when a grid falls through the base, or when a tumbling piece isn't in the base's
+unit (`unit.looseMps`), or when a base whose pit keeps grinding doesn't change its node in 60 s. Four more cases, run only when named, show where grids still fall: they come from above, or lie
+on a base of another node. Not in the suite: about fifteen minutes.
+
 `python Test/unit_contact_scenario.py [--cases base,headon,flyby,swarm,rest,dock]` (P2-UNIT-CONTACT, SE-3026): a ship is
 the test station spawned as a dynamic grid and pushed at a set velocity. The first four cases have no client. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a

@@ -884,6 +884,24 @@ foreach (
         L(4, false, true, 7, 7) && !L(6, true, true, 7, 7) && !L(2, true, true, 3, 7),
         ""
     );
+    bool Loose(double speed, double limit, double gravity, bool driven) =>
+        UnitRegroupPlanner.Loose(speed, limit, gravity, () => driven);
+    Check(
+        "a piece tumbling in gravity counts as at rest; a fast one, a driven one and one in space don't",
+        Loose(3, 15, 9.81, false)
+            && !Loose(20, 15, 9.81, false)
+            && !Loose(3, 15, 9.81, true)
+            && !Loose(3, 15, 0, false)
+            && !Loose(3, 0, 9.81, false),
+        ""
+    );
+    Check(
+        "loose grids wait 50 times what the last regroup took, 10 s at most",
+        UnitRegroupPlanner.LooseJoinPauseMs(0) == 0
+            && UnitRegroupPlanner.LooseJoinPauseMs(20) == 1000
+            && UnitRegroupPlanner.LooseJoinPauseMs(900) == 10_000,
+        ""
+    );
     Check(
         "box gap: touching is 0, apart along x is the distance",
         UnitRegroupPlanner.BoxGap((0, 0, 0), (2, 2, 2), (2, 0, 0), (3, 1, 1)) == 0
