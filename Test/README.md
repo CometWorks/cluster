@@ -386,9 +386,9 @@ Three cases check that a ship keeps to the safe zone it is in, and that one part
 `python Test/arrival_scenario.py [--arm back|stay] [--cases ...]` (SE-3526, suite row `P2-ARRIVAL`) flies ships with
 magnetic plates at 60 and 100 m/s into the glass of hollow, closed stations and then pulls them away: one that hardly
 moves is stuck. Station and ship are on one node, one of them changes nodes during the approach, or the Gateway brings
-the two together. Ships that land in front of the glass, and those locked to it, must not be moved. Nor must a ship that floats in a
-carrier while both brake, and one that jumps to the other side of a station. `--arm stay` shows
-the behavior before the change. With `ARRIVAL_PERFORMANCE_CFG` the nodes use that configuration of the Performance plugin.
+the two together. Ships that land in front of the glass, and those locked to it, must not be moved. Nor must a ship that
+floats in a carrier while both brake, and one that jumps to the other side of a station. `--arm stay` shows the behavior
+before the change. With `ARRIVAL_PERFORMANCE_CFG` the nodes use that configuration of the Performance plugin.
 
 The SE-3069 cases (suite row `P2-START-BODIES`) start a ship in place on node-2 and check that its blocks' bodies are
 whole there and stay with the ship in flight. The large and the small ship then collect real ore, and the small one
