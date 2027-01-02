@@ -787,8 +787,12 @@ while it isn't. At most 50 blocks go to a client every 10 updates. The source ch
 handover state, up to 300 a grid, so the target takes them for changed and sends its own. Loading a grid without a
 change of node is covered as well. `integrityAgain` in `GET /cluster/keep-view` counts the blocks. The block's paint and
 owner go along, and a new coat of paint counts as a change too. Otherwise a client that got a new block from the node it
-leaves kept it unpainted: it ignores the painted one of its new node, because it has a block there. Not covered: a
-client that falls behind at any other time, and the bending of armor.
+leaves kept it unpainted: it ignores the painted one of its new node, because it has a block there.
+
+A client whose game or connection stands still gets a hit and its repair in one frame too, at any time (SE-3175). It
+sends something every frame, so after a silence of 250 ms the node treats each grid the client has, and that changed in
+the last 5 s, as one it just got. Not covered: a client that always runs at a few frames per second, and the bending of
+armor.
 
 A client frees the entity ids of a removed grid's blocks at the end of the frame, and refuses the same blocks in another
 grid before that, for good (SE-3114). After a split its copy of the whole station would so keep blocks out of the parts.

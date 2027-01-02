@@ -77,6 +77,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
              with the change or shortly after, so nothing corrects a hit that counts twice for a player beside it (SE-3126)
   start_hits the station comes back to node-1, where A is, and an armor block of it is hit in the frame of the start,
              CLUSTER_TEST_KEEP_ROUNDS times (5): A sees the damage, and so does B, who has its ghost (SE-3250)
+  lag        A's game stands still for 0.7 s, CLUSTER_TEST_KEEP_ROUNDS times (4), while blocks of the station are hit and
+             repaired: A sees them whole afterwards (SE-3175, ask for it)
   growing    B stays on node-2 while blocks are built, welded, painted and replaced on node-1's station: B sees them, also
              those that came while node-2 built its copy (SE-3185)
   selftest   every section of the node's self-test on both nodes (ask for it)
@@ -197,6 +199,7 @@ ON_REQUEST = (
     "frames",
     "frames_crew",
     "own_edit",
+    "lag",
     "many_texts",
     "streamed",
     "outdated",
@@ -1667,6 +1670,63 @@ class Rig:
                 not wrong[name],
                 f"wrong in {len(wrong[name])} of {rounds}: {json.dumps(wrong[name])}",
             )
+
+    def lag(self) -> None:
+        """SE-3175: A's game stands still for 0.7 s, far from any change of node. Meanwhile a block of the station is hit
+        and welded whole again. A gets both in one frame, and its game takes the hit off after the repair.
+        """
+        station, rounds = self.station["grid"], []
+        self.sit()
+        if self.owner(station) != self.session(A):
+            self.pin(station, self.session(A))
+
+        def wound(what: str) -> None:
+            path = f"/keep-view-wound?grid={station}&what={what}"
+            self.node(self.owner(station), path, "POST")
+
+        hurt = ("-3,-1,-3", "-1,-1,-3")
+        wound("repair")
+        # The seconds around A's arrival are covered by SE-3106.
+        time.sleep(15)
+        for _ in range(int(os.environ.get("CLUSTER_TEST_KEEP_ROUNDS", 4))):
+            self.tell(A, "freeze", "700")
+            time.sleep(0.25)
+            wound("hit")
+            wound("repair")
+            row: dict = {}
+
+            def same() -> bool:
+                state = self.node(
+                    self.owner(station), f"/keep-view-state?grid={station}"
+                )
+                ours, theirs = state["blocks"], self.probes[A].state(station)
+                row["off"] = {
+                    at: [ours.get(at), theirs.get(at)]
+                    for at in hurt
+                    if not ours.get(at) or ours.get(at) != theirs.get(at)
+                }
+                return not row["off"]
+
+            time.sleep(1.5)
+            same()
+            row["at first"] = len(row["off"])
+            start = time.time()
+            _poll(same, 12, interval=0.5)
+            row["seconds"] = round(time.time() - start, 1)
+            print("LAG " + json.dumps(row), flush=True)
+            rounds.append(row)
+            time.sleep(4)
+        frozen = [e for e in self.probes[A].events() if e["e"] == "freeze"]
+        self.bench.check(
+            "lag: A's game stood still in every round",
+            len(frozen) >= len(rounds),
+            str(len(frozen)),
+        )
+        self.bench.check(
+            "lag: A sees the repaired blocks whole",
+            not any(row["off"] for row in rounds),
+            json.dumps(rounds)[:900],
+        )
 
     def unlike(self, grid: int, client: int, seconds: float) -> dict:
         """The blocks the client shows otherwise than the grid's node, and those whose owner its own node has otherwise.
