@@ -5,7 +5,6 @@ using System.Linq;
 using Havok;
 using Sandbox.Engine.Physics;
 using Sandbox.Game.Entities;
-using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
 using VRage.Game.Entity;
 using VRage.Game.ModAPI;
@@ -30,8 +29,9 @@ namespace ClusterPlugin;
 /// A ship faster than <c>ghost.putBackMps</c>, or a ghost of one, is watched until <see cref="BackWatchMs"/> after it was
 /// that fast, or until it is at rest: ten times a second its place is noted (<see cref="WayBack"/>). Every second, and at
 /// once when the ghost gets real, rays go from where each of its cells was at one place to where it was at the next. A
-/// part that is behind a standing grid that way went through a wall (a door is none). Then the ship goes in one step to the nearest clear
-/// place in front of that wall on its own way, at rest. So it gets to no place it could not have stopped at.
+/// part that is behind a standing grid that way went through a wall (a door is none). Then the ship goes in one step to
+/// the nearest clear place in front of that wall on its own way, at rest. So it gets to no place it could not have
+/// stopped at.
 ///
 /// It stays where it is when it has left the box of the other grid, while it is locked or docked to something else, when
 /// it would leave a safe zone that holds it or go deeper into one, and when somebody stands where it would go.
