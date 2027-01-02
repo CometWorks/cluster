@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<PluginData xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="GitHubPlugin">
+    <Id>InventoryProbe</Id>
+    <RepoId>CometWorks/cluster-inventory-probe</RepoId>
+    <FriendlyName>Inventory probe</FriendlyName>
+    <Author>CometWorks</Author>
+    <Tooltip>Reads and changes inventories on a client or a server (inventory_view_scenario.py)</Tooltip>
+    <Runtimes>CoreCLR</Runtimes>
+    <SourceDirectories>
+        <Directory>Source</Directory>
+    </SourceDirectories>
+    <Commit>dev</Commit>
+</PluginData>

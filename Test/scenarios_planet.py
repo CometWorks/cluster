@@ -318,7 +318,7 @@ def _hub_snapshot() -> Path | None:
 def start_standalone(bench, world_dir: Path, name: str = "stock", hub_plugins: list[str] | None = None,
                      timeout: float = SERVER_TIMEOUT, ready: tuple[str, ...] = ("Game ready",),
                      local_plugins: list[Path] | None = None, extra_env: dict[str, str] | None = None,
-                     port_slot: int | None = None) -> Standalone:
+                     port_slot: int | None = None, args: tuple[str, ...] = ()) -> Standalone:
     """Load ``world_dir`` on a stock dedicated server: the Magnetar launcher, the host's
     DedicatedServer64, and a profile with the hub plugins only - no cluster plugin, no Direct
     Transport, no test plugin. Runs in the next free port slot after the cluster's nodes, with the
@@ -416,7 +416,7 @@ def start_standalone(bench, world_dir: Path, name: str = "stock", hub_plugins: l
     process = bench.cluster._spawn(name, [
         str(config.launcher), "-config", str(magnetar), "-ds64", str(config.ds64), "-profile", name,
         *update_args, "-multiInstance", "-noconsent", "-noconsole", "-ignorelastsession",
-        "-port", game_port, "-path", str(data)], env, cwd=magnetar)
+        "-port", game_port, "-path", str(data), *args], env, cwd=magnetar)
     server = Standalone(bench, name, process, config.root / f"{name}.log", spec.control, key, data)
     for marker in ready:
         bench.cluster.wait_node_log(name, re.escape(marker), timeout=timeout)

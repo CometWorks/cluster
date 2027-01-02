@@ -2233,6 +2233,128 @@ internal static partial class ClusterSelfTest
                 && kept.m_clientInventoryUpdate[endpoint].CurrentMessageId == 0,
             "after a destroy sent to the client the inventory starts again at message id 0"
         );
+
+        // SE-3481: an inventory that comes later than its grid's data continues the record made with that.
+        var late = new Sandbox.Game.Replication.StateGroups.MyEntityInventoryStateGroup(
+            new Sandbox.Game.MyInventory(),
+            false,
+            null
+        );
+        Assert(
+            !InventoryViewKeep.Continue(late, endpoint),
+            "without a record there is none to go on"
+        );
+        InventoryFirstRecordPatch.Prefix(late);
+        late.RefreshClientData(endpoint);
+        var lateData = late.m_clientInventoryUpdate[endpoint];
+        lateData.ClientItems.Add(sourceData.ClientItems[0]);
+        Assert(
+            InventoryViewKeep.Continue(late, endpoint)
+                && late.m_clientInventoryUpdate[endpoint] == lateData
+                && lateData.Dirty
+                && lateData.ClientItems.Count == 1,
+            "a late inventory keeps the record of what came with the grid, and is compared with it"
+        );
+
+        // SE-3481: a message that is sent again goes whole under its number. Were it split, a client that has it already
+        // would apply the rest twice, and one that hasn't would apply the rest after newer messages.
+        var resent = Group();
+        var resentData = resent.m_clientInventoryUpdate[endpoint];
+        resentData.CurrentMessageId = 5;
+        void Resend(
+            Sandbox.Game.Replication.StateGroups.MyEntityInventoryStateGroup.InventoryDeltaInformation message,
+            int used,
+            int packetBits,
+            Action<long> check
+        )
+        {
+            using var stream = new VRage.Library.Collections.BitStream();
+            stream.ResetWrite();
+            for (int i = 0; i < used; i++)
+                stream.WriteBool(true);
+            resent.WriteDeltaWithSplit(resentData, ref message, stream, 5, packetBits);
+            check(stream.BitPosition);
+        }
+        const int packetBits = 8 * 1200;
+        Resend(
+            sent, // its number is 4
+            packetBits - 50,
+            packetBits,
+            end =>
+                Assert(
+                    end > packetBits
+                        && resentData.SendPackets[5].MessageId == 4
+                        && resentData.SendPackets[5].NewItems.Count == 1
+                        && resentData.FailedIncompletePackets.Count == 0
+                        && resentData.CurrentMessageId == 5,
+                    "a message that doesn't fit goes past the packet's end whole, and the game takes it back"
+                )
+        );
+        var large =
+            new Sandbox.Game.Replication.StateGroups.MyEntityInventoryStateGroup.InventoryDeltaInformation
+            {
+                MessageId = 4,
+                HasChanges = true,
+                RemovedItems = Enumerable.Range(0, 1000).Select(i => (uint)i).ToList(),
+            };
+        Resend(
+            large,
+            400,
+            packetBits,
+            end =>
+                Assert(
+                    end <= packetBits
+                        && resentData.FailedIncompletePackets.Count == 1
+                        && resentData.FailedIncompletePackets[0].MessageId == 5
+                        && resentData.SendPackets[5].RemovedItems.Count
+                            + resentData.FailedIncompletePackets[0].RemovedItems.Count
+                            == 1000,
+                    "one that is larger than a packet is split"
+                )
+        );
+        Resend(
+            resentData.SendPackets[5],
+            packetBits / 8 - 1,
+            packetBits,
+            end =>
+                Assert(
+                    end <= packetBits && resentData.FailedIncompletePackets.Count == 1,
+                    "and its part fits into an empty packet when it is sent again"
+                )
+        );
+        // One item that is larger than what a packet of the node link has room for, as a datapad with a long text is.
+        var pad =
+            new Sandbox.Game.Replication.StateGroups.MyEntityInventoryStateGroup.InventoryDeltaInformation
+            {
+                MessageId = 7,
+                HasChanges = true,
+                NewItems = new SortedDictionary<int, VRage.Game.Entity.MyPhysicalInventoryItem>
+                {
+                    [0] = new(
+                        1,
+                        new Sandbox.Common.ObjectBuilders.Definitions.MyObjectBuilder_Datapad
+                        {
+                            SubtypeName = "Datapad",
+                            Data = new string('x', 1000),
+                        }
+                    ),
+                },
+            };
+        resentData.FailedIncompletePackets.Clear();
+        uint number = resentData.CurrentMessageId;
+        Resend(
+            pad,
+            400,
+            8 * 1000,
+            end =>
+                Assert(
+                    end > 8 * 1000
+                        && resentData.SendPackets[5].NewItems.Count == 1
+                        && resentData.FailedIncompletePackets.Count == 0
+                        && resentData.CurrentMessageId == number,
+                    "an item that is larger than a packet isn't replaced by an empty message"
+                )
+        );
     }
 
     /// T-0349/T-0350: which saves the write worker keeps retrying. An unbounded retry holds the save queue.

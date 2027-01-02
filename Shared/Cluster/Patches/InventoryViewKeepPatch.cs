@@ -26,6 +26,11 @@ namespace ClusterPlugin;
 /// So a node keeps its record of a client's inventory when it takes the inventory out of the client's view without a
 /// destroy (message id, items, unacknowledged deltas), and puts it back when the inventory is added to that view again.
 /// A destroy sent to the client, or the client leaving the node, discards it: the client then starts again at 0 too.
+///
+/// SE-3481: an inventory can also come to the client later than its grid (<see cref="ClientChildRepair"/>). The client has
+/// its items from the grid's data. Taking the node's items of now for them, as the game does, hid all that changed in
+/// between. The record made with the grid's data stays (<see cref="InventoryViewKeepCreatePatch"/>), and so do the items
+/// of an inventory that alone was destroyed on the client, as its block is still there.
 /// </summary>
 public static class InventoryViewKeep
 {
@@ -118,6 +123,29 @@ public static class InventoryViewKeep
             kept.Remove(key);
     }
 
+    /// <summary>The client was told to destroy the inventory's object, and not its block: it still has the items, and its
+    /// next copy starts at message id 0.</summary>
+    internal static void StartOver(MyEntityInventoryStateGroup group, EndpointId endpoint)
+    {
+        if (m_kept.TryGetValue(group, out Dictionary<Endpoint, Kept> kept))
+            foreach (Endpoint key in kept.Keys.Where(key => key.Id == endpoint))
+                (kept[key].MessageId, kept[key].Unsent) = (0, new());
+    }
+
+    /// <summary>The client has the items of the grid's data, which this record says. True: there is one.</summary>
+    internal static bool Continue(MyEntityInventoryStateGroup group, Endpoint endpoint)
+    {
+        if (
+            group.m_clientInventoryUpdate?.TryGetValue(
+                endpoint,
+                out MyEntityInventoryStateGroup.InventoryClientData data
+            ) != true
+        )
+            return false;
+        data.Dirty = true;
+        return true;
+    }
+
     /// <summary>Puts the kept record back on a record CreateClientData just made; true when there was one.</summary>
     internal static bool Restore(MyEntityInventoryStateGroup group, Endpoint endpoint)
     {
@@ -167,7 +195,10 @@ public static class InventoryViewKeep
                     MyEntityInventoryStateGroup group in groups.OfType<MyEntityInventoryStateGroup>()
                 )
                 foreach (EndpointId endpoint in recipients)
-                    Forget(group, endpoint);
+                    if (each == replicable)
+                        StartOver(group, endpoint);
+                    else
+                        Forget(group, endpoint);
     }
 
     /// <summary>The client left this node (or is adopted afresh): nothing kept for it holds any more.</summary>
@@ -199,12 +230,36 @@ public static class InventoryViewKeepDestroyPatch
 )]
 public static class InventoryViewKeepCreatePatch
 {
+    // The game would add its own items to a record that is there already, and take these for the client's.
+    [HarmonyPrefix]
+    private static bool Prefix(
+        MyEntityInventoryStateGroup __instance,
+        MyClientStateBase forClient,
+        out bool __state
+    ) => !(__state = InventoryViewKeep.Continue(__instance, forClient.EndpointId));
+
     [HarmonyPostfix]
-    private static void Postfix(MyEntityInventoryStateGroup __instance, MyClientStateBase forClient)
+    private static void Postfix(
+        MyEntityInventoryStateGroup __instance,
+        MyClientStateBase forClient,
+        bool __state
+    )
     {
-        if (InventoryViewKeep.Restore(__instance, forClient.EndpointId))
+        if (InventoryViewKeep.Restore(__instance, forClient.EndpointId) || __state)
             MyMultiplayer.GetReplicationServer()?.AddToDirtyGroups(__instance);
     }
+}
+
+/// <summary>SE-3481: the game makes no record for the first client that gets the inventory in a grid's data.</summary>
+[HarmonyPatch(
+    typeof(MyEntityInventoryStateGroup),
+    nameof(MyEntityInventoryStateGroup.RefreshClientData)
+)]
+public static class InventoryFirstRecordPatch
+{
+    [HarmonyPrefix]
+    internal static void Prefix(MyEntityInventoryStateGroup __instance) =>
+        __instance.m_clientInventoryUpdate ??= new();
 }
 
 [HarmonyPatch(typeof(MyReplicationServer), "SendReplicationDestroy")]

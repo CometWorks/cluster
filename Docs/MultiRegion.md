@@ -98,7 +98,9 @@ Check that the VPN does not drop UDP datagrams of the size it reports before goi
 
 The game's state packets are cut to what fits into one unreliable node-link packet (`StateSyncSizePatch`). A larger one
 would go as a reliable packet in two parts, and only 32 of those fit into a round trip.
-A client has at most 200 of them unanswered (`StateSyncWindowPatch`), because the game numbers them with one byte. The game
+States that don't fit alone get the game's packet size. An inventory item can be one, a datapad with a long text for
+example (`InventoryDeltaOrderPatch`, SE-3481).
+A client has at most 200 state packets unanswered (`StateSyncWindowPatch`), because the game numbers them with one byte. The game
 sends up to 420 a second, so a round trip above about 480 ms makes that slower.
 
 ### Bandwidth

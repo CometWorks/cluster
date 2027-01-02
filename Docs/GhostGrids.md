@@ -707,6 +707,13 @@ A grid that is built again while a client still loads it has the id of the copy 
 it has the first copy can reach the node when the second is on its way. The node ignores such a message until the second
 copy's stream is out (`readyIgnored` in `GET /cluster/keep-view`, log `kept_view_ready_ignored`).
 
+**Inventories.** The client applies the changes of an inventory by their number, and the target sends those again that
+the client hasn't confirmed, under the source's numbers. The game splits one that doesn't fit into the rest of a packet
+and gives the remainder a new number, so that the client applied it twice or too late and showed stacks that were gone.
+Such a change now waits for the next packet whole (`InventoryDeltaOrderPatch`, SE-3481). An inventory that reaches the
+client later than its grid is compared with the items the client got in the grid's data, not with those of now
+(`InventoryViewKeep`). For a station with 151 containers that all came late this took about 10 kB more.
+
 **The switch.**
 
 1. The Gateway asks the target whether it keeps views (`GET /cluster/keep-view`) and tells the source in its release.
