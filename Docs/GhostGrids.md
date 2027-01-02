@@ -875,7 +875,7 @@ missing on its screen. A client that has seen the ghost all along gets everythin
 
 Seated pilots go to the client as standing bodies, and the seat's event puts them in: the game itself expects a pilot to
 come with the stream of its grid. This is not for a client the grid is still queued for (`KeptView.IsQueued`, SE-3498):
-its data goes out later, with the pilots inside. Sent alone as well, a pilot could reach the client in the same frame as
+its data goes out later, with the pilots inside (a ghost's puppets follow it). Sent alone as well, a pilot could reach the client in the same frame as
 the grid. The client then refuses the whole grid for the duplicate id and reports it as loaded. So a pilot of a queued
 grid isn't sent until the grid's data is taken, and as a standing body if it has left the seat by then. The event waits
 up to 15 s until the client has confirmed the seat as well: the game drops an event of a block that it hasn't given to
