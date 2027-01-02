@@ -21,9 +21,11 @@ Init == /\ unit = "A" /\ body = "unit" /\ row = "A" /\ aboard = TRUE /\ sampled 
 Unload == /\ unit = "A" /\ unit' = "offline"
           /\ body' \in IF body = "unit" THEN {"unit", "A"} ELSE {body}
           /\ UNCHANGED <<row, aboard, sampled, open, session, ready, reconnected>>
-\* A plugin removes the body of a player who is away. Nothing tells the Registry.
+\* A plugin removes the body of a player who is away. Its node reports that (SE-3100), or stopped before it could.
 Remove == /\ session = "none" /\ body = "unit" /\ unit # "offline" /\ body' = "none"
           /\ UNCHANGED <<unit, row, aboard, sampled, open, session, ready, reconnected>>
+ReportRemoved == /\ body = "none" /\ row # "dead" /\ row' = "dead" /\ aboard' = FALSE
+                 /\ UNCHANGED <<unit, body, sampled, open, session, ready, reconnected>>
 \* A's heartbeat with its bodies: it reports a body it holds alone.
 SampleA == /\ open /\ unit # "A" /\ ~sampled /\ sampled' = TRUE
            /\ aboard' = IF body = "A" /\ row = "A" THEN FALSE ELSE aboard
@@ -59,8 +61,8 @@ Working == unit = "A" \/ (row = "A" /\ ~(CountWithUnit /\ aboard /\ (WaitSampled
 Close == /\ open /\ ~Working /\ open' = FALSE
          /\ UNCHANGED <<unit, body, row, aboard, sampled, session, ready, reconnected>>
 
-Next == Unload \/ Remove \/ SampleA \/ Send \/ Load \/ ReportB \/ Join \/ Ready \/ Reconnect \/ Close
-\* No fairness for Load, Join and Remove: the player may not come back.
+Next == Unload \/ Remove \/ ReportRemoved \/ SampleA \/ Send \/ Load \/ ReportB \/ Join \/ Ready \/ Reconnect \/ Close
+\* No fairness for Load, Join and Remove: the player may not come back. None for ReportRemoved: the report may be lost.
 Spec == Init /\ [][Next]_vars
         /\ WF_vars(Unload) /\ WF_vars(SampleA) /\ WF_vars(Send) /\ WF_vars(ReportB) /\ WF_vars(Reconnect)
         /\ WF_vars(Close)

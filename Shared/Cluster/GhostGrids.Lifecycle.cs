@@ -138,9 +138,16 @@ internal static partial class GhostGrids
         }
     }
 
-    /// <summary>Game thread: every grid added tells when it is marked for close, and is no closed grid any more.</summary>
+    /// <summary>Game thread: every grid added tells when it is marked for close, and is no closed grid any more. So does
+    /// every body (SE-3100).</summary>
     private static void WatchCloses(MyEntity entity)
     {
+        if (entity is MyCharacter)
+        {
+            ((VRage.ModAPI.IMyEntity)entity).OnMarkForClose -= CharacterUnits.OnMarkedForClose;
+            ((VRage.ModAPI.IMyEntity)entity).OnMarkForClose += CharacterUnits.OnMarkedForClose;
+            return;
+        }
         if (entity is not MyCubeGrid)
             return;
         GameClosed.TryRemove(entity.EntityId, out _);
@@ -476,27 +483,59 @@ internal static partial class GhostGrids
                 if (a == b)
                     continue;
                 BoundingBoxD near = other.PositionComp.WorldAABB;
-                double gap = UnitRegroupPlanner.BoxGap(
-                    (box.Min.X, box.Min.Y, box.Min.Z),
-                    (box.Max.X, box.Max.Y, box.Max.Z),
-                    (near.Min.X, near.Min.Y, near.Min.Z),
-                    (near.Max.X, near.Max.Y, near.Max.Z)
-                );
-                if (
+                double gap = Gap(box, near);
+                bool Linked(double meters) =>
                     UnitRegroupPlanner.RestLinked(
-                        gap,
+                        meters,
                         AtRest(a),
                         AtRest(b),
                         label.GetValueOrDefault(grid.EntityId),
                         label.GetValueOrDefault(other.EntityId),
                         join,
                         leave
+                    );
+                // SE-3101: the boxes may still reach over blocks that are gone.
+                if (
+                    Linked(gap)
+                    && (
+                        !grid.m_boundsDirty && !other.m_boundsDirty
+                        || Linked(Gap(BlockBounds(grid), BlockBounds(other)))
                     )
                 )
                     links.Add((grid.EntityId, other.EntityId));
             }
         }
         return links.Count == 0 ? components : UnitRegroupPlanner.Join(components, links);
+    }
+
+    private static double Gap(BoundingBoxD a, BoundingBoxD b) =>
+        UnitRegroupPlanner.BoxGap(
+            (a.Min.X, a.Min.Y, a.Min.Z),
+            (a.Max.X, a.Max.Y, a.Max.Z),
+            (b.Min.X, b.Min.Y, b.Min.Z),
+            (b.Max.X, b.Max.Y, b.Max.Z)
+        );
+
+    /// <summary>SE-3101, game thread: the grid's world box by the blocks it has now. The game shrinks a static
+    /// grid's own box some frames after a split, and any other grid's at most once in 30 s
+    /// (<c>MyCubeGrid.UpdateAfterSimulation100</c>). Until then a grid cut in two still reaches over the part that split
+    /// off, and a unit pass would keep both in one unit, static ones for good.</summary>
+    internal static BoundingBoxD BlockBounds(MyCubeGrid grid)
+    {
+        if (!grid.m_boundsDirty || grid.m_cubes.Count == 0)
+            return grid.PositionComp.WorldAABB;
+        Vector3I min = Vector3I.MaxValue,
+            max = Vector3I.MinValue;
+        foreach (KeyValuePair<Vector3I, MyCube> cube in grid.m_cubes)
+        {
+            min = Vector3I.Min(min, cube.Key);
+            max = Vector3I.Max(max, cube.Key);
+        }
+        Vector3 half = new Vector3(grid.GridSize / 2);
+        return new BoundingBoxD(
+            (Vector3D)(min * grid.GridSize - half),
+            (Vector3D)(max * grid.GridSize + half)
+        ).TransformFast(grid.WorldMatrix);
     }
 
     private static MyCubeGrid LiveGrid(long id) =>

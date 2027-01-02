@@ -18,6 +18,8 @@ stands on a station inside its safe zone; client B stands on a ship at rest on n
   crossing   the ship goes to node-2 while the ship at rest comes to node-1, with ore between the two
   overlap    a station of node-2 stands in the ship: node-2 answers "overlap" until it is moved away
   turned     the same, and node-2 finds the overlap only at the start: node-1 takes the ship and the objects back
+  swapped    the same, and node-2's station is sent to node-1 while the ship is stopped there: node-1 holds it back
+             until the ship is settled (SE-3105)
   buried     the ore, then the bags, are inside a station of node-2 when they are built there
   rock       ore and bags are inside rock that only node-2 has yet; the game itself removes ore from rock
   crash      node-1 is killed after it stopped the ship and saved it, before node-2 has the state (ends A's session)
@@ -62,6 +64,7 @@ LEGS = (
     "crossing",
     "overlap",
     "turned",
+    "swapped",
     "buried",
     "rock",
     "crash",
@@ -775,6 +778,63 @@ class ObjectRig(Rig):
             self.follow(A, N2)
 
         self.watch("turned", turn, loose)
+
+    def leg_swapped(self) -> None:
+        self.apart(self.swapped)
+
+    def swapped(self) -> None:
+        loose = self.scatter()
+        other = self.obstacle(-10, 0.6, 0.4)
+        ship = self.ship["grid"]
+        wait_until(lambda: self.owner(other) == N2, 30, "the station is a unit")
+        blocks = station(self.bench, N1, ship)["blocks"]
+        before = flips(self.bench, N1)
+
+        def swap() -> None:
+            # The ship stays stopped for flip.queryMs: node-2 never gets its final state.
+            fault(self.bench, N2, blindAnnounce=1)
+            fault(self.bench, N1, end=1000)
+            try:
+                self.ask()
+                wait_until(
+                    lambda: any(
+                        s["unit"] == ship for s in flips(self.bench, N1)["stopped"]
+                    ),
+                    60,
+                    "node-1 stops the ship",
+                    interval=0.05,
+                )
+                self.bench.cluster.post(f"/registry/units/pin?unit={other}&node={N1}")
+                wait_until(
+                    lambda: flips(self.bench, N1)["resumes"] > before["resumes"],
+                    60,
+                    "node-1 resumes the ship",
+                    interval=0.1,
+                )
+            finally:
+                fault(self.bench, N2, blindAnnounce=0)
+                fault(self.bench, N1, end=0)
+            time.sleep(3)
+            now = flips(self.bench, N1)
+            owners = [self.owner(ship), self.owner(other)]
+            held = now["overlapHolds"] - before["overlapHolds"]
+            self.bench.check(
+                "swapped: node-1 has the ship and not the station inside it",
+                owners == [N1, N2] and held > 0,
+                json.dumps({"ship, station": owners, "held": held}),
+            )
+            self.bench.check(
+                "swapped: the ship is whole",
+                station(self.bench, N1, ship)["blocks"] == blocks,
+                f"{blocks} blocks before",
+            )
+            self.once("swapped, resumed", loose)
+            self.bench.cluster.post(f"/registry/units/pin?unit={other}&node={N2}")
+            self.clear_of(other)
+            self.pin(ship, N2)
+            self.follow(A, N2)
+
+        self.watch("swapped", swap, loose)
 
     def undisturbed(self, name: str, grids: dict[int, str], move) -> None:
         """Nothing that is built with the ship pushes one of the grids."""

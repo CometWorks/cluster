@@ -334,6 +334,11 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
 The owner can't be asked to wait at the end of a flip: it has stopped at T, and nobody simulates the unit until the
 target starts.
 
+A unit that this node has stopped for another node counts as a grid here until its target says that it started it
+(SE-3105). The target can still refuse it, and then the owner resumes it where it stopped. Before, a unit that was
+started in that place in the meantime ended up inside it. Such a unit is compared at its final state's pose. Its bodies
+are out of the Havok world, so for a pair at rest only full armor cubes count.
+
 What counts as inside: a block's cell of one grid reaching into an occupied cell of the other by more than
 `flip.overlapToleranceCm` on every axis. Only grids whose world boxes meet are compared, and of their blocks only those
 within the other grid's cell range, so a ship in the hollow of a station ring is clear. Touching is clear: a landing
@@ -2078,6 +2083,10 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   player whose body was removed while they were away was reconnected whenever their client loaded the world for longer
   than the check's grace. Self-tests `retiring-body-aboard` and `removed-body-aboard`, rig
   `Test/retiring_body_scenario.py`.
+- A logged-off player's body that a plugin, an administrator or the game removes ends its row (SE-3100): the node
+  reports it dead for 5 minutes, and the Registry drops its save of a body alone. Before, the row stayed, and a node
+  that took over later loaded the removed body from that save. The cluster closes bodies only within
+  `ClusterCloseScope`, which tells the two apart.
 - A unit with the living body of a connected player aboard is in use, whatever the players' places say (SE-3019).
   Connected means a session at the Gateway, loading or world-ready; the body's row names the unit as its carrier. A
   node reports a player's place only once the client controls the body, seconds after it is world-ready, so a pilot
@@ -2718,6 +2727,10 @@ checks the rules below (README, "UnitLifecycle").
    (`MyCubeGridGroups.Static.Physical`) belongs to the unit whose root grid is in it. When there are several, the
    lowest id wins and the others end: a merge, by connector, merge block, landing gear, rotor or piston. A group with
    no root gets a new unit named after its lowest grid: a new grid or a split. A held unit with no grid left ends.
+
+   The game shrinks the box of a grid that lost blocks some frames later when it is static, and at most once in 30 s
+   otherwise. The pass therefore measures the blocks such a grid has (SE-3101). Before, a pass that came too early kept
+   the part that had split off in the old unit, for static grids for good.
 
    A grid resting on another one belongs to the same group, lock or no lock, so a ship landed on a pad is saved,
    loaded and flipped with the pad, and the pad is there before the ship gets physics. Two grids are linked when

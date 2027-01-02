@@ -6,9 +6,10 @@ Node control on, WA + node-1 + node-2 and a hot spare, one client. The client is
 (seat), on its deck (aboard) or 15 m beside it (beside), and logs off. --idle: the ship is unloaded for idleness before
 A retires. Then A is recycled. --login: the client is launched that long after the recycle;
 without it nobody logs in. --removed: the body is removed after the log-off, as a plugin does for a player away for
-long; the away check's grace is 3 s here, so that a client which still loads counts as one that takes longer than the
-grace. Checks: A closes before the login (within 90 s of the recycle when nobody logs in), its last unit gone, and the
-client gets its body back (or the respawn screen, --removed) without a forced reconnect.
+long: its row ends, and nothing brings the body back (SE-3100). The away check's grace is 3 s here, so that a client
+which still loads counts as one that takes longer than the grace. Checks: A closes before the login (within 90 s of the
+recycle when nobody logs in), its last unit gone, and the client gets its body back (or the respawn screen, --removed)
+without a forced reconnect.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import time
 from datetime import datetime, timezone
 
 import bench as bench_module
-from cluster import wait_until
+from cluster import _field, wait_until
 from ghost_seat_request_scenario import REACH
 from rotation_aboard_scenario import (
     CLIENT_ID,
@@ -41,6 +42,22 @@ from scenarios_wa_ops import _poll, _try
 HEIGHTS = (-0.3, -0.7, 0.0, -1.0, -0.5, 0.3)
 
 
+def bodies(bench, character: int) -> dict:
+    """The body on the serving nodes, pictures of it left out."""
+    found = {}
+    for name in (str(_field(n, "node")) for n in nodes(bench)):
+        here = (_try(bench.cluster.node, name, "/character-units") or {}).get("bodies")
+        mine = [
+            b
+            for b in here or []
+            if b["entity"] == character
+            and not (b["ghost"] or b["puppet"] or b["dead"] or b["closing"])
+        ]
+        if mine:
+            found[name] = mine
+    return found
+
+
 def unit_row(bench, unit: int) -> dict:
     return next(
         (
@@ -50,6 +67,15 @@ def unit_row(bench, unit: int) -> dict:
         ),
         {},
     )
+
+
+def saves(bench) -> list:
+    """The Registry's saves of the client's body alone."""
+    return [
+        s
+        for s in bench.cluster.get("/registry/character-units").get("saves") or []
+        if str(s.get("Client")) == str(CLIENT_ID)
+    ]
 
 
 def held(bench, node: str) -> dict:
@@ -161,16 +187,19 @@ def scenario(bench, body: str, idle: bool, removed: bool, login: float | None) -
         json.dumps(stays),
     )
     if removed:
+        saved = saves(bench)
         answer = bench.cluster.node(
-            node, f"/character-close?client={CLIENT_ID}&character={character}", "POST"
+            node,
+            f"/body-test?entity={character}&client={CLIENT_ID}&remove=true",
+            "POST",
         )
         time.sleep(15)  # the ship's save without the body
         bench.check(
-            "setup: the body is removed while its player is away, its row still says it lives",
-            answer.get("closed") is True
-            and row(bench).get("Character") == character
-            and not row(bench).get("Dead"),
-            json.dumps({"close": answer, "row": row(bench)}),
+            "the body is removed while its player is away: its row says so, and the Registry has no save of it",
+            bool(row(bench).get("Dead"))
+            and not saves(bench)
+            and bool(saved) == (body == "beside"),
+            json.dumps({"saved": saved, "saves": saves(bench), "row": row(bench)}),
         )
     if idle:
         bench.cluster.handover_config({"unit.idleSeconds": "5"})
@@ -294,7 +323,7 @@ def scenario(bench, body: str, idle: bool, removed: bool, login: float | None) -
                 else "the client is on the respawn screen"
             ),
             (
-                bool(end.get("Dead"))
+                bool(end.get("Dead")) and not bodies(bench, character)
                 if removed
                 else settled is not None
                 and end.get("Character") == character
@@ -313,8 +342,6 @@ def main() -> int:
     parser.add_argument("--removed", action="store_true")
     parser.add_argument("--login", type=float)
     args = parser.parse_args()
-    if args.removed and args.body == "beside":
-        parser.error("--removed needs a body aboard: SE-3100")
     if args.removed:
         os.environ.setdefault("CLUSTER_SESSION_AWAY_GRACE_SECONDS", "3")
     label = datetime.now(timezone.utc).strftime(
