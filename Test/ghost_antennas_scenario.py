@@ -155,7 +155,7 @@ def scenario(bench, hold: int) -> None:
     move(relay, N1, N2)
     time.sleep(2)
     antenna(relay, False)
-    # Two reports and two publishes of the antenna graph take up to 12 s, the hold after a move alone 20 s.
+    # The authority hasn't published the antenna from its new node yet: the hold after a move ends after 12 s.
     check("radio: off right after the move", ship, set(), {relay, far}, settle=14)
     antenna(relay, True)
     check("radio: on again after that", ship, {relay, far})

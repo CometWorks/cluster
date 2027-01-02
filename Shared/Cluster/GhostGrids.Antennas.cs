@@ -26,8 +26,9 @@ internal static partial class GhostGrids
 {
     /// <summary>How long (ms) at most an antenna that isn't in the graph stays as it was after its unit left this node: the
     /// graph lacks it from this node's last report until the new node's first. Once the new node has listed it, it is off
-    /// when it isn't in the graph.</summary>
-    private const long AntennaHandoverMs = 20_000;
+    /// when it isn't in the graph. The new node reports it at once and the authority publishes every 5 s, so this is enough
+    /// for two of them.</summary>
+    private const long AntennaHandoverMs = 12_000;
 
     private static readonly List<MyDataReceiver> m_ghostReceivers = new();
 
@@ -48,21 +49,21 @@ internal static partial class GhostGrids
             // The antenna of a character in a seat is the character's.
             if (broadcaster.Entity is not MyCubeBlock block)
                 continue;
-            bool? on = AntennaGraphService.IsOn(
-                block.EntityId,
-                out bool elsewhere,
-                out float? radius
-            );
-            if (elsewhere && leaving)
+            bool? on = AntennaGraphService.IsOn(block.EntityId, out AntennaGraphEntry elsewhere);
+            if (elsewhere != null && leaving)
                 ghost.AntennasListed.Add(block.EntityId);
             if (on == null && leaving && !ghost.AntennasListed.Contains(block.EntityId))
                 on = broadcaster is MyRadioBroadcaster { Enabled: true };
             if (broadcaster is MyRadioBroadcaster own)
             {
-                own.BroadcastRadius = radius ?? own.BroadcastRadius;
+                // Parsed already, when the graph was applied.
+                if (elsewhere is { IsLaser: false })
+                    own.BroadcastRadius = AntennaGraphCodec
+                        .ReadBuilderShared(elsewhere)
+                        .BroadcastRadius;
                 own.Enabled = on == true;
             }
-            else if (block is MyLaserAntenna laser && (elsewhere || !leaving))
+            else if (block is MyLaserAntenna laser && (!leaving || TakesOver(laser, elsewhere)))
                 LeaveAntennaSystem(laser, broadcaster);
             if (broadcaster.Receiver is not { } receiver)
                 continue;
@@ -87,6 +88,16 @@ internal static partial class GhostGrids
             )
                 JoinLaserProxy(far);
     }
+
+    /// <summary>A laser antenna links again on its new node, which takes seconds. Until then the one here holds the
+    /// link.</summary>
+    private static bool TakesOver(MyLaserAntenna laser, AntennaGraphEntry elsewhere) =>
+        elsewhere != null
+        && (
+            laser.State != MyLaserAntenna.StateEnum.connected
+            || elsewhere.LaserState == (byte)MyLaserAntenna.StateEnum.connected
+                && elsewhere.LaserRotationFinished
+        );
 
     /// <summary>The laser antenna was simulated here. Its proxy takes its place once the graph has it from the new node.</summary>
     private static void LeaveAntennaSystem(MyLaserAntenna laser, MyDataBroadcaster broadcaster)
