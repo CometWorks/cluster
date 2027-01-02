@@ -370,6 +370,13 @@ at 10 m. It checks that node-1 has one explosion each time and that the health l
 also checks the friendly fire rules, that `explosion.relay` off costs no health, who gets a kill, and that a shell
 flies on through a ghost.
 
+`python Test/seat_seen_scenario.py --arms loading --rounds 24 --hitch 1000` (P2-SEAT-SEEN, SE-3497) has node-2 take over
+a ship with its pilot while the second client still waits for it, and looks at the ship on that client: the pilot is in
+the seat, and nobody stands outside. The client's game stands still for a second at a time, so the pilot and the ship
+arrive in one frame. `--arms split` splits the pilot's seat off the ship, and that piece changes nodes there and back
+with the pilot aboard. The other arms have the pilot board, leave and change nodes, with the delay of a far player's
+line (`--delay`) if wanted.
+
 The same drain with players: `rotation_aboard_scenario.py --idle-ships 12` recycles the node under a player standing on
 a ship, and `SE2943_IDLE_SHIPS=12` adds idle ships to the `rotate` case of `P2-UNITS-ONLY-REGION` on the two-region rig.
 With `--player seated` (SE-3416) the player sits in a base of 3,000 blocks that the next node has to build again.
