@@ -111,10 +111,13 @@ internal static class UnitLifecycleTestRoutes
                 string name = TestRoutes.Query(context, "name", "se2939-station");
                 bool medbay = TestRoutes.Query(context, "medbay", "0") == "1";
                 bool seat = TestRoutes.Query(context, "seat", "false") == "true";
+                bool isStatic = TestRoutes.Query(context, "static", "true") == "true";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Pair(at, lift, owner, name, medbay, seat))
+                    TestRoutes.OnGameThread(() =>
+                        Pair(at, lift, owner, name, medbay, seat, isStatic)
+                    )
                 );
             }
         );
@@ -451,10 +454,11 @@ internal static class UnitLifecycleTestRoutes
         long owner,
         string name,
         bool medbay,
-        bool seat
+        bool seat,
+        bool isStatic
     )
     {
-        var station = new RichTestHarness.GridBuilder(name, at, owner) { IsStatic = true };
+        var station = new RichTestHarness.GridBuilder(name, at, owner) { IsStatic = isStatic };
         for (int x = -1; x <= 1; x++)
         for (int z = -1; z <= 1; z++)
             station.Armor(x, 0, z);

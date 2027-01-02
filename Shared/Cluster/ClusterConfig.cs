@@ -216,6 +216,9 @@ public static class ClusterConfig
         // a takeover from starting inside a grid. Off by default: the wall also stops or moves ships it should leave
         // alone (a parked ship that a ghost flies into, a ship docked to a station).
         ["ghost.softWallMps"] = "0",
+        // SE-3484: a unit at rest inside a grid of another node is slid out of it at this speed (GhostGrids.PushOut.cs)
+        // once its takeover was refused. 0: it stays there.
+        ["ghost.pushOutMps"] = "1",
         // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
         // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants. SE-2946: on by default, since
         // with the partitions gone nothing else places a unit; "false" stops the placement (tests, emergencies).

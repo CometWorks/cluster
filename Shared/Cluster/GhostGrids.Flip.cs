@@ -70,6 +70,9 @@ internal static partial class GhostGrids
         /// <summary>The attempt that was held because the target lacks these cuts, and the attempt whose ack says that
         /// it looked; written by the announcement's answer.</summary>
         public int HeldForCuts;
+
+        /// <summary>SE-3484: the attempt whose "overlap" came with the word that this unit is to slide out.</summary>
+        public int GivesWay;
         public int Looked;
 
         /// <summary>SE-3168: the attempt whose request has ended, with an answer or without; written by it. Then how long
@@ -414,6 +417,7 @@ internal static partial class GhostGrids
     private static void TickFlips(long nowMs)
     {
         Step("soft wall", TickWall);
+        Step("push out", () => TickPushes(nowMs));
         Step("parked units", TickParked);
         Step("offline profiles", () => TickPreparing(nowMs));
         Step("unit places", () => TickPlaces(nowMs));
@@ -492,6 +496,9 @@ internal static partial class GhostGrids
         if (!flip.Announced)
         {
             if (nowMs < flip.NotBeforeMs || !StreamSettled(flip.Unit, flip.Grant))
+                return;
+            // SE-3484: taken over on its way out it would drift on.
+            if (IsSliding(flip.Unit))
                 return;
             // SE-3168: a target that has not answered the last one is asked again when it has.
             if (AwaitsAnswer(flip, nowMs))
@@ -856,6 +863,8 @@ internal static partial class GhostGrids
                 {
                     if (answer.Contains("\"voxels\"", StringComparison.Ordinal))
                         Raise(ref flip.HeldForCuts, attempt);
+                    if (answer.Contains(GivesWayField, StringComparison.Ordinal))
+                        Raise(ref flip.GivesWay, attempt);
                     Raise(ref flip.Held, attempt);
                 }
             }
@@ -945,6 +954,8 @@ internal static partial class GhostGrids
         flip.Announced = false;
         flip.NotBeforeMs = nowMs + HoldRetryMs;
         bool forCuts = Volatile.Read(ref flip.HeldForCuts) == flip.Attempt;
+        if (Volatile.Read(ref flip.GivesWay) == flip.Attempt)
+            AskPush(flip.Unit);
         // Held for an overlap the next T can be long after: the cuts are looked for again.
         if (!forCuts || flip.Cuts == VoxelCuts.Near.Unknown)
             flip.Cuts = null;
@@ -1265,6 +1276,7 @@ internal static partial class GhostGrids
     {
         if (Volatile.Read(ref UnitFaults.Cut) == 1)
             return (503, new { ack = false, reason = "test: cut" });
+        bool givesWay = false;
         string refused = MySandboxGameInvoke(() =>
         {
             if (
@@ -1297,6 +1309,9 @@ internal static partial class GhostGrids
             if (OverlapAtT(shadow, tWallMs, out string measured) is { } inside)
             {
                 Interlocked.Increment(ref m_overlapHolds);
+                givesWay = m_arrivingGivesWay == true;
+                if (m_arrivingGivesWay == false)
+                    AskPush(m_inTheWay);
                 // The owner announces again at once (HeldAnnouncement): one line every two seconds says enough.
                 if (m_overlapHoldGate.Pass(Environment.TickCount64, out int unlogged))
                     Log(
@@ -1321,7 +1336,15 @@ internal static partial class GhostGrids
             return null;
         });
         if (refused != null)
-            return (409, new { ack = false, reason = refused });
+            return (
+                409,
+                new
+                {
+                    ack = false,
+                    reason = refused,
+                    givesWay,
+                }
+            );
         int delay = Volatile.Read(ref UnitFaults.AckDelayMs);
         if (delay > 0)
             Thread.Sleep(delay);
@@ -1409,6 +1432,15 @@ internal static partial class GhostGrids
             is MyCubeTopology.Box
                 or MyCubeTopology.StandaloneBox;
 
+    /// <summary>SE-3484: the unit the last overlap was found with. Game thread.</summary>
+    private static long m_inTheWay;
+
+    /// <summary>SE-3484: which unit of that overlap slides out, null for neither. Game thread.</summary>
+    private static bool? m_arrivingGivesWay;
+
+    /// <summary>In the answer of a target that refuses a unit which is to slide out of the grid in the way.</summary>
+    private const string GivesWayField = "\"givesWay\":true";
+
     /// <summary>
     /// Game thread, SE-3029: the first of the arriving grids whose blocks would interpenetrate a grid simulated here, as
     /// text for the log, or null when the unit is clear of them all; <paramref name="measured"/> then says what was
@@ -1488,6 +1520,11 @@ internal static partial class GhostGrids
                 );
                 if (cells == 0)
                     continue;
+                m_inTheWay = UnitService.UnitOf(other.EntityId);
+                m_arrivingGivesWay = ArrivingGivesWay(
+                    arriving.Select(come => come.Grid),
+                    m_inTheWay
+                );
                 string pair =
                     "grid "
                     + grid.EntityId
@@ -2821,6 +2858,7 @@ internal static partial class GhostGrids
             startMaxUs = Us(Interlocked.Read(ref m_startMaxTicks)),
             offline = OfflineStatus(),
             softWall = WallStatus(reset),
+            pushOut = PushStatus(reset),
         };
         if (reset)
         {

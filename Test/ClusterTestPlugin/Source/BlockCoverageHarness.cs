@@ -138,10 +138,13 @@ internal static class BlockCoverageHarness
                         : Vector3D.Zero;
                 float radius = op == "update" ? (float)TestRoutes.Double(context, "radius") : 0;
                 string allowed = TestRoutes.Query(context, "allowed", "None");
+                bool open = TestRoutes.Query(context, "open", "false") == "true";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => AdminSafeZone(op, id, position, radius, allowed))
+                    TestRoutes.OnGameThread(() =>
+                        AdminSafeZone(op, id, position, radius, allowed, open)
+                    )
                 );
             }
         );
@@ -1366,7 +1369,8 @@ internal static class BlockCoverageHarness
         long id,
         Vector3D position,
         float radius,
-        string allowed
+        string allowed,
+        bool open
     )
     {
         switch (op)
@@ -1383,6 +1387,13 @@ internal static class BlockCoverageHarness
                 settings.Radius = radius;
                 settings.Enabled = true;
                 settings.AllowedActions = Enum.Parse<MySafeZoneAction>(allowed);
+                if (open)
+                    // An empty blacklist: everybody may be in it.
+                    settings.AccessTypePlayers =
+                        settings.AccessTypeFactions =
+                        settings.AccessTypeGrids =
+                        settings.AccessTypeFloatingObjects =
+                            MySafeZoneAccess.Blacklist;
                 MySessionComponentSafeZones.UpdateSafeZone_Implementation(settings);
                 return new { zone = id, radius = zone.Radius };
             case "delete":

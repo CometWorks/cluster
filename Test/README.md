@@ -150,8 +150,10 @@ shapes decide at rest), `given-back` and `tick-fault` (SE-3379) turn `flip.auto`
 `inside-fly-out` flies the unit with its pilot into the ghost and stops it there with the soft wall off, as by default
 (held, refused, then flown out and taken over), and with `ghost.softWallMps` at 15 `wall-stop` lets the unit drift at a
 ghost at 3 m/s, and `wall-eject` flies it in at 16 m/s and stops it inside. The
-new cases and the changed checks of the first two are compiled only, not run yet. `--red` runs the cases with
-their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`, `flip.overlapGuard`, `ghost.softWallMps`), where they have to fail. Each case checks that the nodes' role histories never overlap in
+two `wall-` cases are compiled only, not run yet. `push-ship`, `push-deep` and `push-arriving` (SE-3484) rest the unit inside
+a static station of node-2, and it slides out before the unit, or in the last one the station, is taken over. `--red` runs the
+cases with their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`, `flip.overlapGuard`, `ghost.softWallMps`,
+`ghost.pushOutMps`), where they have to fail. Each case checks that the nodes' role histories never overlap in
 `sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
 With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
 and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.
@@ -372,6 +374,14 @@ With `--player seated` (SE-3416) the player sits in a base of 3,000 blocks that 
 The SE-3064 cases of `flip_scenario.py` (suite row `P2-TAKE-BACK-BODIES`) check the blocks that have physics bodies of their own, such as
 connectors and doors: a large and a small ship refused with `overlap` and taken back three times, one with a ship
 docked, and a connector whose body is gone when its queued update runs.
+
+`python Test/pit_scenario.py [--arm push|stay|force] [--cases ...]` (SE-3484, suite row `P2-PIT`) puts ships of node-1
+into a grinder pit of node-2 on the Earth fixture and checks that they slide out, arrive on node-2 and lose no block:
+small and large ones, several at once, a large pit, one on thrusters, one that its autopilot holds in place, one with a
+rotor, a docked pair, and one with a player in it (that case starts a client). Others have to stay: somebody stands
+beside the ship or comes near while it slides, node-2 never takes it, or its landing gear is locked to the ground.
+Three cases check that a ship keeps to the safe zone it is in, and that one partly in a zone still gets out.
+`--arm stay` shows the behavior before the change, and `--arm force` what a takeover inside the pit does.
 
 The SE-3069 cases (suite row `P2-START-BODIES`) start a ship in place on node-2 and check that its blocks' bodies are
 whole there and stay with the ship in flight. The large and the small ship then collect real ore, and the small one

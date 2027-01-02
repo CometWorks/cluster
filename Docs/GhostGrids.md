@@ -365,6 +365,31 @@ clear of the grids it meets. `GET /cluster/unit-flips` counts them (`overlapHold
 A ship that stops inside a station of another node stays with its owner: every takeover is held or refused while it
 is inside, the pilot keeps the seat and can fly out, and once the ship is clear the next announcement is acked.
 
+**The way out (SE-3484).** Two units at rest inside each other on two nodes would stay so for good: drones sat in a
+player's grinder pit for hours, and every takeover was refused. So one of them slides out
+(`Shared/Cluster/GhostGrids.PushOut.cs`):
+
+- The target of the refused takeover picks the unit that gives way, as it alone knows all grids of both: never one with
+  a static grid, else the one with fewer blocks. If that is the arriving unit, the 409 answer carries `givesWay`, and
+  the owner slides it; otherwise the target slides its own. With a static grid on both sides nothing moves. A node of
+  an older version ignores the field, and the units stay as they are.
+- After a second at rest, a worker thread looks for the shortest straight way that ends clear of every grid
+  (`PushSearch`, in 26 directions, up to 30 m). The unit passes only through the ghosts it is in already. It enters no
+  other grid, real or ghost, and never goes down in natural gravity.
+- A grid that is wholly in a safe zone stays wholly in it. One that is outside doesn't go in, and one that is partly in
+  goes no deeper. A unit that can't get out under these rules stays where it is.
+- The unit slides at `ghost.pushOutMps` and stops there for 10 s. The takeover waits for that stop, so the unit
+  doesn't drift on after it. One that was not taken over by then is lowered back in natural gravity, so that it
+  doesn't fall.
+- It waits while somebody who isn't in a seat is near it, and goes back when somebody, a grid or a safe zone comes into
+  its way. It stays where it is while a player steers it or while it is docked to something that isn't in its unit.
+  Two ships near each other go one after the other.
+- Terrain isn't looked at. A unit that something holds, such as a landing gear locked to the ground or the terrain it
+  is in, tries three ways and then rests for 5 minutes.
+
+`pushOut` in `GET /cluster/unit-flips` has the units at it, how many got out and how often there was no way, and the
+longest frame.
+
 **No start with blocks missing (SE-3116).** The game doesn't build a block whose entity id is taken and tells nobody.
 A ghost older than a split still has the blocks of the parts, so the parts started on its node without their cargo
 containers, lights and batteries, and the next save kept it that way. Now (`Shared/Cluster/GhostGrids.BlockIds.cs`):
@@ -2509,10 +2534,9 @@ When the takeover still comes late, the node decides (SE-3029), and placement on
   station for that reason. A standing order belongs to the flip: the owner would have to keep announcing while the
   target answers "overlap".
 - A ship that stops inside a ghost is at rest, and its boxes overlap the other unit's, so the rest join orders it
-  every 10 s. At rest the node refuses only a full armor cube inside a full armor cube. Any other overlap (a
-  connector in a connector, armor in a sloped block) is taken over where it is, and the game's physics separates
-  the blocks. A ship that sits cube in cube stays on two nodes, ordered and refused every 10 s, until its pilot
-  backs out; moving out, it is taken over as soon as its blocks are clear.
+  every 10 s. At rest the shapes of the blocks decide. Blocks that only share cells or touch are taken over where
+  they are. A ship that is deeper in is refused and slides out (see "The way out" in "The flip"); one that can't get
+  out stays on two nodes, ordered again after `unit.refusedSeconds`, until its pilot backs out.
 
 Two units on nodes of two regions are a pair by the same conditions (0.3.86 simulated two ships at one place on one
 node whatever their players' regions). Three things differ:
@@ -3187,6 +3211,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.liveStorageKeys` | Octahedron's cleanup rules and wreck timer | mod storage keys (GUIDs, a comma list) whose plugins read the value from the grid or block each time (SE-3074, see "Grid by grid"): a change of one is applied to the shadow in place. Any other key's change builds the grid again at the start. Only with `flip.keepParts`. Add a key only when its mod keeps no copy of the value, and not while a node that doesn't know this setting runs: it refuses the whole document |
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
 | `ghost.softWallMps` | 0 | above 0 (15 is the speed it was written for), a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts and the overlap guard alone holds a takeover |
+| `ghost.pushOutMps` | 1 | m/s at which a unit at rest inside a grid of another node slides out of it once its takeover was refused for that (SE-3484, see "The way out" in "The flip"); `0` = it stays there |
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
@@ -3297,8 +3322,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-character-feed?source=` | viewer, peer | a batch of character samples (binary: the version, then each record with its kind and length) |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
-| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), the announcements held and end markers refused for a unit inside a grid (`overlapHolds`, `overlapRefusals`, SE-3029) with the shape tests run for them (`overlapShapeTests`), the owner's announcements answered `overlap` and not counted (`heldAnnouncements`), the announcements held and end markers refused as a grid there has blocks of the unit (`idHolds`, `idRefusals`, SE-3116), the ghosts dropped for that and refreshed (`idGhostsDropped`, `idGhostsRefreshed`), the shadow states that waited for a player to leave (`leaveHolds`), the refused units resumed in place or built again (`resumesInPlace`, `refusedResumesRebuilt`), the wall of ghosts (`softWall`), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
-| `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant, or with `overlap` while the unit would be inside a grid simulated there at T (SE-3029) |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), the announcements held and end markers refused for a unit inside a grid (`overlapHolds`, `overlapRefusals`, SE-3029) with the shape tests run for them (`overlapShapeTests`), the owner's announcements answered `overlap` and not counted (`heldAnnouncements`), the announcements held and end markers refused as a grid there has blocks of the unit (`idHolds`, `idRefusals`, SE-3116), the ghosts dropped for that and refreshed (`idGhostsDropped`, `idGhostsRefreshed`), the shadow states that waited for a player to leave (`leaveHolds`), the refused units resumed in place or built again (`resumesInPlace`, `refusedResumesRebuilt`), the wall of ghosts (`softWall`), the units that slide out of a ghost (`pushOut`, SE-3484), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
+| `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant, or with `overlap` while the unit would be inside a grid simulated there at T (SE-3029), then with `givesWay` when this unit is the one to slide out (SE-3484) |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
 | `POST /cluster/ghost-weapons` | peer | one frame's batch from another node (JSON: source, sequence number, `Missiles` handed over, `Explosions` to apply, `Courses` of missiles that turned, `Ends` of missiles this node's clients fly, `Damage` of grids for this node's ghosts): `{Refused: [{Id, Reason}], Explosions}` |
