@@ -21,8 +21,8 @@ namespace ClusterPlugin;
 /// SE-2852: the flip of a unit from its owner to the grant's target, as the GhostFlip model validated it
 /// (Models/GhostFlip). The owner announces a release at wall time T (<c>flip.leadMs</c> ahead) and simulates on; the
 /// target's shadow acks that T. At T the owner stops only with the ack for that T: it takes the final state, closes its
-/// grids, sends the final state with the end marker and writes it as the unit's auto-save. Without the ack it announces
-/// again, and after <c>flip.attempts</c> it gives the grant back. The target starts on the end marker and turns its shadow
+/// grids, sends the final state with the end marker and writes it as the unit's auto-save. Without the ack, or with a
+/// grid docked to the unit that is not in it yet, it simulates on. It announces again, and after <c>flip.attempts</c> it gives the grant back. The target starts on the end marker and turns its shadow
 /// into the simulated grids; the owner drops its final state once the target started and the state is saved.
 ///
 /// A unit left frozen (a stopped owner without "started", a shadow whose stream went silent) is resolved by the
@@ -559,7 +559,10 @@ internal static partial class GhostGrids
             }
             // An older target acks without a look at the cuts, and would start in uncut rock.
             bool blind = cuts != null && Volatile.Read(ref flip.Looked) != flip.Attempt;
-            if (acked && !blind)
+            // A grid that joined the unit since the announcement (a new rotor head, a dock) would stay behind: the unit
+            // pass merges it first, as before an announcement.
+            bool joined = acked && !blind && NeedsRegroup(flip.Unit);
+            if (acked && !blind && !joined)
             {
                 Flips.Remove(flip.Unit);
                 StopUnit(flip, nowMs, cuts);
@@ -569,16 +572,17 @@ internal static partial class GhostGrids
                 flip.Announced = false;
                 flip.NotBeforeMs = nowMs + lead;
                 flip.Cuts = null;
-                bool free = !blind && NotAnswered(flip, nowMs);
+                bool free = !blind && !joined && NotAnswered(flip, nowMs);
                 Log(
                     "flip of unit "
                         + flip.Unit
                         + ": "
                         + (
-                            blind
+                            joined ? "a grid joined it after the announcement of attempt "
+                            : blind
                                 ? flip.Target
                                     + " can't tell whether it has the rock cut near it, attempt "
-                                : "no ack for T of attempt "
+                            : "no ack for T of attempt "
                         )
                         + flip.Attempt
                         + ", it simulates on"

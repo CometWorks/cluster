@@ -137,7 +137,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `OnHeld`, `flip.holds`, `MaxHolds` | `SendAnnounce` keeps the attempt answered 409 `overlap`, `voxels` or `ids` (`FlipState.Held`). While the World Authority owes the source an answer for cuts near the unit, `TickFlips` holds the attempt itself, without a message; the model sees an announcement and its "held". `TickFlips` then calls `HeldAnnouncement`, which announces again after 100 ms without waiting for T and counts the answer in `FlipState.Holds` for `flip.overlapWaitSeconds` from the first one. `Announce` and `Abandon` compare `Attempt - Holds` with `flip.attempts` |
 | `Unanswered` | `NotAnswered` in `GhostGrids.Flip.cs`, at T of an announcement without an answer: `FlipState.Silent` counts those that are not among `flip.attempts`, for `flip.readyWaitSeconds` from the first one. A request that failed counts as an attempt, like a lost message in the model. The answer "building" (the shadow still lacks grids) is held like "held"; that the grids come over several frames is below the model. `LeadFor` only moves T, which has no length here |
 | `OnAck` | The announcement's answer, kept only for its own attempt (`FlipState.Acked`) |
-| `AtT` | `TickFlips` at T: `StopUnit` with the ack (`UnitNodeState.Stop`), else the next attempt |
+| `AtT` | `TickFlip` at T: `StopUnit` with the ack (`UnitNodeState.Stop`), else the next attempt. A unit that a grid joined since the announcement takes the second way too (`NeedsRegroup`); `UnitLifecycle.tla` has that check as `StopGuard` |
 | Plugin callbacks at `AtT`, `OnEnd`, `OnStarted` and recovery | `StopUnitNow` captures `PluginHandoverService.Leaving` once after Stop. `SendEnd` and the stopped save carry the same hints. `StartFromShadow` delivers `Arrived` after promotion or rebuild. `DropStopped` calls `Left`, while `Resume` calls `Stayed` for the returning source. The callbacks have no separate ownership transitions. `IgcDeliveryService.UnitStopped`, `UnitReleased` and `UnitArriving` are called at the same points; [FlipMail](#flipmail) models them. |
 | `Abandon` | `TickFlips` after `flip.attempts` announcements: `UnitNodeState.Abandon` |
 | `end` message | `SendEnd`: the final state on the shadow stream with the end marker, repeated until the target answers. With rock cut near the unit since the ack, `AwaitsCuts` sends it when the target has that rock, always before `flip.queryMs`: the message is on its way for longer, no state of its own |
@@ -157,7 +157,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `offer` message | `UnitReport.Offer` (`UnitOffer`: the unload and the saved stamp), on every heartbeat while parked and saved |
 | `RegOnOffer` | `GatewayRegistry.OnOffer`, from `OnUnitReport` |
 | `OnUnload`, `OnRefuse`, `ParkSave` | `UnitNodeState.Park`, `OnRefuse`, `OnParkSaved`; `GhostGrids.ParkUnit`, `ThawUnit`, `SaveParked` (`Shared/Cluster/GhostGrids.Offline.cs`) |
-| `Unpark` | `UnitNodeState.Unpark`, from `GhostGrids.ParkUnit` when the unit has no live grid; `TickPreparing` holds the park back before that while it has none |
+| `Unpark` | `UnitNodeState.Unpark`, from `GhostGrids.ParkUnit` when the unit has no live grid; `TickPreparing` holds the park back before that while it has none. An owner with a docked grid outside the unit also unparks, with `again: true`: every variable is then as before `OnUnload`, so here it is an unload message that arrives later. `UnitLifecycle.tla` has that check as `ParkGuard` |
 | Plugin state at park and regroup | `ParkUnit` captures the same hints as a flip. `DropParked` confirms departure and `ThawUnit` cancels it. Regroup saves and periodic saves carry built-in timers without notifying external handlers. |
 | `MayDrop` while parked | `GhostGrids.ParkedSaved` |
 
@@ -437,6 +437,9 @@ merge), else to a new unit named after its lowest grid.
 | `Drop` | A defect, bounded by `MaxDrops`: the node loses a unit's grids without a close before its first save of it (dd0ecf0c's stale reconcile role, `UnitNodeState.ReconcileLater`) |
 | `queued`, `QueueReconcile` | `UnitService.Reconcile`, after every heartbeat answer: `UnitNodeState.ReconcileLater` posted to the game thread for each unit the node has a state of |
 | `RunReconcile` and the `ReconcileGuard` switch | `GhostGrids.ReconcileUnit` for a node that doesn't own the unit: `UnitService.StateOf` answers ghost for a unit the node forgot (`UnitService.Forget`, from `GhostGrids.ApplyRegroup`), and `UnitNodeState.ClosesGrids(role, unit, countedIn)` closes the live root grid only while `UnitService.UnitOf` counts it in that unit or in none |
+| `Flip`'s guard, the `StopGuard` switch | `GhostGrids.NeedsRegroup`, asked in `TickFlip` before the announcement and at T. It looks at docked grids (`MyCubeGridGroups.Static.Physical`) and at a regroup on its way. The model's guard also holds back a unit with an unlocked ship resting on it; in the code such a ship can stay behind as a unit of its own until a pass joins the two |
+| `Unload`, `Load` | The unload and the load of a unit, one step each, bounded by `MaxUnloads`; `GhostFlip.tla` has the messages |
+| `Unload`'s guard, the `ParkGuard` switch | `GhostGrids.NeedsRegroup` with `takenIn`, asked in `ParkUnit` right before it takes the final state: docked grids that the unit pass takes in. A ship that only rests on the unit is no reason to wait |
 | `Grant`, `Flip`, `GiveBack`, `Crash`, `Restart`, `RegReassign` | `GhostFlip.tla` has them in full |
 
 ### Properties
@@ -450,6 +453,8 @@ merge), else to a new unit named after its lowest grid.
 | U5 | `LabelOwned` | A node counts a grid only in a unit it owns at the row's epoch, except while the answer to its regroup is out |
 | U6 | `RestTogether` | A unit pass puts grids that rest on each other into one unit, lock or no lock |
 | U7 | `NoFlap` | A unit pass never splits grids of one unit that are still within the leave gap |
+| U8 | `WholeFlip` | A flip never separates docked grids: each component of the source stays whole there or arrives whole |
+| U9 | `WholeUnload` | An unload never separates docked grids: the whole component goes offline |
 
 ### Runs
 
@@ -462,27 +467,36 @@ so the other runs explore the states they did before. The passing runs and the t
 (Linux, 32 cores) on 2026-12-22 with 4 workers and a 4 GB heap, after the close witness was added (SE-2994,
 `CloseWitness` on unless named). They have fewer states than before: an end the guard used to refuse, with the
 load that follows it, is now taken. With `CloseWitness = FALSE` `UnitsReconcile` has the 863,020 and 206,729
-states it had before the change.
+states it had before the change. The passing runs with counts and `UnitsLeftBehind` were run on 2027-01-02 (Linux, 16 cores, 6
+workers, 8 GB heap) with `StopGuard`, which is on unless named. `UnitsValidated` and `UnitsCloseEnds` have the same
+states without that switch in the module: the counts listed here before were out of date.
+The `UnitsUnload` runs are from the same day, with 8 workers. `MaxUnloads` is 0 and `ParkGuard` on unless named, so the
+other runs explore the states they did before.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `UnitsValidated` | 2, 3, 2, 1, 1, 1, 1 | U1 to U7 hold | 8,704,364, 2,671,183 | 188 s |
+| `UnitsValidated` | 2, 3, 2, 1, 1, 1, 1 | U1 to U8 hold | 12,600,424, 3,800,861 | 188 s |
 | `UnitsSaveLater` | 2, 3, 2, 1, 1, 1, 0; `AtomicRegroup = FALSE` | U3 violated | 5,573, 2,458 | 1 s |
 | `UnitsSaveLaterHome` | same; `AtomicRegroup = FALSE` | U2 violated | 55,261, 18,910 | 2 s |
 | `UnitsResumeClosed` | same; `HeldGuard = FALSE` | U4 violated | 831, 424 | 1 s |
 | `UnitsEndUnheld` | same; `HoldToEnd = FALSE`, `EndGuard = FALSE` (the guard alone also refuses that end) | U3 violated | 2,968, 1,363 | 1 s |
 | `UnitsEndUnsaved` | as `UnitsValidated`; `EndGuard = FALSE` | U3 violated | 7,246, 2,954 | 2 s |
-| `UnitsCloseEnds` | 2, 3, 2, 1, 1, 1, 0 | U1 to U7 and `NoEndRefused` hold | 1,682,664, 511,200 | 38 s |
+| `UnitsCloseEnds` | 2, 3, 2, 1, 1, 1, 0 | U1 to U8 and `NoEndRefused` hold | 2,462,206, 735,102 | 40 s |
 | `UnitsCloseRefused` | same; `CloseWitness = FALSE` | `NoEndRefused` violated | 2,877, 1,310 | 1 s |
-| `UnitsReconcile` | 2, 3, 2, 1, 0, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 530,532, 121,046 | 13 s |
+| `UnitsReconcile` | 2, 3, 2, 1, 0, 1, 0; `MaxReconciles = 1` | U1 to U8 hold | 530,532, 121,046 | 13 s |
 | `UnitsStaleReconcile` | same; `ReconcileGuard = FALSE` | U3 violated | 36,367, 10,622 | 1 s |
-| `UnitsAnswerLost` | 2, 3, 2, 1, 0, 1, 0; `MaxLostAnswers = 1` | U1 to U7 hold | 639,699, 129,833 | 8 s |
+| `UnitsAnswerLost` | 2, 3, 2, 1, 0, 1, 0; `MaxLostAnswers = 1` | U1 to U8 hold | 639,699, 129,833 | 8 s |
 | `UnitsAnswerReplanned` | same; `ResendRegroup = FALSE` | U3 violated | 5,552, 2,410 | 1 s |
 | `UnitsRestIgnored` | 2, 3, 2, 1, 1, 1, 0; `RestGroups = FALSE` | U6 violated | 280, 159 | 1 s |
 | `UnitsNoHysteresis` | same; `Hysteresis = FALSE` | U7 violated | 2,858, 1,296 | 1 s |
-| `UnitsReconcileCrash` (manual) | 2, 3, 2, 1, 1, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 10,074,807, 2,390,047 | 206 s |
-| `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2, 0 | U1 to U7 hold | THREE | |
-| `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1, 0 | U1 to U7 hold | FOUR | |
+| `UnitsLeftBehind` | same; `StopGuard = FALSE` | U8 violated | 4,546, 1,964 | 1 s |
+| `UnitsUnload` | 2, 3, 2, 1, 0, 1, 0; `MaxUnloads = 1` | U1 to U9 hold | 830,123, 233,576 | 11 s |
+| `UnitsUnloadCrash` | 2, 3, 2, 1, 1, 0, 0; `MaxUnloads = 1` | U1 to U9 hold | 1,488,347, 481,215 | 21 s |
+| `UnitsUnloadLeftBehind` | same; `ParkGuard = FALSE` | U9 violated | 1,679, 825 | 1 s |
+| `UnitsReconcileCrash` (manual) | 2, 3, 2, 1, 1, 1, 0; `MaxReconciles = 1` | U1 to U8 hold | 15,183,365, 3,567,757 | 211 s |
+| `UnitsAnswerLostCrash` (manual) | 2, 3, 2, 1, 1, 1, 0; `MaxLostAnswers = 1` | U1 to U8 hold | 10,476,287, 2,528,659 | 131 s |
+| `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2, 0 | U1 to U8 hold | not recorded | |
+| `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1, 0 | U1 to U8 hold | not recorded | |
 
 ### Findings
 
@@ -533,6 +547,15 @@ states it had before the change.
    `P2-REGROUP-ANSWER` shows both. The opposite case, a unit made and the answer lost, breaks U2 in the model without
    the rule, as the model's `HearOwner` only names the owner. In the code the heartbeat's reconcile also counts the live
    grids in the unit, so the node recovers there by itself (the rig's `split` case passes without the fix).
+9. **A grid that joins right before the stop stays behind (U8, `UnitsLeftBehind`).** The owner looked for docked grids
+   outside the unit only before it announced T. One that docked later, such as the head of a rotor just built, stayed
+   on the source as a unit of its own. Rule: the owner looks again at T and simulates on when it finds one
+   (`StopGuard`); the unit pass takes the grid in and the next grant moves both. The case `joined-late` of
+   `Test/flip_scenario.py` shows it.
+10. **The same for an unload (U9, `UnitsUnloadLeftBehind`).** The owner parked the grids it counted, and a grid docked
+    since the last unit pass stayed loaded. Rule: the owner looks for one right before it takes the final state and
+    simulates on when it finds one (`ParkGuard`); the unit pass takes the grid in, and the repeated unload parks both.
+    The case `unload-joined` of `Test/flip_scenario.py` shows it.
 
 ## FlipMail
 

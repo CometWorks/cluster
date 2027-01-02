@@ -41,6 +41,10 @@ UnitsReconcileCrash.cfg       UnitLifecycle.tla pass                manual
 UnitsAnswerLostCrash.cfg      UnitLifecycle.tla pass                manual
 UnitsRestIgnored.cfg          UnitLifecycle.tla violates:RestTogether ci
 UnitsNoHysteresis.cfg         UnitLifecycle.tla violates:NoFlap     ci
+UnitsLeftBehind.cfg           UnitLifecycle.tla violates:WholeFlip  ci
+UnitsUnload.cfg               UnitLifecycle.tla pass                ci
+UnitsUnloadCrash.cfg          UnitLifecycle.tla pass                ci
+UnitsUnloadLeftBehind.cfg     UnitLifecycle.tla violates:WholeUnload ci
 MailValidated.cfg             FlipMail.tla pass                     ci
 MailNoGate.cfg                FlipMail.tla violates:InOrder         ci
 MailLateArrival.cfg           FlipMail.tla violates:InOrder         ci
