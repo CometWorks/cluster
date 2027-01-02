@@ -2322,6 +2322,39 @@ internal static partial class ClusterSelfTest
                     "and its part fits into an empty packet when it is sent again"
                 )
         );
+        // One item that is larger than what a packet of the node link has room for, as a datapad with a long text is.
+        var pad =
+            new Sandbox.Game.Replication.StateGroups.MyEntityInventoryStateGroup.InventoryDeltaInformation
+            {
+                MessageId = 7,
+                HasChanges = true,
+                NewItems = new SortedDictionary<int, VRage.Game.Entity.MyPhysicalInventoryItem>
+                {
+                    [0] = new(
+                        1,
+                        new Sandbox.Common.ObjectBuilders.Definitions.MyObjectBuilder_Datapad
+                        {
+                            SubtypeName = "Datapad",
+                            Data = new string('x', 1000),
+                        }
+                    ),
+                },
+            };
+        resentData.FailedIncompletePackets.Clear();
+        uint number = resentData.CurrentMessageId;
+        Resend(
+            pad,
+            400,
+            8 * 1000,
+            end =>
+                Assert(
+                    end > 8 * 1000
+                        && resentData.SendPackets[5].NewItems.Count == 1
+                        && resentData.FailedIncompletePackets.Count == 0
+                        && resentData.CurrentMessageId == number,
+                    "an item that is larger than a packet isn't replaced by an empty message"
+                )
+        );
     }
 
     /// T-0349/T-0350: which saves the write worker keeps retrying. An unbounded retry holds the save queue.

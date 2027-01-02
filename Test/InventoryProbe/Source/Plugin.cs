@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Common.ObjectBuilders.Definitions;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
@@ -106,6 +107,19 @@ public class Plugin : IPlugin
                         MyDefinitionId.Parse("MyObjectBuilder_" + args[1])
                     );
                 return Done(Inventory(args[0]).AddItems(Amount(args[2]), content));
+            // datapad OWNER CHARACTERS [cyrillic]: one with a random text that long (the game cuts it at 1,000).
+            case "datapad":
+                var pad = new MyObjectBuilder_Datapad
+                {
+                    SubtypeName = "Datapad",
+                    Name = "Test",
+                    Data = string.Concat(
+                        Enumerable
+                            .Range(0, int.Parse(args[1]))
+                            .Select(_ => (char)((args.Length > 2 ? 'а' : 'a') + s_random.Next(26)))
+                    ),
+                };
+                return Done(Inventory(args[0]).AddItems(1, pad));
             // take OWNER TYPE/SUBTYPE AMOUNT
             case "remove":
                 Inventory(args[0])
@@ -317,8 +331,10 @@ public class Plugin : IPlugin
     private static object Field(object of, string name) =>
         of.GetType().GetField(name, Any)?.GetValue(of);
 
+    /// <summary>With the length of its text, a datapad's.</summary>
     private static string Item(MyPhysicalInventoryItem item, MyFixedPoint amount) =>
-        $"[{item.ItemId},\"{item.Content.TypeId.ToString().Replace("MyObjectBuilder_", "")}/{item.Content.SubtypeName}\",{amount.RawValue}]";
+        $"[{item.ItemId},\"{item.Content.TypeId.ToString().Replace("MyObjectBuilder_", "")}/{item.Content.SubtypeName}\",{amount.RawValue}"
+        + (item.Content is MyObjectBuilder_Datapad pad ? $",{pad.Data?.Length ?? 0}]" : "]");
 
     private static string Items(MyInventory inventory, ulong client)
     {

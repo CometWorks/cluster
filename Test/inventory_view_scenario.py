@@ -16,7 +16,10 @@ base from far away, and its container changes while the client gets the base), l
 seat and logging in, for the body as well), late (the client gets an inventory later than its grid; only the cluster adds it
 again), station (the player comes to the base and changes the node with it while the client still loads a station nearby with
 many containers, which change all the time), station_stay (the same without the node change), station_late (all containers of
-the station come later than the station: what that costs). With --single the hop legs run without the change.
+the station come later than the station: what that costs), load_hop (the base changes its node while a player who logged in
+seated still loads it), quick (six changes in a row, seated, with changing items), storm (changes of the node that overlap,
+while the player sits, stands and gets items), datapad (a long text, the largest item there is, and what the player gets
+after it), cyrillic (the same with two bytes a character: fails on the game's own server too, so ask for it). With --single the hop legs run without the change.
 
 The station leg with node-2 in another region, 220 ms of round trip away:
 
@@ -73,6 +76,11 @@ LEGS = (
     "respawn_hop",
     "stream",
     "login",
+    "load_hop",
+    "quick",
+    "storm",
+    "datapad",
+    "cyrillic",
     "late",
     "station",
     "station_stay",
@@ -495,6 +503,91 @@ class Rig:
         self.server("stand", CLIENT_ID)
         time.sleep(2)
 
+    def leg_load_hop(self, n: int) -> None:
+        """The player logs in seated, and the base changes its node while the client still loads it."""
+        self.server("sit", CLIENT_ID, self.base["seat"])
+        time.sleep(3)
+        self.bench.kill_client(CLIENT_ID)
+        home = self.servers["single" if self.args.single else self.owner()]
+        wait_until(lambda: not self.there(home), 120, "the player has left")
+        time.sleep(3)
+        self.launch()
+        wait_until(lambda: self.there(home), 240, "the server has the body")
+        time.sleep(self.chance.uniform(0, 3))
+        print(f"LOAD {n}: base on the client: {self.sees_base()}", flush=True)
+        self.hop()
+        self.bench.attach_api(CLIENT_ID)
+        wait_until(self.sees_base, 120, "the client has the base")
+        time.sleep(3)
+        self.compare(f"load_hop {n}")
+        self.server("stand", CLIENT_ID)
+        time.sleep(2)
+        self.moves()
+        self.compare(f"load_hop {n}, out of the seat")
+
+    def leg_quick(self, n: int) -> None:
+        """Six changes of the node in a row, seated, while the player gets and gives items."""
+        self.server("sit", CLIENT_ID, self.base["seat"])
+        time.sleep(1)
+        for _ in range(3):
+            home = self.server
+            home("churn", self.me, 50)
+            self.hop()
+            home("churn", self.me, 0)
+        self.compare(f"quick {n}")
+        self.server("stand", CLIENT_ID)
+        time.sleep(2)
+        self.moves()
+        self.compare(f"quick {n}, out of the seat")
+
+    def leg_storm(self, n: int) -> None:
+        """Changes of the node that don't wait for each other, while the player sits, stands, gets and gives items."""
+        nodes, done = [N1, N2], []
+
+        def act(name: str, *command) -> None:
+            try:
+                self.server(name, *command)
+                done.append(name)
+            except (RuntimeError, TimeoutError, AssertionError) as error:
+                done.append(f"{name}: {str(error)[:60]}")
+
+        end = time.monotonic() + 40
+        while time.monotonic() < end:
+            step = self.chance.random()
+            if step < 0.35 and not self.args.single:
+                self.pin(self.chance.choice(nodes))
+                done.append("pin")
+            elif step < 0.5:
+                act("sit", CLIENT_ID, self.base["seat"])
+            elif step < 0.65:
+                act("stand", CLIENT_ID)
+            else:
+                act("churn", self.me, self.chance.randint(1, 12))
+            time.sleep(self.chance.uniform(0, 1.5))
+        if not self.args.single:
+            self.pin(N1)
+            wait_until(lambda: self.home() == N1, 90, "the client is back")
+        time.sleep(3)
+        print(f"STORM {n} {json.dumps(done)[:900]}", flush=True)
+        self.compare(f"storm {n}")
+
+    def leg_datapad(self, n: int) -> None:
+        """A datapad with a long text, and what the player gets after it. It is the largest item there is."""
+        size = (100, 800, 900, 1000)[(n - 1) % 4]
+        self.server("datapad", self.me, size)
+        for item in GOODS:
+            self.server("add", self.me, item, 1)
+            time.sleep(0.5)
+        self.compare(f"datapad {n}, {size} characters")
+
+    def leg_cyrillic(self, n: int) -> None:
+        """The same with two bytes a character: more than the game's own packets have room for."""
+        self.server("datapad", self.me, 1000, "cyrillic")
+        for item in GOODS:
+            self.server("add", self.me, item, 1)
+            time.sleep(0.5)
+        self.compare(f"cyrillic {n}")
+
     def leg_late(self, n: int) -> None:
         """A part that the child repair adds seconds after the grid, with a change in between."""
         home = self.servers["single" if self.args.single else self.owner()]
@@ -716,7 +809,9 @@ def game_port(data: Path) -> str:
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--single", action="store_true")
-    parser.add_argument("--legs", default=",".join(LEGS))
+    parser.add_argument(
+        "--legs", default=",".join(leg for leg in LEGS if leg != "cyrillic")
+    )
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--rtt", type=float, default=250)
     parser.add_argument("--jitter", type=float, default=20)

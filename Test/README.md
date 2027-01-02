@@ -204,7 +204,8 @@ about 3 minutes each time. The script memory codec has a check without a game (a
 SE-3481) compares inventories on the client with those on its node, item by item, over a delayed link that loses packets.
 Its `station` leg has the player's base change its node while the client still loads a station with 151 containers whose
 items change all the time. `late` and `station_late` give the client an inventory later than its grid. `--single` runs the
-legs on one server without the cluster, as a control. `P2-INVENTORY-VIEW-REGION` is the `station` and `late` legs on the
+legs on one server without the cluster, as a control. `datapad` gives the player the largest item there is, and `storm`
+overlaps node changes with sitting, standing and items. `P2-INVENTORY-VIEW-REGION` is the `station` and `late` legs on the
 two-region rig.
 `python Test/script_memory_scenario.py [--cases far,offline,handover,stop]` (P2-SCRIPT-MEMORY, SE-3232) has one client own
 a parked ship with a script, a ship flown by a script and one on an AI patrol. The owner goes 6 km away, logs off, comes

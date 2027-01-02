@@ -19,6 +19,10 @@ namespace ClusterPlugin;
 /// So a message goes whole. When it doesn't fit, the game takes it back (MyClient.SendStateSync) and sends it in the next
 /// packet. Only one that wouldn't fit into an empty packet either is split, and that before it is sent for the first
 /// time: no message that goes out is larger than <c>room</c>, so it always fits when it is sent again.
+///
+/// One item can be larger than that, a datapad with 1,000 characters for example. The game then sent a message with
+/// nothing in it for ever, and no other change of that inventory: the player saw its volume grow and none of the new
+/// items. That message goes whole too, and <see cref="StateSyncSizePatch"/> gives it the game's packet size.
 /// </summary>
 [HarmonyPatch(typeof(MyEntityInventoryStateGroup), "WriteDeltaWithSplit")]
 internal static class InventoryDeltaOrderPatch
@@ -37,17 +41,20 @@ internal static class InventoryDeltaOrderPatch
         int header = maxBitPosition / 8,
             room = maxBitPosition - header;
         long start = stream.BitPosition;
-        clientData.SendPackets[packetId] = __instance.WriteInventory(
-            ref packet,
-            stream,
-            packetId,
-            int.MaxValue,
-            out _
-        );
+        clientData.SendPackets[packetId] = Whole(ref packet);
         if (stream.BitPosition - start <= room || start >= header)
             return false;
         stream.SetBitPositionWrite(start);
+        if (!__instance.PrepareSendData(ref packet, stream, (int)start + room, out _).HasChanges)
+        {
+            Whole(ref packet);
+            return false;
+        }
         maxBitPosition = (int)start + room;
         return true;
+
+        MyEntityInventoryStateGroup.InventoryDeltaInformation Whole(
+            ref MyEntityInventoryStateGroup.InventoryDeltaInformation message
+        ) => __instance.WriteInventory(ref message, stream, packetId, int.MaxValue, out _);
     }
 }
