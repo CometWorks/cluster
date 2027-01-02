@@ -180,7 +180,8 @@ the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings")
    units over a slow link" below). The target's shadow acks
    that T (`POST /cluster/ghost-announce`), unless the unit will be inside a grid it simulates then (see "No start
    inside another grid" below).
-3. At T the owner stops only with the ack for that T. It takes the final state (the scripts' `Save()` runs), turns its
+3. At T the owner stops only with the ack for that T, and only while every grid docked to the unit is in it (see "Every
+   grid a unit"). It takes the final state (the scripts' `Save()` runs), turns its
    grids into ghosts of the target (see "Keeping the entity" below), sends the final state with the end marker on the shadow stream, and writes it as the unit's auto-save. The
    final state is a delta on the last state the target acknowledged, or a snapshot while a state is still on its way
    (or when the target answers that it holds another one). Without
@@ -2736,7 +2737,9 @@ checks the rules below (README, "UnitLifecycle").
    also on its save (`UnitSave.Lineage`), and every later save carries it on, so the host copies hold it: an
    import from a restored backup reads the regroups the backup missed from the copies themselves.
 4. A pending grant on a unit the pass would change is given back first. A unit that is docked to grids it doesn't
-   count, or whose root grid is gone, doesn't flip until a pass has regrouped it.
+   count, or whose root grid is gone, doesn't flip until a pass has regrouped it. The owner looks for that before it
+   announces T and once more at T, so a grid that joins the unit right before the change of node (a rotor head just
+   built, a ship that docks) goes along. Rig: `Test/flip_scenario.py --cases joined-late`.
 5. An ended row leaves a tombstone (`UnitsEnded`) with the next epoch, so a later row for the same id never reuses
    an epoch. A save of an ended unit is answered 410 and dropped.
 6. The end guard (SE-2943): the Registry refuses an end that is no merge (no part names the unit in its `from`)

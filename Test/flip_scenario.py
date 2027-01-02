@@ -23,6 +23,9 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    simulates on
   late-ack-lead    every ack takes 1.5 s: the owner announces T further ahead, and the unit flips
   late-ack-silent  every ack takes 2.5 s: the owner simulates on and gives the grant back after flip.readyWaitSeconds
+  joined-late      a rotor is built on the station between the announcement and T, with no unit pass in between: the
+                   owner does not stop the unit without the new head, the unit pass takes the head in, and the next
+                   grant takes both to node-2
   given-back       SE-3379: flip.auto on, every ack late: the owner gives the grant back while its shadow stream still
                    lives, and the tick of the ghost grids goes on without an exception
   tick-fault       SE-3379: flip.auto on, two stations granted to node-2. One fails in every tick of node-1: the other
@@ -176,6 +179,7 @@ CASES = [
     "late-ack",
     "late-ack-lead",
     "late-ack-silent",
+    "joined-late",
     "given-back",
     "tick-fault",
     "save-fault",
@@ -998,6 +1002,71 @@ def case_given_back(bench, case: Case) -> None:
     for name in (N1, N2):
         result = node(bench, name, "/self-test?section=stale-grant")
         case.check(f"self-test stale-grant on {name}", result.get("ok") is True)
+
+
+def case_joined_late(bench, case: Case) -> None:
+    def grid(name: str, entity: int) -> dict:
+        return node(bench, name, f"/lifecycle-test-state?ids={entity}")["entities"][0]
+
+    # The unit pass that would see the new head before T stays away for the announcement.
+    lead = 2.0
+    bench.cluster.handover_config(
+        {"flip.leadMs": str(int(lead * 1000)), "unit.lifecycleMs": "15000"}
+    )
+    time.sleep(1.5)
+    try:
+        before = last_runs(bench, N1, case.grid)
+        case.grant()
+        attempts = flips(bench, N1)["attempts"]
+        case.flip()
+        wait_until(
+            lambda: flips(bench, N1)["attempts"] > attempts,
+            10,
+            "joined-late: node-1 announces T",
+            interval=0.05,
+        )
+        announced = time.time()
+        top = node(bench, N1, f"/lifecycle-test-weld?grid={case.grid}", "POST")["top"]
+        head = grid(N1, top)
+        took = time.time() - announced
+        case.check(
+            "before T the rotor's head is attached and in no unit yet",
+            took < lead - 0.5
+            and head["unit"] == 0
+            and head["group"] == sorted([case.grid, top]),
+            f"{took:.2f} s after the announcement, {json.dumps(head)}",
+        )
+        time.sleep(max(0, announced + lead + 1 - time.time()))
+        role = units(bench, N1, case.grid)["role"]
+        case.check("node-1 does not stop the unit at T", role == "sim", role)
+    finally:
+        bench.cluster.handover_config(
+            {"flip.leadMs": CONFIG["flip.leadMs"], "unit.lifecycleMs": None}
+        )
+    wait_until(
+        lambda: grid(N1, top)["unit"] and row(bench, case.grid)["Grant"] is None,
+        30,
+        "joined-late: the head is in a unit and no grant is left",
+    )
+    if units(bench, N1, case.grid)["role"] == "sim":
+        case.grant()
+        case.flip()
+    case.owner_is(N2)
+    there, here = grid(N2, top), grid(N1, top)
+    case.check(
+        "station and head are one unit on node-2",
+        there["unit"] == case.grid
+        and there["group"] == sorted([case.grid, top])
+        and station(bench, N2, case.grid)["groupGrids"] == 2,
+        json.dumps(there),
+    )
+    case.check(
+        "no head stayed behind on node-1 as a unit of its own",
+        not any(r["Unit"] == top for r in bench.cluster.get("/registry/units"))
+        and here["unit"] in (0, case.grid),
+        json.dumps(here),
+    )
+    case.finish(N2, before, "the state before the announcement")
 
 
 def case_tick_fault(bench, case: Case) -> None:

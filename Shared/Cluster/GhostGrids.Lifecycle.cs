@@ -201,7 +201,8 @@ internal static partial class GhostGrids
     }
 
     /// <summary>The unit is docked to grids it doesn't count (another unit's, a new grid, one in no unit), or its
-    /// root grid is gone: the unit pass has to regroup it before it can flip.</summary>
+    /// root grid is gone: the unit pass has to regroup it before it can flip. Asked before T is announced and again at
+    /// T.</summary>
     private static bool NeedsRegroup(long unit)
     {
         if (!LifecycleOn)

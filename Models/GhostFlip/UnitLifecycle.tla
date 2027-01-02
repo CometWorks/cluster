@@ -49,6 +49,8 @@ CONSTANTS
     MaxLostAnswers, \* SE-3102: regroups the Registry takes whose answer never reaches the node (a timeout)
     ResendRegroup,  \* SE-3102: TRUE: the node sends that regroup again until it has the answer, and leaves its
                     \* units as they are meanwhile. FALSE: it plans a new one from what it holds then.
+    StopGuard,      \* TRUE: the owner looks for grids docked to the unit, but not in it, once more when it stops
+                    \* the unit. FALSE: only when it announces the stop, so one that docks after that stays.
     ReconcileGuard  \* SE-2965: TRUE: the reconcile of a unit the node does not own closes the unit's root
                     \* grid only while the node counts that grid in the unit or in none. FALSE: whenever
                     \* the root grid is simulated here, also as a grid of the unit it was merged into.
@@ -58,6 +60,7 @@ ASSUME /\ Grids \subseteq Nat /\ 0 \notin Grids
        /\ AtomicRegroup \in BOOLEAN /\ HeldGuard \in BOOLEAN /\ HoldToEnd \in BOOLEAN
        /\ RestGroups \in BOOLEAN /\ Hysteresis \in BOOLEAN /\ EndGuard \in BOOLEAN
        /\ ReconcileGuard \in BOOLEAN /\ CloseWitness \in BOOLEAN /\ ResendRegroup \in BOOLEAN
+       /\ StopGuard \in BOOLEAN
 
 None == "none"
 
@@ -426,7 +429,8 @@ Grant(u, m) ==
 
 \* The flip: only a unit that is one group of its own (nothing docked to it or resting on it from
 \* another unit, no new grid in it) with its root grid here. The final state is saved; the unit's
-\* grids, their docks and contacts go to the target together.
+\* grids, their docks and contacts go to the target together. Announcement and stop are one step: without
+\* StopGuard the announcement may be older than any grid that is docked to the unit now.
 Flip(u) ==
     LET n == owner[u]
         m == granted[u]
@@ -435,10 +439,10 @@ Flip(u) ==
     /\ m \in Nodes /\ n \in Nodes
     /\ alive[n] /\ alive[m] /\ view[n][u] = ep[u]
     /\ u \notin OutUnits(n)
-    /\ u \in s /\ Group(n, u) = s
+    /\ u \in s /\ (StopGuard => Group(n, u) = s)
     /\ s \cap Sim(m) = {}
-    /\ world' = [world EXCEPT ![n] = {C \in @ : C \cap s = {}},
-                              ![m] = @ \cup {C \in world[n] : C \subseteq s}]
+    /\ world' = [world EXCEPT ![n] = {C \ s : C \in @} \ {{}},
+                              ![m] = @ \cup ({C \cap s : C \in world[n]} \ {{}})]
     /\ rest' = [rest EXCEPT ![n] = {p \in @ : p \cap s = {}},
                             ![m] = @ \cup {p \in rest[n] : p \subseteq s}]
     /\ close' = [close EXCEPT ![n] = {p \in @ : p \cap s = {}},
@@ -613,6 +617,12 @@ LabelOwned ==
     \A n \in Nodes : alive[n] /\ out[n] = NoRegroup =>
         \A g \in Sim(n) : label[n][g] = 0 \/ (owner[label[n][g]] = n
                                               /\ ep[label[n][g]] = view[n][label[n][g]])
+\* U8: a flip takes every grid that is docked to the unit: none stays on the source while the rest of its
+\* component leaves.
+WholeFlip ==
+    [][\A u \in Grids : Flip(u) =>
+         \A C \in world[owner[u]] : C \in world'[owner[u]] \/ C \in world'[granted[u]]]_vars
+
 \* U6 (Viktor's rule): a unit pass puts grids that rest on each other into one unit, so they are
 \* saved, loaded and flipped together: the pad is there before the ship on it gets physics.
 RestTogether ==
