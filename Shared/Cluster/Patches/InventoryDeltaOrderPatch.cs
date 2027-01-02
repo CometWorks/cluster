@@ -23,6 +23,7 @@ namespace ClusterPlugin;
 /// One item can be larger than that, a datapad with 1,000 characters for example. The game then sent a message with
 /// nothing in it for ever, and no other change of that inventory: the player saw its volume grow and none of the new
 /// items. That message goes whole too, and <see cref="StateSyncSizePatch"/> gives it the game's packet size.
+/// An item above that size, 1,000 Cyrillic letters for example, still blocks its inventory, as on any game server.
 /// </summary>
 [HarmonyPatch(typeof(MyEntityInventoryStateGroup), "WriteDeltaWithSplit")]
 internal static class InventoryDeltaOrderPatch

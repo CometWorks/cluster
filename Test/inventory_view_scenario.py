@@ -19,7 +19,8 @@ many containers, which change all the time), station_stay (the same without the 
 the station come later than the station: what that costs), load_hop (the base changes its node while a player who logged in
 seated still loads it), quick (six changes in a row, seated, with changing items), storm (changes of the node that overlap,
 while the player sits, stands and gets items), datapad (a long text, the largest item there is, and what the player gets
-after it), cyrillic (the same with two bytes a character: fails on the game's own server too, so ask for it). With --single the hop legs run without the change.
+after it), cyrillic (the same with two bytes a character: fails on the game's own server too, so ask for it). With --single the hop legs run
+without the change.
 
 The station leg with node-2 in another region, 220 ms of round trip away:
 
