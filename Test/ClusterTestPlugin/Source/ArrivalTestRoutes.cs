@@ -26,6 +26,10 @@ namespace ClusterTestPlugin;
 /// flies it to that point: <c>lane</c> meters a frame by teleport, as a Trade Lane does, until it is <c>drop</c> meters
 /// away, then with its thrust from <c>from</c> to <c>speed</c> m/s. <c>push</c> seconds after it lost a tenth of its
 /// speed it brakes to a stop. <c>debris</c> switches Havok's continuous collision detection off for it.
+/// <c>POST /arrival-test-carrier?x=&amp;y=&amp;z=</c> spawns a closed, hollow ship of large blocks whose back wall, at -Z, is
+/// windows. <c>POST /arrival-test-glide?grids=1,2&amp;speed=&amp;hold=&amp;brake=</c> moves those grids along +Z side by side: they
+/// keep the speed for <c>hold</c> frames and brake together. <c>POST /arrival-test-jump?grid=&amp;x=&amp;y=&amp;z=</c> moves one there
+/// in a single step, as a jump drive does.
 /// <c>GET /arrival-test-state?grid=</c> has where the ship is, how fast it is, the blocks it has left, how many of its
 /// cells have their middle in a block of another grid, and how far it is past the glass (<c>beyond</c>).
 /// </summary>
@@ -113,6 +117,65 @@ internal static class ArrivalTestRoutes
             }
         );
         TestRoutes.Add(
+            "POST",
+            "/arrival-test-carrier",
+            context =>
+            {
+                Vector3D at = At(context);
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Carrier(at)));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/arrival-test-glide",
+            context =>
+            {
+                long[] ids = TestRoutes
+                    .Query(context, "grids", "")
+                    .Split(',')
+                    .Select(long.Parse)
+                    .ToArray();
+                var glide = new Glide
+                {
+                    Speed = (float)TestRoutes.Double(context, "speed"),
+                    HoldFrames = int.Parse(TestRoutes.Query(context, "hold", "120")),
+                    Brake = (float)TestRoutes.Double(context, "brake"),
+                };
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        glide.Grids = ids.Select(id => (MyCubeGrid)MyEntities.GetEntityById(id))
+                            .ToArray();
+                        Glides.Add(glide);
+                        return new { glides = Glides.Count };
+                    })
+                );
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/arrival-test-jump",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                Vector3D at = At(context);
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        MatrixD world = grid.WorldMatrix;
+                        world.Translation = at;
+                        ((VRage.Game.ModAPI.IMyCubeGrid)grid).Teleport(world);
+                        return new { done = true };
+                    })
+                );
+            }
+        );
+        TestRoutes.Add(
             "GET",
             "/arrival-test-state",
             context =>
@@ -121,6 +184,39 @@ internal static class ArrivalTestRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(id)));
             }
         );
+    }
+
+    private sealed class Glide
+    {
+        public MyCubeGrid[] Grids;
+        public float Speed;
+        public int HoldFrames;
+        public float Brake;
+    }
+
+    private static readonly List<Glide> Glides = new();
+
+    private static void Step(Glide glide)
+    {
+        if (glide.HoldFrames-- <= 0)
+            glide.Speed = Math.Max(0, glide.Speed - glide.Brake / 60);
+        foreach (MyCubeGrid grid in glide.Grids)
+        {
+            grid.Physics.LinearVelocity = new Vector3(0, 0, glide.Speed);
+            grid.Physics.AngularVelocity = Vector3.Zero;
+        }
+    }
+
+    private static object Carrier(Vector3D at)
+    {
+        var carrier = new RichTestHarness.GridBuilder("arrival-carrier", at, 0);
+        for (int x = -4; x <= 4; x++)
+        for (int y = -4; y <= 4; y++)
+        for (int z = -6; z <= 6; z++)
+            if (Math.Abs(x) == 4 || Math.Abs(y) == 4 || Math.Abs(z) == 6)
+                carrier.Armor(x, y, z, z == -6 ? "LargeWindowSquare" : "LargeBlockArmorBlock");
+        var grid = (MyCubeGrid)carrier.Build();
+        return new { grid = grid.EntityId, blocks = grid.BlocksCount };
     }
 
     private sealed class Flight
@@ -151,6 +247,11 @@ internal static class ArrivalTestRoutes
     /// <summary>Game thread, every frame (Plugin.Update).</summary>
     public static void Update()
     {
+        Glides.RemoveAll(glide =>
+            glide.Speed <= 0
+            || glide.Grids.Any(grid => grid.MarkedForClose || grid.Physics is not { Enabled: true })
+        );
+        Glides.ForEach(Step);
         for (int i = Flights.Count - 1; i >= 0; i--)
             if (
                 Flights[i].Grid.MarkedForClose

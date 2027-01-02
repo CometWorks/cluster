@@ -1980,7 +1980,8 @@ foreach (
             (from, to) =>
                 walls.Any(wall =>
                     from.X < wall.From && to.X > wall.From || from.X > wall.To && to.X < wall.To
-                )
+                ),
+            _ => true
         );
         return
             way.Find(
@@ -2006,7 +2007,8 @@ foreach (
         Back(10, [0, 2, 7, 9], (4.1, 5), (12, 13)) == "4.00"
     );
     // A wall from the origin along X, without thickness, and a ship at each of the places in turn.
-    bool Behind(params (double X, double Y)[] places)
+    bool Behind(params (double X, double Y)[] places) => IsBehind(true, places);
+    bool IsBehind(bool solid, params (double X, double Y)[] places)
     {
         WayBack way = new();
         foreach ((double x, double y) in places[..^1])
@@ -2016,7 +2018,8 @@ foreach (
             [Vector3D.Zero],
             (_, _) => true,
             (from, to) =>
-                from.Y * to.Y < 0 && from.X + (to.X - from.X) * from.Y / (from.Y - to.Y) > 0
+                from.Y * to.Y < 0 && from.X + (to.X - from.X) * from.Y / (from.Y - to.Y) > 0,
+            _ => solid
         );
     }
 
@@ -2037,6 +2040,28 @@ foreach (
             way.Add(MatrixD.CreateTranslation(i * 2, 0, 0), i * 100);
         way.ForgetBefore(700);
         Check("way back: forgets what is older", way.Count == 3);
+    }
+    Check(
+        "way back: an empty corner of a wheel's cell is behind the wall",
+        !IsBehind(false, (5, 9), (5, 3), (5, -3))
+    );
+    {
+        // At 100 m/s, ten looks a second.
+        int Kept(double step, long ms = 100)
+        {
+            WayBack way = new();
+            for (int i = 0; i < 3; i++)
+            {
+                way.Seen(new Vector3D(i * 10, 0, 0), i * 100, 100);
+                way.Add(MatrixD.CreateTranslation(i * 10, 0, 0), i * 100);
+            }
+            way.Seen(new Vector3D(20 + step, 0, 0), 200 + ms, 100);
+            return way.Count;
+        }
+        Check("way back: a ship at full speed keeps its places", Kept(10) == 3);
+        Check("way back: also when the frames catch up", Kept(10, 20) == 3);
+        Check("way back: also after a server lag", Kept(50, 500) == 3);
+        Check("way back: a ship that jumped has none", Kept(9000) == 0);
     }
     Check("way back: none without a place", Back(10, [], (8, 12)) == "none");
     Check("way back: none when it fits nowhere", Back(10, [0, 5], (-1, 12)) == "none");

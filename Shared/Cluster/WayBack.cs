@@ -27,6 +27,7 @@ internal sealed class WayBack
     private const double Apart = 1;
 
     private readonly List<(MatrixD At, long Ms)> m_places = new();
+    private (Vector3D At, long Ms)? m_last;
 
     internal int Count => m_places.Count;
 
@@ -43,6 +44,25 @@ internal sealed class WayBack
             m_places.RemoveAt(0);
     }
 
+    /// <summary>When the ship was at the oldest place.</summary>
+    internal long SinceMs => m_places.Count > 0 ? m_places[0].Ms : long.MaxValue;
+
+    /// <summary>
+    /// To be told where the ship is at every look. It forgets the places of a ship that is farther from the last look than
+    /// it can fly: it jumped, or something else moved it in one step. It went through nothing in between.
+    /// </summary>
+    internal void Seen(Vector3D at, long nowMs, double fastestMps)
+    {
+        if (m_last is { } last)
+        {
+            // Frames that catch up come faster than the clock, hence the least time and the half on top.
+            double seconds = Math.Max(nowMs - last.Ms, 100) / 1000.0;
+            if (Vector3D.Distance(last.At, at) > 1.5 * fastestMps * seconds)
+                m_places.Clear();
+        }
+        m_last = (at, nowMs);
+    }
+
     internal void ForgetBefore(long ms) => m_places.RemoveAll(place => place.Ms < ms);
 
     /// <summary>
@@ -56,11 +76,14 @@ internal sealed class WayBack
     /// <param name="parts">In the frame of the ship.</param>
     /// <param name="near">Whether anything is near the ship on the leg between two places: no part is looked at if not.</param>
     /// <param name="hits">Whether a ray meets a wall. One that starts inside of it does not.</param>
+    /// <param name="solid">Whether the ship has a body at that part. The corner of a wheel's cell is empty, and can be
+    /// through a window that the wheel only touches. Asked for a part behind a wall only.</param>
     internal bool Passed(
         MatrixD now,
         IReadOnlyList<Vector3D> parts,
         Func<MatrixD, MatrixD, bool> near,
-        Func<Vector3D, Vector3D, bool> hits
+        Func<Vector3D, Vector3D, bool> hits,
+        Func<Vector3D, bool> solid
     )
     {
         int count = m_places.Count;
@@ -79,7 +102,7 @@ internal sealed class WayBack
             for (int i = 1; i <= count; i++)
                 if (!hits(way[seen], way[i]) || !hits(way[i], way[seen]))
                     seen = i;
-            if (seen == count)
+            if (seen == count || !solid(way[count]))
                 continue;
             m_places.RemoveRange(seen + 1, count - seen - 1);
             return true;

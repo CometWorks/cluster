@@ -1,6 +1,6 @@
 """SE-3526: a ship that flies into the glass of a hollow station is not stuck in it for good (suite row P2-ARRIVAL).
 
-    python Test/arrival_scenario.py [--arm back|stay] [--cases glass,landed,locked,held,flip-ship,flip-station,placement]
+    python Test/arrival_scenario.py [--arm back|stay] [--cases glass,landed,carrier,...]
 
 Each ship has magnetic plates below its hull and gets a station of its own: closed, hollow, with a front of sloped windows,
 in an admin safe zone where nothing breaks. It flies in belly first and keeps its thrust on for a moment after the hit.
@@ -12,7 +12,8 @@ the Gateway brings the two together by itself: the ship is a ghost to the statio
 After the landing every ship is pulled away from the glass with 20 m/s² for 6 s: one that hardly moves is stuck.
 
 In `held` the plates lock behind the glass, and the pilot unlocks them for the pull. The ships of `landed` and `locked` are
-fine where they are, and must stay.
+fine where they are, and must stay. So must a ship that floats in a closed carrier while both brake (`carrier`), and one
+that jumps to the other side of a station (`jump`).
 
 Arms: back is the default; stay switches the way back off (ghost.putBackMps 0) and has to leave ships stuck.
 """
@@ -228,6 +229,65 @@ def run_case(bench, name: str, line: int, arm: str) -> None:
     )
 
 
+def carrier(bench) -> None:
+    """A closed carrier with a window as its back wall brakes, and a ship floats in it at the same speed all the time."""
+    runs = []
+    for index, (speed, brake) in enumerate([(15, 10), (30, 10), (60, 20), (100, 20), (30, 5), (60, 10)]):
+        at = [AT[0] + 3000.0 * index, AT[1] - 9000, AT[2]]
+        box = post(bench, N1, "/arrival-test-carrier", at)["grid"]
+        ship = post(bench, N1, "/arrival-test-ship", [at[0], at[1], at[2] - 8], pilot="false", wheels="false")["grid"]
+        runs.append((speed, brake, box, ship))
+    time.sleep(3)
+    for speed, brake, box, ship in runs:
+        # Each begins to brake at another moment of the second between two looks.
+        hold = 150 + 10 * (speed // 15)
+        path = f"/arrival-test-glide?grids={box},{ship}&speed={speed}&hold={hold}&brake={brake}"
+        node(bench, N1, path, "POST")
+    time.sleep(16)
+    left = []
+    for speed, brake, box, ship in runs:
+        ends = [state(bench, N1, grid)["position"] for grid in (ship, box)]
+        place = [round(a - b, 1) for a, b in zip(*ends)]
+        print("ARR", json.dumps({"carrier": speed, "brake": brake, "place": place}), flush=True)
+        if abs(place[0]) > 9 or abs(place[1]) > 9 or abs(place[2]) > 14:
+            left.append((speed, brake))
+    bench.check("carrier: every ship is still in it", not left, f"{len(left)} of {len(runs)} left {left}")
+
+
+def jump(bench) -> None:
+    """A moving ship jumps to a free place beside a station, which is between it and where it came from."""
+    for index, km in enumerate((9, 100)):
+        at = [AT[0] + 3000.0 * index, AT[1] + 6000, AT[2]]
+        post(bench, N1, "/arrival-test-station", at)
+        middle = 2.5 * 11.5 / 3
+        to = [c + sign * (middle + 14 * OUT) for c, sign in zip(at, (1, -1, -1))]
+        far = [c - sign * km * 1000 * OUT for c, sign in zip(to, (1, -1, -1))]
+        ship = post(bench, N1, "/arrival-test-ship", far, pilot="false", wheels="false")["grid"]
+        time.sleep(3)
+        node(bench, N1, f"/arrival-test-glide?grids={ship}&speed=12&hold=90&brake=10", "POST")
+        time.sleep(1)
+        post(bench, N1, "/arrival-test-jump", to, grid=ship)
+        time.sleep(6)
+        now = state(bench, N1, ship)["position"]
+        # It glides on along +Z for up to 20 m.
+        aside = math.dist(now[:2], to[:2])
+        print("ARR", json.dumps({"jump": km, "aside": round(aside, 1), "on": round(now[2] - to[2], 1)}), flush=True)
+        bench.check(f"jump {km} km: the ship stays where it arrived", aside < 1, f"{aside:.1f} m aside")
+
+
+STAYS = {"carrier": carrier, "jump": jump}
+
+
+def run_stay(bench, name: str) -> None:
+    for who in (N1, N2):
+        node(bench, who, "/unit-flips?reset=true")
+    STAYS[name](bench)
+    back = {who: flips(bench, who)["putBack"] for who in (N1, N2)}
+    print("BACK", name, json.dumps(back), flush=True)
+    moved = sum(one["putBack"] + one["failed"] for one in back.values())
+    bench.check(f"{name}: no ship counts as behind a wall", moved == 0, str(moved))
+
+
 def performance_config(bench) -> None:
     """ARRIVAL_PERFORMANCE_CFG: the nodes run Performance with this configuration, as on a live cluster."""
     config = os.environ.get("ARRIVAL_PERFORMANCE_CFG")
@@ -259,7 +319,10 @@ def scenario_of(selected: list[str], arm: str):
         )
         for line, name in enumerate(selected):
             print(f"--- case {name}", flush=True)
-            run_case(bench, name, line, arm)
+            if name in STAYS:
+                run_stay(bench, name)
+            else:
+                run_case(bench, name, line, arm)
 
     scenario.regular_nodes = 2
     return scenario
@@ -267,7 +330,7 @@ def scenario_of(selected: list[str], arm: str):
 
 SCENARIOS_ARRIVAL = {
     "P2-ARRIVAL": (
-        scenario_of(list(CASES), "back"),
+        scenario_of([*CASES, *STAYS], "back"),
         "SE-3526: a ship that went through a wall of a station goes back to the front of it",
         "2",
     ),
@@ -277,7 +340,7 @@ SCENARIOS_ARRIVAL = {
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arm", choices=ARMS, default="back")
-    parser.add_argument("--cases", default=",".join(CASES))
+    parser.add_argument("--cases", default=",".join([*CASES, *STAYS]))
     args = parser.parse_args()
     os.environ.setdefault("CLUSTER_LEASE_TTL_SECONDS", LEASE_SECONDS)
     results = bench_module.HOST.results / datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-arrival")

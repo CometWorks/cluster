@@ -405,8 +405,13 @@ Such a ship goes back to the front of the wall (`Shared/Cluster/GhostGrids.PutBa
 - A ship faster than `ghost.putBackMps`, or the ghost of one, is watched for 30 s, or until it is at rest. Its place is
   noted ten times a second.
 - When its ghost gets real, and every second after that, rays follow the way of each of its cells from place to place.
-  A cell that ends up behind a standing grid went through a wall. One that dipped into the wall and came out again, or
-  went around its edge, did not. Doors don't count, as they may have been open.
+  A cell that ends up behind a grid went through a wall. One that dipped into the wall and came out again, or went
+  around its edge, did not. A cell counts only where the ship has a body: the corners of a wheel's cells are empty.
+  Doors don't count as walls, as they may have been open.
+- Only a grid that stood all the way is a wall. The places are noted in the world, so a carrier that brakes would seem
+  to have moved its walls through the ship in its hold.
+- A ship that is farther from its last place than it can fly in the time has jumped, or was moved in one step. Its
+  places are forgotten.
 - The ship goes back along its own way, in one step, to the nearest place in front of that wall where it is clear of
   every grid. It is at rest there. It can't get to a place it has not been at or could not have stopped at.
 - It stays where it is while it is locked or docked to something outside the ship, while somebody stands where it would
@@ -3240,7 +3245,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
 | `ghost.softWallMps` | 0 | above 0 (15 is the speed it was written for), a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts and the overlap guard alone holds a takeover |
 | `ghost.pushOutMps` | 1 | m/s at which a unit at rest inside a grid of another node slides out of it once its takeover was refused for that (SE-3484, see "The way out" in "The flip"); `0` = it stays there |
-| `ghost.putBackMps` | 10 | a ship that was faster than this, in m/s, and went through a wall of a standing grid is put back in front of it (SE-3526, see "Back to the front of the wall" in "The flip"); `0` = it stays there |
+| `ghost.putBackMps` | 10 | a ship that was faster than this, in m/s, and went through a wall of a grid that stood all the way is put back in front of it (SE-3526, see "Back to the front of the wall" in "The flip"); `0` = it stays there |
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |

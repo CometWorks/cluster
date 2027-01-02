@@ -219,8 +219,8 @@ public static class ClusterConfig
         // SE-3484: a unit at rest inside a grid of another node is slid out of it at this speed (GhostGrids.PushOut.cs)
         // once its takeover was refused. 0: it stays there.
         ["ghost.pushOutMps"] = "1",
-        // SE-3526: a ship that was faster than this, m/s, and went through a wall of a standing grid is put back in front
-        // of it (GhostGrids.PutBack.cs). 0: it stays there.
+        // SE-3526: a ship that was faster than this, m/s, and went through a wall of a grid that stood all the way is put
+        // back in front of it (GhostGrids.PutBack.cs). 0: it stays there.
         ["ghost.putBackMps"] = "10",
         // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
         // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants. SE-2946: on by default, since

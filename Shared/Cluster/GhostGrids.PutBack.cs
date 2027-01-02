@@ -29,9 +29,9 @@ namespace ClusterPlugin;
 /// A ship faster than <c>ghost.putBackMps</c>, or a ghost of one, is watched until <see cref="BackWatchMs"/> after it was
 /// that fast, or until it is at rest: ten times a second its place is noted (<see cref="WayBack"/>). Every second, and at
 /// once when the ghost gets real, rays go from where each of its cells was at one place to where it was at the next. A
-/// part that is behind a standing grid that way went through a wall (a door is none). Then the ship goes in one step to
-/// the nearest clear place in front of that wall on its own way, at rest. So it gets to no place it could not have
-/// stopped at.
+/// part that is behind a grid that way went through a wall, if that grid stood all the time (a door is none). Then the
+/// ship goes in one step to the nearest clear place in front of that wall on its own way, at rest. So it gets to no place
+/// it could not have stopped at.
 ///
 /// It stays where it is when it has left the box of the other grid, while it is locked or docked to something else, when
 /// it would leave a safe zone that holds it or go deeper into one, and when somebody stands where it would go.
@@ -63,6 +63,9 @@ internal static partial class GhostGrids
     private const int BackParts = 2000;
 
     private static readonly Dictionary<long, BackWatch> BackWatches = new();
+
+    /// <summary>When each grid that isn't at rest, or wasn't a moment ago, moved last.</summary>
+    private static readonly Dictionary<long, long> BackMovedMs = new();
     private static readonly List<MyEntity> BackNear = new();
     private static readonly List<MyPhysics.HitInfo> BackHits = new();
     private static int m_backPhase;
@@ -93,6 +96,7 @@ internal static partial class GhostGrids
         if (fast <= 0)
         {
             BackWatches.Clear();
+            BackMovedMs.Clear();
             return;
         }
         long started = Stopwatch.GetTimestamp();
@@ -118,26 +122,40 @@ internal static partial class GhostGrids
 
     private static void WatchFastShips(float fast, long nowMs)
     {
+        float rest = ClusterConfig.GetInt("unit.restSpeedCms") / 100f;
         foreach (MyClusterTree.MyCluster cluster in MyPhysics.Clusters.GetClusters())
             if (cluster.UserData is HkWorld world)
                 foreach (HkRigidBody body in world.ActiveRigidBodies)
                     if (
-                        body.UserObject
-                            is MyGridPhysics { Entity: MyCubeGrid { IsStatic: false } grid }
-                        && body.LinearVelocity.LengthSquared() >= fast * fast
+                        body.UserObject is MyGridPhysics
+                        {
+                            Entity: MyCubeGrid { IsStatic: false } grid
+                        }
                     )
                     {
-                        WatchFor(BackGroup(grid)[0].EntityId).FastMs = nowMs;
+                        float speed = body.LinearVelocity.Length();
+                        // Its outer end is as fast as that when it turns.
+                        float turn =
+                            body.AngularVelocity.Length() * grid.PositionComp.LocalVolume.Radius;
+                        if (speed + turn > rest)
+                            BackMovedMs[grid.EntityId] = nowMs;
+                        if (speed >= fast)
+                            WatchFor(BackGroup(grid)[0].EntityId).FastMs = nowMs;
                     }
         // A ghost has no body in the Havok world.
         foreach (Ghost ghost in Ghosts.Values)
         {
             if (!ghost.Motion.Moving || ghost.Entity is not { MarkedForClose: false } entity)
                 continue;
+            BackMovedMs[entity.EntityId] = nowMs;
             ghost.Motion.Predict(out Vector3 velocity, out _);
             if (velocity.LengthSquared() >= fast * fast)
                 WatchFor(entity.EntityId).FastMs = nowMs;
         }
+        // No watched ship has a place as old as that.
+        foreach ((long grid, long ms) in BackMovedMs)
+            if (nowMs - ms > 2 * BackWatchMs)
+                BackMovedMs.Remove(grid);
     }
 
     private static BackWatch WatchFor(long ship)
@@ -173,6 +191,7 @@ internal static partial class GhostGrids
             || MyEntities.GetEntityById(ship) is not MyCubeGrid { MarkedForClose: false } grid
         )
             return false;
+        watch.Way.Seen(grid.WorldMatrix.Translation, nowMs, MyGridPhysics.ShipMaxLinearVelocity());
         if (IsGhost(grid))
         {
             // Given to another node: what it did here before is old.
@@ -214,7 +233,7 @@ internal static partial class GhostGrids
         return locked || PutBack(grid, own, wall, watch);
     }
 
-    /// <summary>The standing grid that a part of the ship went through on the way it came, or null.</summary>
+    /// <summary>The grid that stood all the way and that a part of the ship went through on the way it came, or null.</summary>
     private static MyCubeGrid WallPassed(List<MyCubeGrid> own, WayBack way)
     {
         MatrixD now = own[0].WorldMatrix;
@@ -227,7 +246,7 @@ internal static partial class GhostGrids
             leg.Include(box.TransformFast(home * to));
             BackNear.Clear();
             MyEntities.GetTopMostEntitiesInBox(ref leg, BackNear);
-            return BackNear.Any(entity => IsWall(entity, own));
+            return BackNear.Any(entity => IsWall(entity, own, way.SinceMs));
         }
         bool Hits(Vector3D from, Vector3D to)
         {
@@ -240,7 +259,7 @@ internal static partial class GhostGrids
                     && entity is not MyDoorBase
                     && entity.Parent is not MyDoorBase
                     && entity.GetTopMostParent() is MyCubeGrid top
-                    && IsWall(top, own)
+                    && IsWall(top, own, way.SinceMs)
                 )
                 {
                     wall = top;
@@ -252,7 +271,17 @@ internal static partial class GhostGrids
         int every = (parts.Count + BackParts - 1) / BackParts;
         if (every > 1)
             parts = parts.Where((_, i) => i % every == 0).ToList();
-        return way.Passed(now, parts, Near, Hits) ? wall : null;
+        HkShape point = new HkSphereShape(0.02f);
+        try
+        {
+            bool Solid(Vector3D at) =>
+                own.Any(one => Penetrates(point, at, Quaternion.Identity, one));
+            return way.Passed(now, parts, Near, Hits, Solid) ? wall : null;
+        }
+        finally
+        {
+            point.RemoveReference();
+        }
     }
 
     private static bool InGhost(List<MyCubeGrid> own)
@@ -263,18 +292,18 @@ internal static partial class GhostGrids
         return BackNear.Any(entity => entity is MyCubeGrid grid && IsGhost(grid));
     }
 
-    /// <summary>A grid simulated here that stands. What moves was elsewhere when the ship came by.</summary>
-    private static bool IsWall(MyEntity entity, List<MyCubeGrid> own)
+    /// <summary>A grid simulated here that has been standing since. What moved was elsewhere when the ship came by: a ship
+    /// in the hold of a carrier that brakes went through none of its walls.</summary>
+    private static bool IsWall(MyEntity entity, List<MyCubeGrid> own, long sinceMs)
     {
-        float rest = ClusterConfig.GetInt("unit.restSpeedCms") / 100f;
         return entity
                 is MyCubeGrid
                 {
                     MarkedForClose: false,
                     IsPreview: false,
-                    Physics: { Enabled: true } physics
+                    Physics: { Enabled: true }
                 } grid
-            && (grid.IsStatic || physics.LinearVelocity.LengthSquared() <= rest * rest)
+            && !(BackMovedMs.TryGetValue(grid.EntityId, out long movedMs) && movedMs >= sinceMs)
             && !own.Contains(grid)
             && !IsGhost(grid);
     }
